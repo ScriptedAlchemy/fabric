@@ -1,0 +1,60 @@
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
+import { defineConfig } from "@rsbuild/core";
+
+const require = createRequire(import.meta.url);
+const dist = process.env.UNKERNEL_BUILD_DIR ?? "dist";
+const kernelAsset = { from: require.resolve("unkernel/unkernel.wasm"), to: "unkernel.wasm" };
+
+function remote(environment, target, exposes) {
+  return pluginModuleFederation({
+    name: "unkernel_remote",
+    filename: "remoteEntry.js",
+    exposes: { "./machine": "./federation/machine.mjs", ...exposes },
+    dts: false,
+    manifest: true,
+  }, { environment, target });
+}
+
+export default defineConfig({
+  source: { entry: {} },
+  output: { cleanDistPath: !process.env.UNKERNEL_BUILD_DIR },
+  server: { cors: { origin: /^https?:\/\/127\.0\.0\.1(:\d+)?$/ } },
+  environments: {
+    node: {
+      plugins: [remote("node", "node", { "./memory": "./federation/memory.mjs" })],
+      output: { target: "node", module: false, copy: [kernelAsset], distPath: { root: join(dist, "node") } },
+    },
+    web: {
+      plugins: [remote("web", "web")],
+      output: { target: "web", minify: false, assetPrefix: "auto", copy: [kernelAsset], distPath: { root: join(dist, "web") } },
+    },
+    client: {
+      source: { entry: { index: "./federation/client.mjs" } },
+      output: {
+        target: "web",
+        distPath: { root: join(dist, "client") },
+        copy: [{ from: "federation/disk-worker.js", to: "disk-worker.js" }],
+      },
+      html: { template: "./federation/browser.html" },
+    },
+  },
+  tools: {
+    rspack(config, { environment }) {
+      if (environment.name !== "client") config.entry = {};
+      if (environment.name === "web") {
+        // URL-keyed chunks allow the same page to switch remote origins.
+        config.output.chunkFormat = "module";
+        config.output.chunkLoading = "import";
+      }
+      config.module.rules.push({
+        test: /unkernel[\\/]dist[\\/](node|web)\.mjs$/,
+        parser: { url: false },
+      }, {
+        test: /unkernel[\\/]dist[\\/]_chunks[\\/]core\.mjs$/,
+        parser: { importDynamic: false },
+      });
+    },
+  },
+});

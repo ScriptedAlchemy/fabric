@@ -20,3 +20,18 @@ The [GitHub Actions workflow](.github/workflows/unkernel.yml) runs the same test
 ## Move a persistent guest disk
 
 The manual [disk handoff workflow](.github/workflows/disk-handoff.yml) writes a file in Alpine on an x86-64 host, shuts the guest down, and transfers its ext4 data disk to an ARM64 host. A fresh Alpine guest reads the file there. The workflow deletes the temporary transfer artifact after the check.
+
+## Federated remotes
+
+```sh
+npm run build:federation
+npm run serve:federation
+```
+
+Open `http://127.0.0.1:4173`. Enter `http://127.0.0.1:4173/web/mf-manifest.json` to boot the HTTP remote, or select the built `dist/web` directory. In directory mode a service worker serves the selected files to the page for that boot. Node callers use `bootNodeMachine()` from `federation/node.mjs` with an HTTP manifest URL or a `file:` URL to `dist/node/mf-manifest.json`.
+
+Rsbuild emits CommonJS for the Node remote and a script entry with URL-loaded module chunks for the browser remote. Both use an explicit `script` registration and load the Wasm binary alongside the manifest. The builds contain no Node native add-ons.
+
+The Node-only [memory plugin](federation/shared-memory.mjs) makes named shares such as `memory/testingtesting` available through `loadShare()`. The result contains a shared buffer, byte offset and byte length. In the smoke test, two Node workers load the federated memory module over separate transports and update the same backing memory with atomics. Sharing between workers on one host uses the same RAM. Unkernel guests still have separate address spaces.
+
+Run the four boot paths and the shared-memory check with `npm exec -- playwright install chromium` followed by `npm run test:federation`.

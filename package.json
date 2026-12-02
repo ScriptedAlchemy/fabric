@@ -6,9 +6,21 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "build:federation": "rsbuild build",
+    "serve:federation": "node scripts/serve-federation.mjs",
+    "test:federation": "node scripts/federation-smoke.mjs"
   },
   "dependencies": {
     "unkernel": "0.3.0-261130-3ef745b"
+  },
+  "devDependencies": {
+    "@module-federation/enhanced": "2.9.5",
+    "@module-federation/rsbuild-plugin": "2.9.5",
+    "@rsbuild/core": "2.3.7",
+    "playwright": "1.65.2"
+  },
+  "overrides": {
+    "ws": "8.23.1"
   }
 }

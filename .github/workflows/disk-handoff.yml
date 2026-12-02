@@ -23,7 +23,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - run: npm ci --ignore-scripts
+      - run: npm ci --omit=dev --ignore-scripts
       - name: Write and shut down Alpine
         run: |
           node scripts/disk-handoff.mjs write "$RUNNER_TEMP/unkernel.ext4" "$HANDOFF_MARKER"
@@ -53,7 +53,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - run: npm ci --ignore-scripts
+      - run: npm ci --omit=dev --ignore-scripts
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           artifact-ids: ${{ needs.write-disk.outputs.artifact-id }}
