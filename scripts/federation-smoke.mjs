@@ -37,6 +37,10 @@ try {
         ["disk", pathToFileURL(join(directory, "node/mf-manifest.json"))],
         ["HTTP", new URL("/node/mf-manifest.json", hosting.origin)],
       ]) {
+        await assert.rejects(
+          bootNodeMachine(manifest, { cluster: {}, cpus: 1, memoryMiB: 128 }),
+          /Both hosts need at least one vCPU/,
+        );
         const vm = await bootNodeMachine(manifest, { memoryMiB: 128 });
         try {
           const result = await vm.exec("uname", ["-sm"]);
@@ -53,6 +57,7 @@ try {
     assert.ok(fetched.includes("/node/mf-manifest.json"));
     assert.ok(fetched.includes("/node/remoteEntry.js"));
     assert.ok(fetched.includes("/node/unkernel.wasm"));
+    assert.ok(fetched.includes("/node/worker/cluster-cpu-worker.js"));
 
     const wasmMemory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
     const memory = new Int32Array(wasmMemory.buffer, 0, 3);

@@ -30,7 +30,7 @@ npm run serve:federation
 
 Open `http://127.0.0.1:4173`. Enter `http://127.0.0.1:4173/web/mf-manifest.json` to boot the HTTP remote, or select the built `dist/web` directory. In directory mode a service worker serves the selected files to the page for that boot. Node callers use `bootNodeMachine()` from `federation/node.mjs` with an HTTP manifest URL or a `file:` URL to `dist/node/mf-manifest.json`.
 
-Rsbuild emits CommonJS for the Node remote and a script entry with URL-loaded module chunks for the browser remote. Both use an explicit `script` registration and load the Wasm binary alongside the manifest. The builds contain no Node native add-ons.
+Rsbuild emits CommonJS for the Node remote and a script entry with URL-loaded module chunks for the browser remote. Both use an explicit `script` registration and load the Wasm binary alongside the manifest. The disk and HTTP remotes contain no Node native add-ons. The optional two-host runtime uses a separate Linux pager installed on each host.
 
 The Node-only [memory plugin](federation/shared-memory.mjs) makes named shares such as `memory/testingtesting` available through `loadShare()`. The result contains a shared buffer, byte offset and byte length. In the smoke test, two Node workers load the federated memory module over separate transports and update the same backing memory with atomics. Sharing between workers on one host uses the same RAM. The guest experiment below maps one page across two separate guest address spaces.
 
@@ -55,3 +55,37 @@ docker run --rm --network none --platform linux/arm64 -v "$PWD:/lab:ro" -w /lab 
 Each guest boots its own kernel and creates a 4 KiB tmpfs file. In the control, Python writes `[10, 20, 30, 40]` and the Node guest sees zeros in its own file. The experiment maps one experimental V8 `WebAssembly.MemoryMapDescriptor` at the page offset exported by each guest. Node maps its file before Python writes, doubles the first two integers in place, and exits. Python reads `[20, 40, 30, 40]` from its still-open mapping. The host signals readiness and completion and reads the result for verification. All payload writes come from the guest processes.
 
 This uses one Linux host process, 4 KiB host pages, and two single-vCPU guests with independent 32-bit Wasm memories. Both tmpfs exports stay allocated at a fixed size for the life of the guests. V8's experimental mapping API rejects shared Wasm memories of the kind used for SMP. The experiment covers CPU RAM on one machine. GPU memory, multiple hosts, and general-purpose mapping teardown require separate implementations.
+
+## Boot one Linux guest on two hosts
+
+The experimental Node remote exposes `./cluster`. CPU 0 boots the guest. CPU 1 enters the same kernel on the peer. A Linux `userfaultfd` pager coordinates access to guest physical pages across a dedicated stream. Programs inside the guest use normal pointers, threads and CPU affinity. Use two dedicated Node processes, one per host. Loss of page ownership or a peer connection can terminate the process.
+
+On two ARM64 Linux machines with a C++ compiler, Node 26.13.1 and matching Node and V8 headers, use the same checkout and build on both:
+
+```sh
+npm ci --ignore-scripts
+npm run build:federation
+c++ -std=c++20 -O2 -shared -fPIC -pthread -I"$NODE_INCLUDE" native/pager.cc -o native/pager.node
+```
+
+Set `NODE_INCLUDE` to the directory containing `node.h`. For a custom kernel bundle, set `UNKERNEL_KERNEL_FILE` before the Federation build. The peers compare kernel hashes at startup.
+
+On each host, create a per-run socket directory with `mktemp -d` and save its absolute path. On the primary, set `LOCAL_DIR` and `PEER_DIR` to those paths. With key-authenticated SSH over the link, run this in one primary terminal. Replace `spark-peer` and `/path/to/lab` with your SSH alias and the peer checkout. Use fresh directories for each launch.
+
+```sh
+ssh -T -o ExitOnForwardFailure=yes \
+  -L "$LOCAL_DIR/control:$PEER_DIR/control" -L "$LOCAL_DIR/paging:$PEER_DIR/paging" \
+  spark-peer "cd /path/to/lab && timeout -k 5 300 node demos/cluster/run.mjs secondary '$PEER_DIR' dist/node/mf-manifest.json native/pager.node"
+```
+
+After the peer reports ready, run this from the primary checkout in a second terminal with the same `LOCAL_DIR`. The test executable is a static ARM64 Linux binary.
+
+```sh
+cc -std=c11 -O2 -static -pthread demos/cluster/threads.c -o "$LOCAL_DIR/threads"
+timeout -k 5 290 node demos/cluster/run.mjs primary "$LOCAL_DIR" \
+  dist/node/mf-manifest.json native/pager.node "$LOCAL_DIR/threads"
+```
+
+Two Spark hosts ran one 128 MiB guest with one vCPU on each host. The guest saw CPUs 0 and 1 online. Two threads pinned themselves to those CPUs and each performed 1,024 atomic additions to a single heap allocation. The verified total was 2,048.
+
+The stock SMP kernel supports 16 CPUs. The vendored kernel source raises its configuration ceiling to 256. Node 26.13.1 on both Sparks rejects even a declaration for 200 GiB of shared Wasm memory, before allocation. Run `node kernel/check-memory64.mjs 204800` to check a runtime without allocating that memory. A 200 GB guest still requires a larger addressable memory implementation and kernel support.

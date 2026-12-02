@@ -3,6 +3,7 @@
 #include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 
 struct work {
@@ -27,7 +28,9 @@ int main(void) {
     if (!counter) return 1;
     atomic_init(counter, 0);
     pthread_t threads[2];
-    struct work jobs[2] = {{0, counter}, {1, counter}};
+    int peer_cpu = (int)sysconf(_SC_NPROCESSORS_ONLN) - 1;
+    if (peer_cpu < 1 || peer_cpu >= CPU_SETSIZE) return 1;
+    struct work jobs[2] = {{0, counter}, {peer_cpu, counter}};
     for (int i = 0; i < 2; i++)
         if (pthread_create(&threads[i], NULL, increment, &jobs[i])) return 1;
     for (int i = 0; i < 2; i++) {
@@ -36,6 +39,6 @@ int main(void) {
     }
     unsigned observed = atomic_load(counter);
     free(counter);
-    printf("CPUs 0 and 1 updated one heap counter to %u\n", observed);
+    printf("CPUs 0 and %d updated one heap counter to %u\n", peer_cpu, observed);
     return observed == 2048 ? 0 : 1;
 }

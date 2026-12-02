@@ -6,7 +6,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --test test/*.test.mjs",
     "build:federation": "rsbuild build",
     "serve:federation": "node scripts/serve-federation.mjs",
     "test:federation": "node scripts/federation-smoke.mjs",

@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { bootNodeMachine, joinNodeMachine } from "../../federation/node.mjs";
 
-const [role, socketDir, manifestPath, addonPath, workload] = process.argv.slice(2);
+const [role, socketDir, manifestPath, addonPath, workload, cpuCount = "2", memorySize = "128"] = process.argv.slice(2);
 if (!["primary", "secondary"].includes(role) || !socketDir || !manifestPath || !addonPath ||
     (role === "primary" && !workload)) {
   throw new Error("Expected primary|secondary SOCKET_DIR MANIFEST NATIVE_ADDON [GUEST_EXECUTABLE]");
@@ -32,8 +32,8 @@ if (role === "secondary") {
     console.log(`Secondary ready on ${hostname()}`);
     const [control, paging] = await Promise.all(peers);
     for (const server of listeners) server.close();
-    await joinNodeMachine(manifest, { control, paging, attach });
-    console.log(`Secondary finished on ${hostname()}`);
+    const pager = await joinNodeMachine(manifest, { control, paging, attach, maxMemoryMiB: Number(workload ?? 256) });
+    console.log(`Secondary ${hostname()} page transfers: ${JSON.stringify(pager.stats())}`);
   } finally {
     for (const server of listeners) if (server.listening) server.close();
   }
@@ -45,14 +45,16 @@ if (role === "secondary") {
   }));
   try {
     const vm = await bootNodeMachine(manifest, {
-      cluster: { peer: { control, paging }, attach }, cpus: 2, memoryMiB: 128,
+      cluster: { peer: { control, paging }, attach, onOutput: bytes => process.stderr.write(bytes), bootTimeoutMs: 240_000 }, cpus: Number(cpuCount), memoryMiB: Number(memorySize),
     });
     try {
+      console.log(`Online vCPUs: ${(await vm.exec("cat", ["/sys/devices/system/cpu/online"])).stdout.trim()}`);
       await vm.mount("/proof", { threads: new Uint8Array(await readFile(workload)) }, { readOnly: true });
       const result = await vm.exec("sh", ["-ec",
         "cp /proof/threads /tmp/threads && chmod 700 /tmp/threads && /tmp/threads"]);
       assert.equal(result.exitCode, 0, JSON.stringify(result));
-      console.log(`Primary ${hostname()}: ${result.stdout.trim()}`);
+      console.log(`Primary ${hostname()}, secondary ${vm.cluster.remoteHost}: ${result.stdout.trim()}`);
+      console.log(`Primary page transfers: ${JSON.stringify(vm.cluster.pager.stats())}`);
     } finally {
       await vm.stop();
     }

@@ -24,19 +24,25 @@ function useRemote(manifestUrl, use) {
   return task;
 }
 
+async function clusterWorkerSource(remote) {
+  const response = await remote.asset("worker/cluster-cpu-worker.js");
+  if (!response.ok) throw new Error(`Cluster CPU worker request failed with HTTP ${response.status}`);
+  return response.text();
+}
+
 export function bootNodeMachine(manifestUrl, options = {}) {
   return useRemote(manifestUrl, async remote => {
     if (!options.cluster) return bootRemote(remote, options);
     const { cluster, cpus, memoryMiB, signal } = options;
     const runtime = await remote.load("cluster");
-    return runtime.bootClusterKernel(await kernelBytes(remote), { ...cluster, cpus, memoryMiB, signal });
+    return runtime.bootClusterKernel(await kernelBytes(remote), { ...cluster, cpus, memoryMiB, signal, workerSource: await clusterWorkerSource(remote) });
   });
 }
 
 export function joinNodeMachine(manifestUrl, options) {
   return useRemote(manifestUrl, async remote => {
     const runtime = await remote.load("cluster");
-    return runtime.runClusterSecondary(await kernelBytes(remote), options);
+    return runtime.runClusterSecondary(await kernelBytes(remote), { ...options, workerSource: await clusterWorkerSource(remote) });
   });
 }
 

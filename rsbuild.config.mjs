@@ -1,11 +1,16 @@
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
 import { defineConfig } from "@rsbuild/core";
 
 const require = createRequire(import.meta.url);
 const dist = process.env.UNKERNEL_BUILD_DIR ?? "dist";
-const kernelAsset = { from: require.resolve("unkernel/unkernel.wasm"), to: "unkernel.wasm" };
+const kernelAsset = {
+  from: process.env.UNKERNEL_KERNEL_FILE
+    ? resolve(process.env.UNKERNEL_KERNEL_FILE)
+    : require.resolve("unkernel/unkernel.wasm"),
+  to: "unkernel.wasm",
+};
 
 function remote(environment, target, exposes) {
   return pluginModuleFederation({
@@ -35,6 +40,15 @@ export default defineConfig({
       })],
       output: { target: "node", module: false, copy: [kernelAsset], distPath: { root: join(dist, "node") } },
     },
+    clusterWorker: {
+      source: { entry: { "cluster-cpu-worker": "./third_party/unkernel/js/node/cpu-entry.ts" } },
+      output: {
+        target: "node", module: false,
+        filename: { js: "[name].js" },
+        distPath: { root: join(dist, "node/worker"), js: "" },
+      },
+      performance: { chunkSplit: { strategy: "all-in-one" } },
+    },
     web: {
       plugins: [remote("web", "web")],
       output: { target: "web", minify: false, assetPrefix: "auto", copy: [kernelAsset], distPath: { root: join(dist, "web") } },
@@ -51,7 +65,7 @@ export default defineConfig({
   },
   tools: {
     rspack(config, { environment }) {
-      if (environment.name !== "client") config.entry = {};
+      if (["node", "web"].includes(environment.name)) config.entry = {};
       if (environment.name === "web") {
         // URL-keyed chunks allow the same page to switch remote origins.
         config.output.chunkFormat = "module";
