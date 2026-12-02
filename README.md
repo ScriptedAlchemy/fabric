@@ -58,7 +58,7 @@ This uses one Linux host process, 4 KiB host pages, and two single-vCPU guests w
 
 ## Boot one Linux guest on two hosts
 
-The experimental Node remote exposes `./cluster`. CPU 0 boots the guest. The hosts split the vCPU IDs into two contiguous ranges and run the same guest kernel. Linux sees one NUMA node. A program can pin threads to vCPUs on either host using ordinary Linux affinity. A Linux `userfaultfd` pager coordinates access to guest physical pages across a dedicated stream. Threads on both hosts can use pointers into the same guest heap. Use two dedicated Node processes, one per host. Loss of page ownership or a peer connection can terminate the process.
+The experimental Node remote exposes `./cluster`. CPU 0 boots the guest. The hosts split the vCPU IDs into two contiguous ranges and run the same guest kernel. The standard kernel exposes one NUMA node. The optional fabric NUMA kernel exposes the CPU and guest memory split between hosts. A program can pin threads to vCPUs on either host using ordinary Linux affinity. A Linux `userfaultfd` pager coordinates access to guest physical pages across a dedicated stream. Threads on both hosts can use pointers into the same guest heap. Use two dedicated Node processes, one per host. Loss of page ownership or a peer connection can terminate the process.
 
 Use the same checkout on both ARM64 Linux hosts, with a C++ compiler, Node 26.13.1 and matching Node and V8 headers. Run `scripts/build-kernel.sh` once on a machine with Docker and place the resulting `build/unkernel.wasm` at that path on both hosts. Build the Node remote and pager on each host.
 
@@ -86,9 +86,28 @@ timeout -k 5 340 node demos/cluster/run.mjs primary "$LOCAL_DIR" \
   dist/node/mf-manifest.json native/pager.node "$LOCAL_DIR/threads" 40 2048
 ```
 
-On two Sparks, a single Linux guest configured with 2 GiB reported CPUs `0-39` online. The primary ran vCPUs 0–19 and the peer ran 20–39. Two threads in one guest process pinned themselves to CPUs 0 and 39 and each performed 1,024 atomic increments on the same heap counter. The process read back 2,048. From boot through that check, the primary sent 256,159 pages and received 224,858 pages of 64 KiB each (29.36 GiB in total). This measures traffic for that run. Application speedup has yet to be measured.
+On two Sparks, a single Linux guest configured with 2 GiB reported CPUs `0-39` online. The primary ran vCPUs 0–19 and the peer ran 20–39. Two threads in one guest process pinned themselves to CPUs 0 and 39 and each performed 1,024 atomic increments on the same heap counter. The process read back 2,048. From boot through that check, the primary sent 256,159 pages and received 224,858 pages of 64 KiB each (29.36 GiB in total). This measures traffic for that run. [Paging, placement and codec experiments](demos/cluster/BENCHMARKS.md) compare useful bandwidth, guest execution time and page payload bytes.
 
 The stock SMP kernel supports 16 CPUs. The vendored kernel source raises its configuration ceiling to 256. Node 26.13.1 on both Sparks rejects even a declaration for 200 GiB of shared Wasm memory, before allocation. Run `node kernel/check-memory64.mjs 204800` to check a runtime without allocating that memory. A 200 GB guest still requires a larger addressable memory implementation and kernel support.
+
+## Lend Mac memory to a Linux peer
+
+The Node Federation remote exposes `serveQuiescentMemory` through `./memory`. It lends a shared Wasm memory to one Linux pager and returns the modified pages when the Linux peer closes. Pause local access and memory growth until the promise settles. Build the Metal addon with the installed Node headers on Apple Silicon.
+
+```sh
+xcrun clang++ -O3 -std=c++17 -fobjc-arc -DMETAL_CODEC_ADDON -I"$NODE_INCLUDE" \
+  -framework Foundation -framework Metal -lcompression -bundle -undefined dynamic_lookup \
+  native/metal-codec.mm -o native/metal-codec.node
+npm run build:federation
+```
+
+Use an owner-only socket directory on each machine. Start `node demos/cluster/metal-region.mjs secondary "$PEER_DIR/paging" native/pager.node` on Linux with an SSH local forward from the Mac’s `"$LOCAL_DIR/paging"` to that socket. On the Mac, run the command below. The final argument also accepts an HTTP Node federation manifest. The loader retrieves the Metal shader from the remote and uses the local addon to compile it once.
+
+```sh
+node demos/cluster/metal-region.mjs primary "$LOCAL_DIR/paging" native/metal-codec.node dist/node/mf-manifest.json
+```
+
+The M1 Ultra and a Spark verified the full 320 KiB region after Linux read and modified its pages. Four pages traveled from the Mac using 66,349 payload bytes, and three returned using 66,079. Both directions exercised compressed and raw frames. This mode transfers an explicitly lent memory region. The two-Spark guest above additionally shares executing vCPUs.
 
 ## Boot more than 16 vCPUs
 

@@ -3,7 +3,7 @@ import { availableParallelism, hostname } from "node:os";
 import { createInterface } from "node:readline";
 import { Worker } from "node:worker_threads";
 import { bundledKernelUrl, Kernel } from "unkernel/node";
-import { createKernelOn, loadKernelModule, moduleIsMemory64 } from "#unkernel-core";
+import { bundledBoot, createKernelOn, loadKernelModule, moduleIsMemory64 } from "#unkernel-core";
 import { nodePlatform } from "#unkernel-platform";
 import { ConsoleRing, ConsoleRingReader } from "../third_party/unkernel/js/core/console-ring.ts";
 
@@ -74,7 +74,7 @@ function startWorker(source, init, onMessage, onError) {
 }
 
 export async function bootClusterKernel(kernel, {
-  cpus, primaryCpus = Math.ceil(cpus / 2), memoryMiB, peer, attach, workerSource, signal,
+  cpus, primaryCpus = Math.ceil(cpus / 2), memoryMiB, peer, attach, workerSource, signal, numa = false,
   log = console.error, onOutput, onProgress, bootTimeoutMs = 120_000,
 }) {
   checkShape(cpus, primaryCpus, memoryMiB);
@@ -168,7 +168,9 @@ export async function bootClusterKernel(kernel, {
           throw error;
         }
       },
-    }, { kernel: module, worker: false, jit: false, cpus, memoryMiB, memoryFallbackMiB: [], signal, onOutput, onProgress, log });
+    }, { kernel: module, worker: false, jit: false, cpus, memoryMiB, memoryFallbackMiB: [], signal, onOutput, onProgress, log,
+      ...(numa && { cmdline: `${bundledBoot(module).cmdline ?? ""} kw.numa_split_cpu=${primaryCpus}`.trim() }),
+    });
     closed = vm.exited.then(shutdown);
     closed.catch(() => {});
     const measurement = setInterval(() => {
@@ -181,6 +183,15 @@ export async function bootClusterKernel(kernel, {
         vm.exited.then(exit => { throw bootError ?? new Error(`Guest exited during cluster boot: ${JSON.stringify(exit)}`); }),
       ]);
       if (bootError) throw bootError;
+      if (numa) {
+        const membership = await vm.exec("sh", ["-ec", "cat /sys/devices/system/node/node[01]/cpulist"],
+          { signal, timeout: bootTimeoutMs });
+        const range = (first, last) => first === last ? String(first) : `${first}-${last}`;
+        if (membership.exitCode !== 0 || membership.stdout.trim() !==
+            `${range(0, primaryCpus - 1)}\n${range(primaryCpus, cpus - 1)}`) {
+          throw new Error("Requested NUMA topology requires the two-node guest kernel");
+        }
+      }
       if (online.exitCode !== 0 || online.stdout.trim() !== `0-${cpus - 1}` ||
           handlers.size !== cpus - primaryCpus || vm.memoryMiB !== memoryMiB) {
         throw new Error(`Guest reported CPUs '${online.stdout.trim()}' and ${vm.memoryMiB} MiB`);

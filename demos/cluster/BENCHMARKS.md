@@ -1,0 +1,81 @@
+# Paging and compression on two Sparks
+
+Both hosts used NVIDIA GB10, AArch64 Linux with 64 KiB host pages, Node v26.13.1 and a private SSH-forwarded paging stream over the direct link. Timings include existing machine activity. Payload counts cover page contents and the compressed length prefix. SSH, control frames and packet headers add overhead.
+
+## Cold reads
+
+Each of 64 trials used two fresh processes and a new 16 MiB Wasm memory. The primary seeded 256 pages. The secondary faulted them in and hashed every byte in sequential or seeded shuffled order. Every SHA-256 digest matched. Four paired repetitions rotated the policies through all four positions. The table gives median useful MiB/s as seen by the reader, including SHA-256. [Per-trial results](results/cold-reads.csv)
+
+| Access and contents | Demand | Read-ahead | LZ4 | Read-ahead + LZ4 |
+| --- | ---: | ---: | ---: | ---: |
+| Sequential, mostly zero | 43.4 | 85.9 | 31.8 | 80.0 |
+| Sequential, pseudorandom bytes | 38.3 | 91.1 | 43.5 | 107.8 |
+| Shuffled, mostly zero | 35.9 | 38.6 | 34.5 | 32.5 |
+| Shuffled, pseudorandom bytes | 42.1 | 37.5 | 39.4 | 42.4 |
+
+Read-ahead issued 169 predictions per sequential scan and zero during every shuffled scan. LZ4 reduced 16 MiB of mostly zero pages to a median of 70,399 payload bytes. All pseudorandom pages used raw frames. Using the same two SSH-forwarded socket paths as the guest demo, run the following on the respective hosts with the secondary ready first.
+
+```sh
+node native/read-ahead-bench.mjs secondary "$PEER_DIR" native/pager.node 256 4
+node native/read-ahead-bench.mjs primary "$LOCAL_DIR" native/pager.node 256 4
+```
+
+## Guest workloads
+
+Build the optional kernel with `scripts/build-kernel.sh --numa`. Use the resulting `build/unkernel-numa.wasm` as `UNKERNEL_KERNEL_FILE` when building the Federation remote on both hosts. The standard boot instructions apply. `PAGER_NUMA=1` on the primary enables two Linux NUMA nodes and verifies vCPU membership against the host split. Linux assigns the lower and upper halves of guest physical memory to the two nodes. The pager can move ownership after a fault. A guest node ID describes Linux allocation and CPU affinity, and does not guarantee that a physical copy stays on that Spark.
+
+Compile `demos/cluster/locality.c` as a static ARM64 executable with `cc -std=c11 -O2 -static -pthread`. Pass this executable to the primary in place of `threads`. Set `PAGER_BENCH=1` on both hosts. The workload matrix uses four vCPUs (two per host) and 320 MiB of guest RAM. With `PAGER_READ_AHEAD=1` each host can issue up to two speculative read requests after a sequence of forward page misses. With `PAGER_COMPRESSION=1` on both hosts, the pager negotiates raw LZ4 block compression and sends the original page whenever it would be smaller. CPU compression needs `liblz4.so.1`.
+
+The scan reads a word every 64 KiB of guest virtual address space. The counter tests perform 100,000 checked increments. They cover one shared address, two adjacent counters and two counters 64 KiB apart in **guest virtual memory**. `cpu=1` places both writers on the first host, `cpu=3` splits them, and `cpu=-1` lets the guest choose. The program checks pinned affinity and records each writer’s finishing CPU. The guest timer includes scheduling and joining the threads. Host command time also includes starting the program. `PAGER_LEARN_AFFINITY=1` reuses the faster placement from two calibration rounds for a fresh invocation of each counter case.
+
+The same NUMA-capable kernel image was used for this four-vCPU matrix. Each row covers one boot and all 33 checked application invocations (three per workload/placement combination). Application totals exclude boot, setup and the optional learned-placement trials. Boot timing includes topology verification when two nodes are requested. The runs took place sequentially on live systems. [Per-phase measurements and fault counts](results/guest.csv)
+
+| Linux NUMA nodes | Page policy | Boot seconds | Boot payload GiB | Application seconds | Application payload GiB |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Demand, raw | 31.7 | 2.074 | 162.5 | 12.748 |
+| 1 | Demand, LZ4 | 57.6 | 0.377 | 121.3 | 0.859 |
+| 1 | Read-ahead, LZ4 | 51.2 | 0.282 | 125.4 | 0.885 |
+| 2 | Demand, raw | 52.2 | 3.878 | 147.5 | 10.821 |
+| 2 | Demand, LZ4 | 56.0 | 0.197 | 151.7 | 0.803 |
+
+With one node and raw pages, the in-guest shared-counter median was 261 ms for writers pinned together and 1,118 ms for writers split across the Sparks. With LZ4 the corresponding times were 233 ms and 657 ms. The two-round placement learner selected the same host for the shared counter in both fresh trials. For the independent counters its choices varied. Exposing two NUMA nodes did not produce a consistent overall time improvement. Page-request wait is summed across requests that can overlap; it can exceed elapsed time.
+
+## Reproduce the 40-vCPU comparison
+
+Build the optional NUMA kernel and both Node remotes as above. Use the original statically linked `threads.c` workload. Follow the two-host boot instructions with 40 vCPUs and 2048 MiB. In the environments of both Node processes, set `PAGER_NUMA=1 PAGER_MEASURE_PROOF=1 PAGER_READ_AHEAD=1 PAGER_COMPRESSION=1`. Set `UNKERNEL_BOOT_TIMEOUT_MS=540000` on the primary and give the outer launchers sufficient time for boot, setup and workload completion. For the matched raw control, start fresh processes and sockets using the same kernel, with both read-ahead and compression set to zero.
+
+The kernel SHA-256 for the 40-vCPU trials was `e03cf0e59aec5f322915e49fade112bfa54bf5ab5e05b4d277bcef4244cf5c31`. The guest executable was `d4ffef1b50f7f19cb3c769503eb9b21ee295842374e3b0640c09be99f2bf3505`. Both hosts brought up CPUs 0–39 in one Linux guest, with the host boundary between CPUs 19 and 20. The workload fixes its writers on CPUs 0 and 39 so that every configuration proves cross-host sharing. The timer for the counter command includes starting the guest process, scheduling, and collecting its output.
+
+The original one-node run had a host launch timestamp of 10:02:00.623 UTC on 2026-12-02 and a successful result observed by 10:06:59.641 UTC. That bounds elapsed time at 299.018 seconds. The enhanced run took 342.176 seconds including its extra validation and command boundaries. Its historical comparison therefore shows at least 43 seconds of additional elapsed time. The paired runs below use the same binary, topology, command boundaries and instrumentation for both policies.
+
+## NVIDIA GPU codecs
+
+The CUDA benchmark uses 64 KiB chunks, nvCOMP 5.0.0.6 for CUDA 13, driver 580.178.04 and one CPU thread for the LZ4 reference. Each measurement is the median of 31 complete calls following two warmups. Encode and decode were synchronized separately. The benchmark checked every restored byte after every iteration. Mapped runs use CPU-visible pinned payload buffers. Device runs assume that the input and destination already reside on the GPU and exclude staging for a network transfer. [Measurements on both Sparks](results/cuda-codecs.csv)
+
+For a single patterned page the CPU encoded LZ4 in 2.8 µs on both machines. Device-resident CUDA LZ4 took 412–434 µs. At 256 patterned pages (16 MiB), CUDA device-resident LZ4 **decode** took 183–195 µs versus 645–695 µs on one CPU thread. CPU-visible mapped GPU decode took 758–767 µs. GPU Snappy and Zstandard also round-tripped the pages. Both drivers returned zero for `CU_DEVICE_ATTRIBUTE_MEM_DECOMPRESS_ALGORITHM_MASK`. The measured GPU paths used programmable CUDA cores.
+
+A synchronized repeat found one other compute process on each GPU and 0% device utilization in all ten preceding 200 ms samples. Empty launch plus synchronization took about 5 µs on both machines. The repeated single-page timing was within 2% of the first measurement. Sampling cannot establish what either host would do when exclusively reserved. [NVIDIA nvCOMP documentation](https://docs.nvidia.com/cuda/nvcomp/)
+
+```sh
+c++ -std=c++20 -O2 -I"$CUDA_HOME/include" -I"$NVCOMP/include" native/codec-bench.cc \
+  -L"$NVCOMP/lib" -L"$CUDA_HOME/lib64" -lnvcomp -lcudart -lcuda -l:liblz4.so.1 -o codec-bench
+LD_LIBRARY_PATH="$NVCOMP/lib:$CUDA_HOME/lib64" ./codec-bench
+```
+
+## Apple Silicon Metal pages
+
+The M1 Ultra test compared a Metal raw LZ4 block codec against Apple’s CPU Compression framework, using nine repetitions per case. Each codec decoded its own output for the timing, then the other codec decoded it for a byte-for-byte interoperability check. The GPU time includes command submission and synchronization. The reusable GPU buffers exclude Node buffer copies and network transfer. The live system had median GPU utilization of 0% before the run and 11% during it. [All 162 samples](results/metal-codec.csv)
+
+For one mostly zero page, CPU encoding took 3.8 µs and Metal encoding took 767 µs. For a 256-page batch with roughly one nonzero word in 16, Metal encoded in 4.07 ms and the CPU in 7.20 ms. Metal produced roughly 36,007 framed bytes per page in that case, compared with 8,819 for the CPU. The current GPU encoder finds a limited set of repeated patterns. The decoder accepts general raw LZ4 blocks. The cross-host check used actual Linux liblz4 on the other host. The [cross-host demo](metal-region.mjs) exercises the public Federation API.
+
+To run the standalone codec benchmark, compile `native/metal-codec.mm` using the command at the top of that file. To exercise the persistent Node addon, run `node native/metal-codec.test.mjs /absolute/path/to/metal-codec.node`.
+
+## Direct RDMA between two Sparks
+
+The baseline 64 KiB verbs RDMA WRITE test measured 109.03 Gbit/s on one 200 Gbit/s RoCE port. The pager bridge uses connected SEND/RECV and measures useful guest bytes through page faults, ownership handling and SHA-256 validation. The earlier 34.5–77.5 MiB/s sparse successor comparison used SSH. [NIC counters](results/rdma-nic.csv)
+
+Across four paired cold 16 MiB scans, increasing the forward window from 2 to 32 raised median useful throughput for raw incompressible data from 58.68 to 288.22 MiB/s. Compressible inputs with CPU LZ4 went from 69.94 to 346.40 MiB/s. All 32 scans passed digest verification. Generate the inputs with `node native/read-ahead-bench.mjs --cases rdma-window`. [Per-run measurements](results/transport-summary.csv)
+
+A separate 24-run comparison measured the first-order successor and contextual predictors on held-out access sequences. With an ambiguous recurring page, contextual prediction reduced median unnecessary transfers from 168.5 to 54.5 pages per 864 useful pages. Median useful throughput moved from 48.49 to 49.23 MiB/s. When successors changed halfway through, throughput fell from 43.77 to 30.83 MiB/s across four matched seeds. All 768 epochs passed digest verification. Generate these inputs with `node native/read-ahead-bench.mjs --cases context`. [Per-run measurements](results/context-summary.csv)
+
+The 40-vCPU intermediate trial used RDMA for paging and SSH for guest control. Boot took 232.80 s, setup 57.95 s and the shared-counter command 6.56 s, with a final counter of 2048. A whole-guest predictor comparison needs both control and paging over RDMA, the same kernel and workload in each arm, and measurements from guest startup onward.

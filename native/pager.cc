@@ -2,6 +2,7 @@
 #include <v8-wasm.h>
 
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <endian.h>
 #include <fcntl.h>
 #include <linux/userfaultfd.h>
@@ -14,8 +15,11 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -25,6 +29,8 @@
 #include <thread>
 #include <uv.h>
 #include <vector>
+
+#include "page-context.h"
 
 namespace {
 using namespace v8;
@@ -48,7 +54,7 @@ class FD {
 };
 
 enum Op : uint32_t {
-  HELLO = 0x554b4602, WANT_READ = 1, WANT_WRITE, GRANT_READ, GRANT_WRITE,
+  HELLO = 0x554b4602, HELLO_LZ4 = 0x554b4603, WANT_READ = 1, WANT_WRITE, GRANT_READ, GRANT_WRITE,
   UPGRADE, SATISFIED, RECALL_READ, RECALL_WRITE, INVALIDATE, RETURN_READ,
   RETURN_WRITE, INVALIDATED, QUIESCED
 };
@@ -58,9 +64,108 @@ struct State {
   Owner owner = PRIMARY;
   Access local = NONE, remote = NONE;
   Op recall = HELLO;
-  bool waiting = false;
+  bool waiting = false, speculative = false, predictionUnobserved = false;
+  uint8_t writeCooldown = 0;
+};
+struct PageProfile {
+  std::atomic<uint32_t> reads{0}, writes{0};
+  uint64_t started = 0;
+  Access desired = NONE;
+};
+
+// Local demand faults are observable, but reads of an installed page are not.
+// Train only on uninterrupted observations. Periodically withhold a prediction
+// so a formerly reliable successor can lose confidence when the workload changes.
+class Successors {
+  struct Entry {
+    uint32_t key = UINT32_MAX;
+    int64_t delta = 0;
+    uint8_t confidence = 0, issued = 0;
+
+    void observe(uint32_t k, int64_t d) {
+      if (key == k && delta == d) confidence = std::min(3, confidence + 1);
+      else if (key == k && confidence > 1) --confidence;
+      else { key = k; delta = d; confidence = 1; issued = 0; }
+    }
+    bool ready(uint32_t k) const { return key == k && confidence >= 2; }
+  };
+  static constexpr size_t regionPages = 64;
+  std::array<Entry, 1024> exact{};
+  std::array<Entry, regionPages> regional{};
+  uint32_t previous = UINT32_MAX;
+  bool censored = false;
+  std::array<uint32_t, 2> candidates{};
+  unsigned count = 0, next = 0;
+
+  Entry* lookup(uint32_t p) {
+    auto& e = exact[p % exact.size()];
+    if (e.ready(p)) return &e;
+    auto offset = p % regionPages;
+    auto& r = regional[offset];
+    return r.ready(offset) ? &r : nullptr;
+  }
+ public:
+  void reset() { previous = UINT32_MAX; next = count = 0; }
+  void observe(uint32_t p, size_t pageCount) {
+    if (previous != UINT32_MAX && !censored && previous != p) {
+      int64_t delta = int64_t(p) - previous;
+      exact[previous % exact.size()].observe(previous, delta);
+      auto offset = previous % regionPages;
+      regional[offset].observe(offset, delta);
+    }
+    previous = p;
+    censored = false;
+    next = count = 0;
+    uint32_t source = p;
+    while (count < candidates.size()) {
+      Entry* e = lookup(source);
+      if (!e) break;
+      // Check the first hop's model on one in eight eligible visits.
+      if (!count && (++e->issued % 8 == 0)) break;
+      int64_t target = int64_t(source) + e->delta;
+      if (target < 0 || uint64_t(target) >= pageCount || target == p || target == source) break;
+      candidates[count++] = static_cast<uint32_t>(target);
+      source = static_cast<uint32_t>(target);
+    }
+  }
+  bool hasCandidate() const { return next < count; }
+  uint32_t take() { return candidates[next++]; }
+  void issued() { censored = true; }
+  void stopChain() { next = count; }
 };
 struct Header { uint32_t op, page; };
+constexpr uint32_t COMPRESSED = 1u << 31;
+
+bool carriesPage(Op op) {
+  return op == GRANT_READ || op == GRANT_WRITE || op == RETURN_READ || op == RETURN_WRITE;
+}
+
+// The raw protocol needs no codec installation. Both LZ4 entry points use the
+// stable liblz4.so.1 block API (source, destination, input size, output size).
+class Lz4 {
+  using Block = int (*)(const char*, char*, int, int);
+  void* library = dlopen("liblz4.so.1", RTLD_NOW | RTLD_LOCAL);
+ public:
+  Block compress = nullptr, decompress = nullptr;
+  Lz4() {
+    require(library, "compression requires liblz4.so.1");
+    compress = reinterpret_cast<Block>(dlsym(library, "LZ4_compress_default"));
+    decompress = reinterpret_cast<Block>(dlsym(library, "LZ4_decompress_safe"));
+    if (!compress || !decompress) {
+      dlclose(library);
+      throw std::runtime_error("liblz4.so.1 lacks the required block API");
+    }
+  }
+  ~Lz4() { dlclose(library); }
+};
+
+struct PayloadStats {
+  std::atomic<uint64_t> raw{0}, compressed{0}, wireBytes{0};
+  void complete(bool encoded, size_t bytes) {
+    (encoded ? compressed : raw).fetch_add(1, std::memory_order_relaxed);
+    wireBytes.fetch_add(bytes, std::memory_order_relaxed);
+  }
+};
 
 struct Closing {
   uv_async_t handle{};
@@ -77,14 +182,29 @@ class Pager {
   uint8_t* const base;
   const bool primary;
   std::atomic<uint64_t> sent{0}, received{0}, invalidations{0};
+  PayloadStats outgoing, incoming;
+  std::atomic<bool> compressionNegotiated{false};
+  bool contextThreadIds = false;
 
-  Pager(std::shared_ptr<BackingStore> memory, int peer, bool primary)
+  std::atomic<uint64_t> prefetched{0}, waitNs{0}, waited{0};
+  std::atomic<uint64_t> learnedIssued{0}, learnedLate{0}, learnedRevokedUnobserved{0};
+  std::atomic<unsigned> windowPeak{0}, windowInFlightPeak{0};
+  std::atomic<uint64_t> windowIssued{0}, windowResets{0};
+  std::atomic<unsigned> inFlight{0};
+  std::vector<PageProfile> profile;
+  Pager(std::shared_ptr<BackingStore> memory, int peer, bool primary, bool ahead, bool measure,
+        bool compress, bool learned, unsigned maxReadAhead, bool useContext)
       : backing(std::move(memory)), stream(fcntl(peer, F_DUPFD_CLOEXEC, 3)),
         uffd(syscall(SYS_userfaultfd, UFFD_USER_MODE_ONLY | O_NONBLOCK | O_CLOEXEC)),
         control(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)),
         pageSize(sysconf(_SC_PAGESIZE)), length(backing->ByteLength()),
         base(static_cast<uint8_t*>(backing->Data())), primary(primary),
-        pages(length / pageSize), zero(pageSize) {
+        profile(measure ? length / pageSize : 0), pages(length / pageSize), ahead(ahead || learned || useContext),
+        successors(learned && !useContext ? std::make_unique<Successors>() : nullptr),
+        contextual(useContext ? std::make_unique<ContextualSuccessors>() : nullptr),
+        windowLimit(ahead && !learned && !useContext ? maxReadAhead : 2), zero(pageSize),
+        codec(compress ? std::make_unique<Lz4>() : nullptr), decoded(compress ? pageSize : 0) {
+    require(!compress || (pageSize > sizeof(uint32_t) + 1 && pageSize <= INT_MAX), "unsupported LZ4 page size");
     require(length && length % pageSize == 0 &&
                 reinterpret_cast<uintptr_t>(base) % pageSize == 0 &&
                 pages.size() <= UINT32_MAX, "unaligned or oversized Wasm memory");
@@ -118,6 +238,14 @@ class Pager {
     uffdio_api api{};
     api.api = UFFD_API;
     api.features = UFFD_FEATURE_PAGEFAULT_FLAG_WP;
+    if (useContext) {
+      FD probe(syscall(SYS_userfaultfd, UFFD_USER_MODE_ONLY | O_NONBLOCK | O_CLOEXEC));
+      uffdio_api supported{};
+      supported.api = UFFD_API;
+      check(ioctl(probe, UFFDIO_API, &supported) == 0, "query userfaultfd features");
+      contextThreadIds = supported.features & UFFD_FEATURE_THREAD_ID;
+      if (contextThreadIds) api.features |= UFFD_FEATURE_THREAD_ID;
+    }
     check(ioctl(uffd, UFFDIO_API, &api) == 0, "UFFDIO_API");
     uffdio_register reg{};
     reg.range = {addressInt, length};
@@ -130,7 +258,7 @@ class Pager {
     if (!primary) check(madvise(base, length, MADV_DONTNEED) == 0, "discard fresh secondary");
 
     uint64_t hello[3] = {htobe64(pageSize), htobe64(length), htobe64(primary)};
-    queue(HELLO, 0, hello, sizeof(hello));
+    queue(compress ? HELLO_LZ4 : HELLO, 0, hello, sizeof(hello));
   }
 
   void start() {
@@ -192,7 +320,18 @@ class Pager {
     ssize_t ignored = write(control, &tick, sizeof(tick));
     (void)ignored;
   }
+  const bool ahead;
+  std::unique_ptr<Successors> successors;
+  std::unique_ptr<ContextualSuccessors> contextual;
+  const unsigned windowLimit;
+  unsigned window = 2;
+  uint64_t windowEnd = 0, windowStart = 0;
+  Bytes* readBatch = nullptr;
+  uint64_t nextPage = UINT64_MAX;
+  unsigned sequential = 0;
   Bytes zero, input;
+  std::unique_ptr<Lz4> codec;
+  Bytes decoded;
   std::deque<Bytes> output;
   size_t outOffset = 0;
   bool helloDone = false;
@@ -201,7 +340,28 @@ class Pager {
 
   void queue(Op op, uint32_t page, const void* data = nullptr, size_t count = 0) {
     Header h{htonl(op), htonl(page)};
+    if (readBatch && (op == WANT_READ || op == RECALL_READ)) {
+      auto size = readBatch->size();
+      readBatch->resize(size + sizeof(h));
+      memcpy(readBatch->data() + size, &h, sizeof(h));
+      return;
+    }
     Bytes frame(sizeof(h) + count);
+    if (compressionNegotiated.load(std::memory_order_relaxed) && carriesPage(op)) {
+      // A zero result means the page does not fit more cheaply than a raw frame.
+      int size = codec->compress(static_cast<const char*>(data),
+          reinterpret_cast<char*>(frame.data() + sizeof(h) + sizeof(uint32_t)),
+          static_cast<int>(count), static_cast<int>(count - sizeof(uint32_t) - 1));
+      if (size > 0) {
+        h.op = htonl(static_cast<uint32_t>(op) | COMPRESSED);
+        uint32_t encoded = htonl(size);
+        memcpy(frame.data(), &h, sizeof(h));
+        memcpy(frame.data() + sizeof(h), &encoded, sizeof(encoded));
+        frame.resize(sizeof(h) + sizeof(encoded) + size);
+        output.push_back(std::move(frame));
+        return;
+      }
+    }
     memcpy(frame.data(), &h, sizeof(h));
     if (count) memcpy(frame.data() + sizeof(h), data, count);
     output.push_back(std::move(frame));
@@ -238,6 +398,10 @@ class Pager {
     check(madvise(reinterpret_cast<void*>(r.start), pageSize, MADV_DONTNEED) == 0, "revoke page");
     wake(page);
     ++invalidations;
+    if (pages[page].predictionUnobserved) {
+      ++learnedRevokedUnobserved;
+      pages[page].predictionUnobserved = false;
+    }
   }
 
   void give(uint32_t page, Op reply, bool keepCopy) {
@@ -279,6 +443,122 @@ class Pager {
     }
   }
 
+  // Predictions use the ordinary read grant. Only a demand fault may request write access.
+  bool prefetch(uint32_t page) {
+    auto& p = pages[page];
+    if (p.owner != (primary ? SECONDARY : PRIMARY) || p.waiting ||
+        p.local != NONE || p.recall != HELLO || p.writeCooldown) return false;
+    p.speculative = true;
+    ++inFlight;
+    ++prefetched;
+    if (primary) {
+      p.local = READ;
+      arbitrate(page);
+    } else {
+      p.waiting = true;
+      queue(WANT_READ, page);
+    }
+    return true;
+  }
+
+  void resetWindow() {
+    if (sequential >= 3) ++windowResets;
+    window = 2;
+    sequential = 0;
+    nextPage = UINT64_MAX;
+    windowStart = windowEnd = 0;
+  }
+
+  void observeWindow(uint32_t page) {
+    if (page != nextPage) resetWindow();
+    else if (sequential >= 3 && nextPage == windowEnd && nextPage - windowStart == window) {
+      // A demand beyond the entire previous request window confirms continuation.
+      window = std::min(windowLimit, window * 2);
+    }
+    sequential = std::min(3u, sequential + 1);
+    windowStart = nextPage = uint64_t(page) + 1;
+    windowEnd = nextPage;
+    if (sequential == 3) {
+      windowEnd = std::min<uint64_t>(pages.size(), nextPage + window);
+      if (windowPeak.load(std::memory_order_relaxed) < window) windowPeak.store(window);
+    }
+  }
+
+  void issueWindow() {
+    if (nextPage >= windowEnd || !output.empty() || inFlight >= window ||
+        finishRequested.load() || peerFinished) return;
+    // Keep the next real fault behind at most one small group of unsent requests.
+    // These remain ordinary individual read frames on the wire.
+    constexpr unsigned burst = 4;
+    Bytes batch;
+    batch.reserve(burst * sizeof(Header));
+    readBatch = &batch;
+    for (unsigned i = 0; i < burst && nextPage < windowEnd && inFlight < window; ++i) {
+      if (!prefetch(nextPage)) { windowEnd = nextPage; break; }
+      ++nextPage;
+      ++windowIssued;
+    }
+    readBatch = nullptr;
+    if (!batch.empty()) {
+      output.push_back(std::move(batch));
+      auto current = inFlight.load(std::memory_order_relaxed);
+      if (windowInFlightPeak.load(std::memory_order_relaxed) < current) windowInFlightPeak.store(current);
+    }
+  }
+
+  void predict(uint32_t page) {
+    if (!ahead || finishRequested.load() || peerFinished) return;
+    if (contextual) { contextual->observe(page, pages.size()); return; }
+    if (successors) { successors->observe(page, pages.size()); return; }
+    if (windowLimit > 2) { observeWindow(page); return; }
+    sequential = page == nextPage ? std::min(3u, sequential + 1) : 1;
+    nextPage = uint64_t(page) + 1;
+    if (sequential < 3 || output.size() > 1) return;
+    while (inFlight < 2 && nextPage < pages.size() && nextPage <= uint64_t(page) + 2) {
+      if (!prefetch(nextPage)) break;
+      ++nextPage;
+    }
+  }
+
+  template<class Model> void issueLearned(Model& model) {
+    if (!model.hasCandidate() || !output.empty() || inFlight >= 2 ||
+        finishRequested.load() || peerFinished) return;
+    uint32_t page = model.take();
+    if (!prefetch(page)) { model.stopChain(); return; }
+    pages[page].predictionUnobserved = true;
+    model.issued();
+    ++learnedIssued;
+  }
+
+  static uint64_t nanos() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+
+  void demand(uint32_t page, Access access) {
+    if (profile.empty()) return;
+    auto& sample = profile[page];
+    (access == READ ? sample.reads : sample.writes).fetch_add(1, std::memory_order_relaxed);
+    sample.desired = std::max(sample.desired, access);
+    if (!sample.started) sample.started = nanos();
+  }
+
+  void granted(uint32_t page) {
+    if (pages[page].speculative) {
+      pages[page].speculative = false;
+      --inFlight;
+    }
+    if (profile.empty()) return;
+    auto& sample = profile[page];
+    bool writable = pages[page].owner == (primary ? PRIMARY : SECONDARY);
+    if (sample.started && (writable || (pages[page].owner == SHARED && sample.desired == READ))) {
+      waitNs += nanos() - sample.started;
+      ++waited;
+      sample.started = 0;
+      sample.desired = NONE;
+    }
+  }
+
   void onFault() {
     uffd_msg msg{};
     ssize_t n = read(uffd, &msg, sizeof(msg));
@@ -289,7 +569,32 @@ class Pager {
     require(offset < length, "fault outside Wasm memory");
     uint32_t page = offset / pageSize;
     auto& p = pages[page];
+    if (contextual) contextual->setStream(contextThreadIds ? msg.arg.pagefault.feat.ptid : 0);
     Access access = msg.arg.pagefault.flags & (UFFD_PAGEFAULT_FLAG_WRITE | UFFD_PAGEFAULT_FLAG_WP) ? WRITE : READ;
+    bool missing = primary ? p.owner == SECONDARY : p.owner == PRIMARY;
+    bool needsPeer = missing || (p.owner == SHARED && access == WRITE);
+    bool newRead = missing && access == READ && !p.waiting && p.recall == HELLO;
+    if (windowLimit > 2 && (access == WRITE || p.writeCooldown)) {
+      resetWindow();
+      newRead = false;
+    }
+    if (successors || contextual) {
+      if (p.predictionUnobserved) {
+        if (p.speculative) {
+          ++learnedLate;
+          newRead |= missing && access == READ;
+        }
+        p.predictionUnobserved = false;
+      }
+      if (access == WRITE || p.writeCooldown) {
+        if (contextual) contextual->reset();
+        else successors->reset();
+        newRead = false;
+      }
+    }
+    if (needsPeer) demand(page, access);
+    if (ahead && access == WRITE) p.writeCooldown = 8;
+    else if (p.writeCooldown) --p.writeCooldown;
     if (primary) {
       p.local = std::max(p.local, access);
       arbitrate(page);
@@ -299,15 +604,17 @@ class Pager {
       queue(access == WRITE ? WANT_WRITE : WANT_READ, page);
       p.waiting = true;
     }
+    if (newRead) predict(page);
   }
 
   void onFrame(Op op, uint32_t page, const uint8_t* data) {
-    if (op == HELLO) {
+    if (op == HELLO || op == HELLO_LZ4) {
       uint64_t h[3];
       memcpy(h, data, sizeof(h));
       require(!helloDone && page == 0 && be64toh(h[0]) == pageSize &&
                   be64toh(h[1]) == length && be64toh(h[2]) == !primary,
               "incompatible peer layout or role");
+      compressionNegotiated.store(codec && op == HELLO_LZ4, std::memory_order_relaxed);
       helloDone = true;
       return;
     }
@@ -321,6 +628,8 @@ class Pager {
     if (primary) {
       if (op == WANT_READ || op == WANT_WRITE) {
         require(p.remote == NONE, "duplicate secondary request");
+        if (ahead && op == WANT_WRITE) p.writeCooldown = 8;
+        if (windowLimit > 2 && op == WANT_WRITE) resetWindow();
         p.remote = op == WANT_WRITE ? WRITE : READ;
       } else {
         require((op == RETURN_WRITE && p.recall == RECALL_WRITE) ||
@@ -331,9 +640,12 @@ class Pager {
         p.owner = op == RETURN_READ ? SHARED : PRIMARY;
         if (p.owner == PRIMARY || p.local == READ) p.local = NONE;
         p.recall = HELLO;
+        granted(page);
       }
       arbitrate(page);
     } else if (op == RECALL_READ || op == RECALL_WRITE || op == INVALIDATE) {
+      if (ahead && op != RECALL_READ) p.writeCooldown = 8;
+      if (windowLimit > 2 && op != RECALL_READ) resetWindow();
       if (op == INVALIDATE) {
         require(p.owner == SHARED, "invalidated page without a shared copy");
         discard(page);
@@ -359,6 +671,7 @@ class Pager {
         require(op == SATISFIED && p.owner != PRIMARY, "unexpected page grant");
         wake(page);
       }
+      granted(page);
     }
   }
 
@@ -373,13 +686,34 @@ class Pager {
     while (input.size() - pos >= sizeof(Header)) {
       Header h;
       memcpy(&h, input.data() + pos, sizeof(h));
-      auto op = static_cast<Op>(ntohl(h.op));
-      require(op == HELLO || (op >= WANT_READ && op <= QUIESCED), "unknown page frame");
-      bool hasData = op == GRANT_READ || op == GRANT_WRITE || op == RETURN_READ || op == RETURN_WRITE;
-      size_t len = sizeof(h) + (hasData ? pageSize : op == HELLO ? 3 * sizeof(uint64_t) : 0);
-      if (input.size() - pos < len) break;
-      onFrame(op, ntohl(h.page), input.data() + pos + sizeof(h));
-      pos += len;
+      uint32_t flags = ntohl(h.op);
+      auto op = static_cast<Op>(flags & ~COMPRESSED);
+      bool encoded = flags & COMPRESSED;
+      bool hello = op == HELLO || op == HELLO_LZ4;
+      bool pageData = carriesPage(op);
+      require(hello || (op >= WANT_READ && op <= QUIESCED), "unknown page frame");
+      require(!encoded || (pageData && compressionNegotiated.load(std::memory_order_relaxed)),
+              "compressed frame without negotiated LZ4 page transfer");
+      require(!pageData || (helloDone && ntohl(h.page) < pages.size()), "bad page payload header");
+      size_t available = input.size() - pos - sizeof(h);
+      size_t payloadSize = hello ? 3 * sizeof(uint64_t) : pageData ? pageSize : 0;
+      const uint8_t* payload = input.data() + pos + sizeof(h);
+      if (encoded) {
+        uint32_t wireSize;
+        if (available < sizeof(wireSize)) break;
+        memcpy(&wireSize, payload, sizeof(wireSize));
+        size_t blockSize = ntohl(wireSize);
+        require(blockSize > 0 && blockSize < pageSize - sizeof(wireSize), "invalid compressed page length");
+        payloadSize = sizeof(wireSize) + blockSize;
+        if (available < payloadSize) break;
+        int size = codec->decompress(reinterpret_cast<const char*>(payload + sizeof(wireSize)),
+            reinterpret_cast<char*>(decoded.data()), static_cast<int>(blockSize), static_cast<int>(pageSize));
+        require(size == static_cast<int>(pageSize), "LZ4 block does not decode to one page");
+        payload = decoded.data();
+      } else if (available < payloadSize) break;
+      onFrame(op, ntohl(h.page), payload);
+      if (pageData) incoming.complete(encoded, payloadSize);
+      pos += sizeof(h) + payloadSize;
     }
     input.erase(input.begin(), input.begin() + pos);
   }
@@ -391,12 +725,20 @@ class Pager {
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
     check(n > 0, "send");
     outOffset += n;
-    if (outOffset == packet.size()) { output.pop_front(); outOffset = 0; }
+    if (outOffset == packet.size()) {
+      Header h;
+      memcpy(&h, packet.data(), sizeof(h));
+      auto flags = ntohl(h.op);
+      if (carriesPage(static_cast<Op>(flags & ~COMPRESSED)))
+        outgoing.complete(flags & COMPRESSED, packet.size() - sizeof(h));
+      output.pop_front();
+      outOffset = 0;
+    }
   }
 
   void run() {
     while (!stopping.load()) {
-      if (finishRequested.load() && !localFinished) {
+      if (finishRequested.load() && !localFinished && !inFlight) {
         queue(QUIESCED, 0);
         localFinished = true;
       }
@@ -411,6 +753,9 @@ class Pager {
       if (p[0].revents & POLLOUT) sendSome();
       if (p[1].revents & POLLIN) onFault();
       if (p[2].revents & POLLIN) { uint64_t tick; check(read(control, &tick, sizeof(tick)) == sizeof(tick), "eventfd"); }
+      if (successors && !(p[1].revents & POLLIN)) issueLearned(*successors);
+      if (contextual && !(p[1].revents & POLLIN)) issueLearned(*contextual);
+      if (windowLimit > 2 && !(p[1].revents & POLLIN)) issueWindow();
     }
   }
 };
@@ -419,14 +764,25 @@ void attach(const FunctionCallbackInfo<Value>& args) {
   auto isolate = args.GetIsolate();
   auto ctx = isolate->GetCurrentContext();
   try {
-    require(args.Length() == 3 && args[0]->IsWasmMemoryObject() &&
+    require(args.Length() >= 3 && args.Length() <= 9 &&
+            (args.Length() < 4 || args[3]->IsBoolean()) && (args.Length() < 5 || args[4]->IsBoolean()) &&
+            (args.Length() < 6 || args[5]->IsBoolean()) && (args.Length() < 7 || args[6]->IsBoolean()) &&
+            (args.Length() < 8 || (args[7]->IsUint32() && args[7].As<Uint32>()->Value() >= 2 &&
+                                    args[7].As<Uint32>()->Value() <= 32)) &&
+            (args.Length() < 9 || args[8]->IsBoolean()) && args[0]->IsWasmMemoryObject() &&
             args[1]->IsInt32() && args[2]->IsBoolean(),
-            "attach requires (WebAssembly.Memory, connectedFd, primary)");
+            "attach requires (WebAssembly.Memory, connectedFd, primary[, readAhead, profile, compression, learned, maxReadAhead (2..32), contextual])");
     auto buf = args[0].As<WasmMemoryObject>()->Buffer();
     require(buf->IsSharedArrayBuffer(), "expected shared WebAssembly.Memory");
     auto bytes = buf.As<SharedArrayBuffer>()->GetBackingStore();
     auto pager = std::make_unique<Pager>(bytes, args[1].As<Int32>()->Value(),
-                                         args[2].As<Boolean>()->Value());
+                                         args[2].As<Boolean>()->Value(),
+                                         args.Length() >= 4 && args[3]->IsTrue(),
+                                         args.Length() >= 5 && args[4]->IsTrue(),
+                                         args.Length() >= 6 && args[5]->IsTrue(),
+                                         args.Length() >= 7 && args[6]->IsTrue(),
+                                         args.Length() >= 8 ? args[7].As<Uint32>()->Value() : 2,
+                                         args.Length() >= 9 && args[8]->IsTrue());
     auto stats = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
       auto i = a.GetIsolate();
       auto c = i->GetCurrentContext();
@@ -435,6 +791,37 @@ void attach(const FunctionCallbackInfo<Value>& args) {
       result->Set(c, String::NewFromUtf8Literal(i, "sent"), Number::New(i, p->sent.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "received"), Number::New(i, p->received.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "invalidations"), Number::New(i, p->invalidations.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "compressionNegotiated"),
+                  Boolean::New(i, p->compressionNegotiated.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "contextThreadIds"), Boolean::New(i, p->contextThreadIds)).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "rawSent"), Number::New(i, p->outgoing.raw.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "rawReceived"), Number::New(i, p->incoming.raw.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "compressedSent"), Number::New(i, p->outgoing.compressed.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "compressedReceived"), Number::New(i, p->incoming.compressed.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "wireBytesSent"), Number::New(i, p->outgoing.wireBytes.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "wireBytesReceived"), Number::New(i, p->incoming.wireBytes.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "prefetched"), Number::New(i, p->prefetched.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "prefetchInFlight"), Number::New(i, p->inFlight.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "learnedIssued"), Number::New(i, p->learnedIssued.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "learnedLate"), Number::New(i, p->learnedLate.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "learnedRevokedUnobserved"), Number::New(i, p->learnedRevokedUnobserved.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "windowPeak"), Number::New(i, p->windowPeak.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "windowInFlightPeak"), Number::New(i, p->windowInFlightPeak.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "windowIssued"), Number::New(i, p->windowIssued.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "windowResets"), Number::New(i, p->windowResets.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "waitNs"), Number::New(i, p->waitNs.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "waited"), Number::New(i, p->waited.load())).Check();
+      if (a.Length() && a[0]->IsTrue()) {
+        auto faults = Array::New(i);
+        for (size_t page = 0; page < p->profile.size(); ++page) {
+          auto& sample = p->profile[page];
+          uint32_t reads = sample.reads.exchange(0), writes = sample.writes.exchange(0);
+          if (!reads && !writes) continue;
+          Local<Value> fields[] = {Number::New(i, page), Number::New(i, reads), Number::New(i, writes)};
+          faults->Set(c, faults->Length(), Array::New(i, fields, 3)).Check();
+        }
+        result->Set(c, String::NewFromUtf8Literal(i, "faults"), faults).Check();
+      }
       a.GetReturnValue().Set(result);
     }, External::New(isolate, pager.get())).ToLocalChecked();
     auto handle = Object::New(isolate);

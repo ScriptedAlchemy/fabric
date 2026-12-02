@@ -3,16 +3,25 @@
 # container, then bundle them with the userland of the published npm package.
 #
 #   scripts/build-kernel.sh            # writes build/unkernel.wasm
+#   scripts/build-kernel.sh --numa     # writes build/unkernel-numa.wasm (SMP)
+#   scripts/build-kernel.sh --numa-locality  # also isolates per-host WASI buffers
+# Both NUMA images take kw.numa_split_cpu=<first remote CPU>.
 #
 # The Linux tree needs a case-sensitive file system, so sources and the
 # toolchain cache live on the Docker volume unkernel-build. The first run
 # builds LLVM's wasm-ld and takes the longest; later runs reuse it.
 set -euo pipefail
+case "${1:-}" in
+  "") output=unkernel.wasm ;;
+  --numa) output=unkernel-numa.wasm ;;
+  --numa-locality) output=unkernel-numa-locality.wasm ;;
+  *) echo "usage: $0 [--numa|--numa-locality]" >&2; exit 2 ;;
+esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$root/build"
 node "$root/scripts/extract-userland.mjs" "$root/node_modules/unkernel/dist/unkernel.wasm" "$root/build/userland"
 
-docker run --rm --platform linux/arm64 -e JOBS="${JOBS:-10}" \
+docker run --rm --platform linux/arm64 -e JOBS="${JOBS:-10}" -e OUTPUT="$output" \
   -v unkernel-build:/work -v "$root:/lab:ro" -v "$root/build:/out" \
   debian:trixie bash -euxo pipefail -c '
 export DEBIAN_FRONTEND=noninteractive
@@ -51,10 +60,32 @@ fi
 kernel/build.sh toolchain
 kernel/build.sh binaryen
 kernel/build.sh kernel
+if [ "$OUTPUT" != unkernel.wasm ]; then
+  scratch="$(mktemp -d /work/fabric-numa.XXXXXXXX)"
+  src="$PWD/vendor/src/linux-wasm-kernel"
+  cleanup() {
+    git -C "$src" worktree remove --force "$scratch/src" || true
+    rm -rf "$scratch"
+  }
+  trap cleanup EXIT
+  git -C "$src" worktree add -q --detach "$scratch/src" HEAD
+  git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-numa.patch"
+  if [ "$OUTPUT" = unkernel-numa-locality.wasm ]; then
+    git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-wasi-locality.patch"
+  fi
+  KSRC="$scratch/src" KOUT_SMP="$scratch/smp" KW_BASE_OUT="$scratch/base" kernel/build.sh smp
+  grep -Fx CONFIG_NUMA=y "$scratch/smp/.config"
+  if [ "$OUTPUT" = unkernel-numa-locality.wasm ]; then
+    cp "$scratch/smp/vmlinux.map" "/out/${OUTPUT%.wasm}.map"
+  fi
+  node kernel/tools/bundle.mjs "$scratch/smp/vmlinux32.wasm" /out/userland/initrd.cpio.gz \
+    -o "/out/$OUTPUT" --cmdline "$(cat /out/userland/cmdline.txt)" --datadisk /out/userland/kwdata.kwsparse.gz
+  exit 0
+fi
 kernel/build.sh smp
 grep "^CONFIG_NR_CPUS=" vendor/build/kernel-smp/.config
 node kernel/tools/bundle.mjs vendor/build/kernel/vmlinux32.wasm /out/userland/initrd.cpio.gz \
   -o /out/unkernel.wasm --cmdline "$(cat /out/userland/cmdline.txt)" \
   --datadisk /out/userland/kwdata.kwsparse.gz --smp vendor/build/kernel-smp/vmlinux32.wasm
 '
-echo "Built $root/build/unkernel.wasm"
+echo "Built $root/build/$output"

@@ -38,7 +38,9 @@ export default defineConfig({
         "./memory": "./federation/memory.mjs",
         "./cluster": "./federation/cluster-cpu.mjs",
       })],
-      output: { target: "node", module: false, copy: [kernelAsset], distPath: { root: join(dist, "node") } },
+      output: { target: "node", module: false, copy: [kernelAsset, {
+        from: "native/metal-codec.metal", to: "metal-page-codec.metal",
+      }], distPath: { root: join(dist, "node") } },
     },
     clusterWorker: {
       source: { entry: { "cluster-cpu-worker": "./third_party/unkernel/js/node/cpu-entry.ts" } },
