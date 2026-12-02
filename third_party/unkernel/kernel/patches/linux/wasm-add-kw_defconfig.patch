@@ -5,7 +5,7 @@ Subject: [PATCH] wasm: add kw_defconfig
 
 kw_defconfig, the configuration unkernel builds, and kw_smp.config, the
 fragment merged over it for the SMP kernel (make kw_defconfig
-kw_smp.config: SMP, NR_CPUS 16).
+kw_smp.config: SMP, NR_CPUS 256).
 
 kw_defconfig is a hand-written list of explicit choices, never
 savedefconfig output: Kconfig drops options whose dependencies are not
@@ -322,7 +322,7 @@ new file mode 100644
 +# unkernel SMP build: merged over kw_defconfig (make kw_defconfig kw_smp.config).
 +# One wasm instance per CPU on a shared memory; see arch/wasm/Kconfig, SMP.
 +CONFIG_SMP=y
-+CONFIG_NR_CPUS=16
++CONFIG_NR_CPUS=256
 +
 +# A Kubernetes node (k3s refuses to start without cpuset, which needs SMP),
 +# so only this kernel pays for it (+128 KB gzip, 8 bytes of struct page per
