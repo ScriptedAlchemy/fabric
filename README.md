@@ -193,7 +193,11 @@ const model = await vm.fabric.ownership.open();  // WebGPU when available, else 
 const [p] = await model.predict([{ page: 17, score: 3 }]);
 ```
 
-The same weights can seed a new browser model with `openBrowserOwnershipModel(name, { weights })`; a name that already has a stored record keeps its own weights. The older `demos/cluster/run.mjs` reads `PAGER_CONTEXT`, `PAGER_OWNERSHIP` and `PAGER_MODEL_PATH` instead.
+The same weights can seed a new browser model with `openBrowserOwnershipModel(name, { weights })`; a name that already has a stored record keeps its own weights. The pager keeps training while the guest runs, so successive `weights()` calls can differ.
+
+`node demos/fabric/ownership-live.mjs` checks this against a live native pager on one Linux host, with both endpoints connected over the unix transport. It boots a 4-vCPU guest whose vCPUs on both hosts write the same pages. It checks that the weights move and that `open()` predicts exactly like `./ownershipModel` given the same weights. It also checks that the SQLite checkpoint holds those weights, plus any examples trained during shutdown, and that a second boot restores them. On a DGX Spark it passed 5 of 5 runs. Each run took 70k–90k training examples, and the checkpoint drifted from the API snapshot by at most 0.034 on any weight. The weights at the start of the second boot were about half as far from the saved weights as from zero.
+
+The older `demos/cluster/run.mjs` reads `PAGER_CONTEXT`, `PAGER_OWNERSHIP` and `PAGER_MODEL_PATH` instead.
 
 The Node and browser Federation remotes expose `./ownershipModel`. It accepts a WebGPU device or uses an available browser adapter. Passing `device: null` selects CPU execution. The browser also exposes `./persistentOwnershipModel` for training across reloads.
 

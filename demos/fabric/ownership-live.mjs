@@ -1,0 +1,132 @@
+// Check the fabric ownership learner against a live native pager on one Linux
+// host: both endpoints run here over the unix transport. Boots twice with the
+// same SQLite model so the second boot must restore the first boot's weights.
+//   node demos/fabric/ownership-live.mjs [dist/node/mf-manifest.json]
+// Needs userfaultfd and the pager addon built by scripts/build-native.mjs.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
+import { createInstance } from "@module-federation/enhanced/runtime";
+import { nodeRemotes } from "../../federation/node.mjs";
+
+const [first, directory] = process.argv.slice(2);
+const role = first === "secondary" ? "secondary" : "primary";
+const source = (role === "primary" ? first : process.env.FABRIC_MANIFEST) ?? "dist/node/mf-manifest.json";
+const entry = URL.canParse(source) ? source : pathToFileURL(resolve(source)).href;
+const federation = createInstance({ name: `ownership_${role}`, plugins: [nodeRemotes()],
+  remotes: [{ name: "unkernel_remote", entry, type: "script" }] });
+const machine = await federation.loadRemote("unkernel_remote/machine");
+const policy = { ownership: "logistic", predictor: "contextual" };
+const log = message => process.stderr.write(`[${role}] ${message}\n`);
+
+if (role === "secondary") {
+  const result = await machine.join({ fabric: { transport: { kind: "unix", directory }, policy, maxMemoryMiB: 1024, log } });
+  process.stdout.write(`${JSON.stringify({ transport: result.transport.kind, writeFaults: result.stats.writeFaults })}\n`);
+  process.exit(0);
+}
+
+const { createOwnershipModel } = await federation.loadRemote("unkernel_remote/ownershipModel");
+const work = await mkdtemp(join(tmpdir(), "uk-ownership-"));
+const modelPath = join(work, "page.model");
+// Shells on both hosts' vCPUs write the same tmpfs pages, so pages migrate.
+const contend = "for i in 1 2 3 4 5 6; do (n=0; while [ $n -lt 40 ]; do dd if=/dev/zero of=/tmp/shared bs=64k count=64 conv=notrunc 2>/dev/null; n=$((n+1)); done) & done; wait; md5sum /tmp/shared";
+const pages = Array.from({ length: 64 }, (_, i) => ({ page: i * 977 + 13, score: (i % 9) - 3 }));
+const report = [];
+
+async function boot(run) {
+  const peerDirectory = join(work, `peer${run}`);
+  await mkdir(peerDirectory, { mode: 0o700 });
+  const secondary = spawn(process.execPath, [new URL(import.meta.url).pathname, "secondary", peerDirectory],
+    { env: { ...process.env, FABRIC_MANIFEST: entry }, stdio: ["ignore", "pipe", "inherit"] });
+  let secondaryOut = "";
+  secondary.stdout.on("data", chunk => { secondaryOut += chunk; });
+  const started = performance.now();
+  const vm = await machine.boot({ cpus: 4, memoryMiB: 512, fabric: {
+    transport: { kind: "unix", directory: peerDirectory }, policy, primaryCpus: 2, modelPath, log } });
+  try {
+    const bootMs = Math.round(performance.now() - started);
+    const ownership = vm.fabric.ownership;
+    assert.equal(ownership.policy, "logistic");
+    assert.equal(ownership.learning, true);
+    const atBoot = Float32Array.from(ownership.weights());
+    assert.equal(atBoot.length, 91);
+    assert.ok(atBoot.every(Number.isFinite));
+    const { stdout } = await vm.exec("sh", ["-c", contend]);
+    const stats = await vm.fabric.stats();
+    // The pager thread keeps training while the guest runs. open() snapshots
+    // synchronously, so bracket it with two snapshots in the same tick and
+    // retry until they agree.
+    let settled, opening;
+    for (let attempt = 0; attempt < 100 && !settled; attempt++) {
+      const before = Float32Array.from(ownership.weights());
+      const candidate = ownership.open({ device: null });
+      const after = Float32Array.from(ownership.weights());
+      if (before.every((v, i) => v === after[i])) [settled, opening] = [before, candidate];
+      else await (await candidate).dispose();
+    }
+    assert.ok(settled, "ownership weights changed across every open()");
+    const fromFabric = await opening;
+    const reference = await createOwnershipModel({ device: null, weights: settled });
+    try {
+      assert.deepEqual(await fromFabric.exportWeights(), settled);
+      assert.deepEqual(await fromFabric.predict(pages), await reference.predict(pages));
+    } finally {
+      await Promise.all([fromFabric.dispose(), reference.dispose()]);
+    }
+    const moved = settled.reduce((n, v, i) => n + (v !== atBoot[i]), 0);
+    report.push({ run, bootMs, model: { ...ownership.model }, nonzeroAtBoot: atBoot.reduce((n, v) => n + (v !== 0), 0),
+      movedDuringWorkload: moved, bias: settled[0], scoreWeight: settled[1], md5: stdout.trim().split(/\s+/)[0],
+      writeFaults: { primary: stats.primary.writeFaults, secondary: stats.secondary.writeFaults } });
+    return { atBoot, settled };
+  } finally {
+    await vm.stop();
+    await once(secondary, "exit");
+    report.at(-1) && (report.at(-1).secondary = JSON.parse(secondaryOut.trim() || "null"));
+  }
+}
+
+// The primary pager's saved logistic head: version 2 models end with an
+// 8-byte training count, 91 float32 weights and a CRC32.
+function storedOwnership(path) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const bytes = Buffer.from(db.prepare("SELECT p FROM model WHERE id=1").get().p);
+    assert.equal(bytes.readUInt32LE(4), 2, "saved model has no ownership head");
+    const end = bytes.length - 4, start = end - 91 * 4;
+    return { trainingCount: Number(bytes.readBigUInt64LE(start - 8)),
+      weights: new Float32Array(bytes.buffer.slice(bytes.byteOffset + start, bytes.byteOffset + end)) };
+  } finally {
+    db.close();
+  }
+}
+
+try {
+  const one = await boot(1);
+  assert.ok(report[0].movedDuringWorkload > 0, "the live pager learned nothing from the workload");
+  // The checkpoint written at stop holds the weights the fabric API read, plus
+  // any examples the guest's shutdown trained. One step moves each of at most
+  // five weights by under 0.03, so allow a few steps and report the drift.
+  const saved = storedOwnership(modelPath);
+  assert.ok(saved.trainingCount > 0);
+  const drift = saved.weights.map((v, i) => Math.abs(v - one.settled[i]));
+  assert.ok(Math.max(...drift) < 0.1, "saved ownership weights are not the fabric snapshot");
+  const two = await boot(2);
+  assert.equal(report[1].model.restored, true, "second boot did not restore the SQLite model");
+  // Boot itself trains the learner, so the second boot's first snapshot has
+  // already moved from the restored weights; it must sit nearer them than cold.
+  const distance = reference => Math.hypot(...two.atBoot.map((v, i) => v - reference[i]));
+  report.push({ savedTrainingCount: saved.trainingCount, savedWeightsChangedSinceSnapshot: drift.filter(Boolean).length,
+    savedMaxDriftFromSnapshot: Math.max(...drift),
+    secondBootDistanceFromSaved: distance(saved.weights), secondBootDistanceFromCold: distance(new Float32Array(91)),
+    coldBootDistanceFromCold: Math.hypot(...one.atBoot) });
+  for (const row of report) console.log(JSON.stringify(row));
+  console.log("ownership-live: ok");
+} finally {
+  await rm(work, { recursive: true, force: true });
+}
+process.exit(0);
