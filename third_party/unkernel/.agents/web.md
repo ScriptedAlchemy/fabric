@@ -853,7 +853,7 @@ deploying the page needs no kernel toolchain.
   program has the microphone or the camera open), Bluetooth (`#tb-bt`), Serial (`#tb-serial`) and USB
   (`#tb-usb`; the three device items only where the browser has the API, Bluetooth also only where the
   browser sees a Bluetooth adapter on the computer),
-  Transfers (`#tb-transfers`, only while one runs or finished lately),
+  Transfers (`#tb-transfers`, also available when idle),
   then the Control Center's item (`#tb-status`, `#tb-status-label`). The
   resource items are an icon and a slim bar (amber from 85 %, red from
   95 %, the figures in the tooltip). The right side sits on a plate over
@@ -984,7 +984,7 @@ deploying the page needs no kernel toolchain.
     (`wayland/copyout.ts`). The item shows, on phones too, while one or an
     install runs (a bar of the overall share, a count with more than one)
     and for 2 min after one finishes until the panel was open (a tick, red
-    after a failure), then from sm up for 30 min; else not at all. The
+    after a failure). At rest, the icon remains visible. The
     panel: Now (each with its bar, rate and Cancel where that stops it: an
     install's download cancels the install; the installs, Show), Recent
     (where it went, selectable, with a copy button; errors in red),
