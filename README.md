@@ -89,3 +89,29 @@ timeout -k 5 290 node demos/cluster/run.mjs primary "$LOCAL_DIR" \
 Two Spark hosts ran one 128 MiB guest with one vCPU on each host. The guest saw CPUs 0 and 1 online. Two threads pinned themselves to those CPUs and each performed 1,024 atomic additions to a single heap allocation. The verified total was 2,048.
 
 The stock SMP kernel supports 16 CPUs. The vendored kernel source raises its configuration ceiling to 256. Node 26.13.1 on both Sparks rejects even a declaration for 200 GiB of shared Wasm memory, before allocation. Run `node kernel/check-memory64.mjs 204800` to check a runtime without allocating that memory. A 200 GB guest still requires a larger addressable memory implementation and kernel support.
+
+## Boot more than 16 vCPUs
+
+The published SMP kernel is built with `CONFIG_NR_CPUS=16`, and upstream's Kconfig allows at most 32. When asked for more, the guest brings up 16 CPUs, but `vm.stats().cpus` still reports the requested number. [`third_party/unkernel`](third_party/unkernel) is a squashed subtree of upstream `v0.3.0-261130-3ef745b`. One lab commit widens the range to 2-4096 and builds with 256. Each online CPU reserves about 9 MiB of kwemu state in guest RAM, so a CPU costs memory only when the host offers it.
+
+Build the bundle with Docker, then compare the CPUs Linux brings online with the number requested:
+
+```sh
+scripts/build-kernel.sh   # writes build/unkernel.wasm
+node demos/smp/vcpus.mjs --kernel build/unkernel.wasm --memory 3072 1 16 32 64 100 128
+```
+
+`build-kernel.sh` builds the UP and SMP kernels from the subtree in an ARM64 Debian container with LLVM 22 and Zig 0.16. It copies the initramfs and data disk template from the npm bundle. The first run also builds upstream's patched `wasm-ld`. The probe exits 1 if Linux brings up fewer CPUs than requested. It runs one CPU-bound `awk` job per vCPU and reports throughput relative to one job on one CPU.
+
+On a 20-thread M1 Ultra with Node 26.12.1:
+
+| vCPUs | Online | Guest MemTotal | Host RSS | Throughput |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 3013 MiB | 225 MiB | 1.0x |
+| 16 | 16 | 2863 MiB | 739 MiB | 8.7x |
+| 32 | 32 | 2717 MiB | 1076 MiB | 9.0x |
+| 64 | 64 | 2426 MiB | 1656 MiB | 7.0x |
+| 100 | 100 | 2097 MiB | 2396 MiB | 6.4x |
+| 128 | 128 | 1846 MiB | 3171 MiB | 6.3x |
+
+Linux schedules all 128 CPUs in one address space. Beyond the host's 20 threads, the vCPUs take turns on the same cores and throughput falls. More vCPUs can't add parallelism unless the host has more cores.
