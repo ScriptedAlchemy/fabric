@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { chromium } from "playwright";
-import { bootNodeMachine } from "../federation/node.mjs";
+import { bootNodeMachine, loadNodeRemote } from "../federation/node.mjs";
 import { serve } from "../federation/serve.mjs";
 
 const directory = await mkdtemp(join(tmpdir(), "unkernel-federation-"));
@@ -21,7 +21,7 @@ try {
   const files = await readdir(directory, { recursive: true });
   assert.ok(files.every(file => !file.endsWith(".node")));
   const browserManifest = JSON.parse(await readFile(join(directory, "web/mf-manifest.json"), "utf8"));
-  assert.deepEqual(browserManifest.exposes.map(expose => expose.path), ["./machine"]);
+  assert.deepEqual(browserManifest.exposes.map(expose => expose.path).sort(), ["./machine", "./ownershipModel", "./persistentOwnershipModel"]);
 
   const fetched = [];
   const hosting = await serve(directory, { onAsset: path => fetched.push(path) });
@@ -41,6 +41,13 @@ try {
           bootNodeMachine(manifest, { cluster: {}, cpus: 1, memoryMiB: 128 }),
           /Both hosts need at least one vCPU/,
         );
+        const { createOwnershipModel } = await loadNodeRemote(manifest, "ownershipModel");
+        const model = await createOwnershipModel({ device: null });
+        try {
+          const observation = { page: 17, score: 3, wrote: true };
+          assert.equal((await model.train([observation]))[0], 0.5);
+          assert.ok((await model.predict([observation]))[0] > 0.5);
+        } finally { await model.dispose(); }
         const vm = await bootNodeMachine(manifest, { memoryMiB: 128 });
         try {
           const result = await vm.exec("uname", ["-sm"]);
@@ -108,6 +115,16 @@ try {
           await page.getByRole("textbox", { name: "HTTP manifest" }).fill(`${hosting.origin}/web/mf-manifest.json`);
           await page.getByRole("button", { name: "Boot HTTP remote" }).click();
           await assertBoot();
+          const resumed = await page.evaluate(async () => {
+            const factory = await globalThis.unkernel_remote.get("./persistentOwnershipModel");
+            const { openBrowserOwnershipModel } = factory();
+            const event = { page: 9, score: 2, wrote: true };
+            const first = await openBrowserOwnershipModel("smoke", { device: null });
+            try { await first.train([event]); } finally { await first.dispose(); }
+            const second = await openBrowserOwnershipModel("smoke", { device: null });
+            try { return (await second.predict([event]))[0]; } finally { await second.dispose(); }
+          });
+          assert.ok(resumed > 0.5, "Browser remote lost its trained weights");
           assert.ok(fetched.includes("/web/mf-manifest.json"));
           assert.ok(fetched.includes("/web/remoteEntry.js"));
           assert.ok(fetched.includes("/web/unkernel.wasm"));

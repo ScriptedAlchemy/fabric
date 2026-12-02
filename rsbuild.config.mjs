@@ -16,7 +16,7 @@ function remote(environment, target, exposes) {
   return pluginModuleFederation({
     name: "unkernel_remote",
     filename: "remoteEntry.js",
-    exposes: { "./machine": "./federation/machine.mjs", ...exposes },
+    exposes: { "./machine": "./federation/machine.mjs", "./ownershipModel": "./federation/ownership-model.mjs", ...exposes },
     dts: false,
     manifest: true,
   }, { environment, target });
@@ -52,7 +52,7 @@ export default defineConfig({
       performance: { chunkSplit: { strategy: "all-in-one" } },
     },
     web: {
-      plugins: [remote("web", "web")],
+      plugins: [remote("web", "web", { "./persistentOwnershipModel": "./federation/browser-ownership-model.mjs" })],
       output: { target: "web", minify: false, assetPrefix: "auto", copy: [kernelAsset], distPath: { root: join(dist, "web") } },
     },
     client: {

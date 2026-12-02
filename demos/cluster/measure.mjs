@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 export function trackPageTransfers(pager) {
   let previous = {};
   return () => {
-    const { faults, compressionNegotiated, contextThreadIds, windowPeak, windowInFlightPeak, prefetchInFlight, ...totals } = pager.stats(true);
+    const { faults, compressionNegotiated, contextThreadIds, modelRestored, ownershipMlTrainingCount, windowPeak, windowInFlightPeak, prefetchInFlight, ...totals } = pager.stats(true);
     const delta = Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, value - (previous[key] ?? 0)]));
     previous = totals;
     const hottest = faults.sort((a, b) => b[1] + b[2] - a[1] - a[2]).slice(0, 5);
-    return { compression: compressionNegotiated, contextThreadIds, windowPeak, windowInFlightPeak, prefetchInFlight, ...delta, hottest };
+    return { compression: compressionNegotiated, contextThreadIds, modelRestored, ownershipMlTrainingCount, windowPeak, windowInFlightPeak, prefetchInFlight, ...delta, hottest };
   };
 }
 

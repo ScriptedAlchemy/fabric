@@ -1,4 +1,5 @@
 #include <node.h>
+#include <node_buffer.h>
 #include <v8-wasm.h>
 
 #include <arpa/inet.h>
@@ -24,6 +25,8 @@
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -66,11 +69,18 @@ struct State {
   Op recall = HELLO;
   bool waiting = false, speculative = false, predictionUnobserved = false;
   uint8_t writeCooldown = 0;
+  int8_t upgradeScore = 0;
+  uint8_t upgradeVisits = 0;
+  bool observingUpgrade = false, auditUpgrade = false;
 };
 struct PageProfile {
   std::atomic<uint32_t> reads{0}, writes{0};
   uint64_t started = 0;
   Access desired = NONE;
+};
+struct OwnershipObservation {
+  float probability = 0;
+  int8_t score = 0;
 };
 
 // Local demand faults are observable, but reads of an installed page are not.
@@ -191,15 +201,22 @@ class Pager {
   std::atomic<unsigned> windowPeak{0}, windowInFlightPeak{0};
   std::atomic<uint64_t> windowIssued{0}, windowResets{0};
   std::atomic<unsigned> inFlight{0};
+  std::atomic<uint64_t> ownershipPredictions{0}, ownershipAudited{0}, ownershipCorrect{0};
+  std::atomic<uint64_t> ownershipMlObserved{0}, ownershipMlEvaluated{0};
+  std::atomic<double> ownershipMlBrierSum{0};
+  uint64_t initialTrainingCount = 0;
+  uint32_t modelRestored = 0;
   std::vector<PageProfile> profile;
   Pager(std::shared_ptr<BackingStore> memory, int peer, bool primary, bool ahead, bool measure,
-        bool compress, bool learned, unsigned maxReadAhead, bool useContext)
+        bool compress, bool learned, unsigned maxReadAhead, bool useContext, bool predictOwnership,
+        std::optional<std::span<const uint8_t>> seed, bool useLogistic)
       : backing(std::move(memory)), stream(fcntl(peer, F_DUPFD_CLOEXEC, 3)),
         uffd(syscall(SYS_userfaultfd, UFFD_USER_MODE_ONLY | O_NONBLOCK | O_CLOEXEC)),
         control(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)),
         pageSize(sysconf(_SC_PAGESIZE)), length(backing->ByteLength()),
         base(static_cast<uint8_t*>(backing->Data())), primary(primary),
-        profile(measure ? length / pageSize : 0), pages(length / pageSize), ahead(ahead || learned || useContext),
+        profile(measure ? length / pageSize : 0), pages(length / pageSize), ownershipModel(predictOwnership),
+        ahead(ahead || learned || useContext), observations(useLogistic ? pages.size() : 0),
         successors(learned && !useContext ? std::make_unique<Successors>() : nullptr),
         contextual(useContext ? std::make_unique<ContextualSuccessors>() : nullptr),
         windowLimit(ahead && !learned && !useContext ? maxReadAhead : 2), zero(pageSize),
@@ -210,6 +227,10 @@ class Pager {
                 pages.size() <= UINT32_MAX, "unaligned or oversized Wasm memory");
     require(backing->IsShared() && backing->MaxByteLength() == length,
             "pager requires fixed-size shared Wasm memory");
+    if (seed) modelRestored = PagerModelFormat::restore(*seed, contextual.get(), ownershipModel,
+        pageSize, pages.size(), [this](uint32_t page, int8_t score) { pages[page].upgradeScore = score; },
+        &logistic, &hasStoredHead);
+    initialTrainingCount = logistic.trainingCount;
 
     int type;
     socklen_t n = sizeof(type);
@@ -303,6 +324,18 @@ class Pager {
     return resolver->GetPromise();
   }
 
+  const ContextualSuccessors* model() const { return contextual.get(); }
+  Bytes exportModel() {
+    std::lock_guard guard(modelMutex);
+    return PagerModelFormat::save(contextual.get(), ownershipModel, pageSize, pages.size(),
+                                 [this](uint32_t page) { return pages[page].upgradeScore; },
+                                 hasStoredHead || !observations.empty() ? &logistic : nullptr);
+  }
+  auto ownershipWeights() {
+    std::lock_guard guard(modelMutex);
+    return logistic.weights;
+  }
+
   void stop() {
     stopping.store(true);
     wakeControl();
@@ -313,6 +346,7 @@ class Pager {
   Closing* closing = nullptr;
   Global<Promise> closePromise;
   std::vector<State> pages;
+  std::mutex modelMutex;
   std::atomic<bool> finishRequested{false};
   bool localFinished = false, peerFinished = false;
   void wakeControl() {
@@ -320,7 +354,10 @@ class Pager {
     ssize_t ignored = write(control, &tick, sizeof(tick));
     (void)ignored;
   }
-  const bool ahead;
+  const bool ownershipModel, ahead;
+  OwnershipLogistic logistic;
+  bool hasStoredHead = false;
+  std::vector<OwnershipObservation> observations;
   std::unique_ptr<Successors> successors;
   std::unique_ptr<ContextualSuccessors> contextual;
   const unsigned windowLimit;
@@ -393,7 +430,26 @@ class Pager {
     check(ioctl(uffd, UFFDIO_WRITEPROTECT, &wp) == 0, "change page protection");
   }
 
+  void observeUpgrade(uint32_t page, bool wrote) {
+    auto& p = pages[page];
+    if (!p.observingUpgrade) return;
+    if (!observations.empty()) {
+      const auto& observed = observations[page];
+      double error = double(observed.probability) - double(wrote);
+      ownershipMlBrierSum.fetch_add(error * error, std::memory_order_relaxed);
+      ++ownershipMlEvaluated;
+      logistic.train(page, observed.score, wrote);
+    }
+    p.upgradeScore = std::clamp(int(p.upgradeScore) + (wrote ? 1 : -2), -3, 5);
+    if (p.auditUpgrade) {
+      ++ownershipAudited;
+      if (wrote) ++ownershipCorrect;
+    }
+    p.observingUpgrade = p.auditUpgrade = false;
+  }
+
   void discard(uint32_t page) {
+    observeUpgrade(page, false);
     auto r = range(page);
     check(madvise(reinterpret_cast<void*>(r.start), pageSize, MADV_DONTNEED) == 0, "revoke page");
     wake(page);
@@ -508,7 +564,6 @@ class Pager {
 
   void predict(uint32_t page) {
     if (!ahead || finishRequested.load() || peerFinished) return;
-    if (contextual) { contextual->observe(page, pages.size()); return; }
     if (successors) { successors->observe(page, pages.size()); return; }
     if (windowLimit > 2) { observeWindow(page); return; }
     sequential = page == nextPage ? std::min(3u, sequential + 1) : 1;
@@ -574,10 +629,33 @@ class Pager {
     bool missing = primary ? p.owner == SECONDARY : p.owner == PRIMARY;
     bool needsPeer = missing || (p.owner == SHARED && access == WRITE);
     bool newRead = missing && access == READ && !p.waiting && p.recall == HELLO;
+    const bool firstRead = newRead;
+    Access request = access;
+    if (ownershipModel && firstRead && !p.speculative) {
+      bool eligible = p.upgradeScore >= 2;
+      if (!observations.empty()) {
+        auto& sample = observations[page];
+        sample.score = p.upgradeScore;
+        sample.probability = logistic.predict(page, sample.score);
+        eligible = sample.probability >= 0.80f;
+        ++ownershipMlObserved;
+      }
+      p.auditUpgrade = eligible && (++p.upgradeVisits % 4 == 0);
+      p.observingUpgrade = !eligible || p.auditUpgrade;
+      if (!p.observingUpgrade) {
+        // Normal exclusive acquisition on an actual read fault. The owner must
+        // still revoke its copy before this host can access the page.
+        request = WRITE;
+        ++ownershipPredictions;
+      }
+    } else if (ownershipModel && p.owner == SHARED && access == WRITE) {
+      observeUpgrade(page, true);
+    }
     if (windowLimit > 2 && (access == WRITE || p.writeCooldown)) {
       resetWindow();
       newRead = false;
     }
+    const bool writeContext = contextual && needsPeer && access == WRITE && !p.waiting && p.recall == HELLO;
     if (successors || contextual) {
       if (p.predictionUnobserved) {
         if (p.speculative) {
@@ -587,8 +665,8 @@ class Pager {
         p.predictionUnobserved = false;
       }
       if (access == WRITE || p.writeCooldown) {
-        if (contextual) contextual->reset();
-        else successors->reset();
+        if (contextual && !writeContext && !firstRead) contextual->reset();
+        if (successors) successors->reset();
         newRead = false;
       }
     }
@@ -596,15 +674,17 @@ class Pager {
     if (ahead && access == WRITE) p.writeCooldown = 8;
     else if (p.writeCooldown) --p.writeCooldown;
     if (primary) {
-      p.local = std::max(p.local, access);
+      p.local = std::max(p.local, request);
       arbitrate(page);
     } else if (p.owner == SECONDARY || (p.owner == SHARED && access == READ)) {
       wake(page);
     } else if (!p.waiting) {
-      queue(access == WRITE ? WANT_WRITE : WANT_READ, page);
+      queue(request == WRITE ? WANT_WRITE : WANT_READ, page);
       p.waiting = true;
     }
-    if (newRead) predict(page);
+    if (contextual) {
+      if (firstRead || newRead || writeContext) contextual->observe(page, pages.size(), writeContext);
+    } else if (newRead) predict(page);
   }
 
   void onFrame(Op op, uint32_t page, const uint8_t* data) {
@@ -747,6 +827,9 @@ class Pager {
                     {uffd, POLLIN, 0}, {control, POLLIN, 0}};
       if (poll(p, 3, -1) < 0) { if (errno == EINTR) continue; check(false, "poll"); }
       if (stopping.load()) return;
+      // Export sees complete learner updates. Polling and V8 allocation both stay outside the lock.
+      std::unique_lock guard(modelMutex, std::defer_lock);
+      if (contextual || ownershipModel) guard.lock();
       require(!(p[0].revents & (POLLERR | POLLNVAL)) &&
               !(p[1].revents & (POLLERR | POLLHUP | POLLNVAL)), "pager descriptor error");
       if (p[0].revents & (POLLIN | POLLHUP)) receive();
@@ -764,17 +847,34 @@ void attach(const FunctionCallbackInfo<Value>& args) {
   auto isolate = args.GetIsolate();
   auto ctx = isolate->GetCurrentContext();
   try {
-    require(args.Length() >= 3 && args.Length() <= 9 &&
+    require(args.Length() >= 3 && args.Length() <= 12 &&
             (args.Length() < 4 || args[3]->IsBoolean()) && (args.Length() < 5 || args[4]->IsBoolean()) &&
             (args.Length() < 6 || args[5]->IsBoolean()) && (args.Length() < 7 || args[6]->IsBoolean()) &&
             (args.Length() < 8 || (args[7]->IsUint32() && args[7].As<Uint32>()->Value() >= 2 &&
                                     args[7].As<Uint32>()->Value() <= 32)) &&
-            (args.Length() < 9 || args[8]->IsBoolean()) && args[0]->IsWasmMemoryObject() &&
+            (args.Length() < 9 || args[8]->IsBoolean()) && (args.Length() < 10 || args[9]->IsBoolean()) &&
+            (args.Length() < 11 || args[10]->IsNull() ||
+             (args[10]->IsUint8Array() && node::Buffer::HasInstance(args[10]))) &&
+            (args.Length() < 12 || args[11]->IsString()) &&
+            args[0]->IsWasmMemoryObject() &&
             args[1]->IsInt32() && args[2]->IsBoolean(),
-            "attach requires (WebAssembly.Memory, connectedFd, primary[, readAhead, profile, compression, learned, maxReadAhead (2..32), contextual])");
+            "attach requires (WebAssembly.Memory, connectedFd, primary[, readAhead, profile, compression, learned, maxReadAhead (2..32), contextual, predictOwnership, modelSeed, ownershipPolicy])");
+    bool useLogistic = false;
+    if (args.Length() == 12) {
+      useLogistic = args[11]->StrictEquals(String::NewFromUtf8Literal(isolate, "logistic"));
+      require(useLogistic || args[11]->StrictEquals(String::NewFromUtf8Literal(isolate, "heuristic")),
+              "ownershipPolicy must be logistic or heuristic");
+      require(!useLogistic || args[9]->IsTrue(), "logistic policy requires predictOwnership");
+    }
     auto buf = args[0].As<WasmMemoryObject>()->Buffer();
     require(buf->IsSharedArrayBuffer(), "expected shared WebAssembly.Memory");
     auto bytes = buf.As<SharedArrayBuffer>()->GetBackingStore();
+    std::optional<std::span<const uint8_t>> seed;
+    if (args.Length() >= 11 && !args[10]->IsNull()) {
+      require(!args[10].As<Uint8Array>()->Buffer()->GetBackingStore()->IsShared(),
+              "model seed requires an unshared Buffer");
+      seed.emplace(reinterpret_cast<const uint8_t*>(node::Buffer::Data(args[10])), node::Buffer::Length(args[10]));
+    }
     auto pager = std::make_unique<Pager>(bytes, args[1].As<Int32>()->Value(),
                                          args[2].As<Boolean>()->Value(),
                                          args.Length() >= 4 && args[3]->IsTrue(),
@@ -782,7 +882,8 @@ void attach(const FunctionCallbackInfo<Value>& args) {
                                          args.Length() >= 6 && args[5]->IsTrue(),
                                          args.Length() >= 7 && args[6]->IsTrue(),
                                          args.Length() >= 8 ? args[7].As<Uint32>()->Value() : 2,
-                                         args.Length() >= 9 && args[8]->IsTrue());
+                                         args.Length() >= 9 && args[8]->IsTrue(),
+                                         args.Length() >= 10 && args[9]->IsTrue(), seed, useLogistic);
     auto stats = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
       auto i = a.GetIsolate();
       auto c = i->GetCurrentContext();
@@ -802,6 +903,21 @@ void attach(const FunctionCallbackInfo<Value>& args) {
       result->Set(c, String::NewFromUtf8Literal(i, "wireBytesReceived"), Number::New(i, p->incoming.wireBytes.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "prefetched"), Number::New(i, p->prefetched.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "prefetchInFlight"), Number::New(i, p->inFlight.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "ownershipPredictions"), Number::New(i, p->ownershipPredictions.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "modelRestored"), Number::New(i, p->modelRestored)).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "ownershipAudited"), Number::New(i, p->ownershipAudited.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "ownershipCorrect"), Number::New(i, p->ownershipCorrect.load())).Check();
+      auto evaluated = p->ownershipMlEvaluated.load();
+      result->Set(c, String::NewFromUtf8Literal(i, "ownershipMlObserved"), Number::New(i, p->ownershipMlObserved.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "ownershipMlEvaluated"), Number::New(i, evaluated)).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "ownershipMlBrierSum"), Number::New(i, p->ownershipMlBrierSum.load())).Check();
+      auto count = p->initialTrainingCount + std::min(UINT64_MAX - p->initialTrainingCount, evaluated);
+      result->Set(c, String::NewFromUtf8Literal(i, "ownershipMlTrainingCount"), Number::New(i, count)).Check();
+      if (const auto* model = p->model()) {
+        result->Set(c, String::NewFromUtf8Literal(i, "modelObservations"), Number::New(i, model->observations.load())).Check();
+        result->Set(c, String::NewFromUtf8Literal(i, "modelEvaluated"), Number::New(i, model->evaluated.load())).Check();
+        result->Set(c, String::NewFromUtf8Literal(i, "modelCorrect"), Number::New(i, model->correct.load())).Check();
+      }
       result->Set(c, String::NewFromUtf8Literal(i, "learnedIssued"), Number::New(i, p->learnedIssued.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "learnedLate"), Number::New(i, p->learnedLate.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "learnedRevokedUnobserved"), Number::New(i, p->learnedRevokedUnobserved.load())).Check();
@@ -826,6 +942,27 @@ void attach(const FunctionCallbackInfo<Value>& args) {
     }, External::New(isolate, pager.get())).ToLocalChecked();
     auto handle = Object::New(isolate);
     handle->Set(ctx, String::NewFromUtf8Literal(isolate, "stats"), stats).Check();
+    auto exportModel = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
+      auto* p = static_cast<Pager*>(a.Data().As<External>()->Value());
+      auto i = a.GetIsolate();
+      try {
+        auto model = p->exportModel();
+        Local<Object> buffer;
+        if (node::Buffer::Copy(i, reinterpret_cast<const char*>(model.data()), model.size()).ToLocal(&buffer))
+          a.GetReturnValue().Set(buffer);
+      } catch (const std::exception& e) {
+        i->ThrowException(Exception::Error(String::NewFromUtf8(i, e.what()).ToLocalChecked()));
+      }
+    }, External::New(isolate, pager.get())).ToLocalChecked();
+    handle->Set(ctx, String::NewFromUtf8Literal(isolate, "exportModel"), exportModel).Check();
+    auto weights = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
+      auto* p = static_cast<Pager*>(a.Data().As<External>()->Value());
+      auto snapshot = p->ownershipWeights();
+      auto buffer = ArrayBuffer::New(a.GetIsolate(), snapshot.size() * sizeof(float));
+      memcpy(buffer->Data(), snapshot.data(), buffer->ByteLength());
+      a.GetReturnValue().Set(Float32Array::New(buffer, 0, snapshot.size()));
+    }, External::New(isolate, pager.get())).ToLocalChecked();
+    handle->Set(ctx, String::NewFromUtf8Literal(isolate, "ownershipWeights"), weights).Check();
     auto close = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
       auto* p = static_cast<Pager*>(a.Data().As<External>()->Value());
       try { a.GetReturnValue().Set(p->finish(a.GetIsolate(), a.GetIsolate()->GetCurrentContext())); }

@@ -35,13 +35,21 @@ async function mountDirectory(files) {
   };
 }
 
-export async function bootBrowserMachine(source, options) {
-  if (typeof source === "string" || source instanceof URL) return bootRemote(createRemote(source), options);
+async function useRemote(source, use) {
+  if (typeof source === "string" || source instanceof URL) return use(createRemote(source));
 
   const mount = await mountDirectory(source);
   try {
-    return await bootRemote(createRemote(mount.url), options);
+    return await use(createRemote(mount.url));
   } finally {
     mount.close();
   }
+}
+
+export function bootBrowserMachine(source, options) {
+  return useRemote(source, remote => bootRemote(remote, options));
+}
+
+export function loadBrowserRemote(source, expose) {
+  return useRemote(source, remote => remote.load(expose));
 }

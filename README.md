@@ -134,3 +134,26 @@ On a 20-thread M1 Ultra with Node 26.12.1:
 | 128 | 128 | 1846 MiB | 3171 MiB | 6.3x |
 
 Linux schedules all 128 CPUs in one address space. Beyond the host's 20 threads, the vCPUs take turns on the same cores and throughput falls. More vCPUs can't add parallelism unless the host has more cores.
+
+## Online page ownership learning
+
+The Linux pager can learn which remotely fetched pages a host later writes. On a demand read, the logistic model can request exclusive ownership immediately through the ordinary coherence protocol. One in four qualifying predictions is held back so the next observed write or revocation can grade the prediction. Model inputs are page faults and ownership history. The [guest benchmarks](demos/cluster/BENCHMARKS.md) report build time and prediction quality separately.
+
+For the distributed demo, set `PAGER_CONTEXT=1 PAGER_OWNERSHIP=logistic` on both endpoints. Set `PAGER_MODEL_PATH` on the primary to a persistent file in an existing private directory. The fabric atomically updates one SQLite row for both endpoints, including during a running guest. Reopening it with the same kernel and machine shape restores both models. `vm.cluster.model` reports restoration and saves. `vm.cluster.pager.ownershipWeights()` returns the 91 portable float32 coefficients for the primary.
+
+The Node and browser Federation remotes expose `./ownershipModel`. It accepts a WebGPU device or uses an available browser adapter. Passing `device: null` selects CPU execution. The browser also exposes `./persistentOwnershipModel` for training across reloads.
+
+```js
+const { openBrowserOwnershipModel } =
+  await loadBrowserRemote(manifestUrl, "persistentOwnershipModel");
+const model = await openBrowserOwnershipModel("build-fabric");
+try {
+  await model.train([{ page: 17, score: 3, wrote: true }]);
+  const [probability] = await model.predict([{ page: 17, score: 3 }]);
+  console.log(model.backend, probability);
+} finally {
+  await model.dispose();
+}
+```
+
+A successful browser training batch replaces the weights in one IndexedDB record. Tabs sharing an origin and model name take turns training it through a Web Lock.

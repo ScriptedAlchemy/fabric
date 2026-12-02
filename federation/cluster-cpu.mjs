@@ -7,6 +7,8 @@ import { bundledBoot, createKernelOn, loadKernelModule, moduleIsMemory64 } from 
 import { nodePlatform } from "#unkernel-platform";
 import { ConsoleRing, ConsoleRingReader } from "../third_party/unkernel/js/core/console-ring.ts";
 
+import { decodePageModel, openPageModel } from "./page-model.mjs";
+
 const platform = nodePlatform(bundledKernelUrl);
 const now = () => performance.timeOrigin + performance.now();
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -23,6 +25,10 @@ function session({ control, paging }, signal) {
   return {
     fd,
     send(message) { control.write(JSON.stringify(message) + "\n"); },
+    sendModel(type, pager) {
+      const line = JSON.stringify({ type, weights: pager.exportModel().toString("base64") }) + "\n";
+      return new Promise((resolve, reject) => control.write(line, error => error ? reject(error) : resolve()));
+    },
     async receive() {
       const { done, value } = await messages.next();
       if (done) throw new Error("Cluster CPU control channel closed");
@@ -74,10 +80,11 @@ function startWorker(source, init, onMessage, onError) {
 }
 
 export async function bootClusterKernel(kernel, {
-  cpus, primaryCpus = Math.ceil(cpus / 2), memoryMiB, peer, attach, workerSource, signal, numa = false,
+  cpus, primaryCpus = Math.ceil(cpus / 2), memoryMiB, peer, attach, workerSource, signal, numa = false, disks, modelPath, jit = false,
   log = console.error, onOutput, onProgress, bootTimeoutMs = 120_000,
 }) {
   checkShape(cpus, primaryCpus, memoryMiB);
+  if (typeof jit !== "boolean") throw new TypeError("Expected a boolean guest JIT option");
   if (typeof workerSource !== "string" || !workerSource) throw new TypeError("Missing cluster CPU worker source");
   if (primaryCpus > availableParallelism()) throw new RangeError("Primary host lacks the requested available cores");
   const channel = session(peer, signal);
@@ -86,15 +93,28 @@ export async function bootClusterKernel(kernel, {
   const handlers = new Map();
   let vm, pager, stopWaking, closed, bootError;
   let stopping = false;
+  let store, modelTimer, receiver, modelPending = false, bootReady = false;
+  const modelStatus = { restored: false, checkpoints: 0 };
 
-  async function shutdown() {
+  function saveModel(secondary) {
+    store.save(pager.exportModel(), secondary);
+    modelStatus.checkpoints++;
+  }
+
+  async function shutdown(exit) {
     stopping = true;
     stopWaking?.();
-    if (pager) channel.send({ type: "stop" });
+    clearInterval(modelTimer);
+    const finalModel = Boolean(store && pager && bootReady &&
+      (exit.kind === "stopped" || (exit.kind === "halt" && exit.code === 0)));
     try {
+      if (pager) channel.send({ type: "stop", finalModel });
       await Promise.all(localWorkers.map(stop => stop()));
       await pager?.close();
+      if (finalModel) saveModel(await receiver);
     } finally {
+      store?.close();
+      store = undefined;
       channel.close();
     }
   }
@@ -102,9 +122,16 @@ export async function bootClusterKernel(kernel, {
   try {
     const hello = await channel.receive();
     expect(hello, "ready");
+    if (jit && hello.jitControl !== 1) throw new Error("Secondary lacks guest JIT control");
     if (hello.digest !== sha256(kernel)) throw new Error("Hosts supplied different kernel images");
     if (cpus - primaryCpus > hello.cores) throw new RangeError("Secondary host lacks the requested available cores");
     if (memoryMiB > hello.maxMemoryMiB) throw new RangeError("Guest exceeds secondary memory budget");
+    if (modelPath !== undefined) {
+      if (hello.pageModel !== 1) throw new Error("Secondary lacks page model checkpoint support");
+      store = openPageModel(modelPath, { kernel: hello.digest, cpus, primaryCpus, memoryMiB, numa });
+      modelStatus.restored = Boolean(store.seed);
+      log(`[fabric] Page model ${store.seed ? "restored" : "cold"}: ${modelPath}`);
+    }
     const t0 = now();
     channel.send({ type: "clock" });
     const sample = await channel.receive();
@@ -114,8 +141,19 @@ export async function bootClusterKernel(kernel, {
     if (!moduleIsMemory64(module) && memoryMiB > 4096) throw new RangeError("More than 4 GiB requires a memory64 SMP kernel");
 
     async function receiveCpuEvents() {
-      while (!stopping) {
+      for (;;) {
         const m = await channel.receive();
+        if (m.type === "page-model-final" && stopping && store) return decodePageModel(m.weights);
+        if (m.type === "page-model" && modelPending) {
+          modelPending = false;
+          if (!stopping) {
+            const weights = decodePageModel(m.weights);
+            try { saveModel(weights); }
+            catch (error) { log(`[fabric] Could not save page model: ${error.message}`); }
+          }
+          continue;
+        }
+        if (stopping && (m.type === "cpu" || m.type === "console")) continue;
         if (m.type === "console") {
           const bytes = Buffer.from(m.bytes, "base64");
           onOutput?.(bytes);
@@ -136,6 +174,7 @@ export async function bootClusterKernel(kernel, {
       spawnCpu(init) {
         try {
           if (!vm) throw new Error("Secondary started before the boot CPU");
+          if (init.jit !== jit) throw new Error("vCPU JIT mode differs from boot CPU configuration");
           const profile = Number(vm.kernel.exports.kw_prof?.value);
           if (!Number.isSafeInteger(profile) || new DataView(init.memory.buffer).getUint32(profile, true) !== 2) {
             throw new Error("Kernel lacks the version 2 per-CPU IRQ address table");
@@ -149,16 +188,27 @@ export async function bootClusterKernel(kernel, {
             };
           }
           if (!pager) {
-            pager = attach(init.memory, channel.fd, true);
+            pager = store?.seed ? attach(init.memory, channel.fd, true, store.seed.primary) : attach(init.memory, channel.fd, true);
             stopWaking = relayWakeups(init.memory, irqSlots, init.irqWord0);
-            receiveCpuEvents().catch(error => { if (!stopping) vm.kernel.fatal(error.message); });
+            receiver = receiveCpuEvents();
+            receiver.catch(error => { if (!stopping) vm.kernel.fatal(error.message); });
           }
           log(`[fabric] Starting CPU ${init.cpu} on ${hello.host}, RAM ${memoryMiB} MiB`);
           channel.send({
-            type: "start", cpus, primaryCpus, memoryMiB, cpu: init.cpu, idle: init.idle.toString(),
+            type: "start", cpus, primaryCpus, memoryMiB, jit: init.jit, cpu: init.cpu, idle: init.idle.toString(),
             irqWord0: init.irqWord0, irqWordSlot, initFlag: init.initFlag,
             epochMs: init.epochMs + clockOffset, consoleBytes: init.console.byteLength,
+            ...(init.cpu === primaryCpus && store && { pageModel: 1, modelSeed: store.seed?.secondary.toString("base64") }),
           });
+          if (init.cpu === primaryCpus && store) {
+            if (typeof pager.exportModel !== "function") throw new Error("Primary pager lacks model export");
+            modelTimer = setInterval(() => {
+              if (modelPending || stopping) return;
+              modelPending = true;
+              channel.send({ type: "page-model-request" });
+            }, 15000);
+            modelTimer.unref();
+          }
           // The guest ends all endpoints together. shutdown() joins the
           // workers before either pager releases its session.
           return { listen(h) { handlers.set(init.cpu, h); }, terminate() {} };
@@ -168,7 +218,7 @@ export async function bootClusterKernel(kernel, {
           throw error;
         }
       },
-    }, { kernel: module, worker: false, jit: false, cpus, memoryMiB, memoryFallbackMiB: [], signal, onOutput, onProgress, log,
+    }, { kernel: module, worker: false, jit, cpus, memoryMiB, memoryFallbackMiB: [], disks, signal, onOutput, onProgress, log,
       ...(numa && { cmdline: `${bundledBoot(module).cmdline ?? ""} kw.numa_split_cpu=${primaryCpus}`.trim() }),
     });
     closed = vm.exited.then(shutdown);
@@ -202,13 +252,18 @@ export async function bootClusterKernel(kernel, {
     } finally {
       clearInterval(measurement);
     }
-    vm.cluster = { primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus, pager, closed };
+    bootReady = true;
+    vm.cluster = { ...(store && { model: modelStatus }), primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus, pager, closed };
     const stop = vm.stop.bind(vm);
     vm.stop = async (...args) => { const exit = await stop(...args); await closed; return exit; };
     return vm;
   } catch (error) {
     if (vm) { await vm.stop(); await closed; }
-    else channel.close();
+    else {
+      clearInterval(modelTimer);
+      store?.close();
+      channel.close();
+    }
     throw error;
   }
 }
@@ -220,26 +275,39 @@ export async function runClusterSecondary(kernel, {
   const channel = session({ control, paging }, signal);
   const workers = [];
   const irqSlots = new Set();
-  let memory, pager, output, stopWaking, primaryCpus, totalCpus;
+  let memory, pager, output, stopWaking, primaryCpus, totalCpus, guestJit, modelEnabled = false, finalModel = false;
   try {
     const module = await loadKernelModule(kernel, { smp: true });
     const memory64 = moduleIsMemory64(module);
-    channel.send({ type: "ready", digest: sha256(kernel), host: hostname(), cores: availableParallelism(), maxMemoryMiB });
+    channel.send({ type: "ready", digest: sha256(kernel), pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB });
     expect(await channel.receive(), "clock");
     channel.send({ type: "clock", time: now() });
     for (;;) {
       const start = await channel.receive();
-      if (start.type === "stop") break;
+      if (start.type === "stop") {
+        finalModel = modelEnabled && start.finalModel === true;
+        break;
+      }
+      if (start.type === "page-model-request" && modelEnabled) {
+        await channel.sendModel("page-model", pager);
+        continue;
+      }
       expect(start, "start");
       checkShape(start.cpus, start.primaryCpus, start.memoryMiB);
+      const jit = start.jit === undefined ? false : start.jit;
+      if (typeof jit !== "boolean") throw new TypeError("Expected a boolean remote vCPU JIT option");
       if (start.memoryMiB > maxMemoryMiB || start.cpus - start.primaryCpus > availableParallelism()) {
         throw new RangeError("Guest exceeds secondary host budget");
       }
       if (!memory) {
         primaryCpus = start.primaryCpus;
         totalCpus = start.cpus;
+        guestJit = jit;
         memory = Kernel.newMemory(start.memoryMiB * 16, memory64, true);
-        pager = attach(memory, channel.fd, false);
+        modelEnabled = start.pageModel === 1;
+        const seed = modelEnabled && start.modelSeed !== undefined ? decodePageModel(start.modelSeed) : undefined;
+        pager = seed ? attach(memory, channel.fd, false, seed) : attach(memory, channel.fd, false);
+        if (modelEnabled && typeof pager.exportModel !== "function") throw new Error("Secondary pager lacks model export");
         log(`[fabric] ${hostname()} attached ${start.memoryMiB} MiB`);
         stopWaking = relayWakeups(memory, irqSlots);
         const ring = new ConsoleRing(new SharedArrayBuffer(start.consoleBytes));
@@ -248,7 +316,7 @@ export async function runClusterSecondary(kernel, {
         });
         output.start();
       }
-      if (start.primaryCpus !== primaryCpus || start.cpus !== totalCpus ||
+      if (jit !== guestJit || start.primaryCpus !== primaryCpus || start.cpus !== totalCpus ||
           start.memoryMiB * 1048576 !== memory.buffer.byteLength ||
           start.cpu !== primaryCpus + workers.length || start.cpu >= totalCpus) {
         throw new Error("Invalid remote vCPU placement");
@@ -262,7 +330,7 @@ export async function runClusterSecondary(kernel, {
       workers.push(startWorker(workerSource, {
         cpu: start.cpu, cpus: totalCpus, idle: BigInt(start.idle),
         initFlag: start.initFlag, irqWord0: start.irqWord0, epochMs: start.epochMs,
-        module, memory, memory64, jit: false, console: output.ring.buffer, consoleFull: "wait",
+        module, memory, memory64, jit: guestJit, console: output.ring.buffer, consoleFull: "wait",
       }, event, error => event({ t: "fatal", msg: error.message })));
     }
   } catch (error) {
@@ -273,7 +341,10 @@ export async function runClusterSecondary(kernel, {
     await Promise.all(workers.map(stop => stop()));
     output?.take();
     output?.stop();
-    try { await pager?.close(); } finally { channel.close(); }
+    try {
+      await pager?.close();
+      if (finalModel) await channel.sendModel("page-model-final", pager);
+    } finally { channel.close(); }
   }
   return pager;
 }

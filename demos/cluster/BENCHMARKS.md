@@ -79,3 +79,37 @@ Across four paired cold 16 MiB scans, increasing the forward window from 2 to 32
 A separate 24-run comparison measured the first-order successor and contextual predictors on held-out access sequences. With an ambiguous recurring page, contextual prediction reduced median unnecessary transfers from 168.5 to 54.5 pages per 864 useful pages. Median useful throughput moved from 48.49 to 49.23 MiB/s. When successors changed halfway through, throughput fell from 43.77 to 30.83 MiB/s across four matched seeds. All 768 epochs passed digest verification. Generate these inputs with `node native/read-ahead-bench.mjs --cases context`. [Per-run measurements](results/context-summary.csv)
 
 The 40-vCPU intermediate trial used RDMA for paging and SSH for guest control. Boot took 232.80 s, setup 57.95 s and the shared-counter command 6.56 s, with a final counter of 2048. A whole-guest predictor comparison needs both control and paging over RDMA, the same kernel and workload in each arm, and measurements from guest startup onward.
+
+## TinyCC inside the distributed guest
+
+Seven fresh boots ran the same AArch64 TinyCC 0.9.27 executable in a 768 MiB guest, with two vCPUs on each Spark. Its SHA-256 was `febe3accc82fdb3ba19100e923bea4159d13d2c30b5cede669aafcecf37079f1`. Both the control stream and the LZ4-compressed paging stream used RDMA. Each build launched four unpinned compiler processes concurrently, each compiling a different 256-function C translation unit. The guest verified the four object hashes against separate native AArch64 compilations with the same executable and sources. All 168 objects matched over six builds per boot. Build time includes the guest shell, compilation, waiting for the four jobs and hashing their outputs. [Workload](compiler-learning.mjs) · [Per-phase timings, hashes and counters](results/compiler-learning.csv)
+
+| Run, in execution order | Boot (s) | Setup (s) | Six builds (s) | Build-phase payload, both ways (GiB) | Audited next-page correct / evaluated | Audited ownership correct / evaluated |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Initial contextual model | 74.523 | 54.791 | 60.923 | 0.432 | Unreported | — |
+| Revised contextual model | 69.191 | 66.647 | 59.937 | 0.445 | 0 / 0 | — |
+| Ownership enabled A | 63.031 | 81.146 | 38.917 | 0.248 | 1,934 / 6,679 (29.0%) | 3,315 / 5,056 (65.6%) |
+| Ownership control A | 66.324 | 25.760 | 52.355 | 0.330 | 1,342 / 5,289 (25.4%) | 0 / 0 |
+| Ownership enabled, 50 µs polling | 41.174 | 51.167 | 42.492 | 0.328 | 1,441 / 5,224 (27.6%) | 2,815 / 4,387 (64.2%) |
+| Ownership control B | 80.621 | 93.052 | 47.013 | 0.385 | 2,466 / 8,058 (30.6%) | 0 / 0 |
+| Ownership enabled B | 76.262 | 102.100 | 86.306 | 0.637 | 2,625 / 9,313 (28.2%) | 4,367 / 6,684 (65.3%) |
+
+The first two runs issued zero speculative page reads. The revised model recorded 188,618 observations and made zero next-page evaluations. The last five runs used the same pager build. The ownership model can request exclusive access when a read is likely to be followed by a write. It periodically withholds that request to check whether a write actually follows. The audit columns combine the two role snapshots over the whole session. In pair A, enabling ownership reduced six-build time by 25.7%. In the reverse-order pair B, enabling ownership increased it by 83.6%. The 50 µs paging-bridge poll ran once. Build placement was unpinned, setup times ranged from 25.8 to 102.1 seconds, and the six builds in a session shared one boot. These runs establish correctness and audit precision under the observed load. They leave the causal effect on compiler speed unresolved.
+
+The CSV records exact primary counter deltas at boot, setup and each build boundary. Secondary phase deltas use the latest telemetry timestamp at or before each primary checkpoint, with observed offsets of 25–1,988 ms. The primary role snapshot precedes shutdown. The secondary snapshot follows shutdown and supplies the reciprocal final primary transfer totals. Both endpoints reported matching send/receive byte counts on all 14 RDMA bridges. The paging stream includes protocol framing in addition to the page payload. The control bridge logged byte counts without endpoint labels, so its two rows are ordered by bytes sent.
+
+## Preparing the Rspack guest build disk
+
+Run the disk preparer on AArch64 Ubuntu. It creates a 20 GiB sparse ext4 image containing a one-commit bare Rspack mirror at `07c8868736de8abeb1706f99b1ad2f2ce4d893e7`, the GNU compiler and linker, the matching system libraries, the installed AArch64 Rust nightly and the locked Cargo crate cache. Provisioning needs network access to GitHub and the Cargo registry. The guest clones the mirror into `/work/rspack` and runs Cargo offline. No Rspack compilation takes place on the preparation host. [Disk preparer](prepare-rspack-disk.py) · [Guest build workload](rspack-learning.mjs)
+
+Install the host prerequisites once, then run the preparer as an ordinary user in the lab checkout.
+
+```sh
+sudo apt-get install build-essential git make cmake pkg-config libssl-dev perl bash coreutils dash tar e2fsprogs ca-certificates
+rustup toolchain install nightly-2026-11-13 --profile minimal
+python3 demos/cluster/prepare-rspack-disk.py ./rspack-build.img
+```
+
+The script checks the installed `rustc` build and target. Use `--toolchain /path/to/nightly-2026-11-13-aarch64-unknown-linux-gnu` for a custom installation. The host stages dependencies with a temporary home, and only the pinned mirror, public dependency data and build tools enter the image. A read-only filesystem check precedes publication to a new output path. Use `--size-gib` to change logical capacity. Temporary staging uses the output directory’s filesystem.
+
+Pass the image path as `PAGER_RSPACK_DISK` to the primary cluster workload. Its chroot uses `PATH=/toolchain/bin:/usr/bin:/bin`, `HOME=/home`, `CARGO_HOME=/cargo` and `CARGO_NET_OFFLINE=true`. An interactive login shell inside the mounted image gets the same settings from `/etc/profile`.

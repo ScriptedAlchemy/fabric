@@ -54,6 +54,7 @@ def main():
                             metavar=("SSH_HOST", "BINARY", "SOCKET", "DEVICE", "GID_INDEX", "LINK_IP"))
         parser.add_argument("--" + role + "-port", type=int, default=1)
         parser.add_argument("--" + role + "-master")
+    parser.add_argument("--poll-us", type=int, choices=range(101), metavar="0..100", default=0)
     args = parser.parse_args()
     processes = []
     try:
@@ -61,8 +62,10 @@ def main():
         for role, attr in [("listen", "primary"), ("connect", "secondary")]:
             host, binary, socket, dev, gid, address = getattr(args, attr)
             addresses.append(address)
-            process = start(host, [binary, role, socket, dev, str(getattr(args, attr + "_port")), gid],
-                            getattr(args, attr + "_master"))
+            command = [binary, role, socket, dev, str(getattr(args, attr + "_port")), gid]
+            if args.poll_us:
+                command.append(str(args.poll_us))
+            process = start(host, command, getattr(args, attr + "_master"))
             processes.append(process)
         exchange(processes, addresses)
         with selectors.DefaultSelector() as select:

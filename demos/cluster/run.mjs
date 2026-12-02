@@ -21,17 +21,29 @@ const manifest = /^https?:\/\//.test(manifestPath) ? new URL(manifestPath) : pat
 const { attach: attachNative } = createRequire(import.meta.url)(resolve(addonPath));
 const benchmark = process.env.PAGER_BENCH === "1";
 const contextual = process.env.PAGER_CONTEXT === "1";
+const logistic = process.env.PAGER_OWNERSHIP === "logistic";
+const ownership = logistic || process.env.PAGER_OWNERSHIP === "1";
 const learned = contextual || process.env.PAGER_LEARNED === "1";
 const window = Number(process.env.PAGER_WINDOW ?? 2);
 const readAhead = learned || process.env.PAGER_READ_AHEAD === "1";
 const compression = process.env.PAGER_COMPRESSION === "1";
+const rspackDisk = process.env.PAGER_RSPACK_DISK;
 const measureProof = process.env.PAGER_MEASURE_PROOF === "1";
-const attach = (memory, fd, primary) => {
+let telemetry;
+const attach = (memory, fd, primary, modelSeed) => {
   const options = [readAhead, benchmark || measureProof, compression];
-  if (learned || window !== 2) options.push(learned);
-  if (contextual || window !== 2) options.push(window);
-  if (contextual) options.push(true);
-  return attachNative(memory, fd, primary, ...options);
+  if (modelSeed || ownership || learned || window !== 2) options.push(learned);
+  if (modelSeed || ownership || contextual || window !== 2) options.push(window);
+  if (modelSeed || ownership || contextual) options.push(contextual);
+  if (modelSeed || ownership) options.push(ownership);
+  if (logistic || modelSeed) options.push(modelSeed ?? null);
+  if (logistic) options.push("logistic");
+  const pager = attachNative(memory, fd, primary, ...options);
+  if (process.env.PAGER_COMPILER === "1" || rspackDisk) {
+    telemetry = setInterval(() => console.log("LEARNING", JSON.stringify({ timeMs: Date.now(), ...pager.stats() })), 2000);
+    telemetry.unref();
+  }
+  return pager;
 };
 const paths = ["control", "paging"].map(name => join(socketDir, name));
 
@@ -50,6 +62,7 @@ if (role === "secondary") {
     const pager = await joinNodeMachine(manifest, { control, paging, attach, maxMemoryMiB: Number(workload ?? 256) });
     console.log(`Secondary ${hostname()} page transfers: ${JSON.stringify(pager.stats())}`);
   } finally {
+    clearInterval(telemetry);
     for (const server of listeners) if (server.listening) server.close();
   }
 } else {
@@ -58,10 +71,16 @@ if (role === "secondary") {
     await once(socket, "connect");
     return socket;
   }));
+  let disk;
   try {
+    if (rspackDisk) {
+      const { ClusterFileDisk } = await import("../../federation/cluster-disk.mjs");
+      disk = new ClusterFileDisk(resolve(rspackDisk));
+    }
+    const disks = disk ? [disk] : undefined;
     const bootStart = performance.now();
     const vm = await bootNodeMachine(manifest, {
-      cluster: { numa: process.env.PAGER_NUMA === "1", peer: { control, paging }, attach, onOutput: bytes => process.stderr.write(bytes), bootTimeoutMs: Number(process.env.UNKERNEL_BOOT_TIMEOUT_MS ?? 240_000) }, cpus: Number(cpuCount), memoryMiB: Number(memorySize),
+      cluster: { disks, jit: process.env.PAGER_GUEST_JIT === "1", modelPath: process.env.PAGER_MODEL_PATH, numa: process.env.PAGER_NUMA === "1", peer: { control, paging }, attach, onOutput: bytes => process.stderr.write(bytes), bootTimeoutMs: Number(process.env.UNKERNEL_BOOT_TIMEOUT_MS ?? 240_000) }, cpus: Number(cpuCount), memoryMiB: Number(memorySize),
     });
     try {
       const bootMs = performance.now() - bootStart;
@@ -70,31 +89,41 @@ if (role === "secondary") {
       } else {
         const counters = trackPageTransfers(vm.cluster.pager);
         let started = bootStart;
-        function checkpoint(phase) {
+        function checkpoint(phase, extra) {
           if (!measureProof) return;
           const delta = counters();
           assert.equal(delta.compression, compression);
           const end = performance.now();
-          console.log("PROOF", JSON.stringify({ phase, wallMs: end - started, readAhead, learned, contextual, window,
-            primaryCpus: vm.cluster.primaryCpus, remoteCpus: vm.cluster.remoteCpus, ...delta }));
+          console.log("PROOF", JSON.stringify({ phase, ...extra, timeMs: Date.now(), wallMs: end - started, readAhead, learned, contextual, ownership, window,
+            model: vm.cluster.model, logistic, primaryCpus: vm.cluster.primaryCpus, remoteCpus: vm.cluster.remoteCpus, ...delta }));
           started = end;
         }
         checkpoint("boot");
-        console.log(`Online vCPUs: ${(await vm.exec("cat", ["/sys/devices/system/cpu/online"])).stdout.trim()}`);
-        await vm.mount("/proof", { threads: new Uint8Array(await readFile(workload)) }, { readOnly: true });
-        const copy = await vm.exec("sh", ["-ec", "cp /proof/threads /tmp/threads && chmod 700 /tmp/threads"]);
-        assert.equal(copy.exitCode, 0, JSON.stringify(copy));
-        checkpoint("setup");
-        const result = await vm.exec("/tmp/threads", []);
-        assert.equal(result.exitCode, 0, JSON.stringify(result));
-        console.log(`Primary ${hostname()}, secondary ${vm.cluster.remoteHost}: ${result.stdout.trim()}`);
-        checkpoint("command");
+        if (rspackDisk) {
+          const { measureRspack } = await import("./rspack-learning.mjs");
+          await measureRspack(vm, checkpoint);
+        } else if (process.env.PAGER_COMPILER === "1") {
+          const { measureCompiler } = await import("./compiler-learning.mjs");
+          await measureCompiler(vm, workload, checkpoint);
+        } else {
+          console.log(`Online vCPUs: ${(await vm.exec("cat", ["/sys/devices/system/cpu/online"])).stdout.trim()}`);
+          await vm.mount("/proof", { threads: new Uint8Array(await readFile(workload)) }, { readOnly: true });
+          const copy = await vm.exec("sh", ["-ec", "cp /proof/threads /tmp/threads && chmod 700 /tmp/threads"]);
+          assert.equal(copy.exitCode, 0, JSON.stringify(copy));
+          checkpoint("setup");
+          const result = await vm.exec("/tmp/threads", []);
+          assert.equal(result.exitCode, 0, JSON.stringify(result));
+          console.log(`Primary ${hostname()}, secondary ${vm.cluster.remoteHost}: ${result.stdout.trim()}`);
+          checkpoint("command");
+        }
         console.log(`Primary page transfers: ${JSON.stringify(vm.cluster.pager.stats())}`);
       }
     } finally {
       await vm.stop();
     }
   } finally {
+    clearInterval(telemetry);
+    disk?.close();
     control.destroy();
     paging.destroy();
   }

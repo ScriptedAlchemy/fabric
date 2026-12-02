@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { crc32 } from "node:zlib";
+import { openPageModel } from "../federation/page-model.mjs";
+
+const shape = { kernel: "a".repeat(64), cpus: 4, primaryCpus: 2, memoryMiB: 128, numa: true };
+
+function weights(prior, version = 1) {
+  const bytes = Buffer.alloc(version === 2 ? 408 : 36);
+  bytes.write("UKPM");
+  [version, version === 2 ? 3 : 1, 65536, 2048].forEach((n, i) => bytes.writeUInt32LE(n, 4 + 4 * i));
+  bytes.fill(prior, 28, 32);
+  if (version === 2) {
+    bytes.writeBigUInt64LE(42n, 32);
+    bytes.writeFloatLE(0.125, 40);
+  }
+  bytes.writeUInt32LE(crc32(bytes.subarray(0, -4)), bytes.length - 4);
+  return bytes;
+}
+
+test("a single writer atomically replaces both page models and restores only the matching machine", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "uk-model-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "weights");
+  const first = openPageModel(path, shape);
+  try {
+    assert.equal(first.seed, undefined);
+    first.save(weights(6), weights(7));
+    assert.throws(() => openPageModel(path, shape), /locked/);
+    first.save(weights(8), weights(9));
+    if ((await readdir(dir)).includes("weights-journal")) assert.equal((await stat(path + "-journal")).size, 0);
+    const damaged = weights(10);
+    damaged[31] ^= 1;
+    assert.throws(() => first.save(weights(10), damaged), /Invalid/);
+    assert.throws(() => openPageModel(path, shape), /locked/);
+  } finally { first.close(); }
+
+  for (const change of [{ kernel: "b".repeat(64) }, { primaryCpus: 1 }, { memoryMiB: 256 }, { numa: false }]) {
+    assert.throws(() => openPageModel(path, { ...shape, ...change }), /different kernel or machine shape/);
+  }
+  const second = openPageModel(path, shape);
+  try {
+    assert.deepEqual(second.seed, { primary: weights(8), secondary: weights(9) });
+    second.save(weights(10, 2), weights(11, 2));
+  } finally { second.close(); }
+  const logistic = openPageModel(path, shape);
+  try { assert.deepEqual(logistic.seed, { primary: weights(10, 2), secondary: weights(11, 2) }); }
+  finally { logistic.close(); }
+  assert.deepEqual(await readdir(dir), ["weights"]);
+
+  const db = new DatabaseSync(path);
+  db.prepare("UPDATE model SET p=? WHERE id=1").run(weights(10));
+  db.close();
+  assert.throws(() => openPageModel(path, shape), /checksum mismatch/);
+});
+
+
+test("a crashed writer releases its lock and the next session recovers its last committed pair", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "uk-recover-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "weights");
+  const source = `
+    import { openPageModel } from ${JSON.stringify(new URL("../federation/page-model.mjs", import.meta.url).href)};
+    const model = openPageModel(process.argv[1], JSON.parse(process.argv[2]));
+    model.save(Buffer.from(process.argv[3], "hex"), Buffer.from(process.argv[4], "hex"));
+    process.send("committed");
+    process.on("message", () => {});
+  `;
+  const writer = spawn(process.execPath, ["--input-type=module", "-e", source, path, JSON.stringify(shape),
+    weights(7).toString("hex"), weights(9).toString("hex")], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  const exited = once(writer, "exit");
+  try {
+    const ready = await Promise.race([once(writer, "message"), exited.then(() => { throw new Error("Writer exited early"); })]);
+    assert.equal(ready[0], "committed");
+    assert.throws(() => openPageModel(path, shape), /locked/);
+  } finally {
+    writer.kill("SIGKILL");
+    await exited;
+  }
+  const recovered = openPageModel(path, shape);
+  try { assert.deepEqual(recovered.seed, { primary: weights(7), secondary: weights(9) }); }
+  finally { recovered.close(); }
+});

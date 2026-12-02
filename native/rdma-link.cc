@@ -9,6 +9,8 @@
 #include <unistd.h>
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -175,13 +177,19 @@ struct Link {
     }
     ready.pop_front();
   }
-  void bridge(int fd) {
+  void bridge(int fd, unsigned spinUs) {
+    using Clock = std::chrono::steady_clock;
+    auto deadline = Clock::time_point::min();
     while (!(localEof && peerEof && ready.empty() && available.size() == depth)) {
       completions();
       if (localEof && peerEof && ready.empty() && available.size() == depth) break;
       short io = (!localEof && !available.empty() ? POLLIN : 0) | (!ready.empty() ? POLLOUT : 0);
       pollfd fds[] = {{events->fd, POLLIN, 0}, {io ? fd : -1, io, 0}, {STDIN_FILENO, POLLIN, 0}};
-      int n = poll(fds, 3, -1);
+      // Fresh page requests often produce an immediate reply. Poll briefly after
+      // useful work so these replies can bypass interrupt moderation.
+      bool spinning = spinUs && Clock::now() < deadline;
+      int n = poll(fds, 3, spinning ? 0 : -1);
+      if (!n) continue;
       if (n < 0 && errno == EINTR) continue;
       need(n > 0 && !fds[2].revents, "live SSH control session");
       if (fds[0].revents) {
@@ -190,6 +198,7 @@ struct Link {
         ibv_ack_cq_events(cq, 1);
         need(ibv_req_notify_cq(cq, 0) == 0, "rearm completions");
       }
+      if (spinUs && fds[1].revents) deadline = Clock::now() + std::chrono::microseconds(spinUs);
       if ((io & POLLIN) && (fds[1].revents & (POLLIN | POLLHUP | POLLERR))) sendFrom(fd);
       if ((io & POLLOUT) && (fds[1].revents & (POLLOUT | POLLHUP | POLLERR))) writeTo(fd);
     }
@@ -203,11 +212,17 @@ struct Link {
 };
 }
 int main(int argc, char** argv) {
-  need(argc == 6, "rdma-link listen|connect UNIX_SOCKET RDMA_DEVICE PORT GID_INDEX");
+  need(argc == 6 || argc == 7, "rdma-link listen|connect UNIX_SOCKET RDMA_DEVICE PORT GID_INDEX [POLL_MICROSECONDS]");
+  unsigned spinUs = 0;
+  if (argc == 7) {
+    const char* end = argv[6] + std::strlen(argv[6]);
+    auto parsed = std::from_chars(argv[6], end, spinUs);
+    need(parsed.ec == std::errc{} && parsed.ptr == end && spinUs <= 100, "poll budget must be 0..100 microseconds");
+  }
   unsigned port, index;
   need(std::sscanf(argv[4], "%u", &port) == 1 && port && port <= 255 &&
        std::sscanf(argv[5], "%u", &index) == 1 && index <= 255, "port and GID index");
   Link link(argv[3], port, index);
   int fd = localSocket(argv[1], argv[2]);
-  link.bridge(fd); close(fd);
+  link.bridge(fd, spinUs); close(fd);
 }
