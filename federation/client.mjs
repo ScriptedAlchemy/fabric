@@ -6,7 +6,7 @@ async function identify(source) {
   for (const input of form.elements) input.disabled = true;
   output.value = "Booting…";
   try {
-    const vm = await bootBrowserMachine(source, { memoryMiB: 128 });
+    const vm = await bootBrowserMachine(source);
     try {
       const result = await vm.exec("uname", ["-sm"]);
       if (result.exitCode !== 0) throw new Error(result.stderr);

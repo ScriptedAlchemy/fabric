@@ -7,9 +7,12 @@ const reason = "a browser has no userfaultfd, native pager or RDMA transport";
 
 export { FabricUnavailableError };
 
-export async function boot(kernel, options) {
+export const hostName = "browser";
+
+export async function boot(kernel, { cpus = globalThis.navigator?.hardwareConcurrency ?? 1, memoryMiB, signal, onProgress } = {}) {
+  if (kernel === undefined && __UNKERNEL_BUNDLED_CPU_LIMIT__) cpus = Math.min(cpus, __UNKERNEL_BUNDLED_CPU_LIMIT__);
   kernel ??= new URL("unkernel.wasm", __webpack_public_path__);
-  return createKernel({ kernel, worker: true, cpus: options.cpus, memoryMiB: options.memoryMiB });
+  return createKernel({ kernel, worker: true, cpus, memoryMiB, signal, onProgress });
 }
 
 export async function capabilities() {

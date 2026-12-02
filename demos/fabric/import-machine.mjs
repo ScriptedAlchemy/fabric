@@ -18,7 +18,7 @@ const federation = createInstance({
 const machine = await federation.loadRemote("unkernel_remote/machine");
 const capabilities = await machine.capabilities();
 console.log(JSON.stringify(capabilities));
-const vm = await machine.boot({ memoryMiB: 128 });
+const vm = await machine.boot();
 try {
   const { stdout } = await vm.exec("uname", ["-sm"]);
   console.log(`Booted ${stdout.trim()} from ${entry}`);

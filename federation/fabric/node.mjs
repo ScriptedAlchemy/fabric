@@ -1,7 +1,9 @@
+import { availableParallelism, hostname } from "node:os";
 import { createKernel } from "unkernel";
-import { bootClusterKernel, checkShape, endpointStats, runClusterSecondary } from "../cluster-cpu.mjs";
+import { bootClusterKernel, endpointStats, runClusterSecondary } from "../cluster-cpu.mjs";
 import { readAsset, readTextAsset } from "./assets.mjs";
 import { probeCapabilities, requireCapabilities } from "./capabilities.mjs";
+import { checkCpuRequest } from "./cpus.mjs";
 import { FabricUnavailableError } from "./errors.mjs";
 import { loadAddon } from "./native.mjs";
 import { fabricOwnership } from "./ownership.mjs";
@@ -11,6 +13,8 @@ import { openPeer } from "./transport.mjs";
 export { probeCapabilities as capabilities };
 
 export { FabricUnavailableError };
+
+export const hostName = hostname();
 
 async function kernelBytes(kernel, base) {
   if (kernel === undefined) return readAsset("unkernel.wasm", base);
@@ -34,17 +38,18 @@ async function prepare({ transport, policy: requested, assetBase: base, attach }
   return { policy, capabilities, attach: pagerAttach(pager.exports, policy) };
 }
 
-export async function boot(kernel, options) {
-  return createKernel({ kernel: kernel ?? await readAsset("unkernel.wasm"), worker: true, cpus: options.cpus, memoryMiB: options.memoryMiB, disks: options.disks, jit: options.jit });
+export async function boot(kernel, { cpus = availableParallelism(), memoryMiB, disks, jit, signal, onProgress } = {}) {
+  if (kernel === undefined && __UNKERNEL_BUNDLED_CPU_LIMIT__) cpus = Math.min(cpus, __UNKERNEL_BUNDLED_CPU_LIMIT__);
+  return createKernel({ kernel: kernel ?? await readAsset("unkernel.wasm"), worker: true, cpus, memoryMiB, disks, jit, signal, onProgress });
 }
 
 /**
  * One Linux guest across two hosts. This host runs CPU 0, boots the kernel and
  * arbitrates page ownership. Returns an ordinary Unkernel VM with `vm.fabric`.
  */
-export async function bootFabric(kernel, { cpus, memoryMiB, signal, fabric }) {
-  const { transport, assetBase: base, primaryCpus = Math.ceil(cpus / 2), numa, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress } = fabric;
-  checkShape(cpus, primaryCpus, memoryMiB);
+export async function bootFabric(kernel, { cpus, memoryMiB = 256, signal, fabric }) {
+  const { transport, assetBase: base, primaryCpus, numa, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress } = fabric;
+  checkCpuRequest(cpus, primaryCpus, memoryMiB);
   const { policy, capabilities, attach } = await prepare(fabric);
   const [bytes, workerSource] = await Promise.all([kernelBytes(kernel, base), readTextAsset("worker/cluster-cpu-worker.js", base)]);
   const peer = await openPeer("primary", transport, { base, signal });
@@ -52,6 +57,7 @@ export async function bootFabric(kernel, { cpus, memoryMiB, signal, fabric }) {
   try {
     vm = await bootClusterKernel(bytes, {
       cpus, primaryCpus, memoryMiB, signal, numa, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress,
+      bundledCpuLimit: kernel === undefined && base === undefined ? __UNKERNEL_BUNDLED_CPU_LIMIT__ : undefined,
       peer: { control: peer.control, paging: peer.paging }, attach, workerSource, policy, capabilities,
     });
   } catch (error) {
@@ -67,7 +73,7 @@ export async function bootFabric(kernel, { cpus, memoryMiB, signal, fabric }) {
     role: "primary", policy, capabilities, remoteCapabilities: vm.cluster.remoteCapabilities,
     transport: { kind: peer.kind, reason: peer.reason, offers: peer.offers },
     hosts: { primary: vm.cluster.primaryHost, secondary: vm.cluster.remoteHost },
-    cpus: { primary: [0, vm.cluster.primaryCpus - 1], secondary: [vm.cluster.primaryCpus, cpus - 1] },
+    cpus: { primary: [0, vm.cluster.primaryCpus - 1], secondary: [vm.cluster.primaryCpus, vm.cluster.primaryCpus + vm.cluster.remoteCpus - 1] },
     stats: vm.cluster.stats,
     ownership: fabricOwnership(vm.cluster.pager, policy, vm.cluster.model),
     get receipts() { return receipts; },

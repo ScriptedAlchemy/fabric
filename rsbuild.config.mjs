@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
@@ -13,6 +14,12 @@ const kernelAsset = {
   to: "unkernel.wasm",
 };
 
+const bundledModule = new WebAssembly.Module(readFileSync(kernelAsset.from));
+const cpuSection = WebAssembly.Module.customSections(bundledModule, "unkernel.smp-cpus")[0];
+// The pinned npm kernel predates the metadata and was built with NR_CPUS=16.
+const bundledCpuLimit = cpuSection ? new DataView(cpuSection).getUint32(0, true)
+  : kernelAsset.from === require.resolve("unkernel/unkernel.wasm") ? 16 : undefined;
+
 function remote(environment, target, exposes) {
   return pluginModuleFederation({
     name: "unkernel_remote",
@@ -27,7 +34,7 @@ function remote(environment, target, exposes) {
 }
 
 export default defineConfig({
-  source: { entry: {} },
+  source: { entry: {}, define: { __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit) ?? "undefined" } },
   output: { cleanDistPath: !process.env.UNKERNEL_BUILD_DIR },
   server: { cors: { origin: /^https?:\/\/127\.0\.0\.1(:\d+)?$/ } },
   environments: {

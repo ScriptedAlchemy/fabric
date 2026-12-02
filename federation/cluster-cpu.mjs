@@ -8,6 +8,7 @@ import { bundledBoot, createKernelOn, loadKernelModule, moduleIsMemory64 } from 
 import { nodePlatform } from "#unkernel-platform";
 import { ConsoleRing, ConsoleRingReader } from "../third_party/unkernel/js/core/console-ring.ts";
 
+import { checkCpuRequest, negotiateCpus } from "./fabric/cpus.mjs";
 import { decodePageModel, openPageModel } from "./page-model.mjs";
 
 const platform = nodePlatform(bundledKernelUrl);
@@ -87,9 +88,8 @@ export function endpointStats(pager) {
 }
 
 export function checkShape(cpus, primaryCpus, memoryMiB) {
-  if (!Number.isSafeInteger(cpus) || !Number.isSafeInteger(primaryCpus) ||
-      primaryCpus < 1 || primaryCpus >= cpus) throw new RangeError("Both hosts need at least one vCPU");
-  if (!Number.isSafeInteger(memoryMiB) || memoryMiB < 64) throw new RangeError("Expected at least 64 MiB of guest RAM");
+  if (cpus === undefined || primaryCpus === undefined) throw new RangeError("Both hosts need at least one vCPU");
+  checkCpuRequest(cpus, primaryCpus, memoryMiB);
 }
 
 function expect(message, type) {
@@ -109,10 +109,10 @@ function startWorker(source, init, onMessage, onError) {
 }
 
 export async function bootClusterKernel(kernel, {
-  cpus, primaryCpus = Math.ceil(cpus / 2), memoryMiB, peer, attach, workerSource, signal, numa = false, disks, modelPath, jit = false,
+  cpus, primaryCpus, memoryMiB, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, disks, modelPath, jit = false,
   policy, capabilities, log = console.error, onOutput, onProgress, bootTimeoutMs = 120_000,
 }) {
-  checkShape(cpus, primaryCpus, memoryMiB);
+  checkCpuRequest(cpus, primaryCpus, memoryMiB);
   if (typeof jit !== "boolean") throw new TypeError("Expected a boolean guest JIT option");
   if (typeof workerSource !== "string" || !workerSource) throw new TypeError("Missing cluster CPU worker source");
   if (primaryCpus > availableParallelism()) throw new RangeError("Primary host lacks the requested available cores");
@@ -161,7 +161,10 @@ export async function bootClusterKernel(kernel, {
     if (policy?.compression === "lz4" && !(hello.capabilities?.lz4 && capabilities?.lz4?.available)) {
       throw new Error("LZ4 page compression needs liblz4.so.1 on both hosts");
     }
-    if (cpus - primaryCpus > hello.cores) throw new RangeError("Secondary host lacks the requested available cores");
+    ({ cpus, primaryCpus } = negotiateCpus(cpus, primaryCpus, availableParallelism(), hello.cores));
+    if (bundledCpuLimit && cpus > bundledCpuLimit) {
+      throw new RangeError(`The bundled kernel supports ${bundledCpuLimit} CPUs; this guest needs ${cpus}. Build the remote with a larger SMP kernel.`);
+    }
     if (memoryMiB > hello.maxMemoryMiB) throw new RangeError("Guest exceeds secondary memory budget");
     if (modelPath !== undefined) {
       if (hello.pageModel !== 1) throw new Error("Secondary lacks page model checkpoint support");
