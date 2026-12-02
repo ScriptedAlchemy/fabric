@@ -43,7 +43,7 @@ function delta(after, before = {}) {
   const out = {};
   for (const [key, value] of Object.entries(after ?? {})) {
     // Fault counters reset on every snapshot, so they already cover one phase.
-    if (typeof value === "number" && !["timeMs", "windowPeak", "windowInFlightPeak", "prefetchInFlight", "modelRestored", "pageSize",
+    if (typeof value === "number" && !["timeMs", "windowPeak", "windowInFlightPeak", "prefetchInFlight", "modelRestored", "ownershipMlTrainingCount", "pageSize",
       "readFaults", "writeFaults", "faultedPages", "loadAverage1m", "otherNodeProcesses", "rdmaBridges"].includes(key)) {
       out[key] = value - (before[key] ?? 0);
     } else if (key !== "timeMs") out[key] = value;

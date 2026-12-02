@@ -7,6 +7,7 @@ import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { measureLocality, trackPageTransfers } from "./measure.mjs";
+import { normalizePolicy, pagerAttach } from "../../federation/fabric/policy.mjs";
 import { bootNodeMachine, joinNodeMachine } from "../../federation/node.mjs";
 
 const [role, socketDir, manifestPath, addonPath, workload, cpuCount = "2", memorySize = "128"] = process.argv.slice(2);
@@ -18,28 +19,28 @@ const dir = await stat(socketDir);
 assert.ok(dir.isDirectory() && dir.uid === process.getuid() && (dir.mode & 0o077) === 0,
   "Use a private socket directory owned by the current user");
 const manifest = /^https?:\/\//.test(manifestPath) ? new URL(manifestPath) : pathToFileURL(resolve(manifestPath));
-const { attach: attachNative } = createRequire(import.meta.url)(resolve(addonPath));
+for (const name of ["PAGER_CONTEXT", "PAGER_LEARNED", "PAGER_LEARN_AFFINITY"]) {
+  if (process.env[name] && process.env[name] !== "0") throw new Error(name + " was retired. Choose ownership with PAGER_OWNERSHIP=logistic|off and sequential reads with PAGER_READ_AHEAD=0|1.");
+}
 const benchmark = process.env.PAGER_BENCH === "1";
-const contextual = process.env.PAGER_CONTEXT === "1";
-const logistic = process.env.PAGER_OWNERSHIP === "logistic";
-const ownership = logistic || process.env.PAGER_OWNERSHIP === "1";
-const learned = contextual || process.env.PAGER_LEARNED === "1";
-const window = Number(process.env.PAGER_WINDOW ?? 2);
-const readAhead = learned || process.env.PAGER_READ_AHEAD === "1";
-const compression = process.env.PAGER_COMPRESSION === "1";
-const rspackDisk = process.env.PAGER_RSPACK_DISK;
 const measureProof = process.env.PAGER_MEASURE_PROOF === "1";
+const readAhead = process.env.PAGER_READ_AHEAD === "1";
+const compression = process.env.PAGER_COMPRESSION === "1";
+const requested = process.env.PAGER_OWNERSHIP ?? "logistic";
+if (requested === "1") throw new Error("PAGER_OWNERSHIP=1 was retired. Use logistic or off.");
+const policy = normalizePolicy({
+  ownership: requested === "0" ? "off" : requested,
+  predictor: readAhead ? "window" : "off", window: Number(process.env.PAGER_WINDOW ?? 2),
+  compression: compression ? "lz4" : "off", measure: benchmark || measureProof,
+});
+const rspackDisk = process.env.PAGER_RSPACK_DISK;
+const modelPath = policy.ownership === "logistic"
+  ? process.env.PAGER_MODEL_PATH ?? (rspackDisk ? resolve(rspackDisk) + ".model" : undefined) : undefined;
+const attachNative = pagerAttach(createRequire(import.meta.url)(resolve(addonPath)), policy);
 let telemetry;
 const attach = (memory, fd, primary, modelSeed) => {
-  const options = [readAhead, benchmark || measureProof, compression];
-  if (modelSeed || ownership || learned || window !== 2) options.push(learned);
-  if (modelSeed || ownership || contextual || window !== 2) options.push(window);
-  if (modelSeed || ownership || contextual) options.push(contextual);
-  if (modelSeed || ownership) options.push(ownership);
-  if (logistic || modelSeed) options.push(modelSeed ?? null);
-  if (logistic) options.push("logistic");
-  const pager = attachNative(memory, fd, primary, ...options);
-  if (process.env.PAGER_COMPILER === "1" || rspackDisk) {
+  const pager = attachNative(memory, fd, primary, modelSeed);
+  if (measureProof || process.env.PAGER_COMPILER === "1" || rspackDisk) {
     telemetry = setInterval(() => console.log("LEARNING", JSON.stringify({ timeMs: Date.now(), ...pager.stats() })), 2000);
     telemetry.unref();
   }
@@ -59,7 +60,7 @@ if (role === "secondary") {
     console.log(`Secondary ready on ${hostname()}`);
     const [control, paging] = await Promise.all(peers);
     for (const server of listeners) server.close();
-    const { stats } = await joinNodeMachine(manifest, { control, paging, attach, maxMemoryMiB: Number(workload ?? 256) });
+    const { stats } = await joinNodeMachine(manifest, { control, paging, attach, policy, maxMemoryMiB: Number(workload ?? 256) });
     console.log(`Secondary ${hostname()} page transfers: ${JSON.stringify(stats)}`);
   } finally {
     clearInterval(telemetry);
@@ -80,7 +81,7 @@ if (role === "secondary") {
     const disks = disk ? [disk] : undefined;
     const bootStart = performance.now();
     const vm = await bootNodeMachine(manifest, {
-      cluster: { disks, residencyAffinity: process.env.PAGER_RESIDENCY_AFFINITY === "1", jit: process.env.PAGER_GUEST_JIT === "1", modelPath: process.env.PAGER_MODEL_PATH, numa: process.env.PAGER_NUMA === "1", peer: { control, paging }, attach, onOutput: bytes => process.stderr.write(bytes), bootTimeoutMs: Number(process.env.UNKERNEL_BOOT_TIMEOUT_MS ?? 240_000) }, cpus: Number(cpuCount), memoryMiB: Number(memorySize),
+      cluster: { disks, residencyAffinity: process.env.PAGER_RESIDENCY_AFFINITY === "1", jit: process.env.PAGER_GUEST_JIT === "1", policy, modelPath, numa: process.env.PAGER_NUMA === "1", peer: { control, paging }, attach, onOutput: bytes => process.stderr.write(bytes), bootTimeoutMs: Number(process.env.UNKERNEL_BOOT_TIMEOUT_MS ?? 240_000) }, cpus: Number(cpuCount), memoryMiB: Number(memorySize),
     });
     try {
       const bootMs = performance.now() - bootStart;
@@ -94,8 +95,8 @@ if (role === "secondary") {
           const delta = counters();
           assert.equal(delta.compression, compression);
           const end = performance.now();
-          console.log("PROOF", JSON.stringify({ phase, ...extra, timeMs: Date.now(), wallMs: end - started, readAhead, learned, contextual, ownership, window,
-            model: vm.cluster.model, primaryJit: rspackDisk ? vm.stats().jit : undefined, logistic, primaryCpus: vm.cluster.primaryCpus, remoteCpus: vm.cluster.remoteCpus, ...delta }));
+          console.log("PROOF", JSON.stringify({ phase, ...extra, timeMs: Date.now(), wallMs: end - started, policy,
+            model: vm.cluster.model, primaryJit: rspackDisk ? vm.stats().jit : undefined, primaryCpus: vm.cluster.primaryCpus, remoteCpus: vm.cluster.remoteCpus, ...delta }));
           started = end;
         }
         checkpoint("boot");

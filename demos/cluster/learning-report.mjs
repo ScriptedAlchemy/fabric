@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 
 const [primary, secondary] = process.argv.slice(2);
 if (!primary || !secondary) throw new Error("Expected primary and secondary benchmark log paths");
-const fields = ["modelObservations", "modelEvaluated", "modelCorrect", "learnedIssued", "ownershipPredictions",
+const fields = ["ownershipMlObserved", "ownershipPredictions",
   "ownershipAudited", "ownershipCorrect", "ownershipMlEvaluated", "ownershipMlBrierSum", "wireBytesSent", "wireBytesReceived"];
 console.log(["role", "phase", "fromMs", "toMs", ...fields, "ownershipMlTrainingCount", "modelRestored"].join(","));
 const boundaries = [];

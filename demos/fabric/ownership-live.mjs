@@ -21,7 +21,7 @@ const entry = URL.canParse(source) ? source : pathToFileURL(resolve(source)).hre
 const federation = createInstance({ name: `ownership_${role}`, plugins: [nodeRemotes()],
   remotes: [{ name: "unkernel_remote", entry, type: "script" }] });
 const machine = await federation.loadRemote("unkernel_remote/machine");
-const policy = { ownership: "logistic", predictor: "contextual" };
+const policy = { ownership: "logistic", predictor: "off" };
 const log = message => process.stderr.write(`[${role}] ${message}\n`);
 
 if (role === "secondary") {
@@ -93,13 +93,13 @@ async function boot(run) {
   }
 }
 
-// The primary pager's saved logistic head: version 2 models end with an
-// 8-byte training count, 91 float32 weights and a CRC32.
+// The v2 trailer stores the uint64 training count and 91 float32 weights before the CRC32.
 function storedOwnership(path) {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     const bytes = Buffer.from(db.prepare("SELECT p FROM model WHERE id=1").get().p);
     assert.equal(bytes.readUInt32LE(4), 2, "saved model has no ownership head");
+    assert.equal(bytes.readUInt32LE(8), 2, "expected a standalone ownership checkpoint");
     const end = bytes.length - 4, start = end - 91 * 4;
     return { trainingCount: Number(bytes.readBigUInt64LE(start - 8)),
       weights: new Float32Array(bytes.buffer.slice(bytes.byteOffset + start, bytes.byteOffset + end)) };

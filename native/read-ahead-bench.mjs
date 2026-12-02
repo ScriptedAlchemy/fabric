@@ -132,11 +132,6 @@ async function sample(role, addon, trial) {
   ctl.destroy();
 }
 
-const tilePages = 64;
-const visits = tilePages / 2;
-const policies = ["demand", "stride", "learned"];
-const patterns = ["repeated", "novel", "changed", "rewritten"];
-
 function rdmaWindowPlan() {
   const trials = [];
   for (let pair = 0; pair < 4; pair++) for (let i = 0; i < 4; i++) {
@@ -147,139 +142,6 @@ function rdmaWindowPlan() {
     }
   }
   return trials;
-}
-
-function learningPlan(tiles, pairs, suite = "learned") {
-  const designs = suite === "context" ? ["ambiguous", "switched", "independent"] : patterns;
-  const modes = suite === "context" ? ["learned", "context"] : policies;
-  const cases = [];
-  for (let pair = 0; pair < pairs; pair++) for (let p = 0; p < designs.length; p++) {
-    const pattern = designs[(p + pair) % designs.length];
-    for (let i = 0; i < modes.length; i++) {
-      const policy = modes[(i + pair + p) % modes.length];
-      cases.push({ suite, pair, pattern, policy, tiles, seed: 1140071481 + pair });
-    }
-  }
-  return cases;
-}
-
-function contextualOrder({ seed, pattern, tiles }, epoch) {
-  const perm = orderFor("permuted", tilePages, seed);
-  const next = random((Math.imul(epoch + 1, 0x9e3779b1) ^ seed) >>> 0);
-  const order = [];
-  for (let decision = 0; decision < 9; decision++) {
-    const origin = decision * 7;
-    const incoming = next() >>> 31, unrelated = next() >>> 31;
-    const choice = pattern === "independent" ? unrelated : incoming;
-    const changed = pattern === "switched" && epoch >= tiles / 2;
-    // A0/A1 -> common hub -> B0/B1. Only the incoming edge distinguishes its next target.
-    order.push(perm[origin + incoming], perm[origin + 2], perm[origin + (changed ? 5 : 3) + choice]);
-  }
-  return Uint32Array.from(order, offset => epoch * tilePages + offset);
-}
-
-function learningOrder(trial, epoch) {
-  if (trial.suite === "context") return contextualOrder(trial, epoch);
-  const { seed, pattern, tiles } = trial;
-  const key = pattern === "novel" ? (seed ^ Math.imul(epoch + 1, 0x9e3779b1)) >>> 0 : seed;
-  const perm = orderFor("permuted", tilePages, key);
-  const base = pattern === "rewritten" ? 0 : epoch * tilePages;
-  // After the phase change the same anchors lead to a disjoint set of successor pages.
-  const successor = pattern === "changed" && epoch >= tiles / 2 ? visits : visits / 2;
-  return Uint32Array.from({ length: visits }, (_, i) =>
-    base + perm[(i >>> 1) + (i % 2 ? successor : 0)]);
-}
-
-function version(words, seed, epoch) {
-  for (let p = 0; p * wordsPerPage < words.length; p++)
-    words[p * wordsPerPage] = (Math.imul(p + 1, 0x9e3779b1) ^ Math.imul(epoch + 1, 0x85ebca77) ^ seed) >>> 0;
-}
-
-async function learningSample(role, addon, trial) {
-  const { seed, pattern, policy, tiles } = trial;
-  const primary = role === "primary", rewrite = pattern === "rewritten";
-  const visitsPerTile = learningOrder(trial, 0).length;
-  const pages = tilePages * (rewrite ? 1 : tiles);
-  const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
-  const words = new Uint32Array(memory.buffer);
-  // Keep oracle reads off the pager. Only the application touches the live mapping after attach.
-  const oracle = primary && rewrite ? new Uint32Array(words.length) : null;
-  const expected = [];
-  if (primary) {
-    version(words, seed, 0);
-    if (rewrite) version(oracle, seed, 0);
-    else for (let e = 0; e < tiles; e++) expected.push(digest(memory.buffer, learningOrder(trial, e)));
-  }
-  const ctrl = new Socket({ fd: 3, readable: true, writable: true });
-  const input = createInterface({ input: ctrl })[Symbol.asyncIterator]();
-  const send = value => ctrl.write(JSON.stringify(value) + "\n");
-  async function read() {
-    const result = await input.next();
-    assert.equal(result.done, false, "Peer left during learned prediction trial");
-    return JSON.parse(result.value);
-  }
-  const settings = [memory, 4, primary, policy === "stride", true, false, policy === "learned"];
-  if (policy === "context") settings.push(2, true);
-  const pager = createRequire(import.meta.url)(addon).attach(...settings);
-  assert.ok(Number.isSafeInteger(pager.stats().learnedIssued), "Requires learned predictor counters");
-  const epochs = [];
-  if (primary) {
-    send({ trial });
-    for (let e = 0; rewrite && e < tiles; e++) {
-      if (e) { version(words, seed, e); version(oracle, seed, e); }
-      expected.push(digest(oracle.buffer, learningOrder(trial, e)));
-      send({ version: e });
-      const ack = await read();
-      assert.equal(ack.version, e);
-      assert.equal(ack.digest, expected[e]);
-    }
-    assert.deepEqual((await read()).digests, expected);
-  } else {
-    assert.deepEqual((await read()).trial, trial);
-    for (let e = 0; e < tiles; e++) {
-      if (rewrite) assert.equal((await read()).version, e);
-      const order = learningOrder(trial, e);
-      const initial = pager.stats();
-      const start = performance.now();
-      const sha256 = digest(memory.buffer, order);
-      const elapsedMs = performance.now() - start;
-      if (rewrite) {
-        // Wait for already-issued requests; the next digest checks the version after owner writes.
-        const deadline = performance.now() + 10000;
-        while (pager.stats().prefetchInFlight) {
-          assert.ok(performance.now() < deadline, "Timed out draining speculative grants");
-          await new Promise(resolve => setTimeout(resolve, 1));
-        }
-        send({ version: e, digest: sha256 });
-      }
-      const final = pager.stats();
-      const counters = {};
-      for (const key of ["received", "wireBytesReceived", "waitNs", "waited", "prefetched",
-        "learnedIssued", "learnedLate", "learnedRevokedUnobserved"]) {
-        assert.ok(Number.isSafeInteger(final[key]), "Missing pager counter " + key);
-        counters[key] = final[key] - initial[key];
-      }
-      epochs.push({ e, sha256, elapsedMs, ...counters });
-    }
-    send({ digests: epochs.map(e => e.sha256) });
-  }
-  await pager.close();
-  const { faults, ...stats } = pager.stats(true);
-  const count = faults.reduce((n, [, reads, writes]) => n + (primary ? writes : reads), 0);
-  assert.equal(stats.compressionNegotiated, false);
-  assert.equal(stats.prefetchInFlight, 0);
-  if (policy === "demand" || policy === "stride") assert.equal(stats.learnedIssued, 0);
-  if (policy === "demand") assert.equal(stats.prefetched, 0);
-  const transfers = primary ? stats.sent : stats.received;
-  const demandPages = visitsPerTile * tiles;
-  assert.ok(transfers >= demandPages, "A versioned cold page was not delivered");
-  if (policy === "demand") assert.equal(transfers, demandPages);
-  const timed = epochs.slice(tiles / 2);
-  const elapsedMs = timed.reduce((sum, e) => sum + e.elapsedMs, 0);
-  console.log(JSON.stringify({ role, host: hostname(), ...trial, pages, visits: visitsPerTile, demandPages, ...stats,
-    ...(primary ? { writeFaults: count } : { epochs, readFaults: count, elapsedMs,
-      usefulMiBps: timed.length * visitsPerTile * pageBytes / 1048576 * 1000 / elapsedMs }) }));
-  ctrl.destroy();
 }
 
 async function endpoints(dir, primary) {
@@ -324,28 +186,25 @@ async function runTrials(role, dir, addon, trials) {
   } finally { for (const s of sockets) s.server?.close(); }
 }
 
+function parseTrial(json) {
+  const trial = JSON.parse(json);
+  assert.ok(trial.suite === undefined || trial.suite === "cold", "Only cold-read trials are supported");
+  assert.ok(Number.isSafeInteger(trial.seed) && Number.isSafeInteger(trial.pages) && trial.pages >= 4);
+  assert.ok(["ordered", "permuted"].includes(trial.pattern) && ["low", "random"].includes(trial.entropy));
+  assert.ok(typeof trial.ahead === "boolean" && typeof trial.compression === "boolean");
+  assert.ok(trial.maxReadAhead === undefined || (Number.isInteger(trial.maxReadAhead) && trial.maxReadAhead >= 2 && trial.maxReadAhead <= 32));
+  return trial;
+}
+
 const [mode, ...args] = process.argv.slice(2);
 if (mode === "sample") {
-  const trial = JSON.parse(args[2]);
-  await (trial.suite === "learned" || trial.suite === "context" ? learningSample : sample)(args[0], args[1], trial);
+  await sample(args[0], args[1], parseTrial(args[2]));
 } else if (mode === "trial") {
   const [role, dir, addon, json] = args;
-  const t = JSON.parse(json);
-  assert.ok(Number.isSafeInteger(t.seed));
-  if (t.suite === "context") {
-    assert.ok(Number.isSafeInteger(t.tiles) && t.tiles >= 4 && t.tiles % 2 === 0);
-    assert.ok(["ambiguous", "switched", "independent"].includes(t.pattern) && ["learned", "context"].includes(t.policy));
-  } else {
-    assert.ok(Number.isSafeInteger(t.pages) && t.pages >= 4);
-    assert.ok(["ordered", "permuted"].includes(t.pattern) && ["low", "random"].includes(t.entropy));
-    assert.ok(typeof t.ahead === "boolean" && typeof t.compression === "boolean");
-    assert.ok(t.maxReadAhead === undefined || (Number.isInteger(t.maxReadAhead) && t.maxReadAhead >= 2 && t.maxReadAhead <= 32));
-  }
-  await runTrials(role, dir, addon, [t]);
+  await runTrials(role, dir, addon, [parseTrial(json)]);
 } else if (mode === "--cases") {
-  assert.ok(["rdma-window", "context"].includes(args[0]), "Expected rdma-window or context");
-  const trials = args[0] === "rdma-window" ? rdmaWindowPlan() : learningPlan(32, 4, "context");
-  for (const trial of trials) console.log(JSON.stringify(trial));
+  assert.equal(args[0], "rdma-window", "Expected rdma-window");
+  for (const trial of rdmaWindowPlan()) console.log(JSON.stringify(trial));
 } else if (mode === "--self-test") {
   for (const group of ["low", "random"]) {
     const a = new Uint32Array(16 * wordsPerPage), b = new Uint32Array(a.length);
@@ -364,48 +223,13 @@ if (mode === "sample") {
   for (const i of [0, 1, 2, 3]) {
     assert.equal(new Set(all.filter((_, j) => j % 4 === i).map(t => [t.ahead, t.compression].join())).size, 4);
   }
-  const learning = learningPlan(16, 4);
-  assert.equal(new Set(learning.map(t => JSON.stringify(t))).size, 48);
-  for (const t of learning) {
-    const first = [...learningOrder(t, 0)];
-    const after = [...learningOrder(t, 8)].map(x => x % tilePages);
-    assert.equal(new Set(first).size, visits);
-    assert.equal(new Set(after).size, visits);
-    if (t.pattern === "repeated" || t.pattern === "rewritten") assert.deepEqual(after, first);
-    if (t.pattern === "changed") {
-      assert.deepEqual(after.filter((_, i) => i % 2 === 0), first.filter((_, i) => i % 2 === 0));
-      assert.ok(after.filter((_, i) => i % 2).every(x => !first.includes(x)));
-    }
-    if (t.pattern === "novel") assert.notDeepEqual(after, first);
-  }
-  const contexts = learningPlan(32, 4, "context");
-  assert.equal(contexts.length, 24);
-  for (const trial of contexts) {
-    const perm = orderFor("permuted", tilePages, trial.seed);
-    const incoming = new Set(), observations = new Set();
-    for (let e = 0; e < trial.tiles; e++) {
-      const order = [...learningOrder(trial, e)].map(x => x - e * tilePages);
-      assert.equal(new Set(order).size, 27);
-      for (let j = 0; j < 9; j++) {
-        const src = perm.indexOf(order[3*j]) - 7*j;
-        const hub = perm.indexOf(order[3*j+1]) - 7*j;
-        const dst = perm.indexOf(order[3*j+2]) - 7*j;
-        assert.equal(hub, 2);
-        incoming.add(src);
-        observations.add(src + "/" + dst);
-        if (trial.pattern !== "independent") assert.equal(dst, (trial.pattern === "switched" && e >= 16 ? 5 : 3) + src);
-      }
-    }
-    assert.deepEqual([...incoming].sort(), [0, 1]);
-    if (trial.pattern === "independent") assert.equal(observations.size, 4);
-  }
-  console.log("Validated payloads, digests, cold scans, repeated and context-dependent predictor controls");
+  for (const trial of rdmaWindowPlan()) parseTrial(JSON.stringify(trial));
+  console.log("Validated payloads, digests, cold scans and RDMA windows");
 } else {
   assert.ok(["primary", "secondary"].includes(mode),
-    "Expected primary|secondary SOCKET_DIR PAGER_ADDON [pages (cold) or tiles (learned)] [pairs=4] [cold|learned|context]");
-  const suite = args[4] ?? "cold";
-  const size = Number(args[2] ?? (suite === "context" ? 32 : suite === "learned" ? 16 : 256)), pairs = Number(args[3] ?? 4);
+    "Expected primary|secondary SOCKET_DIR PAGER_ADDON [pages=256] [pairs=4] [cold]");
+  assert.ok(args[4] === undefined || args[4] === "cold", "Only cold-read trials are supported");
+  const size = Number(args[2] ?? 256), pairs = Number(args[3] ?? 4);
   assert.ok(Number.isInteger(size) && size >= 4 && Number.isInteger(pairs) && pairs >= 1);
-  assert.ok(suite === "cold" || (["learned", "context"].includes(suite) && size % 2 === 0));
-  await runTrials(mode, args[0], args[1], suite === "cold" ? plan(size, pairs) : learningPlan(size, pairs, suite));
+  await runTrials(mode, args[0], args[1], plan(size, pairs));
 }

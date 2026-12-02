@@ -8,9 +8,10 @@ const kernels = new Map(rows.filter(r => r.phase === "boot").map(r => [r.trial, 
 const policies = new Map(rows.filter(r => r.phase === "boot").map(r => [r.trial, r.policy]));
 const bridges = new Map(rows.filter(r => r.phase === "final" && r.role === "primary").map(r => [r.trial, r.receipts]));
 const endpoint = ["sent", "received", "invalidations", "readFaults", "writeFaults", "faultedPages", "waited", "waitNs",
-  "prefetched", "windowIssued", "learnedIssued", "learnedLate", "learnedRevokedUnobserved", "modelEvaluated", "modelCorrect",
+  "prefetched", "windowIssued", "ownershipPredictions", "ownershipAudited", "ownershipCorrect",
+  "ownershipMlObserved", "ownershipMlEvaluated", "ownershipMlBrierSum", "ownershipMlTrainingCount",
   "compressedSent", "rawSent", "wireBytesSent", "wireBytesReceived", "cpuUserUs", "cpuSystemUs"];
-const header = ["trial", "phase", "predictor", "window", "compression", "kernel_sha256", "primary_host", "secondary_host",
+const header = ["trial", "phase", "predictor", "window", "ownership", "compression", "kernel_sha256", "primary_host", "secondary_host",
   "wall_ms", "guest_busy_jiffies_primary_host", "guest_busy_jiffies_secondary_host",
   ...endpoint.flatMap(k => [`primary_${k}`, `secondary_${k}`]), "control_bytes_primary_to_secondary", "control_bytes_secondary_to_primary",
   "paging_bytes_primary_to_secondary", "paging_bytes_secondary_to_primary", "detail"];
@@ -22,7 +23,7 @@ for (const r of rows) {
   const hosts = rows.find(x => x.trial === r.trial && x.phase === "boot")?.hosts ?? {};
   const value = v => v === undefined || v === null ? "" : v;
   const detail = r.output ?? (r.objectsMatched ? `${r.objectsMatched} objects matched native hashes` : "");
-  console.log([r.trial, r.phase, policy.predictor, policy.window, policy.compression, kernels.get(r.trial), hosts.primary, hosts.secondary,
+  console.log([r.trial, r.phase, policy.predictor, policy.window, policy.ownership, policy.compression, kernels.get(r.trial), hosts.primary, hosts.secondary,
     r.wallMs.toFixed(1), r.guestBusyJiffies.primaryHost, r.guestBusyJiffies.secondaryHost,
     ...endpoint.flatMap(k => [value(r.primary?.[k]), value(r.secondary?.[k])]),
     value(control?.sent), value(control?.received), value(paging?.sent), value(paging?.received),

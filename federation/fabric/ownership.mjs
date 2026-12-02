@@ -1,4 +1,5 @@
 import { createOwnershipModel } from "../ownership-model.mjs";
+import { normalizePolicy } from "./policy.mjs";
 
 /**
  * The fabric guest's page-ownership learner, seen through the same portable
@@ -9,13 +10,14 @@ import { createOwnershipModel } from "../ownership-model.mjs";
  * when modelPath is set.
  */
 export function fabricOwnership(pager, policy, model) {
+  const { ownership } = normalizePolicy(policy);
   const weights = ({ atBoot = false } = {}) => {
     if (typeof pager?.ownershipWeights !== "function") throw new Error("This pager does not expose ownership weights");
     return pager.ownershipWeights(atBoot);
   };
   return {
-    policy: policy.ownership,
-    learning: policy.ownership === "logistic",
+    policy: ownership,
+    learning: ownership === "logistic",
     model,
     weights,
     open: (options = {}) => createOwnershipModel({ ...options, weights: weights() }),

@@ -169,6 +169,7 @@ export async function bootClusterKernel(kernel, {
     }
     if (memoryMiB > hello.maxMemoryMiB) throw new RangeError("Guest exceeds secondary memory budget");
     if (modelPath !== undefined) {
+      if (policy && policy.ownership !== "logistic") throw new Error("modelPath requires logistic ownership on both hosts");
       if (hello.pageModel !== 1) throw new Error("Secondary lacks page model checkpoint support");
       store = openPageModel(modelPath, { kernel: hello.digest, cpus, primaryCpus, memoryMiB, numa });
       modelStatus.restored = Boolean(store.seed);

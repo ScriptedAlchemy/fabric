@@ -197,8 +197,8 @@ console.log(await vm.fabric.stats());       // both endpoints' pager counters
 
 `policy` must be identical on both hosts. The handshake rejects differing policies, different kernel images, compression without LZ4 on both sides, and guests larger than the secondary's `maxMemoryMiB`:
 
-- `predictor`: `"off"`, `"window"` (forward read-ahead of `window` 2–32 pages), `"first-order"` (successor table) or `"contextual"` (per-thread contextual experts).
-- `ownership`: `"off"`, `"heuristic"` or `"logistic"` (request exclusive access on a read that the model expects to be followed by a write).
+- `predictor` defaults to `"window"`. It reads ahead on a sequential scan, using a two-page window by default. A larger `window` lets the pager grow the window up to the specified cap of 32 pages. Choose `"off"` for demand paging.
+- `ownership` defaults to `"off"`, which acquires write ownership on demand. Choose `"logistic"` to let the pager learn which reads lead to writes.
 - `compression`: `"off"` or `"lz4"`. A page that does not shrink travels raw.
 
 **Ownership.** Each 64 KiB guest page has one owner: the primary, the secondary, or both read-only. Only the primary grants write access. A secondary write fault requests the page. The primary recalls or invalidates its copy before granting it, and a competing request waits until the recall is acknowledged. Speculative reads use the ordinary read grant, so a misprediction costs bandwidth, never coherence.
@@ -249,13 +249,13 @@ Linux schedules all 128 CPUs in one address space. Beyond the host's 20 threads,
 
 ## Online page ownership learning
 
-The Linux pager can learn which remotely fetched pages a host later writes. On a demand read, the logistic model can request exclusive ownership immediately through the ordinary coherence protocol. One in four qualifying predictions is held back so the next observed write or revocation can grade the prediction. Model inputs are page faults and ownership history. The [guest benchmarks](demos/cluster/BENCHMARKS.md) report build time and prediction quality separately.
+The Linux pager trains one logistic model with 91 coefficients from page addresses and observed ownership history. When the model predicts a write with at least 80% probability, the pager can request exclusive ownership on the demand read. It holds back one in four qualifying predictions to observe whether a write actually follows. The native pager, JavaScript CPU and WebGPU implementations use the same feature order and weights. [Guest benchmarks](demos/cluster/BENCHMARKS.md)
 
-Through the federated machine, both hosts pass `policy: { predictor: "contextual", ownership: "logistic" }`, and the primary adds `fabric.modelPath`, a persistent file in an existing private directory. The fabric atomically updates one SQLite row holding both hosts' models, including during a running guest. Reopening it with the same kernel and machine shape restores both. `vm.fabric.ownership` exposes the learner through the same model that `./ownershipModel` exports:
+To enable learning, both hosts pass `policy: { ownership: "logistic" }`. To resume training between boots, the primary supplies `fabric.modelPath` in an existing private directory. The fabric atomically updates one SQLite row holding both hosts' model states as the guest runs. Reopening it with the same kernel and machine shape restores both. Use `vm.fabric.ownership` to read the primary's weights or run predictions with them.
 
 ```js
 const vm = await machine.boot({ cpus: 4, memoryMiB: 768, fabric: { transport, modelPath,
-  policy: { predictor: "contextual", ownership: "logistic", compression: "lz4" } } });
+  policy: { ownership: "logistic", compression: "lz4" } } });
 vm.fabric.ownership.model;                       // { restored, checkpoints }
 const weights = vm.fabric.ownership.weights();   // the primary's 91 float32 coefficients
 vm.fabric.ownership.weights({ atBoot: true });   // what this boot started from: restored or zero
@@ -265,9 +265,7 @@ const [p] = await model.predict([{ page: 17, score: 3 }]);
 
 The same weights can seed a new browser model with `openBrowserOwnershipModel(name, { weights })`; a name that already has a stored record keeps its own weights. The pager keeps training while the guest runs, so successive `weights()` calls can differ.
 
-`node demos/fabric/ownership-live.mjs` checks this against a live native pager on one Linux host, with both endpoints connected over the unix transport. It boots a 4-vCPU guest whose vCPUs on both hosts write the same pages. It checks that the weights move and that `open()` predicts exactly like `./ownershipModel` given the same weights. It also checks that the SQLite checkpoint holds those weights, plus any examples trained during shutdown. On a second boot it checks that `weights({ atBoot: true })` and the restored training count equal the checkpoint bit for bit. On a DGX Spark it passed 5 of 5 runs, and then 3 of 3 with the exact restore check. Each run took 66k–90k training examples.
-
-The older `demos/cluster/run.mjs` reads `PAGER_CONTEXT`, `PAGER_OWNERSHIP` and `PAGER_MODEL_PATH` instead.
+`node demos/fabric/ownership-live.mjs` checks this against a live native pager on one Linux host, with both endpoints connected over the Unix transport. A four-vCPU guest writes shared pages on both endpoints. The demo compares predictions from the fabric and portable model, then boots a second guest to check that its starting weights and training count match the last checkpoint.
 
 The Node and browser Federation remotes expose `./ownershipModel`. It accepts a WebGPU device or uses an available browser adapter. Passing `device: null` selects CPU execution. The browser also exposes `./persistentOwnershipModel` for training across reloads.
 

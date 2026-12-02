@@ -11,13 +11,13 @@ import { openPageModel } from "../federation/page-model.mjs";
 
 const shape = { kernel: "a".repeat(64), cpus: 4, primaryCpus: 2, memoryMiB: 128, numa: true };
 
-function weights(prior, version = 1) {
+function weights(prior, version = 1, ownershipOnly = false) {
   const bytes = Buffer.alloc(version === 2 ? 408 : 36);
   bytes.write("UKPM");
-  [version, version === 2 ? 3 : 1, 65536, 2048].forEach((n, i) => bytes.writeUInt32LE(n, 4 + 4 * i));
-  bytes.fill(prior, 28, 32);
+  [version, ownershipOnly ? 2 : version === 2 ? 3 : 1, 65536, 2048].forEach((n, i) => bytes.writeUInt32LE(n, 4 + 4 * i));
+  bytes.fill(ownershipOnly ? 6 : prior, 28, 32);
   if (version === 2) {
-    bytes.writeBigUInt64LE(42n, 32);
+    bytes.writeBigUInt64LE(BigInt(prior), 32);
     bytes.writeFloatLE(0.125, 40);
   }
   bytes.writeUInt32LE(crc32(bytes.subarray(0, -4)), bytes.length - 4);
@@ -50,8 +50,14 @@ test("a single writer atomically replaces both page models and restores only the
     second.save(weights(10, 2), weights(11, 2));
   } finally { second.close(); }
   const logistic = openPageModel(path, shape);
-  try { assert.deepEqual(logistic.seed, { primary: weights(10, 2), secondary: weights(11, 2) }); }
-  finally { logistic.close(); }
+  const primary = weights(10, 2, true), secondary = weights(11, 2, true);
+  try {
+    assert.deepEqual(logistic.seed, { primary: weights(10, 2), secondary: weights(11, 2) });
+    logistic.save(primary, secondary);
+  } finally { logistic.close(); }
+  const migrated = openPageModel(path, shape);
+  try { assert.deepEqual(migrated.seed, { primary, secondary }); }
+  finally { migrated.close(); }
   assert.deepEqual(await readdir(dir), ["weights"]);
 
   const db = new DatabaseSync(path);
