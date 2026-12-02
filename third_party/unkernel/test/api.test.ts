@@ -3414,7 +3414,7 @@ console.log(stdout.trim());
 		assert.ok(logs.some((l) => /this kernel is not SMP: 2 CPUs asked, it runs on one/.test(l)), logs.join("\n"));
 	});
 
-	for (const { worker, name } of MODES) test(`stats().cpus is what the guest runs on (${name}): 2 as asked; more than MAX_CPUS gives MAX_CPUS (nproc), with stats().cpuLimit${worker ? "" : ", and a snapshot records and restores that many"}`,
+	for (const { worker, name } of MODES) test(`stats().cpus is what the guest runs on (${name}): nproc and stats().cpuLimit agree with the SMP bundle${worker ? "" : ", and a snapshot records and restores that many"}`,
 		{ skip: (!hasSmpPatch && "the kernel under test carries no SMP kernel") || (!kernelHasVsock && "the kernel under test has no kwvsock") }, async (t) => {
 		const smp = smpTestKernel ?? await sdk.loadKernelModule(readFileSync(kernelFile), { smp: true });
 		const two = await boot(t, { worker, kernel: smp, cpus: 2, memoryMiB: 512, log: () => {} });
@@ -3424,22 +3424,23 @@ console.log(stdout.trim());
 		await two.stop({ reason: "test" });
 
 		const asked = sdk.MAX_CPUS + 1;
+		const actual = Math.min(asked, sdk.kernelCpuLimit(smp));
 		const logs: string[] = [];
 		const vm = await boot(t, { worker, kernel: smp, cpus: asked, memoryMiB: 1024, vsock: false, log: (m) => logs.push(m) });
-		assert.equal(vm.stats().cpus, sdk.MAX_CPUS);
-		assert.deepEqual(vm.stats().cpuLimit, { requested: asked, reason: "max" });
-		assert.ok(logs.some((l) => l.includes(`${asked} CPUs asked: the SMP kernel runs on at most ${sdk.MAX_CPUS}`)), logs.join("\n"));
+		assert.equal(vm.stats().cpus, actual);
+		assert.deepEqual(vm.stats().cpuLimit, actual < asked ? { requested: asked, reason: "max" } : undefined);
+		assert.equal(logs.some((l) => l.includes(`${asked} CPUs asked: the SMP kernel runs on at most ${actual}`)), actual < asked, logs.join("\n"));
 		const a = screen(vm);
 		await a.waitFor(PROMPT);
 		const sh = shell(vm, a);
-		assert.equal((await sh("nproc")).trim(), String(sdk.MAX_CPUS));
+		assert.equal((await sh("nproc")).trim(), String(actual));
 		if (worker) return;
 		const snap = await vm.snapshot({ stop: true });
-		assert.equal(snap.cpus, sdk.MAX_CPUS, "the snapshot records the CPUs the guest had");
+		assert.equal(snap.cpus, actual, "the snapshot records the CPUs the guest had");
 		// Asked for as many as before: the same CPUs.
 		const vm2 = await boot(t, { kernel: smp, cpus: asked, vsock: false, restore: snap, log: () => {} });
-		assert.equal(vm2.stats().cpus, sdk.MAX_CPUS);
-		assert.equal((await shell(vm2, screen(vm2))("nproc")).trim(), String(sdk.MAX_CPUS));
+		assert.equal(vm2.stats().cpus, actual);
+		assert.equal((await shell(vm2, screen(vm2))("nproc")).trim(), String(actual));
 	});
 
 });

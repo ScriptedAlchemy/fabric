@@ -34,7 +34,7 @@
 
 import { BlockHost, type BlockDevice, type DiskSnapshotState } from "./block.ts";
 import { ConsoleRing, ConsoleRingReader, newConsoleRing, type ConsoleFull } from "./console-ring.ts";
-import { ConsoleOrder, MAX_CPUS, type CpuBlocker, type CpuEndpoint, type CpuInit, type CpuLimit, type CpuLimitReason, type CpuMessage } from "./cpu.ts";
+import { ConsoleOrder, kernelCpuLimit, type CpuBlocker, type CpuEndpoint, type CpuInit, type CpuLimit, type CpuLimitReason, type CpuMessage } from "./cpu.ts";
 import { DisplayHost, type DisplayMode, type DisplayOption } from "./display.ts";
 import { InputHost, type InputState } from "./input.ts";
 import { Profiler, profileOff, type ProfileOptions, type SamplerHandle, type SamplerInit } from "./profile.ts";
@@ -250,7 +250,7 @@ export interface KernelConfig {
 	restore?: KernelSnapshot;
 	/**
 	 * CPUs to offer an SMP kernel (CONFIG_SMP), each one more instance of
-	 * the module in its own thread (spawnCpu). Default 1, at most MAX_CPUS.
+	 * the module in its own thread (spawnCpu). Default 1, up to the SMP kernel limit.
 	 * A UP kernel ignores it (with a log line; Kernel.cpuLimit says so).
 	 * Each CPU's kwemu has its own JIT tier (jit applies to all).
 	 */
@@ -446,7 +446,7 @@ export class Kernel {
 	onSnapshot: ((snap: KernelSnapshot) => void) | undefined;
 	/**
 	 * The CPUs the kernel runs on, which wasm_cpu_count offers it:
-	 * KernelConfig.cpus up to MAX_CPUS for an SMP kernel on a thread that
+	 * KernelConfig.cpus up to the kernel limit for an SMP kernel on a thread that
 	 * starts CPU threads, else 1.
 	 */
 	cpus = 1;
@@ -506,6 +506,7 @@ export class Kernel {
 		this.block = new BlockHost(this, opts.disks ?? []);
 		const smp = WebAssembly.Module.imports(opts.module).some((i) => i.module === "unkernel" && i.name === "wasm_cpu_start");
 		const cpus = Math.max(1, Math.floor(opts.cpus ?? 1));
+		const maxCpus = kernelCpuLimit(opts.module);
 		let limit: CpuLimitReason | undefined;
 		if (cpus > 1 && !smp) {
 			// A bundle's UP kernel whose SMP patch was not applied (a Module given as it is), or no SMP kernel at all.
@@ -521,10 +522,10 @@ export class Kernel {
 			if (why) {
 				limit = why.reason;
 				this.log(`[host] cannot start CPU threads here (${why.message}): the SMP kernel runs on one CPU`);
-			} else if (cpus > MAX_CPUS) {
+			} else if (cpus > maxCpus) {
 				limit = "max";
-				this.cpus = MAX_CPUS;
-				this.log(`[host] ${cpus} CPUs asked: the SMP kernel runs on at most ${MAX_CPUS}`);
+				this.cpus = maxCpus;
+				this.log(`[host] ${cpus} CPUs asked: the SMP kernel runs on at most ${maxCpus}`);
 			} else this.cpus = cpus;
 		}
 		if (limit) this.cpuLimit = { requested: cpus, reason: limit };
@@ -1292,7 +1293,7 @@ export class Kernel {
 		const { module, restore } = this.opts;
 		if (restore) {
 			// A disk that changed since the snapshot would not match the restored caches.
-			const why = snapshotCpuMismatch(restore, this.cpus)
+			const why = snapshotCpuMismatch(restore, this.cpus, kernelCpuLimit(this.opts.module))
 				?? snapshotDiskMismatch(restore.disks ?? [], this.block.disks)
 				?? snapshotDeviceMismatch(restore.devices ?? {}, this.devicesPresent(), this.opts.net?.mac)
 				?? (this.camera.enabled ? this.camera.restoreMismatch(restore.devices?.camera) : null);

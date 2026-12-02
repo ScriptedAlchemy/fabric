@@ -52,7 +52,7 @@ export type { SoundRingRecord } from "./sound-ring.ts";
 export type { JitHostOptions, JitStats, KwemuStats } from "./jit.ts";
 export { PROFILE_ANON, PROFILE_UNKNOWN, formatProfile, symbolizeProfile } from "./profile.ts";
 export type { ProfileCpu, ProfileFile, ProfileFileReader, ProfileOptions, ProfilePage, ProfileProcPage, ProfileReport, ProfileRow, ProfileSite, ProfileSymbol, ProfileTier, SamplerHandle, SamplerInit } from "./profile.ts";
-export { MAX_CPUS } from "./cpu.ts";
+export { MAX_CPUS, kernelCpuLimit } from "./cpu.ts";
 export type { CpuLimit, CpuLimitReason } from "./cpu.ts";
 export { KernelInstance } from "./instance.ts";
 export type { BootProgress, CreateKernelOptions, InstanceStats, KernelHandle, VsockOption, WorkerOption } from "./instance.ts";

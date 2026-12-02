@@ -246,12 +246,11 @@ export function snapshotDeviceMismatch(saved: DeviceSnapshots, present: Record<D
  * Why a machine with `cpus` CPUs cannot resume `saved`, or null if it can:
  * a task stays on the CPU it ran on (kernel/smp.md), so a restore needs
  * every CPU the snapshot had, and no more (an SMP kernel never starts CPUs
- * after its boot). Both counts are taken at most MAX_CPUS, as the kernel
- * runs on.
+ * after its boot). The saved count is the number that actually ran.
  */
-export function snapshotCpuMismatch(saved: KernelSnapshot, cpus: number): string | null {
-	const had = Math.min(saved.cpus ?? 1, MAX_CPUS);
-	cpus = Math.min(cpus, MAX_CPUS);
+export function snapshotCpuMismatch(saved: KernelSnapshot, cpus: number, limit = MAX_CPUS): string | null {
+	const had = saved.cpus ?? 1;
+	cpus = Math.min(cpus, limit);
 	if (had === cpus) return null;
 	return `the snapshot has ${had} CPU${had === 1 ? "" : "s"}, this machine has ${cpus}`;
 }

@@ -5,7 +5,7 @@
 //
 //   node kernel/tools/bundle.mjs <vmlinux|vmlinux32.wasm> <initrd.cpio[.gz]> -o <out.wasm>
 //        [--cmdline "console=hvc0 rdinit=/init"] [--datadisk kwdata.kwsparse.gz] [--no-gzip]
-//        [--smp <SMP vmlinux32.wasm> [--smp-patch <file.kwpatch>] [--smp-optional]]
+//        [--smp-cpus N] [--smp <SMP vmlinux32.wasm> [--smp-patch <file.kwpatch>] [--smp-optional]]
 //
 // The initramfs goes into a custom section "unkernel.initrd", the command
 // line into "unkernel.cmdline", and the data disk template (a gzipped
@@ -171,13 +171,19 @@ export function smpPairError(up, smp) {
 
 const sha256 = (u8) => createHash("sha256").update(u8).digest();
 
-export function bundle(wasm, initrd, { cmdline, datadisk, gzip = true, smp, smpPatch, smpOptional = false } = {}) {
+export function bundle(wasm, initrd, { cmdline, datadisk, gzip = true, smp, smpPatch, smpCpus, smpOptional = false } = {}) {
 	const isGz = initrd[0] === 0x1f && initrd[1] === 0x8b;
 	if (gzip && !isGz) initrd = gzipSync(initrd, { level: 9 });
 	const parts = [wasm.subarray(0, 8)];
 	for (const s of sections(wasm))
 		if (!(s.id === 0 && s.name.startsWith("unkernel."))) parts.push(wasm.subarray(s.start, s.end));
 	const kernelBytes = parts.reduce((n, b) => n + b.length, 0);
+	if (smpCpus !== undefined) {
+		if (!Number.isInteger(smpCpus) || smpCpus < 1 || smpCpus > 0xffffffff) throw new Error("Invalid SMP CPU limit");
+		const count = Buffer.alloc(4);
+		count.writeUInt32LE(smpCpus);
+		parts.push(...customSection("unkernel.smp-cpus", count));
+	}
 	parts.push(...customSection(INITRD_SECTION, initrd));
 	if (cmdline) parts.push(...customSection(CMDLINE_SECTION, new TextEncoder().encode(cmdline)));
 	if (datadisk) {
@@ -221,11 +227,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 	const cmdline = take("--cmdline");
 	const datadiskPath = take("--datadisk");
 	const smpPath = take("--smp");
+	const smpCpus = take("--smp-cpus");
 	const smpPatchPath = take("--smp-patch");
 	const flags = new Set(args.filter((a) => a === "--no-gzip" || a === "--smp-optional"));
 	const [kernelPath, initrdPath, extra] = args.filter((a) => !flags.has(a));
 	if (!kernelPath || !initrdPath || extra || !out || ((smpPatchPath || flags.has("--smp-optional")) && !smpPath)) {
-		console.error("usage: bundle.mjs <vmlinux|vmlinux32.wasm> <initrd.cpio[.gz]> -o <out.wasm> [--cmdline STR] [--datadisk FILE] [--no-gzip] [--smp SMP.wasm [--smp-patch FILE] [--smp-optional]]");
+		console.error("usage: bundle.mjs <vmlinux|vmlinux32.wasm> <initrd.cpio[.gz]> -o <out.wasm> [--cmdline STR] [--datadisk FILE] [--no-gzip] [--smp-cpus N] [--smp SMP.wasm [--smp-patch FILE] [--smp-optional]]");
 		process.exit(2);
 	}
 	const wasm = readFileSync(kernelPath);
@@ -234,7 +241,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 	const smpPatch = smpPatchPath && existsSync(smpPatchPath) ? readFileSync(smpPatchPath) : undefined;
 	let r;
 	try {
-		r = bundle(wasm, readFileSync(initrdPath), { cmdline, datadisk, gzip: !flags.has("--no-gzip"), smp, smpPatch, smpOptional: flags.has("--smp-optional") });
+		r = bundle(wasm, readFileSync(initrdPath), { cmdline, datadisk, gzip: !flags.has("--no-gzip"), smp, smpPatch, smpCpus: smpCpus === undefined ? undefined : Number(smpCpus), smpOptional: flags.has("--smp-optional") });
 	} catch (e) {
 		console.error(`bundle: ${e.message}`);
 		process.exit(1);

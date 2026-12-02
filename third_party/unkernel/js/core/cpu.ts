@@ -24,14 +24,22 @@ import { ERRNO, STACK_DROPPED, dropStack, never, stackDropped, yieldToEventLoop 
 import { errorText } from "./output.ts";
 
 /**
- * The most CPUs the SMP kernel runs on (NR_CPUS of
- * arch/wasm/configs/kw_smp.config): a kernel asked for more is offered
- * this many.
+ * CPU limit of an upstream SMP bundle built before the limit was recorded.
  */
 export const MAX_CPUS = 16;
 
+/** Unmarked upstream bundles use the stock SMP configuration. */
+export function kernelCpuLimit(module: WebAssembly.Module): number {
+	const sections = WebAssembly.Module.customSections(module, "unkernel.smp-cpus");
+	if (!sections.length) return MAX_CPUS;
+	if (sections.length !== 1 || sections[0].byteLength !== 4) throw new Error("Invalid SMP CPU limit in kernel bundle");
+	const limit = new DataView(sections[0]).getUint32(0, true);
+	if (!limit) throw new Error("Empty SMP CPU limit in kernel bundle");
+	return limit;
+}
+
 /**
- * Why a kernel runs on fewer CPUs than asked for: more than MAX_CPUS
+ * Why a kernel runs on fewer CPUs than asked for: more than the bundle supports
  * ("max"); a kernel without SMP: a WebAssembly.Module compiled from a
  * bundle that carries the SMP kernel without loadKernelModule(source,
  * { smp: true }) ("module-not-smp"), or no SMP kernel at all

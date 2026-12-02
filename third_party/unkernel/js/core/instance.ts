@@ -7,7 +7,7 @@
 // `worker: true` the kernel runs in a worker (worker-host.ts) instead.
 
 import type { BlockDevice, BlockStats } from "./block.ts";
-import type { CpuBlocker, CpuEndpoint, CpuInit, CpuLimit } from "./cpu.ts";
+import { kernelCpuLimit, type CpuBlocker, type CpuEndpoint, type CpuInit, type CpuLimit } from "./cpu.ts";
 import type { DisplayFrame, DisplayHost, DisplayMode, DisplayOption, DisplaySize, DisplayStats } from "./display.ts";
 import type { Evdev, InputHost, InputState, InputStats } from "./input.ts";
 import type { JitStats, KwemuStats } from "./jit.ts";
@@ -162,7 +162,7 @@ export interface CreateKernelOptions {
 	 * platform that starts CPU threads (Platform.spawnCpu: Node, and browsers
 	 * where the kernel runs in a worker of a cross-origin isolated page, as
 	 * `worker: true` does). Default 1, or with `restore` the snapshot's. At
-	 * most MAX_CPUS (the kernel's limit). A UP kernel ignores it, and so
+	 * most the kernel's configured CPU count. A UP kernel ignores it, and so
 	 * does a thread that cannot start CPUs (both with a log line; a restore
 	 * then rejects); the kernel boots anyway. stats().cpus says how many it
 	 * got, and stats().cpuLimit why, when fewer than asked for.
@@ -440,7 +440,7 @@ export interface InstanceStats extends KernelStats {
 	/** Milliseconds since kernel entry. */
 	uptimeMs: number;
 	/**
-	 * CPUs the guest runs on: CreateKernelOptions.cpus, at most MAX_CPUS
+	 * CPUs the guest runs on: CreateKernelOptions.cpus, up to the SMP kernel limit
 	 * (the kernel's limit), or 1 for a kernel without SMP or where CPU
 	 * threads cannot start (cpuLimit says which).
 	 */
@@ -1185,8 +1185,6 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	if (restoring) {
 		// A snapshot of an SMP machine boots the SMP kernel with its CPUs, unless told otherwise.
 		if (opts.cpus === undefined) opts = { ...opts, cpus: restoring.cpus ?? 1 };
-		const why = snapshotCpuMismatch(restoring, Math.max(1, Math.floor(opts.cpus ?? 1)));
-		if (why) throw new BootError("boot", `snapshot: ${why}`);
 	}
 	const { signal, onProgress } = opts;
 	const progress = (p: BootProgress) => { try { onProgress?.(p); } catch {} };
@@ -1237,6 +1235,10 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	if (!(kernelSource instanceof WebAssembly.Module)) progress({ stage: "compiled", ms: compileMs, memory64: moduleIsMemory64(module) });
 	if (signal?.aborted) throw new BootError("download", "aborted", { cause: signal.reason });
 
+	if (restoring) {
+		const why = snapshotCpuMismatch(restoring, Math.max(1, Math.floor(opts.cpus ?? 1)), kernelCpuLimit(module));
+		if (why) throw new BootError("boot", `snapshot: ${why}`);
+	}
 	const bundled = bundledBoot(module);
 	const initrd = initrdBytes === undefined ? bundled.initrd ?? null : initrdBytes;
 	const log = opts.log ?? ((m: string) => console.error(m));

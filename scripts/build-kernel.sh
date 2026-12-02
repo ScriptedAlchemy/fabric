@@ -84,13 +84,13 @@ if [ "$OUTPUT" != unkernel.wasm ]; then
   module="$scratch/smp/vmlinux32.wasm"
   if [ "$OUTPUT" = unkernel-numa-memory64.wasm ]; then module="$scratch/smp/vmlinux"; fi
   node kernel/tools/bundle.mjs "$module" /out/userland/initrd.cpio.gz \
-    -o "/out/$OUTPUT" --cmdline "$(cat /out/userland/cmdline.txt)" --datadisk /out/userland/kwdata.kwsparse.gz
+    -o "/out/$OUTPUT" --smp-cpus "$(sed -n "s/^CONFIG_NR_CPUS=//p" "$scratch/smp/.config")" --cmdline "$(cat /out/userland/cmdline.txt)" --datadisk /out/userland/kwdata.kwsparse.gz
   exit 0
 fi
 kernel/build.sh smp
 grep "^CONFIG_NR_CPUS=" vendor/build/kernel-smp/.config
 node kernel/tools/bundle.mjs vendor/build/kernel/vmlinux32.wasm /out/userland/initrd.cpio.gz \
-  -o /out/unkernel.wasm --cmdline "$(cat /out/userland/cmdline.txt)" \
+  -o /out/unkernel.wasm --smp-cpus "$(sed -n "s/^CONFIG_NR_CPUS=//p" vendor/build/kernel-smp/.config)" --cmdline "$(cat /out/userland/cmdline.txt)" \
   --datadisk /out/userland/kwdata.kwsparse.gz --smp vendor/build/kernel-smp/vmlinux32.wasm
 '
 echo "Built $root/build/$output"
