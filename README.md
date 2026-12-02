@@ -227,6 +227,7 @@ The paths in the order negotiation prefers them, with the median time for one 64
 
 `policy` must be identical on both hosts. The handshake rejects differing policies, different kernel images, compression without LZ4 on both sides, and guests larger than the secondary's `maxMemoryMiB`:
 
+- `holdUs` makes a host keep a page it has just won exclusively for that many microseconds (0–5000) before giving it up, so a contended page stops changing hands on every write. `hold: "adaptive"` treats `holdUs` as a per-page ceiling that grows when a page bounces straight back and shrinks when it stays away. The default is 0. On two Sparks a fixed 200 µs cut two contended workloads to about a sixth of their run time ([measurements](demos/cluster/BENCHMARKS.md#holding-a-page-after-winning-it)).
 - `pollUs` is how long the pager polls its transport after activity before sleeping, 0–5000 µs. Left unset, the transport chooses: 200 on direct RDMA, 50 on sockets. `0` sleeps at once, as before.
 - `predictor` defaults to `"window"`. It reads ahead on a sequential scan, using a two-page window by default. A larger `window` lets the pager grow the window up to the specified cap of 32 pages. Choose `"off"` for demand paging.
 - `ownership` defaults to `"off"`, which acquires write ownership on demand. Choose `"logistic"` to let the pager learn which reads lead to writes.

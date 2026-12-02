@@ -321,3 +321,11 @@ test("the pager's poll budget is validated and passed only when set", () => {
   assert.equal(pagerArguments(normalizePolicy({ pollUs: 0 })).at(-1), 0);
   assert.throws(() => normalizePolicy({ pollUs: 6000 }), /pollUs must be 0\.\.5000/);
 });
+
+test("a page hold is validated and reaches the pager after the poll slot", () => {
+  assert.deepEqual(pagerArguments(normalizePolicy({ holdUs: 200 })).slice(6), [false, null, "off", null, 200]);
+  assert.deepEqual(pagerArguments(normalizePolicy({ holdUs: 400, hold: "adaptive", pollUs: 100 })).slice(9), [100, 400, true]);
+  assert.equal(pagerArguments(normalizePolicy({ holdUs: 0 })).length, 6);
+  assert.throws(() => normalizePolicy({ hold: "adaptive" }), /needs holdUs as its ceiling/);
+  assert.throws(() => normalizePolicy({ holdUs: 9000 }), /holdUs must be 0\.\.5000/);
+});

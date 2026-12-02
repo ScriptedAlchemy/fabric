@@ -1,6 +1,11 @@
 //   pollUs: microseconds the pager polls its transport after activity before
 //     it sleeps (0..5000). Omitted, the transport chooses: 200 on direct RDMA,
 //     50 on sockets.
+//   holdUs: microseconds a host keeps a page it just won exclusively before
+//     giving it up again (0..5000). Default 0: surrender on request.
+//   hold: "fixed" (default) applies holdUs to every such page. "adaptive"
+//     treats holdUs as a ceiling: a page earns a longer hold each time it
+//     bounces straight back, and loses it when it stays away.
 export const defaultPolicy = Object.freeze({
   predictor: "window", window: 2, ownership: "off", compression: "off", measure: true,
 });
@@ -17,6 +22,11 @@ export function normalizePolicy(policy = {}) {
   if (p.ownership !== "off" && p.ownership !== "logistic") throw new RangeError(`Unknown ownership policy ${p.ownership}`);
   if (!["off", "lz4"].includes(p.compression)) throw new RangeError(`Unknown page codec ${p.compression}`);
   if (typeof p.measure !== "boolean") throw new TypeError("measure must be a boolean");
+  if (p.hold !== undefined && p.hold !== "fixed" && p.hold !== "adaptive") throw new RangeError('hold must be "fixed" or "adaptive"');
+  if (p.hold === "adaptive" && !p.holdUs) throw new RangeError("An adaptive hold needs holdUs as its ceiling");
+  if (p.holdUs !== undefined && (!Number.isInteger(p.holdUs) || p.holdUs < 0 || p.holdUs > 5000)) {
+    throw new RangeError("holdUs must be 0..5000 microseconds");
+  }
   if (p.pollUs !== undefined && (!Number.isInteger(p.pollUs) || p.pollUs < 0 || p.pollUs > 5000)) {
     throw new RangeError("pollUs must be 0..5000 microseconds");
   }
@@ -35,6 +45,7 @@ export function pagerArguments(policy, modelSeed) {
   if (modelSeed != null && p.ownership !== "logistic") throw new Error("Restoring weights requires logistic ownership");
   const ownership = p.ownership === "logistic" ? [true, modelSeed ?? null, "logistic"] : [false, null, "off"];
   // The poll budget is the last slot, so setting it fills the ownership slots.
+  if (p.holdUs) return [...args, ...ownership, p.pollUs ?? null, p.holdUs, ...(p.hold === "adaptive" ? [true] : [])];
   if (p.pollUs !== undefined) return [...args, ...ownership, p.pollUs];
   return p.ownership === "logistic" ? [...args, ...ownership] : args;
 }

@@ -140,6 +140,30 @@ Faster transfers also mean more of them. The independent pipelines made a median
 
 Peer loss: with the primary killed by `SIGKILL`, the secondary's pager ended its process with `page peer lost: RDMA transport retry counter exceeded` 5.1 s later when idle and 5.4 s later mid-request. On TCP it ended within 0.2 s.
 
+## Holding a page after winning it
+
+Cheaper round trips let a contended page change hands more often, so neither host gets work done with it. With `policy.holdUs`, a host that has just won a page exclusively keeps it for that long before surrendering it. Both series ran 4-vCPU guests, two vCPUs per Spark, on direct RDMA through `connect().run()`, with arms rotated and other builds loading both hosts. Output hashes matched in every run. Medians with ranges; three runs per arm for the pipelines, five for shared writes. [All rows](results/page-hold.csv)
+
+| Hold | Independent pipelines (s) | Page waits | Shared writes (s) | Page waits |
+| --- | ---: | ---: | ---: | ---: |
+| none | 113.4 (86.0–182.6) | 6.00 M | 8.64 (6.99–9.27) | 615 k |
+| 50 µs | 48.2 (38.4–73.6) | 1.52 M | 2.34 (1.66–2.46) | 127 k |
+| 200 µs | 42.3 (39.1–51.1) | 0.99 M | 1.38 (1.20–1.94) | 76 k |
+| 500 µs | 67.2 (66.5–76.9) | 0.90 M | 1.73 (1.39–2.28) | 65 k |
+
+Past 200 µs the waits stop falling while each one lengthens: the mean wait was 63 µs at 200 µs and 140 µs at 500 µs.
+
+`policy.hold: "adaptive"` gives each page its own hold, up to `holdUs`: it doubles from 25 µs when the page comes back within 2 ms of being surrendered and halves when it stays away. A second series compared it with the fixed hold:
+
+| Arm | Independent pipelines (s) | Page waits | Shared writes (s) | Page waits |
+| --- | ---: | ---: | ---: | ---: |
+| none | 266.4 (202.8–699.5) | 15.0 M | 8.17 (6.86–8.48) | 582 k |
+| fixed 200 µs | 42.0 (41.4–53.6) | 983 k | 1.27 (1.07–1.37) | 57 k |
+| adaptive, 400 µs ceiling | 58.0 (50.3–61.7) | 797 k | 1.11 (0.90–1.40) | 47 k |
+| adaptive, 1,000 µs ceiling | 48.5 (41.0–59.2) | 406 k | 1.25 (1.11–1.43) | 40 k |
+
+The adaptive rule made fewer page waits but was not measurably faster than a fixed 200 µs: its ranges overlap the fixed arm's on shared writes, and it was slower on the pipelines. Without a hold the pipelines varied from 86 s to 700 s between runs. The hold stays off by default until it has run on the Cargo and XZ workloads.
+
 ## Placement through run()
 
 These runs use the public compute path end to end, from a Mac client. The client imported `unkernel_remote/machine` through Module Federation and called `run()` for the Mac rows. For the Spark rows it called `connect(...).run()` against `scripts/fabric-serve.mjs` on `node-beta` over HTTPS. Two-host rows paired the provider with the peer daemon on `node-alpha`, and every one negotiated RDMA (`rocep1s0f1`, GID 5) with its route check passed. Each job booted a fresh 4-vCPU, 512 MiB guest with the stock 16-CPU kernel and the default page policy (window 2, no compression, no ownership prediction). The two-host guests placed vCPUs 0–1 on `node-beta` and 2–3 on `node-alpha`. Linux scheduled freely, with no pinning. Another agent's four-vCPU distributed Rspack build ran on both Sparks throughout, and its 40-vCPU boot overlapped the third two-host independent row. [All rows](results/run-placement.csv)

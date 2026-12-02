@@ -74,6 +74,14 @@ struct State {
   int8_t upgradeScore = 0;
   uint8_t upgradeVisits = 0;
   bool observingUpgrade = false, auditUpgrade = false;
+  // When this host last took exclusive ownership from its peer, and whether a
+  // request to give it up is waiting out the hold.
+  uint64_t acquired = 0;
+  bool held = false;
+  // Adaptive hold: when this host last gave the page up, and the hold this
+  // page has earned, in microseconds.
+  uint64_t surrendered = 0;
+  uint16_t holdUs = 0;
 };
 struct PageProfile {
   std::atomic<uint32_t> reads{0}, writes{0};
@@ -138,7 +146,7 @@ class Pager {
   PayloadStats outgoing, incoming;
   std::atomic<bool> compressionNegotiated{false};
 
-  std::atomic<uint64_t> prefetched{0}, waitNs{0}, waited{0};
+  std::atomic<uint64_t> prefetched{0}, waitNs{0}, waited{0}, holds{0};
   std::atomic<unsigned> windowPeak{0}, windowInFlightPeak{0};
   std::atomic<uint64_t> windowIssued{0}, windowResets{0};
   std::atomic<unsigned> inFlight{0};
@@ -151,7 +159,7 @@ class Pager {
   std::vector<PageProfile> profile;
   Pager(std::shared_ptr<BackingStore> memory, std::shared_ptr<Wire> link, bool primary, bool ahead, bool measure,
         bool compress, unsigned maxReadAhead, bool predictOwnership,
-        std::optional<std::span<const uint8_t>> seed, int pollUs)
+        std::optional<std::span<const uint8_t>> seed, int pollUs, unsigned holdUs, bool adaptive)
       : backing(std::move(memory)), wire(std::move(link)),
         uffd(syscall(SYS_userfaultfd, UFFD_USER_MODE_ONLY | O_NONBLOCK | O_CLOEXEC)),
         control(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)),
@@ -174,6 +182,8 @@ class Pager {
     initialWeights = logistic.weights;
 
     pollNs = uint64_t(pollUs < 0 ? wire->defaultPollUs() : unsigned(pollUs)) * 1000;
+    holdNs = uint64_t(holdUs) * 1000;
+    adaptiveHold = adaptive;
 
     auto closeFile = [](FILE* file) { fclose(file); };
     std::unique_ptr<FILE, decltype(closeFile)> maps(fopen("/proc/self/maps", "r"), closeFile);
@@ -316,7 +326,57 @@ class Pager {
   std::deque<Bytes> output;
   size_t outOffset = 0;
   bool helloDone = false, tookFault = false;
-  uint64_t pollNs = 0;
+  uint64_t pollNs = 0, holdNs = 0;
+  bool adaptiveHold = false;
+  static constexpr uint64_t bounceNs = 2'000'000;
+  // Requests to surrender a page this host only just won. A contended page
+  // otherwise changes hands on every write and neither host makes progress.
+  struct Held { uint64_t due; Op op; uint32_t page; };
+  std::vector<Held> held;
+
+  // Record that this host won `p` exclusively. With an adaptive hold, a page
+  // that comes straight back was taken too early: double its hold. A page
+  // that stayed away has earned none: halve it. Uncontended pages reach zero
+  // and are surrendered on request.
+  void won(State& p) {
+    p.acquired = nanos();
+    if (!adaptiveHold) return;
+    bool bounced = p.surrendered && p.acquired - p.surrendered < bounceNs;
+    unsigned cap = holdNs / 1000;
+    p.holdUs = bounced ? std::min(cap, std::max(25u, p.holdUs * 2u)) : p.holdUs / 2;
+  }
+
+  bool holding(State& p, Op op, uint32_t page) {
+    uint64_t hold = adaptiveHold ? uint64_t(p.holdUs) * 1000 : holdNs;
+    if (!hold || !p.acquired) return false;
+    uint64_t due = p.acquired + hold;
+    if (nanos() >= due) return false;
+    if (!p.held) {
+      p.held = true;
+      held.push_back({due, op, page});
+      ++holds;
+    }
+    return true;
+  }
+
+  // Serve the surrender requests whose hold has run out. True if any were.
+  bool releaseHeld() {
+    bool released = false;
+    uint64_t now = nanos();
+    for (size_t i = 0; i < held.size();) {
+      if (held[i].due > now) { ++i; continue; }
+      auto item = held[i];
+      held[i] = held.back();
+      held.pop_back();
+      pages[item.page].held = false;
+      pages[item.page].acquired = 0;
+      pages[item.page].surrendered = now;
+      if (primary) arbitrate(item.page);
+      else onFrame(item.op, item.page, nullptr);
+      released = true;
+    }
+    return released;
+  }
   std::atomic<bool> stopping{false};
   std::thread thread;
 
@@ -418,9 +478,12 @@ class Pager {
   void arbitrate(uint32_t page) {
     auto& p = pages[page];
     if (p.recall != HELLO) return;
-    if (p.remote != NONE) {
+    if (p.remote != NONE && p.owner == PRIMARY && holding(p, HELLO, page)) {
+      // Granted by releaseHeld() once the hold runs out.
+    } else if (p.remote != NONE) {
       bool write = p.remote == WRITE;
       if (p.owner == PRIMARY) {
+        p.surrendered = nanos();
         give(page, write ? GRANT_WRITE : GRANT_READ, !write);
         p.owner.store(write ? SECONDARY : SHARED, std::memory_order_relaxed);
       } else if (p.owner == SHARED && write) {
@@ -630,6 +693,7 @@ class Pager {
         if (op == INVALIDATED) protect(page, false);
         else { install(page, data, op == RETURN_READ); ++received; }
         p.owner.store(op == RETURN_READ ? SHARED : PRIMARY, std::memory_order_relaxed);
+        if (p.owner == PRIMARY) won(p); else p.acquired = 0;
         if (p.owner == PRIMARY || p.local == READ) p.local = NONE;
         p.recall = HELLO;
         granted(page);
@@ -644,6 +708,8 @@ class Pager {
         queue(INVALIDATED, page);
       } else {
         require(p.owner == SECONDARY, "recalled page without exclusive ownership");
+        if (holding(p, op, page)) return;
+        p.surrendered = nanos();
         give(page, op == RECALL_WRITE ? RETURN_WRITE : RETURN_READ, op == RECALL_READ);
       }
       p.owner.store(op == RECALL_READ ? SHARED : PRIMARY, std::memory_order_relaxed);
@@ -654,11 +720,13 @@ class Pager {
         require(p.owner == PRIMARY, "page grant would overwrite resident memory");
         install(page, data, op == GRANT_READ);
         p.owner.store(op == GRANT_READ ? SHARED : SECONDARY, std::memory_order_relaxed);
+        if (op == GRANT_WRITE) won(p); else p.acquired = 0;
         ++received;
       } else if (op == UPGRADE) {
         require(p.owner == SHARED, "upgrading a missing page");
         protect(page, false);
         p.owner.store(SECONDARY, std::memory_order_relaxed);
+        won(p);
       } else {
         require(op == SATISFIED && p.owner != PRIMARY, "unexpected page grant");
         wake(page);
@@ -743,6 +811,7 @@ class Pager {
     bool moved = false, faulted = false;
     wire->pump();
     while (receive()) moved = true;
+    if (!held.empty() && releaseHeld()) moved = true;
     for (;;) {
       tookFault = false;
       onFault();
@@ -765,7 +834,8 @@ class Pager {
       if (work()) { lastWork = nanos(); continue; }
       // A reply usually follows a request within microseconds. Waiting for it
       // here avoids a sleep and a wake-up on every page.
-      if (pollNs && nanos() - lastWork < pollNs) {
+      // A held page is due within microseconds: keep polling until it is served.
+      if (!held.empty() || (pollNs && nanos() - lastWork < pollNs)) {
 #if defined(__aarch64__)
         __asm__ __volatile__("isb");
 #elif defined(__x86_64__)
@@ -878,7 +948,7 @@ void attach(const FunctionCallbackInfo<Value>& args) {
   auto ctx = isolate->GetCurrentContext();
   try {
     auto* held = args.Length() >= 2 ? holderOf(isolate, ctx, args[1]) : nullptr;
-    require(args.Length() >= 3 && args.Length() <= 13 &&
+    require(args.Length() >= 3 && args.Length() <= 15 &&
             (args.Length() < 4 || args[3]->IsBoolean()) && (args.Length() < 5 || args[4]->IsBoolean()) &&
             (args.Length() < 6 || args[5]->IsBoolean()) && (args.Length() < 7 || args[6]->IsBoolean()) &&
             (args.Length() < 8 || (args[7]->IsUint32() && args[7].As<Uint32>()->Value() >= 2 &&
@@ -888,11 +958,15 @@ void attach(const FunctionCallbackInfo<Value>& args) {
              (args[10]->IsUint8Array() && node::Buffer::HasInstance(args[10]))) &&
             (args.Length() < 12 || args[11]->IsString()) &&
             args[0]->IsWasmMemoryObject() &&
-            (args.Length() < 13 || (args[12]->IsUint32() && args[12].As<Uint32>()->Value() <= 5000)) &&
+            (args.Length() < 13 || args[12]->IsNull() || (args[12]->IsUint32() && args[12].As<Uint32>()->Value() <= 5000)) &&
+            (args.Length() < 14 || (args[13]->IsUint32() && args[13].As<Uint32>()->Value() <= 5000)) &&
+            (args.Length() < 15 || args[14]->IsBoolean()) &&
             (args[1]->IsInt32() || held) && args[2]->IsBoolean(),
-            "attach requires (WebAssembly.Memory, connectedFd | wire, primary[, readAhead, profile, compression, false, maxReadAhead (2..32), false, predictOwnership, modelSeed, ownershipPolicy, pollMicroseconds (0..5000)])");
+            "attach requires (WebAssembly.Memory, connectedFd | wire, primary[, readAhead, profile, compression, false, maxReadAhead (2..32), false, predictOwnership, modelSeed, ownershipPolicy, pollMicroseconds (0..5000) | null, holdMicroseconds (0..5000), adaptiveHold])");
     require(!held || held->wire != nullptr, "RDMA wire is closed");
-    int pollUs = args.Length() == 13 ? int(args[12].As<Uint32>()->Value()) : -1;
+    int pollUs = args.Length() >= 13 && args[12]->IsUint32() ? int(args[12].As<Uint32>()->Value()) : -1;
+    unsigned holdUs = args.Length() >= 14 ? args[13].As<Uint32>()->Value() : 0;
+    bool adaptive = args.Length() == 15 && args[14]->IsTrue();
     std::shared_ptr<Wire> wire = held ? held->wire : std::make_shared<SocketWire>(args[1].As<Int32>()->Value());
     require(!(args.Length() >= 7 && args[6]->IsTrue()) && !(args.Length() >= 9 && args[8]->IsTrue()),
             "Learned page successors were removed; use deterministic read-ahead or logistic ownership");
@@ -920,7 +994,7 @@ void attach(const FunctionCallbackInfo<Value>& args) {
                                          args.Length() >= 5 && args[4]->IsTrue(),
                                          args.Length() >= 6 && args[5]->IsTrue(),
                                          args.Length() >= 8 ? args[7].As<Uint32>()->Value() : 2,
-                                         ownership, seed, pollUs);
+                                         ownership, seed, pollUs, holdUs, adaptive);
     auto stats = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
       auto i = a.GetIsolate();
       auto c = i->GetCurrentContext();
@@ -955,6 +1029,7 @@ void attach(const FunctionCallbackInfo<Value>& args) {
       result->Set(c, String::NewFromUtf8Literal(i, "windowResets"), Number::New(i, p->windowResets.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "waitNs"), Number::New(i, p->waitNs.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "transport"), String::NewFromUtf8(i, p->wire->kind()).ToLocalChecked()).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "holds"), Number::New(i, p->holds.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "pollUs"), Number::New(i, p->pollMicroseconds())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "waited"), Number::New(i, p->waited.load())).Check();
       if (a.Length() && a[0]->IsTrue()) {
