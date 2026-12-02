@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -82,10 +83,13 @@ test("run() releases the guest when the command fails or is aborted", async () =
   assert.deepEqual(before.calls, []);
 });
 
-test("run() on a real local guest", async () => {
+// The kernel the remote ships: built from third_party/unkernel by scripts/build-kernel.sh.
+const subtreeKernel = new URL("../build/unkernel.wasm", import.meta.url);
+
+test("run() on a real local guest", { skip: !existsSync(subtreeKernel) && "build/unkernel.wasm is not built" }, async () => {
   // The same createKernel call the Node remote's boot() makes.
   const { createKernel } = await import("unkernel");
-  const kernel = new Uint8Array(await readFile(require.resolve("unkernel/unkernel.wasm")));
+  const kernel = new Uint8Array(await readFile(subtreeKernel));
   const boot = ({ cpus, memoryMiB, signal }) => createKernel({ kernel, worker: true, cpus, memoryMiB, signal });
   const result = await runCommand(boot, "test-host", "sh", ["-c", "grep -c processor /proc/cpuinfo"], { cpus: 2 });
   assert.equal(result.exitCode, 0);

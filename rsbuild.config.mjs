@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
@@ -7,18 +7,23 @@ import { defineConfig } from "@rsbuild/core";
 const require = createRequire(import.meta.url);
 const dist = process.env.UNKERNEL_BUILD_DIR ?? "dist";
 const unkernelVersion = require("unkernel/package.json").version;
-const kernelAsset = {
-  from: process.env.UNKERNEL_KERNEL_FILE
-    ? resolve(process.env.UNKERNEL_KERNEL_FILE)
-    : require.resolve("unkernel/unkernel.wasm"),
-  to: "unkernel.wasm",
-};
+// The remote ships only kernels built from the third_party/unkernel subtree:
+// build/unkernel.wasm from scripts/build-kernel.sh, or a variant it builds
+// (UNKERNEL_KERNEL_FILE, e.g. build/unkernel-numa-locality.wasm). Never the npm
+// package's stock kernel.
+const kernelFile = resolve(process.env.UNKERNEL_KERNEL_FILE ?? "build/unkernel.wasm");
+if (!existsSync(kernelFile)) {
+  throw new Error(`No subtree kernel at ${kernelFile}. Build it with scripts/build-kernel.sh, or set UNKERNEL_KERNEL_FILE to one it built.`);
+}
+const kernelAsset = { from: kernelFile, to: "unkernel.wasm" };
 
-const bundledModule = new WebAssembly.Module(readFileSync(kernelAsset.from));
+const bundledModule = new WebAssembly.Module(readFileSync(kernelFile));
 const cpuSection = WebAssembly.Module.customSections(bundledModule, "unkernel.smp-cpus")[0];
-// The pinned npm kernel predates the metadata and was built with NR_CPUS=16.
-const bundledCpuLimit = cpuSection ? new DataView(cpuSection).getUint32(0, true)
-  : kernelAsset.from === require.resolve("unkernel/unkernel.wasm") ? 16 : undefined;
+// scripts/build-kernel.sh records CONFIG_NR_CPUS in every bundle it builds.
+if (!cpuSection) {
+  throw new Error(`${kernelFile} has no unkernel.smp-cpus section, so it was not built by scripts/build-kernel.sh from third_party/unkernel.`);
+}
+const bundledCpuLimit = new DataView(cpuSection).getUint32(0, true);
 
 function remote(environment, target, exposes, extra = {}) {
   return pluginModuleFederation({
@@ -35,7 +40,7 @@ function remote(environment, target, exposes, extra = {}) {
 }
 
 export default defineConfig({
-  source: { entry: {}, define: { __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit) ?? "undefined" } },
+  source: { entry: {}, define: { __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit) } },
   output: { cleanDistPath: !process.env.UNKERNEL_BUILD_DIR },
   server: { cors: { origin: /^https?:\/\/127\.0\.0\.1(:\d+)?$/ } },
   environments: {

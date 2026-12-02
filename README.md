@@ -24,6 +24,7 @@ The manual [disk handoff workflow](.github/workflows/disk-handoff.yml) writes a 
 ## Federated remotes
 
 ```sh
+scripts/build-kernel.sh   # build/unkernel.wasm from third_party/unkernel
 npm run build:federation
 npm run build:native      # optional: this host's native artifacts, see below
 npm run serve:federation
@@ -47,7 +48,7 @@ console.log(await machine.capabilities());
 const vm = await machine.boot({ cpus: 4, memoryMiB: 512 });
 ```
 
-`boot()` reads `unkernel.wasm` from beside the manifest, so the same build works from a directory, an HTTP origin or the browser's service-worker mount. [`demos/fabric/import-machine.mjs`](demos/fabric/import-machine.mjs) runs this against either kind of manifest. `bootNodeMachine()` and `loadNodeRemote()` remain as shorthands. Rsbuild emits CommonJS for the Node remote. The browser remote is an ES module container, so a standard consumer `import()`s it and preloads its module chunks with `modulepreload`, each resolved from the entry's URL. Both remotes share the Unkernel SDK at its exact version and fall back to their bundled copy.
+The remote ships only a kernel built from the [`third_party/unkernel`](third_party/unkernel) subtree: `build/unkernel.wasm`, or a variant `build-kernel.sh` built, named by `UNKERNEL_KERNEL_FILE`. The build refuses the npm package's stock kernel, and any bundle without the `unkernel.smp-cpus` CPU limit `build-kernel.sh` records. `boot()` reads `unkernel.wasm` from beside the manifest, so the same build works from a directory, an HTTP origin or the browser's service-worker mount. [`demos/fabric/import-machine.mjs`](demos/fabric/import-machine.mjs) runs this against either kind of manifest. `bootNodeMachine()` and `loadNodeRemote()` remain as shorthands. Rsbuild emits CommonJS for the Node remote. The browser remote is an ES module container, so a standard consumer `import()`s it and preloads its module chunks with `modulepreload`, each resolved from the entry's URL. Both remotes share the Unkernel SDK at its exact version and fall back to their bundled copy.
 
 ### Import and compute
 
