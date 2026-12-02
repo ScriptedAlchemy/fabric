@@ -531,7 +531,7 @@ class Pager {
   void discard(uint32_t page) {
     observeUpgrade(page, false);
 #ifdef __APPLE__
-    darwin->protect(page, PROT_NONE);
+    darwin->discard(page);
 #else
     auto r = range(page);
     check(madvise(reinterpret_cast<void*>(r.start), pageSize, MADV_DONTNEED) == 0, "revoke page");

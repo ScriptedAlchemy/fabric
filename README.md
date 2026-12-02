@@ -228,7 +228,7 @@ console.log(result.stdout, result.placement.hosts);
 
 Each link negotiates independently. A group worker on the primary routes vCPU control messages and arbitrates page ownership. Readers may hold copies on multiple hosts. A writer must wait for every other copy to be revoked. The Spark link can use a verbs bridge while the Mac uses wired TCP or TLS. The provider selects LZ4 automatically when every participant advertises support. An explicit compression policy takes precedence.
 
-For a guest you manage directly, pass `fabric.members` to `machine.boot`. Each member supplies a core count and a transport, and calls the usual `machine.join`. With `ownership: "logistic"` and `fabric.modelPath`, one SQLite row retains the current weights for the whole layout. The member ordering and kernel digest are checked on restore.
+For a guest you manage directly, pass `fabric.members` to `machine.boot`. Each member supplies a core count and a transport, and calls the usual `machine.join`. With `ownership: "logistic"` and `fabric.modelPath`, one SQLite row retains the current weights for the whole layout. The member ordering and kernel digest are checked on restore. A hosted primary accepts `--model-path /private/directory/layout.model` to enable this learner for its fabric jobs and resume the same layout on its next run.
 
 ### One guest across two hosts
 

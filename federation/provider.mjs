@@ -179,7 +179,8 @@ async function session() {
           send({ type: "join", lease: peer.lease, compression: job.policy?.compression, link: peer.pair?.peer, peerAddress: peer.pair?.local.address });
           members.push({ cpus: peer.cpus, transport: { ...peer.transport, exchange: exchange.exchange } });
         }
-        options.fabric = { primaryCpus: job.primaryCpus, bootTimeoutMs: config.bootTimeoutMs, policy: job.policy ?? {}, log,
+        options.fabric = { primaryCpus: job.primaryCpus, bootTimeoutMs: config.bootTimeoutMs,
+          modelPath: job.policy?.ownership === "logistic" ? config.modelPath : undefined, policy: job.policy ?? {}, log,
           ...(members.length === 1 ? { transport: { ...members[0].transport, directory } } : { members }) };
       }
       const result = await machine.run(job.command, job.args, options);
@@ -244,7 +245,7 @@ export function serve(options) {
 }
 
 async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 }, token, allowOrigins,
-  limits = {}, tls, origin, trustedPeers, peerKey, coordinationPort, transport = { kind: "auto" } }, entry) {
+  limits = {}, tls, origin, trustedPeers, peerKey, coordinationPort, modelPath, transport = { kind: "auto" } }, entry) {
   const key = peerKey && Buffer.from(peerKey, "base64");
   if (peerKey && key.length < 32) throw new Error("The peer key must be at least 32 random bytes, base64-encoded");
   if (coordinationPort !== undefined && (!Number.isInteger(coordinationPort) || coordinationPort < 0 || coordinationPort > 65535)) {
@@ -262,7 +263,7 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
   const host = hostname();
   let endpoint;
   const server = createComputeServer({
-    token, log, allowOrigins, tls, origin, trustedPeers, peerKey: key, coordination: () => endpoint,
+    token, log, allowOrigins, tls, origin, trustedPeers, peerKey: key, learn: Boolean(modelPath), coordination: () => endpoint,
     host: { name: host, platform: local.host, cores: local.cores, kernel, capabilities: local, links },
     limits: { oneHostCpus: Math.min(local.cores, maxCpus), hostCores: local.cores, kernelCpuLimit: cpuLimit, hostName: host,
       maxCpus, maxMemoryMiB, concurrency: limits.concurrency ?? 1, maxSeconds: limits.maxSeconds ?? 3600,
@@ -271,7 +272,7 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
       capabilities: { ...summarize(local), rdma: (await links()).some(link => link.kind === "rdma")
         ? { available: true } : { available: false, reason: "no usable RoCE v2 link" } }, transport }),
     startJob: (job, { signal, onEvent, peers }) => spawnSession(entry, remote,
-      { type: "start", role: "primary", job, config: { bootTimeoutMs: (limits.maxSeconds ?? 3600) * 1000, peers: peers.map(peer => ({
+      { type: "start", role: "primary", job, config: { modelPath, bootTimeoutMs: (limits.maxSeconds ?? 3600) * 1000, peers: peers.map(peer => ({
         ...peer, ...peer.coordination, key: peerKey, transport: pairedTransport(peer.pair?.local, peer.pair?.peer.address, transport),
       })) } }, { signal, onEvent }).done,
   });
@@ -362,7 +363,7 @@ export async function main(argv, { remote, entry }) {
     "allow-origin": { type: "string", multiple: true }, "max-cpus": { type: "string" }, "max-memory-mib": { type: "string" },
     concurrency: { type: "string" }, "max-seconds": { type: "string" }, "tls-key": { type: "string" }, "tls-cert": { type: "string" },
     origin: { type: "string" }, "trust-peer": { type: "string", multiple: true }, "coordination-port": { type: "string" },
-    "peer-key-file": { type: "string" }, "link-address": { type: "string" },
+    "model-path": { type: "string" }, "peer-key-file": { type: "string" }, "link-address": { type: "string" },
     "rdma-device": { type: "string" }, "rdma-port": { type: "string" }, "rdma-gid": { type: "string" },
     rdma: { type: "string" }, encryption: { type: "string" } } });
   const transport = transportFrom(values);
@@ -375,6 +376,6 @@ export async function main(argv, { remote, entry }) {
   const tls = values["tls-key"] && { key: await readFile(values["tls-key"]), cert: await readFile(values["tls-cert"]) };
   const listen = hostPort(values.listen ?? "127.0.0.1:7700", "--listen");
   const { address } = await startProvider({ remote, listen, token, allowOrigins: values["allow-origin"], tls, transport, limits,
-    origin: values.origin, trustedPeers: values["trust-peer"], peerKey, coordinationPort: numeric("coordination-port") }, entry);
+    origin: values.origin, trustedPeers: values["trust-peer"], peerKey, modelPath: values["model-path"], coordinationPort: numeric("coordination-port") }, entry);
   process.stdout.write(`LISTENING ${JSON.stringify({ host: address.address, port: address.port })}\n`);
 }

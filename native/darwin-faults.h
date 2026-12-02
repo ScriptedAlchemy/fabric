@@ -103,8 +103,11 @@ class DarwinFaults {
       pending.clear();
       std::this_thread::yield();
     }
-    sigaction(SIGBUS, &previous[0], nullptr);
-    sigaction(SIGSEGV, &previous[1], nullptr);
+    for (int sig : {SIGBUS, SIGSEGV}) {
+      struct sigaction current{};
+      if (sigaction(sig, nullptr, &current) == 0 && (current.sa_flags & SA_SIGINFO) && current.sa_sigaction == trap)
+        sigaction(sig, &previous[sig == SIGBUS ? 0 : 1], nullptr);
+    }
     mach_vm_deallocate(mach_task_self(), alias, size);
     close(events[0]); close(events[1]);
   }
@@ -151,6 +154,11 @@ class DarwinFaults {
     check(mprotect(reinterpret_cast<void*>(start + size_t(page) * granule), granule, protection) == 0,
           "change guest page permissions");
     wake(page);
+  }
+  void discard(uint32_t page) {
+    protect(page, PROT_NONE);
+    check(madvise(reinterpret_cast<void*>(alias + size_t(page) * granule), granule, MADV_FREE) == 0,
+          "release revoked guest page");
   }
   void install(uint32_t page, const void* data, bool readOnly) {
     memcpy(reinterpret_cast<void*>(alias + size_t(page) * granule), data, granule);

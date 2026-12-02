@@ -147,7 +147,7 @@ function leaseResponse(body, cpus, memoryMiB) {
 }
 
 export function createComputeServer({ token, startJob, capabilities, limits, allowOrigins = [], tls, log = () => {},
-  host = {}, origin, trustedPeers = [], peerKey, coordination = () => undefined }) {
+  host = {}, origin, trustedPeers = [], peerKey, learn = false, coordination = () => undefined }) {
   if (typeof token !== "string" || token.length < 16) throw new TypeError("An execution provider needs a bearer token of at least 16 characters");
   const expected = digest(`Bearer ${token}`);
   trustedPeers = [...new Set(trustedPeers.map(value => {
@@ -253,6 +253,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
 
     const job = validateJob(parseJson(await readBody(request)), config);
     const plan = planPlacement(job, { ...config, hostName, trustedPeers });
+    if (learn && plan.hosts > 1) job.policy = { ownership: "logistic", ...job.policy };
     const provider = ownOrigin();
     const secondaries = plan.hosts > 1 ? job.peers.map(p => p.provider) : [];
     if (secondaries.includes(provider)) throw notTrusted(provider);
