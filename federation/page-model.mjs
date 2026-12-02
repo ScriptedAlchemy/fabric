@@ -1,3 +1,4 @@
+import { unpackMemberModels } from "./member-model.mjs";
 import { statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
@@ -8,15 +9,16 @@ const applicationId = 0x554b4d31;
 const logisticBytes = 8 + 91 * 4;
 const maxBytes = 32 + 2048 * 18 + 4194304 * 5 + logisticBytes + 4;
 
-export function decodePageModel(text) {
-  if (typeof text !== "string" || text.length > 4 * Math.ceil(maxBytes / 3)) throw new Error("Invalid encoded page model");
+export function decodePageModel(text, members = 1) {
+  if (typeof text !== "string" || text.length > 4 * Math.ceil((members * (maxBytes + 4) + 4) / 3)) throw new Error("Invalid encoded page model");
   const bytes = Buffer.from(text, "base64");
   if (bytes.length < 36 || bytes.toString("base64") !== text) throw new Error("Invalid encoded page model");
   return bytes;
 }
 
-function validate(primary, secondary, memoryMiB) {
-  for (const bytes of [primary, secondary]) {
+function validate(primary, secondary, memoryMiB, members) {
+  const models = members ? unpackMemberModels(secondary, members.length) : [secondary];
+  for (const bytes of [primary, ...models]) {
     if (!Buffer.isBuffer(bytes) || bytes.length < 36 || bytes.length > maxBytes ||
         bytes.readUInt32LE(0) !== 0x4d504b55 || ![1, 2].includes(bytes.readUInt32LE(4)) ||
         bytes.readUInt32LE(8) > 3 || ![4096, 16384, 65536].includes(bytes.readUInt32LE(12)) ||
@@ -27,19 +29,19 @@ function validate(primary, secondary, memoryMiB) {
       throw new Error("Invalid or incompatible native page model");
     }
   }
-  if (!primary.subarray(0, 20).equals(secondary.subarray(0, 20))) throw new Error("Pager model layouts differ across hosts");
+  if (!models.every(bytes => primary.subarray(0, 20).equals(bytes.subarray(0, 20)))) throw new Error("Pager model layouts differ across hosts");
 }
 
 function checksum(identity, primary, secondary) {
   return createHash("sha256").update(identity).update(primary).update(secondary).digest("hex");
 }
 
-export function openPageModel(path, { kernel, cpus, primaryCpus, memoryMiB, numa }) {
+export function openPageModel(path, { kernel, cpus, primaryCpus, memoryMiB, numa, members }) {
   if (typeof path !== "string" || !path || path === ":memory:") throw new Error("Expected a persistent model file path");
   const { DatabaseSync } = require("node:sqlite");
   const emptyFile = !statSync(path, { throwIfNoEntry: false })?.size;
   const db = new DatabaseSync(path);
-  const identity = JSON.stringify({ kernel, cpus, primaryCpus, memoryMiB, numa: Boolean(numa) });
+  const identity = JSON.stringify({ kernel, cpus, primaryCpus, memoryMiB, numa: Boolean(numa), ...(members && { members: members.map(({ host, first, count }) => ({ host, first, count })) }) });
   try {
     // SQLite retains this single-writer lock across commits and releases it if the process dies.
     db.exec("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_size_limit=0; BEGIN EXCLUSIVE");
@@ -57,7 +59,7 @@ export function openPageModel(path, { kernel, cpus, primaryCpus, memoryMiB, numa
       if (identity !== row.identity) throw new Error("Page model belongs to a different kernel or machine shape");
       const primary = Buffer.from(row.p), secondary = Buffer.from(row.s);
       if (checksum(identity, primary, secondary) !== row.digest) throw new Error("Page model checksum mismatch");
-      validate(primary, secondary, memoryMiB);
+      validate(primary, secondary, memoryMiB, members);
       seed = { primary, secondary };
     }
     db.exec("COMMIT");
@@ -65,7 +67,7 @@ export function openPageModel(path, { kernel, cpus, primaryCpus, memoryMiB, numa
     return {
       seed,
       save(primary, secondary) {
-        validate(primary, secondary, memoryMiB);
+        validate(primary, secondary, memoryMiB, members);
         put.run(identity, primary, secondary, checksum(identity, primary, secondary));
       },
       close() { db.close(); },

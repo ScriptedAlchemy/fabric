@@ -8,6 +8,7 @@ import { FabricUnavailableError } from "./errors.mjs";
 import { loadAddon } from "./native.mjs";
 import { fabricOwnership } from "./ownership.mjs";
 import { normalizePolicy, pagerAttach, requiredCapabilities } from "./policy.mjs";
+import { openGroupPeer } from "./group-peer.mjs";
 import { openPeer } from "./transport.mjs";
 
 export { probeCapabilities as capabilities };
@@ -31,8 +32,8 @@ async function prepare({ transport, policy: requested, assetBase: base, attach }
   const policy = normalizePolicy(requested);
   const capabilities = await probeCapabilities({ base, rdma: transport?.kind === "rdma" ? transport : undefined });
   // A caller-supplied attach owns its pager, so it skips the userfaultfd probe.
-  requireCapabilities(capabilities, [...requiredCapabilities(policy), ...(transport?.kind === "rdma" ? ["rdma"] : [])]
-    .filter(name => !(attach && name === "userfaultfd")));
+  requireCapabilities(capabilities, [...requiredCapabilities(policy, capabilities), ...(transport?.kind === "rdma" ? ["rdma"] : [])]
+    .filter(name => !(attach && (name === "userfaultfd" || name === "coherentPaging"))));
   if (attach) return { policy, capabilities, attach };
   const pager = await loadAddon("pager", { base });
   if (!pager.exports) throw new FabricUnavailableError("pager", pager.reason);
@@ -56,7 +57,8 @@ export async function bootFabric(kernel, { cpus, memoryMiB = 256, signal, fabric
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
   const { policy, capabilities, attach } = await prepare(fabric);
   const [bytes, workerSource] = await Promise.all([kernelBytes(kernel, base), readTextAsset("worker/cluster-cpu-worker.js", base)]);
-  const peer = await openPeer("primary", transport, { base, signal });
+  if (fabric.members && transport) throw new TypeError("Set the transport on each group member");
+  const peer = fabric.members ? await openGroupPeer(fabric.members, { base, signal }) : await openPeer("primary", transport, { base, signal });
   let vm;
   try {
     vm = await bootClusterKernel(bytes, {
@@ -65,7 +67,7 @@ export async function bootFabric(kernel, { cpus, memoryMiB = 256, signal, fabric
       peer: { control: peer.control, paging: peer.paging }, attach, workerSource, policy, capabilities,
     });
   } catch (error) {
-    await peer.close();
+    await peer.close(error).catch(() => {});
     throw error;
   }
   let receipts;
@@ -76,6 +78,7 @@ export async function bootFabric(kernel, { cpus, memoryMiB = 256, signal, fabric
   vm.fabric = {
     role: "primary", policy, capabilities, remoteCapabilities: vm.cluster.remoteCapabilities,
     transport: { kind: peer.kind, paging: peer.pagingPath, reason: peer.reason, offers: peer.offers, attempts: peer.attempts },
+    ...(vm.cluster.members && { members: vm.cluster.members }),
     hosts: { primary: vm.cluster.primaryHost, secondary: vm.cluster.remoteHost },
     cpus: { primary: [0, vm.cluster.primaryCpus - 1], secondary: [vm.cluster.primaryCpus, vm.cluster.primaryCpus + vm.cluster.remoteCpus - 1] },
     stats: vm.cluster.stats,

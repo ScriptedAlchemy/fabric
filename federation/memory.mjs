@@ -40,7 +40,7 @@ export async function lendRegion(memory, { transport, codec, pageSize, signal, a
 export async function borrowRegion(memory, { transport, policy: requested, signal, assetBase: base, onListening } = {}) {
   const policy = normalizePolicy(requested);
   const capabilities = await probeCapabilities({ base, rdma: transport?.kind === "rdma" ? transport : undefined });
-  requireCapabilities(capabilities, [...requiredCapabilities(policy), ...(transport?.kind === "rdma" ? ["rdma"] : [])]);
+  requireCapabilities(capabilities, [...requiredCapabilities(policy, capabilities), ...(transport?.kind === "rdma" ? ["rdma"] : [])]);
   const pager = await loadAddon("pager", { base });
   const peer = await openPeer("secondary", { ...transport, paging: "bridge" }, { base, signal, onListening });
   peer.control.destroy();

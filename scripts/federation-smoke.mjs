@@ -63,10 +63,10 @@ async function checkProvider(federation, machine, manifest) {
       assert.equal(spanning.status, 503);
       const { error } = await spanning.json();
       assert.equal(error.name, "FabricUnavailableError");
-      assert.equal(error.capability, "userfaultfd");
+      assert.equal(error.capability, "coherentPaging");
       assert.equal((await readAdvert(origin)).active, 0);
       assert.equal((await readAdvert(peer, "secondary-smoke-token")).active, 0);
-      console.log("Two-host admission: 503 FabricUnavailableError (userfaultfd); both providers idle");
+      console.log("Two-host admission: 503 FabricUnavailableError (coherentPaging); both providers idle");
     }
 
     const controller = new AbortController();
@@ -126,9 +126,9 @@ try {
           remotes: [{ name: "unkernel_remote", entry: manifest.href, type: "script" }] });
         const machine = await federation.loadRemote("unkernel_remote/machine");
         const capabilities = await machine.capabilities();
-        if (!capabilities.userfaultfd.available) {
+        if (!capabilities.coherentPaging.available) {
           await assert.rejects(machine.boot({ cpus: 2, memoryMiB: 128, fabric: { transport: { kind: "unix", directory: directory } } }),
-            error => error.name === "FabricUnavailableError" && error.capability === "userfaultfd");
+            error => error.name === "FabricUnavailableError" && error.capability === "coherentPaging");
         }
         if (process.platform === "darwin") {
           assert.equal(capabilities.metal.available, true, capabilities.metal.reason);

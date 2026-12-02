@@ -94,23 +94,27 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
     async run(command, args = [], { cpus, memoryMiB, hosts, peers, policy, input, env, cwd, user, signal, onEvent = () => {} } = {}) {
       let selected;
       if (peers !== undefined) {
-        if (!Array.isArray(peers) || peers.length !== 1) {
-          throw new FabricUnavailableError("topology", "a coherent guest currently supports one primary and one secondary");
-        }
-        if (hosts !== undefined && hosts !== 2) throw new TypeError("Selecting a peer requires two hosts");
-        const endpoint = new URL(typeof peers[0] === "string" ? peers[0] : peers[0]?.url);
-        if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
-            endpoint.origin === base.origin) throw new TypeError("Select a distinct HTTP(S) provider");
-        // Older servers ignore unknown job fields and could silently substitute their configured peer.
+        if (!Array.isArray(peers) || !peers.length) throw new TypeError("Select at least one peer provider");
+        const count = peers.length + 1;
+        if (hosts !== undefined && hosts !== count) throw new TypeError("Host count must include the primary and each selected peer");
+        const origins = peers.map(peer => {
+          const url = new URL(typeof peer === "string" ? peer : peer?.url);
+          if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.origin === base.origin) {
+            throw new TypeError("Select a distinct HTTP(S) provider");
+          }
+          return url.origin;
+        });
+        if (new Set(origins).size !== origins.length) throw new TypeError("Select distinct peer providers");
         const advert = await (await request("v1/advert", { signal })).json();
         if (advert.api !== 1 || !Array.isArray(advert.trustedPeers)) {
           throw new FabricUnavailableError("peer-selection", "the primary does not advertise explicit peer admission");
         }
-        if (!advert.trustedPeers.includes(endpoint.origin)) {
-          throw new ComputeError({ name: "PeerNotTrusted", message: "Primary does not trust " + endpoint.origin }, 403);
+        if (count > 2 && advert.memberGroups !== true) throw new FabricUnavailableError("topology", "the primary lacks group admission");
+        for (const origin of origins) if (!advert.trustedPeers.includes(origin)) {
+          throw new ComputeError({ name: "PeerNotTrusted", message: "Primary does not trust " + origin }, 403);
         }
-        hosts = 2;
-        selected = [{ provider: endpoint.origin }];
+        hosts = count;
+        selected = origins.map(provider => ({ provider }));
       }
       const response = await request("v1/runs", { method: "POST", signal, headers: { "content-type": "application/json" },
         body: JSON.stringify({ command, args, cpus, memoryMiB, hosts, peers: selected, policy, input: encodeInput(input), env, cwd, user }) });

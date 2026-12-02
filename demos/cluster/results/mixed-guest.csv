@@ -1,0 +1,6 @@
+trial,boot_id,guest_vcpus,memory_mib,boot_ms,guest_counter,pager_waits,compressed_or_raw_page_payload_bytes_sent,spark_a_training_count,spark_b_training_count,mac_training_count,spark_b_link,mac_link
+exclusive-only,7fad6429-a9d8-4840-b896-acce752bed07,3,128,290201,3072,1310126,4511586373,369590,413658,380781,rdma,tcp
+shared-readers,3b4a3c43-ad10-4ad5-a51a-3f2d94a36daf,3,128,116182,3072,376891,1223052557,40827,53042,65880,rdma,tcp
+shared-readers-worker,71adf90e-7ee7-41a1-9545-78a0ed1d316b,3,128,140194,3072,401289,1248969753,48054,52748,69346,rdma,tcp
+per-cpu-pages-cold,fb9fbd0f-50d5-4901-9a18-e39dc051bab9,3,128,135123,3072,383199,1384285167,47729,51912,69337,rdma,tcp
+per-cpu-pages-restored,80e8d5b9-d3ee-44b3-bd89-b9fbba2292dc,3,128,114702,3072,325736,1222462134,81735,101362,125706,rdma,tcp

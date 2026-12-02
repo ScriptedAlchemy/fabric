@@ -137,17 +137,18 @@ async function session() {
   const controller = new AbortController();
   // A peer can send coordinates before this process starts negotiating.
   const ipcExchange = exchanger(message => process.send(message));
-  let peerExchange, cancelled, peerError;
+  const exchanges = [], channels = [];
+  let cancelled, peerError;
   controller.signal.addEventListener("abort", () => {
     ipcExchange.fail(controller.signal.reason);
-    peerExchange?.fail(controller.signal.reason);
+    for (const exchange of exchanges) exchange.fail(controller.signal.reason);
   }, { once: true });
   const start = await new Promise(resolve => process.on("message", message => {
     if (message.type === "start") resolve(message);
     else if (message.type === "cancel") controller.abort(cancelled = new DOMException(message.reason ?? "Cancelled", "AbortError"));
     else if (message.type === "exchange") ipcExchange.receive(message);
   }));
-  let directory, channel;
+  let directory;
   const { role, job, config } = start;
   try {
     controller.signal.throwIfAborted();
@@ -160,22 +161,26 @@ async function session() {
       const input = job.input?.base64 !== undefined ? Buffer.from(job.input.base64, "base64") : job.input;
       const options = { cpus: job.cpus, memoryMiB: job.memoryMiB, input, env: job.env, cwd: job.cwd, user: job.user,
         signal: controller.signal, onEvent: event => process.send({ type: "event", event }) };
-      if (job.hosts === 2) {
-        channel = await openPeerChannel(config.peer, controller.signal);
-        peerExchange = exchanger(message => send(message));
-        const send = jsonLines(channel, message => {
-          if (message.type === "exchange") peerExchange.receive(message);
-          if (message.type === "error") {
-            peerError = Object.assign(new Error(`The peer host failed: ${message.error.message}`), { name: "PeerFailed", peer: message.error });
-            peerExchange.fail(peerError);
-            controller.abort(peerError);
-          }
-        });
-        channel.on("close", () => peerExchange.fail(new Error("The peer closed the coordination channel")));
-        const { lease, pair } = config.peer;
-        send({ type: "join", lease, link: pair?.peer, peerAddress: pair?.local.address });
-        options.fabric = { primaryCpus: job.primaryCpus, transport: { ...config.transport, directory, exchange: peerExchange.exchange },
-          policy: job.policy ?? {}, log };
+      if (job.hosts > 1) {
+        const members = [];
+        for (const peer of config.peers) {
+          const channel = await openPeerChannel(peer, controller.signal);
+          channels.push(channel);
+          const exchange = exchanger(message => send(message));
+          exchanges.push(exchange);
+          const send = jsonLines(channel, message => {
+            if (message.type === "exchange") exchange.receive(message);
+            if (message.type === "error") {
+              peerError = Object.assign(new Error(`Peer ${peer.host} failed: ${message.error.message}`), { name: "PeerFailed", peer: message.error });
+              controller.abort(peerError);
+            }
+          });
+          channel.on("close", () => exchange.fail(new Error("The peer closed the coordination channel")));
+          send({ type: "join", lease: peer.lease, compression: job.policy?.compression, link: peer.pair?.peer, peerAddress: peer.pair?.local.address });
+          members.push({ cpus: peer.cpus, transport: { ...peer.transport, exchange: exchange.exchange } });
+        }
+        options.fabric = { primaryCpus: job.primaryCpus, bootTimeoutMs: config.bootTimeoutMs, policy: job.policy ?? {}, log,
+          ...(members.length === 1 ? { transport: { ...members[0].transport, directory } } : { members }) };
       }
       const result = await machine.run(job.command, job.args, options);
       process.send({ type: "result", result });
@@ -186,7 +191,7 @@ async function session() {
     const own = cancelled ?? (error === peerError || (peerError && error?.name === "AbortError") ? peerError : error);
     process.send({ type: "error", error: { ...serialize(own), ...(peerError && own !== peerError && { peer: peerError.peer }) } });
   } finally {
-    channel?.end();
+    for (const channel of channels) channel.end();
     if (directory) await rm(directory, { recursive: true, force: true });
   }
   process.exit(0);
@@ -261,14 +266,14 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
     host: { name: host, platform: local.host, cores: local.cores, kernel, capabilities: local, links },
     limits: { oneHostCpus: Math.min(local.cores, maxCpus), hostCores: local.cores, kernelCpuLimit: cpuLimit, hostName: host,
       maxCpus, maxMemoryMiB, concurrency: limits.concurrency ?? 1, maxSeconds: limits.maxSeconds ?? 3600,
-      hosts: trustedPeers?.length && local.userfaultfd.available ? 2 : 1 },
+      hosts: trustedPeers?.length && (local.coherentPaging ?? local.userfaultfd).available ? Math.min(maxCpus, 1 + trustedPeers.length) : 1 },
     capabilities: async () => ({ provider: { name: "unkernel-fabric", remote }, host, platform: local.host,
       capabilities: { ...summarize(local), rdma: (await links()).some(link => link.kind === "rdma")
         ? { available: true } : { available: false, reason: "no usable RoCE v2 link" } }, transport }),
-    startJob: (job, { signal, onEvent, peer }) => spawnSession(entry, remote,
-      { type: "start", role: "primary", job,
-        config: peer && { transport: pairedTransport(peer.pair?.local, peer.pair?.peer.address, transport),
-          peer: { ...peer, ...peer.coordination, key: peerKey } } }, { signal, onEvent }).done,
+    startJob: (job, { signal, onEvent, peers }) => spawnSession(entry, remote,
+      { type: "start", role: "primary", job, config: { bootTimeoutMs: (limits.maxSeconds ?? 3600) * 1000, peers: peers.map(peer => ({
+        ...peer, ...peer.coordination, key: peerKey, transport: pairedTransport(peer.pair?.local, peer.pair?.peer.address, transport),
+      })) } }, { signal, onEvent }).done,
   });
   const listening = await startListening(server, listen);
   const { address } = listening;
@@ -320,7 +325,8 @@ async function startCoordination({ host, port, key, remote, entry, transport, se
         const config = { transport: pairedTransport(link, message.peerAddress, transport, address),
           maxMemoryMiB: joined.grant.memoryMiB };
         try {
-          started = spawnSession(entry, remote, { type: "start", role: "secondary", job: { policy: joined.policy }, config },
+          started = spawnSession(entry, remote, { type: "start", role: "secondary", job: { policy: { ...joined.policy,
+            ...(joined.lz4 && message.compression === "lz4" && { compression: "lz4" }) } }, config },
             { signal: joined.signal, onMessage: relayed => relayed.type === "exchange" && send(relayed) });
         } catch (error) {
           joined.finish();

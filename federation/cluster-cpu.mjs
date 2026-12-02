@@ -170,6 +170,7 @@ export async function bootClusterKernel(kernel, {
       throw new Error("LZ4 page compression needs liblz4.so.1 on both hosts");
     }
     ({ cpus, primaryCpus } = negotiateCpus(cpus, primaryCpus, availableParallelism(), hello.cores));
+    if (hello.members && cpus - primaryCpus !== hello.cores) throw new RangeError("Requested vCPUs differ from the admitted member layout");
     if (bundledCpuLimit && cpus > bundledCpuLimit) {
       throw new RangeError(`The bundled kernel supports ${bundledCpuLimit} CPUs; this guest needs ${cpus}. Build the remote with a larger SMP kernel.`);
     }
@@ -177,7 +178,7 @@ export async function bootClusterKernel(kernel, {
     if (modelPath !== undefined) {
       if (policy && policy.ownership !== "logistic") throw new Error("modelPath requires logistic ownership on both hosts");
       if (hello.pageModel !== 1) throw new Error("Secondary lacks page model checkpoint support");
-      store = openPageModel(modelPath, { kernel: hello.digest, cpus, primaryCpus, memoryMiB, numa });
+      store = openPageModel(modelPath, { kernel: hello.digest, cpus, primaryCpus, memoryMiB, numa, members: hello.members });
       modelStatus.restored = Boolean(store.seed);
       log(`[fabric] Page model ${store.seed ? "restored" : "cold"}: ${modelPath}`);
     }
@@ -197,11 +198,11 @@ export async function bootClusterKernel(kernel, {
     async function receiveCpuEvents() {
       for (;;) {
         const m = await channel.receive();
-        if (m.type === "page-model-final" && stopping && store) return decodePageModel(m.weights);
+        if (m.type === "page-model-final" && stopping && store) return decodePageModel(m.weights, hello.members?.length);
         if (m.type === "page-model" && modelPending) {
           modelPending = false;
           if (!stopping) {
-            const weights = decodePageModel(m.weights);
+            const weights = decodePageModel(m.weights, hello.members?.length);
             try { saveModel(weights); }
             catch (error) { log(`[fabric] Could not save page model: ${error.message}`); }
           }
@@ -275,7 +276,7 @@ export async function bootClusterKernel(kernel, {
             epochMs: init.epochMs + clockOffset, consoleBytes: init.console.byteLength,
             ...(init.cpu === primaryCpus && store && { pageModel: 1, modelSeed: store.seed?.secondary.toString("base64") }),
           });
-          if (init.cpu === primaryCpus && store) {
+          if (init.cpu === (hello.members ? cpus - 1 : primaryCpus) && store) {
             if (typeof pager.exportModel !== "function") throw new Error("Primary pager lacks model export");
             modelTimer = setInterval(() => {
               if (modelPending || stopping) return;
@@ -338,7 +339,7 @@ export async function bootClusterKernel(kernel, {
     }
     vm.snapshot = async () => { throw distributedSnapshotError(); };
     vm.cluster = { ...(store && { model: modelStatus }), primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus,
-      remoteCapabilities: hello.capabilities, policy, pager, stats, closed };
+      remoteCapabilities: hello.capabilities, members: hello.members?.map(m => ({ ...m, first: m.first + primaryCpus })), policy, pager, stats, closed };
     const stop = vm.stop.bind(vm);
     vm.stop = async (...args) => { const exit = await stop(...args); await closed; return exit; };
     return vm;
@@ -360,12 +361,12 @@ export async function runClusterSecondary(kernel, {
   const channel = session({ control, paging }, signal);
   const workers = [];
   const irqSlots = new Set();
-  let memory, pager, output, stopWaking, primaryCpus, totalCpus, guestJit, modelEnabled = false, finalModel = false;
+  let memory, pager, output, stopWaking, primaryCpus, totalCpus, memberFirst, memberCount, guestJit, modelEnabled = false, finalModel = false;
   try {
     const module = await loadKernelModule(kernel, { smp: true });
     const memory64 = moduleIsMemory64(module);
-    channel.send({ type: "ready", digest: sha256(kernel), pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB,
-      policy, capabilities: capabilities && { userfaultfd: capabilities.userfaultfd?.available === true, lz4: capabilities.lz4?.available === true,
+    channel.send({ type: "ready", cpuRanges: 1, digest: sha256(kernel), pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB,
+      policy, capabilities: capabilities && { coherentPaging: capabilities.coherentPaging?.backend, userfaultfd: capabilities.userfaultfd?.available === true, lz4: capabilities.lz4?.available === true,
         threadIds: capabilities.userfaultfd?.threadIds === true } });
     expect(await channel.receive(), "clock");
     channel.send({ type: "clock", time: now() });
@@ -387,12 +388,16 @@ export async function runClusterSecondary(kernel, {
       checkShape(start.cpus, start.primaryCpus, start.memoryMiB);
       const jit = start.jit === undefined ? false : start.jit;
       if (typeof jit !== "boolean") throw new TypeError("Expected a boolean remote vCPU JIT option");
-      if (start.memoryMiB > maxMemoryMiB || start.cpus - start.primaryCpus > availableParallelism()) {
+      const first = start.memberFirst ?? start.primaryCpus, count = start.memberCount ?? start.cpus - start.primaryCpus;
+      if (!Number.isSafeInteger(first) || !Number.isSafeInteger(count) || first < start.primaryCpus || count < 1 ||
+          first + count > start.cpus || count > availableParallelism() || start.memoryMiB > maxMemoryMiB) {
         throw new RangeError("Guest exceeds secondary host budget");
       }
       if (!memory) {
         primaryCpus = start.primaryCpus;
         totalCpus = start.cpus;
+        memberFirst = first;
+        memberCount = count;
         guestJit = jit;
         memory = Kernel.newMemory(start.memoryMiB * 16, memory64, true);
         modelEnabled = start.pageModel === 1;
@@ -409,7 +414,7 @@ export async function runClusterSecondary(kernel, {
       }
       if (jit !== guestJit || start.primaryCpus !== primaryCpus || start.cpus !== totalCpus ||
           start.memoryMiB * 1048576 !== memory.buffer.byteLength ||
-          start.cpu !== primaryCpus + workers.length || start.cpu >= totalCpus) {
+          first !== memberFirst || count !== memberCount || start.cpu !== memberFirst + workers.length || workers.length >= memberCount) {
         throw new Error("Invalid remote vCPU placement");
       }
       irqSlots.add(start.irqWordSlot);

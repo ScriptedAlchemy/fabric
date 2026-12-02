@@ -1,0 +1,63 @@
+--- a/arch/wasm/kernel/irq.c
++++ b/arch/wasm/kernel/irq.c
+@@ -40,21 +40,17 @@
+ 
+ #ifdef CONFIG_SMP
+ /* The other CPUs' words (index 0 is unused: CPU 0's is wasm_host_irqs). */
+-struct kw_irq_slot {
++/* Each slot can belong to a different physical host. */
++static struct {
+ 	u32 pending;
+-} __aligned(KW_IRQ_WORD_ALIGN);
+-
+-/* Idle CPUs poll their own word. Writes on the peer must not invalidate it. */
+-static struct {
+-	struct kw_irq_slot slot[NR_CPUS];
+-} __aligned(SZ_64K) kw_irq_bank[2];
++} __aligned(SZ_64K) kw_irq_slots[NR_CPUS];
+ unsigned int kw_irq_split_cpu __ro_after_init = NR_CPUS;
+ 
+ u32 *kw_irq_word_of(int cpu)
+ {
+ 	if (!cpu)
+ 		return &wasm_host_irqs;
+-	return &kw_irq_bank[cpu >= kw_irq_split_cpu].slot[cpu].pending;
++	return &kw_irq_slots[cpu].pending;
+ }
+ 
+ void kw_irq_raise(int cpu, u32 bits)
+--- a/arch/wasm/kernel/wasi.c
++++ b/arch/wasm/kernel/wasi.c
+@@ -44,28 +44,18 @@
+ } ____cacheline_aligned;
+ 
+ #ifdef CONFIG_NUMA
+-/*
+- * The host writes into these slots on every clock read. Keep the two hosts'
+- * slots on disjoint 64 KiB pages, while packing CPUs on the same host.
+- * Static storage keeps every pointer in the wasm32 WASI address range.
+- */
+-static u8 wasi_storage[ALIGN(NR_CPUS * sizeof(struct wasi_cpu_buf), SZ_64K) + SZ_64K]
+-	__aligned(SZ_64K);
++/* Host clock writes must not invalidate a different host's CPU slot. */
++static u8 wasi_storage[NR_CPUS][SZ_64K] __aligned(SZ_64K);
+ static struct wasi_cpu_buf *wasi_cpu_bufs[NR_CPUS] __ro_after_init = {
+ 	[0] = (void *)wasi_storage,
+ };
+ 
+ void __init kw_wasi_init_cpu_bufs(unsigned int n, unsigned int split)
+ {
+-	u8 *next = wasi_storage;
+ 	unsigned int cpu;
+ 
+-	for (cpu = 0; cpu < n; cpu++) {
+-		if (cpu == split)
+-			next = PTR_ALIGN(next, SZ_64K);
+-		wasi_cpu_bufs[cpu] = (void *)next;
+-		next += sizeof(struct wasi_cpu_buf);
+-	}
++	for (cpu = 0; cpu < n; cpu++)
++		wasi_cpu_bufs[cpu] = (void *)wasi_storage[cpu];
+ }
+ 
+ #define wasi_buf	(wasi_cpu_bufs[raw_smp_processor_id()])

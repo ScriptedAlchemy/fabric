@@ -4,7 +4,6 @@ import { createServer as createHttpsServer } from "node:https";
 
 import { authenticatePeer, createLease, leaseTtlMs, providerOrigin, requestLease, validLinks } from "./leases.mjs";
 import { normalizePolicy, requiredCapabilities } from "./policy.mjs";
-import { negotiateCpus } from "./cpus.mjs";
 import { pairLinks } from "./links.mjs";
 
 const maxBody = 16 * 1048576;
@@ -52,11 +51,11 @@ export function validateJob(body, limits) {
   const { command, args = [], hosts = "auto", peers = [], cpus, memoryMiB = Math.min(2048, limits.maxMemoryMiB), policy, input, env, cwd, user } = body;
   if (typeof command !== "string" || !command) throw bad("command must be a non-empty string");
   if (!Array.isArray(args) || !args.every(arg => typeof arg === "string")) throw bad("args must be strings");
-  if (hosts !== 1 && hosts !== 2 && hosts !== "auto") throw bad('hosts must be 1, 2 or "auto"');
+  if (hosts !== "auto" && (!Number.isSafeInteger(hosts) || hosts < 1)) throw bad("hosts must be a positive integer or auto");
   if (!Array.isArray(peers) || !peers.every(peer => providerOrigin(peer?.provider))) {
     throw bad("peers must be an array of { provider: HTTP(S) origin }");
   }
-  const least = hosts === 2 ? 2 : 1;
+  const least = hosts === "auto" ? 1 : hosts;
   if (cpus !== undefined && (!Number.isSafeInteger(cpus) || cpus < least || cpus > limits.maxCpus)) {
     throw bad(`cpus must be ${least} to ${limits.maxCpus}, or omitted for every available core`);
   }
@@ -88,7 +87,8 @@ const notTrusted = provider => failure(403, "PeerNotTrusted", `Provider ${provid
 export function planPlacement(job, limits) {
   const { oneHostCpus = limits.maxCpus, hostName = "this host", trustedPeers = [] } = limits;
   const peers = job.peers ?? [];
-  if (peers.length > 1) throw unavailable("hosts", "three-host fabrics are not supported");
+  if (new Set(peers.map(p => p.provider)).size !== peers.length) throw bad("Select distinct peer providers");
+  if (job.hosts > 1 && peers.length !== job.hosts - 1) throw failure(400, "PeerRequired", "Select one peer origin for each remote host");
   for (const { provider } of peers) {
     if (!trustedPeers.includes(provider)) throw notTrusted(provider);
   }
@@ -105,6 +105,9 @@ export function planPlacement(job, limits) {
   }
   const cannotFit = `${size} do not fit on ${hostName} (${oneHostCpus} cores)`;
   if (!peers.length) throw failure(400, "PeerRequired", job.hosts === 2 ? "hosts: 2 needs one peer origin" : `${cannotFit}; name one peer origin`);
+  if (peers.length > 1) {
+    return { requested: job.hosts, hosts: peers.length + 1, reason: "One coherent guest spans the selected providers." };
+  }
   if (job.hosts === 2) {
     return { requested: 2, hosts: 2, reason: "Two hosts were requested, so one coherent guest spans both.",
       ...(fits && job.cpus !== undefined && { advisory: `${size} would fit on ${hostName} alone. ${crossHostCost}` }) };
@@ -124,7 +127,7 @@ function leaseRequest(body) {
 }
 
 function requirePolicy(capabilities, policy = {}) {
-  for (const capability of requiredCapabilities(policy)) {
+  for (const capability of requiredCapabilities(policy, capabilities)) {
     if (!capabilities[capability]?.available) throw unavailable(capability, capabilities[capability]?.reason ?? "unavailable");
   }
 }
@@ -140,7 +143,7 @@ function leaseResponse(body, cpus, memoryMiB) {
       !Number.isInteger(coordination.port) || coordination.port < 1 || coordination.port > 65535) {
     throw unavailable("peer", "the peer returned an invalid lease");
   }
-  return { lease, grant, host, links, coordination };
+  return { lease, grant, host, links, coordination, lz4: body.lz4 === true };
 }
 
 export function createComputeServer({ token, startJob, capabilities, limits, allowOrigins = [], tls, log = () => {},
@@ -215,7 +218,8 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const lease = randomUUID();
     const expiresAt = Date.now() + job.ttlMs;
     const grant = { cpus, memoryMiB: job.memoryMiB };
-    const placement = { lease, expiresAt, grant, host: hostName, links: availableLinks, coordination: endpoint };
+    const placement = { lease, expiresAt, grant, host: hostName, links: availableLinks, coordination: endpoint,
+      ...(localCapabilities.lz4?.available && { lz4: true }) };
     active.set(lease, { cpus, placement, policy: job.policy, lease: createLease({ expiresAt, onRelease: () => active.delete(lease) }) });
     reply(response, 201, placement);
   }
@@ -238,9 +242,9 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     }
     if (request.method === "GET" && pathname === "/v1/advert") {
       const availableLinks = await links();
-      return reply(response, 200, { api: 1, host: hostName, platform: host.platform ?? process.platform,
+      return reply(response, 200, { api: 1, memberGroups: true, host: hostName, platform: host.platform ?? process.platform,
         cores: host.cores ?? config.hostCores ?? usableCores, freeCores: freeCores(), maxGuestMemoryMiB: config.maxMemoryMiB,
-        kernel, roles: localCapabilities.userfaultfd?.available ? ["primary", "secondary"] : ["primary"],
+        kernel, roles: (localCapabilities.coherentPaging ?? localCapabilities.userfaultfd)?.available ? ["primary", "secondary"] : ["primary"],
         links: availableLinks, trustedPeers, active: active.size });
     }
     if (request.method !== "POST" || pathname !== "/v1/runs") {
@@ -250,8 +254,8 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const job = validateJob(parseJson(await readBody(request)), config);
     const plan = planPlacement(job, { ...config, hostName, trustedPeers });
     const provider = ownOrigin();
-    const secondary = plan.hosts === 2 ? job.peers[0].provider : undefined;
-    if (secondary === provider) throw notTrusted(secondary);
+    const secondaries = plan.hosts > 1 ? job.peers.map(p => p.provider) : [];
+    if (secondaries.includes(provider)) throw notTrusted(provider);
     if (busy()) {
       response.setHeader("retry-after", "5");
       throw failure(429, "Busy", `This provider runs ${config.concurrency} job(s) at a time`);
@@ -260,9 +264,9 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const available = freeCores();
     let cpus = job.cpus ?? available;
     let primaryCpus = cpus;
-    if (secondary && job.cpus !== undefined) primaryCpus = Math.min(available, Math.ceil(cpus / 2));
+    if (secondaries.length && job.cpus !== undefined) primaryCpus = Math.min(available, Math.ceil(cpus / plan.hosts));
     if (primaryCpus < 1 || primaryCpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
-    const wanted = job.cpus === undefined ? "available" : cpus - primaryCpus;
+    const leases = [];
     const id = randomUUID();
     const controller = new AbortController();
     const { signal } = controller;
@@ -270,21 +274,18 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       config.maxSeconds * 1000);
     const slot = { cpus: primaryCpus };
     active.set(id, slot);
-    let lease, heartbeat, outcome;
+    let heartbeat, outcome;
     const cleanup = async () => {
       clearTimeout(timer);
       clearInterval(heartbeat);
-      try {
-        if (lease) {
-          const released = await requestLease(secondary, peerKey, "DELETE", `/v1/leases/${lease}`);
+      await Promise.all(leases.map(async ({ provider, lease }) => {
+        try {
+          const released = await requestLease(provider, peerKey, "DELETE", `/v1/leases/${lease}`);
           if (!released.ok) log(`lease ${lease} release returned HTTP ${released.status}`);
           await released.body?.cancel();
-        }
-      } catch (error) {
-        log(`lease ${lease} release failed: ${error.message}`);
-      } finally {
-        active.delete(id);
-      }
+        } catch (error) { log(`lease ${lease} release failed: ${error.message}`); }
+      }));
+      active.delete(id);
     };
 
     const disconnect = () => {
@@ -297,34 +298,46 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       if (!response.writableEnded && !response.destroyed) response.write(`${JSON.stringify(event)}\n`);
     };
     try {
-      let peer;
-      if (secondary) {
-        if (Math.min(config.maxCpus, kernel.cpuLimit) < 2) throw unavailable("hosts", "the guest CPU limit leaves no secondary vCPU");
-        const localLinks = await links();
-        signal.throwIfAborted();
-        let admitted, body;
-        try {
-          admitted = await requestLease(secondary, peerKey, "POST", "/v1/leases", JSON.stringify({
-            role: "secondary", cpus: wanted, memoryMiB: job.memoryMiB, kernelDigest: kernel.digest,
-            policy: job.policy ?? {}, primary: provider, ttlMs: leaseTtlMs,
-          }));
-          body = await admitted.json();
-        } catch (error) {
-          throw unavailable("peer", `admission at ${secondary} failed: ${error.message}`);
-        }
-        if (admitted.status !== 201) throw new RequestError(admitted.status, body?.error ?? unavailable("peer", "the peer refused admission").error);
-        if (isLeaseId(body?.lease)) lease = body.lease;
-        const remote = leaseResponse(body, wanted, job.memoryMiB);
-        signal.throwIfAborted();
+      const admittedPeers = [];
+      if (secondaries.length) {
+        const limit = Math.min(config.maxCpus, kernel.cpuLimit);
+        if (limit < plan.hosts) throw unavailable("hosts", "the guest CPU limit leaves a host without a vCPU");
         requirePolicy(localCapabilities, job.policy ?? {});
-        if (job.cpus === undefined) {
-          cpus = Math.min(primaryCpus + remote.grant.cpus, config.maxCpus, kernel.cpuLimit);
-          ({ primaryCpus } = negotiateCpus(cpus, undefined, primaryCpus, remote.grant.cpus));
+        const localLinks = await links();
+        let remaining = cpus - primaryCpus;
+        for (const [index, secondary] of secondaries.entries()) {
+          signal.throwIfAborted();
+          const wanted = job.cpus === undefined ? "available" : Math.ceil(remaining / (secondaries.length - index));
+          let admitted, body;
+          try {
+            admitted = await requestLease(secondary, peerKey, "POST", "/v1/leases", JSON.stringify({
+              role: "secondary", cpus: wanted, memoryMiB: job.memoryMiB, kernelDigest: kernel.digest,
+              policy: job.policy ?? {}, primary: provider, ttlMs: leaseTtlMs,
+            }));
+            body = await admitted.json();
+          } catch (error) { throw unavailable("peer", `admission at ${secondary} failed: ${error.message}`); }
+          if (admitted.status !== 201) throw new RequestError(admitted.status, body?.error ?? unavailable("peer", "the peer refused admission").error);
+          if (isLeaseId(body?.lease)) leases.push({ provider: secondary, lease: body.lease });
+          const remote = leaseResponse(body, wanted, job.memoryMiB);
+          admittedPeers.push({ ...remote, provider: secondary, cpus: remote.grant.cpus, pair: pairLinks(localLinks, remote.links) });
+          remaining -= remote.grant.cpus;
         }
-        const pair = pairLinks(localLinks, remote.links);
-        peer = { lease, coordination: remote.coordination, pair };
+        if (job.policy?.compression === undefined && localCapabilities.lz4?.available && admittedPeers.every(p => p.lz4)) {
+          job.policy = { ...job.policy, compression: "lz4" };
+        }
+        if (job.cpus === undefined) {
+          const grants = [primaryCpus, ...admittedPeers.map(p => p.cpus)];
+          cpus = Math.min(limit, grants.reduce((n, grant) => n + grant, 0));
+          const split = grants.map(() => 0);
+          let allocated = 0;
+          while (allocated < cpus) for (const [i, grant] of grants.entries()) {
+            if (split[i] < grant && allocated < cpus) { ++split[i]; ++allocated; }
+          }
+          primaryCpus = split[0];
+          admittedPeers.forEach((peer, i) => { peer.cpus = split[i + 1]; });
+        }
         plan.providers = [{ provider, host: hostName, role: "primary", cpus: primaryCpus },
-          { provider: secondary, host: remote.host, role: "secondary", cpus: cpus - primaryCpus, lease }];
+          ...admittedPeers.map(({ provider, host, cpus, lease }) => ({ provider, host, role: "secondary", cpus, lease }))];
       } else {
         if (job.cpus === undefined && cpus < usableCores) {
           plan.reason = `The guest gets ${cpus} free cores of ${hostName}, and every page stays local.`;
@@ -338,7 +351,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       send({ type: "accepted", id });
       send({ type: "plan", plan });
       heartbeat = setInterval(() => send({ type: "heartbeat" }), config.heartbeatMs ?? 15_000);
-      const result = await startJob({ ...job, hosts: plan.hosts, cpus, primaryCpus }, { id, signal, onEvent: send, peer });
+      const result = await startJob({ ...job, hosts: plan.hosts, cpus, primaryCpus }, { id, signal, onEvent: send, peer: admittedPeers[0], peers: admittedPeers });
       if (result?.placement) {
         const { kind, paging, attempts } = result.placement.transport ?? {};
         result.placement.decision = { ...plan, ...(attempts && { transport: { selected: kind, paging, attempts } }) };

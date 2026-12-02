@@ -124,7 +124,7 @@ test("validateJob enforces the provider's limits", () => {
   assert.throws(() => validateJob({ command: "x", cpus: 5 }, limits), /cpus must be 1 to 4/);
   assert.throws(() => validateJob({ command: "x", memoryMiB: 2048 }, limits), /memoryMiB/);
   assert.throws(() => validateJob({ command: "x", args: [1] }, limits), /args must be strings/);
-  assert.throws(() => validateJob({ command: "x", hosts: 3 }, limits), /hosts must be 1, 2 or "auto"/);
+  assert.throws(() => validateJob({ command: "x", hosts: 0 }, limits), /hosts must be a positive integer/);
   assert.throws(() => validateJob({ command: "" }, limits), /command/);
 });
 
@@ -158,8 +158,7 @@ test("placement picks one host whenever the guest fits and explains a two-host g
   assert.throws(() => planPlacement(job(4, 2), { ...twoHosts, trustedPeers: [] }),
     error => error.status === 403 && error.error.name === "PeerNotTrusted");
   assert.throws(() => planPlacement(job(4, 2, [peer, { provider: "http://third.test" }]), twoHosts),
-    error => error.status === 503 && error.error.name === "FabricUnavailableError" &&
-      error.error.capability === "hosts" && error.error.reason === "three-host fabrics are not supported");
+    error => error.status === 400 && error.error.name === "PeerRequired");
 });
 
 test("an execution provider authenticates, streams results and reports unavailable hosts", async t => {
@@ -272,7 +271,7 @@ test("providers authenticate leases and release their slot on expiry, DELETE and
   }
 
   assert.equal((await fetch(`${secondary.url}/v1/advert`)).status, 401);
-  assert.deepEqual(await advert(secondary.url), { api: 1, host: "secondary", platform: "test", cores: 4, freeCores: 4,
+  assert.deepEqual(await advert(secondary.url), { api: 1, memberGroups: true, host: "secondary", platform: "test", cores: 4, freeCores: 4,
     maxGuestMemoryMiB: 2048, kernel, roles: ["primary", "secondary"], links: [], trustedPeers: [primary], active: 0 });
   await assertError(await lease(defaults, { key: Buffer.alloc(32) }), 401, "Unauthorized");
   await assertError(await lease(defaults, { time: String(Date.now() - 60_100) }), 401, "Unauthorized");
@@ -351,4 +350,18 @@ test("kernel CPU limits come from the bundle, and Linux CPU lists are counted", 
   assert.equal(countCpuList("0-19"), 20);
   assert.equal(countCpuList("0,2-3\n"), 3);
   assert.deepEqual(parseGuestProbe("0-39\nMemTotal:        3984000 kB\n"), { online: "0-39", onlineCpus: 40, linuxMemTotalMiB: 3891 });
+});
+
+test("three provider admission releases an earlier grant when the last peer refuses", async t => {
+  const port = await portForProvider();
+  const primary = `http://127.0.0.1:${port}`;
+  const host = { name: "member", cores: 3, kernel, capabilities: { coherentPaging: { available: true } } };
+  const opts = { peerKey, trustedPeers: [primary], coordination: () => ({ host: "127.0.0.1", port: 7000 }), host };
+  const a = await provider(opts);
+  const b = await provider({ ...opts, host: { ...host, kernel: { ...kernel, digest: "different" } } });
+  t.after(a.close); t.after(b.close);
+  const root = await provider({ port, peerKey, host, trustedPeers: [a.url, b.url] });
+  t.after(root.close);
+  await assert.rejects(connect(primary, { token }).run("true", [], { cpus: 3, peers: [a.url, b.url] }), { status: 412 });
+  for (const url of [primary, a.url, b.url]) assert.equal((await advert(url)).active, 0);
 });

@@ -57,7 +57,7 @@ A publisher can also expose a startup module, a saved machine, or a compute prov
 
 Three decisions stay separate:
 - **Loading** the program is Module Federation's job. Importing the machine gives a value in the importing runtime and runs nothing anywhere.
-- **Placement** is explicit. `run()` places a guest in this process (or this tab). `connect()` names an execution provider that accepts work. `fabric` spans a guest across two hosts.
+- **Placement** is explicit. `run()` places a guest in this process (or this tab). `connect()` names an execution provider that accepts work. `fabric` spans a guest across the selected hosts.
 - **Shared storage** is a named region (`memory/*` shares, or lent regions). A JavaScript value is never a cross-host pointer.
 
 A [consumer app](demos/consumer/) builds with Rsbuild and imports the remote at compile time:
@@ -124,9 +124,9 @@ The provider accepts work over HTTP(S). For the CLI, use [`scripts/fabric-serve.
 
 - **Requests.** `GET /v1/advert` reports the provider's kernel digest, CPU and memory limits, free cores, links, roles, trusted peer origins, and active jobs. `GET /v1/capabilities` reports runtime capabilities. Both use bearer authentication. `POST /v1/runs` streams NDJSON events ending in `result` or `error`.
 - **Authorization.** Use an owner-only token file. For browser requests, allow the application's origin with `--allow-origin`. Each provider lists the other provider's origin with `--trust-peer` and loads the same owner-only key file with `--peer-key-file`. Use at least 32 random bytes encoded as base64.
-- **Placement.** `hosts` defaults to `"auto"` and uses one host when the job fits there. `hosts: 2` requires one `peers` entry. Before boot, the primary asks that provider to reserve the secondary's cores and memory. The secondary checks the kernel digest, capacity, and fabric capabilities. The providers sign lease requests with the shared peer key. The bearer token stays with the primary.
+- **Placement.** `hosts` defaults to `"auto"` and uses one host when the job fits there. `hosts: 2` requires one `peers` entry. For three hosts, pass two peers. The primary reserves resources on each selected provider before boot and releases earlier grants if a later admission fails. The secondary checks the kernel digest, capacity, and fabric capabilities. The providers sign lease requests with the shared peer key. The bearer token stays with the primary.
 - **Release.** A lease uses a job slot. It expires if the primary never joins, and the providers release it when the guest ends or the primary cancels. A busy secondary returns 409 during admission. A busy provider returns 429 to new job requests. Each job runs in its own process inside a guest without network access.
-- **Receipt.** The `plan` event names each provider origin, host, role, and vCPU count. It includes the secondary's lease ID for a two-host job. `result.placement.decision` repeats the plan and records the selected transport, paging path, and which streams passed each transport attempt.
+- **Receipt.** The `plan` event names each provider origin, host, role, and vCPU count. It includes the lease ID of each secondary. `result.placement.decision` repeats the plan and records the selected transport, paging path, and which streams passed each transport attempt.
 
 Run `serve` once on each host. Pass `--origin` when clients use an origin that differs from the listen address. The coordination listener uses TLS with the shared peer key and defaults to the HTTP port plus 10. Each provider discovers its RDMA and IPv4 links. To select a particular interface, use `--link-address` and the `--rdma-device`, `--rdma-port`, and `--rdma-gid` overrides.
 
@@ -163,14 +163,15 @@ With `FABRIC_PROVIDER` and `FABRIC_TOKEN` set, `npm run test:consumer` also runs
 
 ### Native artifacts and capabilities
 
-Rsbuild output contains no native code. `npm run build:native` compiles what the current host supports into `dist/node/native/<platform>-<arch>/` and records SHA-256 digests and the Node ABI in `native/manifest.json`. Run it on each platform the remote serves. Linux builds the `userfaultfd` pager and, when `infiniband/verbs.h` exists, the RDMA bridge. macOS builds the Metal page codec. A `file:` remote loads an artifact in place after checking its digest. An HTTP remote downloads it into `~/.cache/unkernel-fabric/<sha256>/`, an owner-only directory, and checks the digest again. A native artifact has the same trust as the remote's JavaScript, which already runs in the host process.
+Rsbuild output contains no native code. `npm run build:native` compiles what the current host supports into `dist/node/native/<platform>-<arch>/` and records SHA-256 digests and the Node ABI in `native/manifest.json`. Run it on each platform the remote serves. Linux builds the `userfaultfd` pager and, when `infiniband/verbs.h` exists, the RDMA bridge. macOS builds the Mach VM pager and the Metal page codec. A `file:` remote loads an artifact in place after checking its digest. An HTTP remote downloads it into `~/.cache/unkernel-fabric/<sha256>/`, an owner-only directory, and checks the digest again. A native artifact has the same trust as the remote's JavaScript, which already runs in the host process.
 
 `machine.capabilities()` reports what this host can contribute, with a reason for anything missing:
 
 | Capability | Probe | Gates |
 | --- | --- | --- |
-| `userfaultfd` | Pager addon opens a user-mode userfaultfd with write-protect faults | Any guest across hosts |
-| `lz4` | `liblz4.so.1` block API | `policy.compression: "lz4"`, checked on both hosts |
+| `coherentPaging` | Linux userfaultfd with write-protect faults, or macOS Mach VM with a protected guest mapping | One guest spanning hosts |
+| `userfaultfd` | Linux-specific fault and thread-ID support | Linux diagnostics |
+| `lz4` | Linux liblz4 or Apple Compression raw LZ4 blocks | `policy.compression: "lz4"`, checked on both hosts |
 | `rdma` | Active verbs port and GID in sysfs, plus the remote's `rdma-link` | `transport.kind: "rdma"` |
 | `cuda` | `libcuda.so.1` | Reported only. Per-page GPU LZ4 was 150x slower than CPU LZ4 ([CUDA codecs](demos/cluster/BENCHMARKS.md#nvidia-gpu-codecs)) |
 | `metal` | macOS and the remote's Metal addon | `openMetalCodec()` for lent regions |
@@ -213,6 +214,21 @@ The fabric has two distinct memory relationships. Pick by what must stay live:
 | Who runs | Linux schedules threads on any vCPU. Affinity works across hosts | The lender pauses all access until the lease ends |
 | Coherence | Single writer per 64 KiB page, many readers, primary arbitrates | Pages move to the borrower. Dirty pages come back at close |
 | Ends | Guest exit or failure of either host | `pager.close()` on the borrower |
+
+### One guest across several providers
+
+Each physical machine can expose its own `./compute` module. The primary must trust each selected provider. A Node or browser consumer can run the same call after opening the three remotes.
+
+```js
+const result = await sparkA.run("cat", ["/sys/devices/system/cpu/online"], {
+  peers: [sparkB, mac],
+});
+console.log(result.stdout, result.placement.hosts);
+```
+
+Each link negotiates independently. A group worker on the primary routes vCPU control messages and arbitrates page ownership. Readers may hold copies on multiple hosts. A writer must wait for every other copy to be revoked. The Spark link can use a verbs bridge while the Mac uses wired TCP or TLS. The provider selects LZ4 automatically when every participant advertises support. An explicit compression policy takes precedence.
+
+For a guest you manage directly, pass `fabric.members` to `machine.boot`. Each member supplies a core count and a transport, and calls the usual `machine.join`. With `ownership: "logistic"` and `fabric.modelPath`, one SQLite row retains the current weights for the whole layout. The member ordering and kernel digest are checked on restore.
 
 ### One guest across two hosts
 

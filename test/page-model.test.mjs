@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { crc32 } from "node:zlib";
+import { packMemberModels, unpackMemberModels } from "../federation/member-model.mjs";
 import { openPageModel } from "../federation/page-model.mjs";
 
 const shape = { kernel: "a".repeat(64), cpus: 4, primaryCpus: 2, memoryMiB: 128, numa: true };
@@ -92,4 +93,21 @@ test("a crashed writer releases its lock and the next session recovers its last 
   const recovered = openPageModel(path, shape);
   try { assert.deepEqual(recovered.seed, { primary: weights(7), secondary: weights(9) }); }
   finally { recovered.close(); }
+});
+
+test("a group restores all native learners from one row in physical member order", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "group-model-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "weights");
+  const group = { ...shape, members: [{ host: "spark", first: 0, count: 1 }, { host: "mac", first: 1, count: 1 }] };
+  const primary = weights(41, 2), members = [weights(42, 2), weights(43, 2)];
+  const store = openPageModel(path, group);
+  try { store.save(primary, packMemberModels(members)); } finally { store.close(); }
+  const resumed = openPageModel(path, group);
+  try {
+    assert.deepEqual(resumed.seed.primary, primary);
+    assert.deepEqual(unpackMemberModels(resumed.seed.secondary, 2), members);
+    assert.throws(() => resumed.save(primary, packMemberModels([weights(5)])), /count/);
+  } finally { resumed.close(); }
+  assert.throws(() => openPageModel(path, { ...group, members: [...group.members].reverse() }), /different kernel or machine shape/);
 });

@@ -3,7 +3,7 @@
 // every host platform the remote should serve.
 //   node scripts/build-native.mjs [dist directory]
 // Linux: pager.node (userfaultfd), rdma-link (libibverbs, when its header exists).
-// macOS: metal-codec.node.
+// macOS: pager.node (Mach VM) and metal-codec.node.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -19,6 +19,10 @@ if (!existsSync(join(dist, "node/mf-manifest.json"))) throw new Error(`Build the
 if (!existsSync(join(nodeInclude, "node.h"))) throw new Error(`Set NODE_INCLUDE to the directory with node.h (tried ${nodeInclude})`);
 mkdirSync(out, { recursive: true });
 
+// Homebrew links Node to system libuv and omits uv.h from its Node headers.
+const uvInclude = process.platform === "darwin" && !existsSync(join(nodeInclude, "uv.h"))
+  ? [`-I${execFileSync("pkg-config", ["--variable=includedir", "libuv"], { encoding: "utf8" }).trim()}`] : [];
+
 const targets = {
   linux: [
     { name: "pager", file: "pager.node", abi: true, command: ["c++", "-std=c++20", "-O2", "-shared", "-fPIC", "-pthread",
@@ -29,6 +33,8 @@ const targets = {
       command: ["c++", "-std=c++20", "-O2", join(root, "native/rdma-link.cc"), "-libverbs"] },
   ],
   darwin: [
+    { name: "pager", file: "pager.node", abi: true, command: ["xcrun", "clang++", "-std=c++20", "-O2",
+      "-bundle", "-undefined", "dynamic_lookup", "-lcompression", ...uvInclude, `-I${nodeInclude}`, join(root, "native/pager.cc")] },
     { name: "metal-codec", file: "metal-codec.node", abi: true, command: ["xcrun", "clang++", "-O3", "-std=c++17", "-fobjc-arc",
       "-DMETAL_CODEC_ADDON", `-I${nodeInclude}`, "-framework", "Foundation", "-framework", "Metal", "-lcompression",
       "-bundle", "-undefined", "dynamic_lookup", join(root, "native/metal-codec.mm")] },

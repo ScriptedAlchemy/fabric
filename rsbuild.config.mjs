@@ -76,7 +76,7 @@ export default defineConfig({
       }], distPath: { root: join(dist, "node") } },
     },
     clusterWorker: {
-      source: { entry: { "cluster-cpu-worker": "./third_party/unkernel/js/node/cpu-entry.ts" } },
+      source: { entry: { "cluster-cpu-worker": "./third_party/unkernel/js/node/cpu-entry.ts", "group-worker": "./federation/fabric/group-worker.mjs" } },
       output: {
         target: "node", module: false,
         filename: { js: "[name].js" },

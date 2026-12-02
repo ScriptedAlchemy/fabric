@@ -7,7 +7,7 @@
 
 #include <arpa/inet.h>
 #include <fcntl.h>
-#include <sys/random.h>
+
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -26,7 +26,8 @@
 
 // Built without libibverbs (or with -DUNKERNEL_NO_VERBS) the pager keeps only
 // the socket transport, and negotiation leaves pages on the bridge or TCP/TLS.
-#if __has_include(<infiniband/verbs.h>) && !defined(UNKERNEL_NO_VERBS)
+#if defined(__linux__) && __has_include(<infiniband/verbs.h>) && !defined(UNKERNEL_NO_VERBS)
+#include <sys/random.h>
 #include <infiniband/verbs.h>
 #define UNKERNEL_VERBS 1
 #endif

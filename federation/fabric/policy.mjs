@@ -33,8 +33,8 @@ export function normalizePolicy(policy = {}) {
   return Object.freeze(p);
 }
 
-export function requiredCapabilities(policy) {
-  return ["userfaultfd", ...(policy.compression === "lz4" ? ["lz4"] : [])];
+export function requiredCapabilities(policy, capabilities) {
+  return [capabilities?.coherentPaging ? "coherentPaging" : "userfaultfd", ...(policy.compression === "lz4" ? ["lz4"] : [])];
 }
 
 // Positional arguments of native/pager.cc attach() after (memory, fd, primary).

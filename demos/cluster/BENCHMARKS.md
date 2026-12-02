@@ -338,3 +338,9 @@ Chrome 159.0.8154.33 on the Apple Metal 3 hardware adapter ran the portable 91-w
 | 4,096 | 0.0656 | 0.6444 | 0.2619 | 2.1700 |
 
 JavaScript was faster at every tested batch size on this adapter. Native Spark page faults use the CPU. WebGPU is available to clients that already use a GPU device. [Model](../../federation/ownership-model.mjs)
+
+### One Linux guest across two Sparks and a Mac
+
+Spark A ran CPU 0, Spark B ran CPU 1 over a reliable-connected RDMA bridge, and the Mac ran CPU 2 over authenticated TCP on its 2.5 Gb/s Ethernet interface. The kernel's online CPU list was `0-2`. Each thread checked its assigned CPU before adding 1,024 to one shared C atomic. All five runs returned 3,072. Each run used 128 MiB of guest memory and LZ4. The payload column adds the three native pagers' transmitted payload bytes through the counter test. It includes compressed and raw pages, and measures a different quantity from NIC bytes.
+
+Allowing read-only replicas reduced observed boot time from 290.2 s to 116.2 s. Those trials overlapped other work on the hosts. The opt-in `--fabric-group` kernel isolates each vCPU's interrupt and WASI clock slots on 64 KiB pages. Its cold and restored trials booted in 135.1 s and 114.7 s. The restored run continued training every member. Workload and host scheduling variability preclude attributing the timing difference to the learner or to per-vCPU isolation alone. [Per-run counters and boot IDs](results/mixed-guest.csv)

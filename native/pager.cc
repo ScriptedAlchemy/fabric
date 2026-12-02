@@ -4,11 +4,23 @@
 
 #include <arpa/inet.h>
 #include <dlfcn.h>
+#ifdef __APPLE__
+#include <compression.h>
+#include <libkern/OSByteOrder.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <signal.h>
+#include <sys/ucontext.h>
+#include <unordered_map>
+#define htobe64 OSSwapHostToBigInt64
+#define be64toh OSSwapBigToHostInt64
+#else
 #include <endian.h>
-#include <fcntl.h>
 #include <linux/userfaultfd.h>
-#include <poll.h>
 #include <sys/eventfd.h>
+#endif
+#include <fcntl.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -58,6 +70,21 @@ class FD {
   int value;
 };
 
+#ifdef __APPLE__
+#include "darwin-faults.h"
+constexpr size_t fabricPageSize = 65536;
+class ControlPipe {
+  int pair[2];
+ public:
+  ControlPipe() { check(socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) == 0, "open pager control"); }
+  ~ControlPipe() { close(pair[0]); close(pair[1]); }
+  operator int() const { return pair[0]; }
+  int writer() const { return pair[1]; }
+};
+#else
+const size_t fabricPageSize = sysconf(_SC_PAGESIZE);
+#endif
+
 enum Op : uint32_t {
   HELLO = 0x554b4602, HELLO_LZ4 = 0x554b4603, WANT_READ = 1, WANT_WRITE, GRANT_READ, GRANT_WRITE,
   UPGRADE, SATISFIED, RECALL_READ, RECALL_WRITE, INVALIDATE, RETURN_READ,
@@ -104,6 +131,17 @@ bool carriesPage(Op op) {
 // stable liblz4.so.1 block API (source, destination, input size, output size).
 class Lz4 {
   using Block = int (*)(const char*, char*, int, int);
+#ifdef __APPLE__
+ public:
+  static int compress(const char* src, char* dst, int input, int capacity) {
+    return compression_encode_buffer(reinterpret_cast<uint8_t*>(dst), capacity,
+      reinterpret_cast<const uint8_t*>(src), input, nullptr, COMPRESSION_LZ4_RAW);
+  }
+  static int decompress(const char* src, char* dst, int input, int capacity) {
+    return compression_decode_buffer(reinterpret_cast<uint8_t*>(dst), capacity,
+      reinterpret_cast<const uint8_t*>(src), input, nullptr, COMPRESSION_LZ4_RAW);
+  }
+#else
   void* library = dlopen("liblz4.so.1", RTLD_NOW | RTLD_LOCAL);
  public:
   Block compress = nullptr, decompress = nullptr;
@@ -117,6 +155,7 @@ class Lz4 {
     }
   }
   ~Lz4() { dlclose(library); }
+#endif
 };
 
 struct PayloadStats {
@@ -138,7 +177,12 @@ class Pager {
  public:
   std::shared_ptr<BackingStore> backing;
   std::shared_ptr<Wire> wire;
+#ifdef __APPLE__
+  std::unique_ptr<DarwinFaults> darwin;
+  ControlPipe control;
+#else
   FD uffd, control;
+#endif
   const size_t pageSize, length;
   uint8_t* const base;
   const bool primary;
@@ -161,9 +205,11 @@ class Pager {
         bool compress, unsigned maxReadAhead, bool predictOwnership,
         std::optional<std::span<const uint8_t>> seed, int pollUs, unsigned holdUs, bool adaptive)
       : backing(std::move(memory)), wire(std::move(link)),
+#ifndef __APPLE__
         uffd(syscall(SYS_userfaultfd, UFFD_USER_MODE_ONLY | O_NONBLOCK | O_CLOEXEC)),
         control(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)),
-        pageSize(sysconf(_SC_PAGESIZE)), length(backing->ByteLength()),
+#endif
+        pageSize(fabricPageSize), length(backing->ByteLength()),
         base(static_cast<uint8_t*>(backing->Data())), primary(primary),
         profile(measure ? length / pageSize : 0), pages(length / pageSize), ownershipModel(predictOwnership),
         ahead(ahead), observations(predictOwnership ? pages.size() : 0),
@@ -171,7 +217,7 @@ class Pager {
         codec(compress ? std::make_unique<Lz4>() : nullptr), decoded(compress ? pageSize : 0) {
     require(!compress || (pageSize > sizeof(uint32_t) + 1 && pageSize <= INT_MAX), "unsupported LZ4 page size");
     require(length && length % pageSize == 0 &&
-                reinterpret_cast<uintptr_t>(base) % pageSize == 0 &&
+                reinterpret_cast<uintptr_t>(base) % sysconf(_SC_PAGESIZE) == 0 &&
                 pages.size() <= UINT32_MAX, "unaligned or oversized Wasm memory");
     require(backing->IsShared() && backing->MaxByteLength() == length,
             "pager requires fixed-size shared Wasm memory");
@@ -185,6 +231,9 @@ class Pager {
     holdNs = uint64_t(holdUs) * 1000;
     adaptiveHold = adaptive;
 
+#ifdef __APPLE__
+    darwin = std::make_unique<DarwinFaults>(base, length, pageSize, primary);
+#else
     auto closeFile = [](FILE* file) { fclose(file); };
     std::unique_ptr<FILE, decltype(closeFile)> maps(fopen("/proc/self/maps", "r"), closeFile);
     check(maps != nullptr, "open /proc/self/maps");
@@ -215,6 +264,7 @@ class Pager {
     // A secondary may already have read the engine's demand-zero pages.
     if (!primary) check(madvise(base, length, MADV_DONTNEED) == 0, "discard fresh secondary");
 
+#endif
     uint64_t hello[3] = {htobe64(pageSize), htobe64(length), htobe64(primary)};
     queue(compress ? HELLO_LZ4 : HELLO, 0, hello, sizeof(hello));
   }
@@ -225,6 +275,9 @@ class Pager {
     thread = std::thread([this] {
       try {
         run();
+#ifdef __APPLE__
+        darwin.reset();
+#endif
         if (!stopping.load()) uv_async_send(&closing->handle);
       }
       catch (const std::exception& e) {
@@ -267,14 +320,20 @@ class Pager {
     constexpr size_t region = 65536;
     require(primary && pageSize <= region && region % pageSize == 0 && length <= (1ULL << 32),
             "residency hints need a wasm32 primary with host pages dividing 64 KiB");
+#ifdef __APPLE__
+    size_t hostStride = pageSize / sysconf(_SC_PAGESIZE);
+    std::vector<char> resident(pages.size() * hostStride);
+#else
+    size_t hostStride = 1;
     std::vector<unsigned char> resident(pages.size());
+#endif
     check(mincore(base, length, resident.data()) == 0, "sample page residency");
     const size_t stride = region / pageSize;
     std::vector<int8_t> result((pages.size() + stride - 1) / stride);
     for (size_t i = 0; i < pages.size(); ++i) {
       const auto owner = pages[i].owner.load(std::memory_order_relaxed);
       if (owner == SECONDARY) ++result[i / stride];
-      else if (owner == PRIMARY && (resident[i] & 1)) --result[i / stride];
+      else if (owner == PRIMARY && (resident[i * hostStride] & 1)) --result[i / stride];
     }
     for (auto& vote : result) vote = (vote > 0) - (vote < 0);
     return result;
@@ -308,7 +367,12 @@ class Pager {
   bool localFinished = false, peerFinished = false;
   void wakeControl() {
     uint64_t tick = 1;
-    ssize_t ignored = write(control, &tick, sizeof(tick));
+#ifdef __APPLE__
+    int fd = control.writer();
+#else
+    int fd = control;
+#endif
+    ssize_t ignored = write(fd, &tick, sizeof(tick));
     (void)ignored;
   }
   const bool ownershipModel, ahead;
@@ -409,6 +473,18 @@ class Pager {
     output.push_back(std::move(frame));
   }
 
+#ifdef __APPLE__
+  struct Range { uintptr_t start; size_t length; };
+  Range range(uint32_t page) const { return {reinterpret_cast<uintptr_t>(base) + size_t(page) * pageSize, pageSize}; }
+  void wake(uint32_t page) { darwin->wake(page); }
+  void install(uint32_t page, const uint8_t* data, bool readOnly, bool mayExist = false) {
+    if (mayExist) wake(page); // The primary mapping is demand-zero until first written.
+    else darwin->install(page, data, readOnly);
+  }
+  void protect(uint32_t page, bool readOnly) {
+    darwin->protect(page, readOnly ? PROT_READ : PROT_READ | PROT_WRITE);
+  }
+#else
   uffdio_range range(uint32_t page) const {
     return {reinterpret_cast<uintptr_t>(base + size_t(page) * pageSize), pageSize};
   }
@@ -435,6 +511,7 @@ class Pager {
     check(ioctl(uffd, UFFDIO_WRITEPROTECT, &wp) == 0, "change page protection");
   }
 
+#endif
   void observeUpgrade(uint32_t page, bool wrote) {
     auto& p = pages[page];
     if (!p.observingUpgrade) return;
@@ -453,13 +530,18 @@ class Pager {
 
   void discard(uint32_t page) {
     observeUpgrade(page, false);
+#ifdef __APPLE__
+    darwin->protect(page, PROT_NONE);
+#else
     auto r = range(page);
     check(madvise(reinterpret_cast<void*>(r.start), pageSize, MADV_DONTNEED) == 0, "revoke page");
     wake(page);
+#endif
     ++invalidations;
   }
 
   void give(uint32_t page, Op reply, bool keepCopy) {
+#ifndef __APPLE__
     // A newly booted primary owns its untouched, demand-zero pages as well.
     if (primary) {
       unsigned char resident;
@@ -467,6 +549,7 @@ class Pager {
       check(mincore(reinterpret_cast<void*>(r.start), pageSize, &resident) == 0, "query page before grant");
       if (!(resident & 1)) install(page, zero.data(), false, true);
     }
+#endif
     protect(page, true);
     queue(reply, page, reinterpret_cast<void*>(range(page).start), pageSize);
     if (!keepCopy) discard(page);
@@ -611,6 +694,13 @@ class Pager {
   }
 
   void onFault() {
+#ifdef __APPLE__
+    uint32_t page;
+    bool writing;
+    if (!darwin->next(page, writing)) return;
+    tookFault = true;
+    Access access = writing ? WRITE : READ;
+#else
     uffd_msg msg{};
     ssize_t n = read(uffd, &msg, sizeof(msg));
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
@@ -620,8 +710,9 @@ class Pager {
     auto offset = msg.arg.pagefault.address - reinterpret_cast<uintptr_t>(base);
     require(offset < length, "fault outside Wasm memory");
     uint32_t page = offset / pageSize;
-    auto& p = pages[page];
     Access access = msg.arg.pagefault.flags & (UFFD_PAGEFAULT_FLAG_WRITE | UFFD_PAGEFAULT_FLAG_WP) ? WRITE : READ;
+#endif
+    auto& p = pages[page];
     bool missing = primary ? p.owner == SECONDARY : p.owner == PRIMARY;
     bool needsPeer = missing || (p.owner == SHARED && access == WRITE);
     bool newRead = missing && access == READ && !p.waiting && p.recall == HELLO;
@@ -844,8 +935,13 @@ class Pager {
         continue;
       }
       if (!wire->arm()) continue;
+#ifdef __APPLE__
+      int faults = darwin->descriptor();
+#else
+      int faults = uffd;
+#endif
       pollfd p[] = {{wire->fd(), short(POLLIN | (wire->pollsOutput() && !output.empty() ? POLLOUT : 0)), 0},
-                    {uffd, POLLIN, 0}, {control, POLLIN, 0}};
+                    {faults, POLLIN, 0}, {control, POLLIN, 0}};
       int woken = poll(p, 3, wire->idleProbeMs());
       if (woken < 0) { if (errno == EINTR) continue; check(false, "poll"); }
       if (stopping.load()) return;
@@ -1110,7 +1206,14 @@ void probe(const FunctionCallbackInfo<Value>& args) {
     result->Set(c, String::NewFromUtf8(i, key).ToLocalChecked(), value).Check();
   };
   auto text = [&](const char* value) { return String::NewFromUtf8(i, value).ToLocalChecked(); };
-  set("pageSize", Number::New(i, sysconf(_SC_PAGESIZE)));
+  set("pageSize", Number::New(i, fabricPageSize));
+#ifdef __APPLE__
+  set("darwinFaults", Boolean::New(i, DarwinFaults::supported()));
+  set("userfaultfd", Boolean::New(i, false));
+  set("userfaultfdReason", text("macOS uses VM protection faults"));
+  set("threadIds", Boolean::New(i, false));
+  set("lz4", Boolean::New(i, true));
+#else
   int fd = syscall(SYS_userfaultfd, UFFD_USER_MODE_ONLY | O_NONBLOCK | O_CLOEXEC);
   int error = fd < 0 ? errno : 0;
   bool writeProtect = false, threadIds = false;
@@ -1131,6 +1234,7 @@ void probe(const FunctionCallbackInfo<Value>& args) {
   set("lz4", Boolean::New(i, block));
   if (!block) set("lz4Reason", text(lz4 ? "liblz4.so.1 lacks the block API" : "liblz4.so.1 not found"));
   if (lz4) dlclose(lz4);
+#endif
 #ifdef UNKERNEL_VERBS
   set("rdmaDirect", Boolean::New(i, true));
 #else

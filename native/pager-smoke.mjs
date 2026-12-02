@@ -39,7 +39,7 @@ if (primary) {
   words[0] = 123;
   words[32768] = 456;
 }
-const { attach } = createRequire(import.meta.url)("./pager.node");
+const { attach } = createRequire(import.meta.url)(process.env.UNKERNEL_PAGER_ADDON ?? "./pager.node");
 const pager = attach(memory, socket?._handle.fd ?? 3, primary);
 async function waitFor(index, expected) {
   const deadline = performance.now() + 15_000;

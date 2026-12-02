@@ -24,7 +24,7 @@ for (const { name } of remotes) {
   const status = await provider.capabilities();
   machines.set(name, provider);
   console.log(JSON.stringify({ name, host: status.host, hostCores: status.limits.hostCores,
-    hostMemoryMiB: status.capabilities.memoryMiB, pager: status.capabilities.userfaultfd, rdma: status.capabilities.rdma }));
+    hostMemoryMiB: status.capabilities.memoryMiB, pager: status.capabilities.coherentPaging ?? status.capabilities.userfaultfd, rdma: status.capabilities.rdma }));
 }
 async function run(names) {
   const clients = names.map(name => {
@@ -33,8 +33,9 @@ async function run(names) {
   });
   const [primary, ...peers] = clients;
   if (peers.length && typeof primary.advert !== "function") throw new Error("Rebuild the primary remote with explicit peer selection support");
+  const requested = process.env.FABRIC_TRIAL_CPUS ? { cpus: Number(process.env.FABRIC_TRIAL_CPUS) } : {};
   const result = await primary.run("cat", ["/sys/devices/system/cpu/online"],
-    { hosts: clients.length, ...(peers.length && { peers }) });
+    { ...requested, hosts: clients.length, ...(peers.length && { peers }) });
   if (result.exitCode !== 0 || result.placement.hosts.length !== clients.length) throw new Error("Unexpected placement");
   console.log(JSON.stringify({ selected: names, online: result.stdout.trim(), placement: result.placement }));
 }

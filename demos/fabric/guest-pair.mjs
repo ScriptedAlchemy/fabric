@@ -17,10 +17,10 @@ const exchange = stdioExchange();
 const transport = { ...spec.transport, exchange };
 const caps = await machine.capabilities();
 let coherentAdmission;
-if (!caps.userfaultfd.available) {
+if (!caps.coherentPaging.available) {
   await assert.rejects(machine.join({ fabric: { transport } }), error => {
     coherentAdmission = { name: error.name, capability: error.capability };
-    return error.name === "FabricUnavailableError" && error.capability === "userfaultfd";
+    return error.name === "FabricUnavailableError" && error.capability === "coherentPaging";
   });
 }
 const vm = await machine.boot();

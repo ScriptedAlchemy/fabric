@@ -70,11 +70,11 @@ export function requireCapabilities(capabilities, names) {
 
 /**
  * Probe what this host can contribute to a fabric. Every feature is gated on
- * the result: a guest across hosts needs userfaultfd, an RDMA transport needs
+ * the result: a guest across hosts needs coherent page faults, an RDMA transport needs
  * an active verbs port and the bridge, and compression needs LZ4 on both ends.
  */
 export async function probeCapabilities({ rdma: rdmaPort, base } = {}) {
-  const pager = process.platform === "linux" ? await loadAddon("pager", { base }) : { reason: "userfaultfd needs Linux" };
+  const pager = ["linux", "darwin"].includes(process.platform) ? await loadAddon("pager", { base }) : { reason: "no native coherence backend for this host" };
   const native = pager.exports?.probe?.();
   const metal = process.platform === "darwin" ? await resolveNative("metal-codec", { base }) : { reason: "Metal needs macOS" };
   return {
@@ -85,6 +85,7 @@ export async function probeCapabilities({ rdma: rdmaPort, base } = {}) {
     sharedMemory64LimitMiB: sharedMemory64LimitMiB(),
     pageSize: native?.pageSize,
     pager: pager.path ? yes({ path: pager.path }) : no(pager.reason),
+    coherentPaging: native?.darwinFaults ? yes({ backend: "mach-vm" }) : native?.userfaultfd ? yes({ backend: "userfaultfd" }) : no(native?.userfaultfdReason ?? pager.reason ?? "pager unavailable"),
     userfaultfd: !native ? no(pager.reason ?? "pager addon missing")
       : native.userfaultfd ? yes({ threadIds: native.threadIds }) : no(native.userfaultfdReason),
     lz4: !native ? no(pager.reason ?? "pager addon missing") : native.lz4 ? yes() : no(native.lz4Reason),
