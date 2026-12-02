@@ -80,6 +80,42 @@ A separate 24-run comparison measured the first-order successor and contextual p
 
 The 40-vCPU intermediate trial used RDMA for paging and SSH for guest control. Boot took 232.80 s, setup 57.95 s and the shared-counter command 6.56 s, with a final counter of 2048. A whole-guest predictor comparison needs both control and paging over RDMA, the same kernel and workload in each arm, and measurements from guest startup onward.
 
+## Federated fabric over RDMA
+
+These runs use the public API end to end. Each host imported `unkernel_remote/machine` with `createInstance`, `nodeRemotes()` and `loadRemote`. The remote supplied its own SHA-256-checked pager and RDMA bridge. Guest control and guest paging each used one verbs reliable-connected queue pair between `10.203.0.1` and `10.203.0.2` (`rocep1s0f1` port 1, GID index 5). SSH started both host processes and relayed one queue-coordinate line per channel. The kernel was the NUMA image `e03cf0e59aec5f322915e49fade112bfa54bf5ab5e05b4d277bcef4244cf5c31`, with LZ4 page compression and both hosts on Node 26.13.1. Another agent's Rspack learning build was running on both Sparks with its own RDMA bridges throughout these runs. Receipts recorded after these runs also carry each host's load average and competing processes. [Per-phase receipts from both endpoints](results/fabric-trials.csv)
+
+A 4-vCPU guest with 512 MiB of RAM placed CPUs 0–1 on `node-beta` and 2–3 on `node-alpha`. Setup mounted TinyCC, its libraries and four translation units. The unpinned phase compiled the four units concurrently, and every guest object matched the native AArch64 build. The pinned proof read back 2,048 from CPUs 0 and 3. Guest busy time comes from `/proc/stat` per vCPU at 100 Hz, grouped by the host that runs each vCPU.
+
+| Phase | Wall (s) | Guest busy, primary / secondary host (jiffies) | Pages primary→secondary / secondary→primary | Page wait, primary / secondary (s) | Payload both ways (GiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Boot | 50.1 | 178 / 119 | 37,382 / 28,814 | 48.8 / 49.2 | 0.290 |
+| Setup | 92.9 | 157 / 53 | 55,306 / 52,800 | 75.9 / 79.2 | 0.483 |
+| Unpinned compile | 11.8 | 119 / 93 | 12,304 / 9,860 | 18.2 / 19.2 | 0.131 |
+| Pinned proof | 2.0 | 22 / 14 | 2,840 / 2,328 | 3.4 / 3.6 | 0.026 |
+
+Each endpoint's bridge counted the same bytes the other received. Control carried 600 bytes from the primary and 4,369 from the secondary, including CPU events, console output and four counter snapshots. Paging carried 635,620,530 and 375,974,278 bytes. Page wait sums overlapping requests, so it can exceed the phase's wall time.
+
+The 40-vCPU guest (CPUs 0–19 and 20–39, 2,048 MiB) booted in 147.2 s with both streams on RDMA. The earlier 40-vCPU run with RDMA paging and SSH control booted in 232.80 s. The two runs differ in control transport, competing load and pager build, so the difference is not attributable to the transport alone. During boot the primary served 181,529 pages and received 163,695. The secondary host's Node process used 322 CPU-seconds against the primary's 69. Its 20 vCPUs raised 947,684 read faults to the primary's 148,710. This run was stopped during setup to yield the link to the other agent's experiment, so it has no bridge receipts.
+
+### Not yet run on this build
+
+The paired whole-OS predictor comparison has not run on this code. It needs off, first-order and contextual arms with the same kernel, placement, commands and both RDMA streams, plus window 2 against 32 and the WASI clock-page layout against the standard layout. Each arm is one JSON spec for `scripts/fabric-launch.mjs`:
+
+```sh
+node scripts/fabric-launch.mjs --primary ./ssh-primary --secondary ./ssh-secondary \
+  --primary-stage "$PRIMARY_STAGE" --secondary-stage "$SECONDARY_STAGE" \
+  --spec p40-contextual.json --out fabric.jsonl --logs fabric-logs
+node demos/fabric/report.mjs fabric.jsonl > results/fabric-trials.csv
+```
+
+A spec names `manifest`, `kernel`, `cpus`, `primaryCpus`, `memoryMiB`, `numa`, `units`, `policy` (`predictor`, `window`, `compression`), `compiler`, `threads`, and `transport` with per-role `peerAddress`. The RDMA lend test runs with `--program demos/fabric/lend.mjs`.
+
+## Guest RAM beyond 4 GiB
+
+The published SMP bundle lowers the kernel to a 32-bit Wasm memory, so one guest stops at 4 GiB. `scripts/build-kernel.sh --numa-memory64` bundles the wasm64 NUMA kernel instead. On the M1 Ultra it booted two vCPUs with 8,192 MiB (MemTotal 8,216,300 kB) and 16,384 MiB (MemTotal 16,461,528 kB).
+
+V8 in Node 26.13.1 on both Sparks rejects any memory64 maximum above 262,144 pages (16 GiB): "maximum memory size (3276800 pages) is larger than implementation limit (262144 pages)" for 200 GiB. `--wasm-max-mem-pages` does not raise it. A shared memory64 of exactly 16 GiB was allocated and touched on a Spark. `machine.capabilities().sharedMemory64LimitMiB` reports this limit for any host. A 200 GiB single guest therefore needs an engine with a larger memory64 limit, or guest physical memory spread over several Wasm memories, which kwemu's TLB cannot address today. A 16 GiB guest across both Sparks with `demos/fabric/touch.c` (fill from CPU 0 and the last vCPU, then cross-check every 4 KiB page) is the next proof. Its spec adds `"phases": ["memory", "pinned"]`, `"touch"` and `"touchMiB"`.
+
 ## TinyCC inside the distributed guest
 
 Seven fresh boots ran the same AArch64 TinyCC 0.9.27 executable in a 768 MiB guest, with two vCPUs on each Spark. Its SHA-256 was `febe3accc82fdb3ba19100e923bea4159d13d2c30b5cede669aafcecf37079f1`. Both the control stream and the LZ4-compressed paging stream used RDMA. Each build launched four unpinned compiler processes concurrently, each compiling a different 256-function C translation unit. The guest verified the four object hashes against separate native AArch64 compilations with the same executable and sources. All 168 objects matched over six builds per boot. Build time includes the guest shell, compilation, waiting for the four jobs and hashing their outputs. [Workload](compiler-learning.mjs) · [Per-phase timings, hashes and counters](results/compiler-learning.csv)

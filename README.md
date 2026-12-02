@@ -133,6 +133,10 @@ console.log(await vm.fabric.stats());       // both endpoints' pager counters
 
 **Visibility.** Until the guest's first shell responds, only pager counters are observable. `vm.fabric.stats()` is available after `boot()` resolves, and the guest's per-CPU accounting starts with that first sample.
 
+**Measured.** A 4-vCPU guest split across two Sparks booted, compiled four TinyCC units on vCPUs of both hosts, matched the native object hashes and passed the pinned counter proof, with both streams on RDMA. A 40-vCPU guest booted in 147.2 s. [Receipts and pending comparisons](demos/cluster/BENCHMARKS.md#federated-fabric-over-rdma)
+
+**Guest RAM.** The published SMP bundle uses a 32-bit Wasm memory, so one guest stops at 4 GiB. `scripts/build-kernel.sh --numa-memory64` builds a wasm64 kernel that booted with 16 GiB. V8 limits any memory64 to 262,144 pages (16 GiB), so a 200 GiB guest is blocked by the engine ([details](demos/cluster/BENCHMARKS.md#guest-ram-beyond-4-gib)).
+
 ### Lend a quiesced region
 
 The Node remote exposes `serveQuiescentMemory` and `openMetalCodec` through `./memory`. A lender stops every local read, write and growth of a shared Wasm memory, then lends it to one Linux pager. The borrower faults pages in on demand. At `pager.close()` the lender revokes every grant, stages the dirty pages and copies them back only after the last revocation succeeds. A connection lost midway leaves the lent memory exactly as it was ([test](test/memory-provider.test.mjs)).
