@@ -8,7 +8,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { setTimeout as delay } from "node:timers/promises";
 import { connect as tlsConnect, createServer as tlsCreateServer } from "node:tls";
 import { rdma as probeRdma } from "./capabilities.mjs";
-import { resolveNative } from "./native.mjs";
+import { loadAddon, resolveNative } from "./native.mjs";
 
 export const channels = ["control", "paging"];
 
@@ -42,6 +42,49 @@ async function connectWhenReady(path, signal, child) {
 // private UNIX stream over verbs SEND/RECV. Only its queue coordinates leave
 // through `exchange`. Its stdin stays open for the life of this process, so
 // the bridge exits with its owner.
+function checkCoordinates(remote, channel, peerAddress) {
+  if (remote.startsWith("error ")) throw new Error(`peer: ${remote.slice(6)}`);
+  const [qpn, psn, mtu, gid] = remote.split(" ");
+  const mapped = gid?.startsWith("::ffff:") ? gid.slice(7) : gid;
+  if (!(Number(qpn) > 0 && Number(qpn) < 2 ** 24 && Number(psn) >= 0 && Number(psn) < 2 ** 24 &&
+      Number(mtu) >= 1 && Number(mtu) <= 5 && isIP(mapped ?? "") && (!peerAddress || mapped === peerAddress))) {
+    throw new Error(`Unexpected RDMA peer coordinates for ${channel}`);
+  }
+  return gid;
+}
+
+// The paging stream inside the pager itself: a verbs queue pair the pager
+// thread polls, with no bridge process or socket between a fault and the NIC.
+// attach() takes the returned `wire` in place of a socket.
+async function directPaging({ device = "rocep1s0f1", port = 1, gidIndex = 5, peerAddress, exchange, base }) {
+  let wire, sent = false;
+  try {
+    const { exports: addon, reason } = await loadAddon("pager", { base });
+    if (typeof addon?.openWire !== "function") throw new Error(reason ?? "this pager was built without libibverbs");
+    wire = addon.openWire(device, port, gidIndex);
+    sent = true;
+    const remote = String(await exchange("paging", wire.local)).trim();
+    const gid = checkCoordinates(remote, "paging", peerAddress);
+    wire.connect(remote);
+    const receipt = { channel: "paging", sent: 0, received: 0,
+      log: [`RDMA direct connected ${wire.local.split(" ")[3]} -> ${gid}`] };
+    return {
+      // Stands where a socket would; the pager owns all I/O on the wire.
+      socket: { wire, pause() {}, end() {}, destroy() {} }, receipt,
+      async close() {
+        Object.assign(receipt, wire.stats(), { exitCode: 0 });
+        wire.close();
+        receipt.log.push(`RDMA stream sent ${receipt.sent} received ${receipt.received} bytes`);
+        return receipt;
+      },
+    };
+  } catch (error) {
+    wire?.close();
+    if (!sent) exchange("paging", `error ${error.message}`);
+    throw error;
+  }
+}
+
 async function rdmaChannel(channel, { directory, device, port = 1, gidIndex = 5, peerAddress, exchange, pollUs = channel === "paging" ? 40 : 0, base, signal }) {
   const bridge = await resolveNative("rdma-link", { base });
   if (!bridge.path) throw new Error(bridge.reason);
@@ -66,13 +109,7 @@ async function rdmaChannel(channel, { directory, device, port = 1, gidIndex = 5,
     if (!/^\d+ \d+ \d \S+$/.test(local ?? "")) throw new Error("RDMA bridge did not report queue coordinates");
     sent = true;
     const remote = String(await exchange(channel, local)).trim();
-    if (remote.startsWith("error ")) throw new Error(`peer: ${remote.slice(6)}`);
-    const [qpn, psn, mtu, gid] = remote.split(" ");
-    const mapped = gid?.startsWith("::ffff:") ? gid.slice(7) : gid;
-    if (!(Number(qpn) > 0 && Number(qpn) < 2 ** 24 && Number(psn) >= 0 && Number(psn) < 2 ** 24 &&
-        Number(mtu) >= 1 && Number(mtu) <= 5 && isIP(mapped ?? "") && (!peerAddress || mapped === peerAddress))) {
-      throw new Error(`Unexpected RDMA peer coordinates for ${channel}`);
-    }
+    checkCoordinates(remote, channel, peerAddress);
     child.stdin.write(remote + "\n");
     const socket = await connectWhenReady(path, signal, child);
     return {
@@ -114,9 +151,17 @@ async function listen(paths, signal) {
 
 async function openRdma(transport, options) {
   if (typeof transport.exchange !== "function") throw new TypeError("RDMA transport needs a coordinate exchange");
+  // transport.paging: "direct" (verbs inside the pager) or "bridge" (rdma-link).
+  // Both hosts must choose alike; negotiation does, from both offers. Without
+  // negotiation the default is direct whenever this pager build supports it.
+  const pager = transport.paging === "bridge" ? undefined : await loadAddon("pager", { base: options.base });
+  const direct = transport.paging === "direct" || (transport.paging === undefined && typeof pager?.exports?.openWire === "function");
   const opened = [];
   try {
-    for (const channel of channels) opened.push(await rdmaChannel(channel, { ...transport, ...options }));
+    for (const channel of channels) {
+      opened.push(channel === "paging" && direct ? await directPaging({ ...transport, ...options })
+        : await rdmaChannel(channel, { ...transport, ...options }));
+    }
   } catch (error) {
     await Promise.all(opened.map(link => link.close()));
     throw error;
@@ -124,6 +169,7 @@ async function openRdma(transport, options) {
   const [control, paging] = opened;
   return {
     control: control.socket, paging: paging.socket, kind: "rdma",
+    pagingPath: direct ? "direct" : "bridge",
     bridges: opened.map(link => link.receipt),
     close: () => Promise.all(opened.map(link => link.close())),
   };
@@ -157,6 +203,10 @@ function readExactly(socket, size, timeoutMs) {
 // Prove each RDMA stream carries bytes end to end before any fabric state.
 async function checkRoute(peer, timeoutMs) {
   await Promise.all([peer.control, peer.paging].map(async socket => {
+    if (socket.wire) {
+      if (!socket.wire.handshake(timeoutMs)) throw new Error(`No route answer on the direct paging queue within ${timeoutMs} ms`);
+      return;
+    }
     const hello = Buffer.concat([MAGIC, randomBytes(8)]);
     socket.write(hello);
     const answer = await readExactly(socket, hello.length, timeoutMs);
@@ -326,7 +376,9 @@ async function negotiate(role, transport, { base, signal, openRdma: rdmaOpener =
   if (typeof exchange !== "function") throw new TypeError("Transport negotiation needs a management exchange");
   const local = transport.rdma === false ? { available: false, reason: "RDMA disabled by this host" }
     : await probe(transport, base);
-  const offer = { version: 1, rdma: local.available ? { available: true, gid: local.gid } : { available: false, reason: local.reason },
+  const offer = { version: 1,
+    rdma: local.available ? { available: true, gid: local.gid, direct: transport.paging !== "bridge" && Boolean(local.direct) }
+      : { available: false, reason: local.reason },
     privateLink: transport.encryption === "off" };
   let key, listener, tcpListener;
   if (role === "primary") {
@@ -354,7 +406,9 @@ async function negotiate(role, transport, { base, signal, openRdma: rdmaOpener =
       let opened, failure;
       const attemptAbort = new AbortController();
       const attemptSignal = signal ? AbortSignal.any([signal, attemptAbort.signal]) : attemptAbort.signal;
-      const attempt = rdmaOpener(transport, { base, signal: attemptSignal });
+      // Pages go through the pager's own queue pair only when both pagers can.
+      const paging = offer.rdma.direct && peer.rdma.direct ? "direct" : "bridge";
+      const attempt = rdmaOpener({ ...transport, paging }, { base, signal: attemptSignal });
       try {
         opened = await withTimeout(attempt, transport.rdmaTimeoutMs ?? 20_000, "RDMA setup");
         await checkRoute(opened, transport.routeTimeoutMs ?? 5_000);
@@ -366,7 +420,9 @@ async function negotiate(role, transport, { base, signal, openRdma: rdmaOpener =
       }
       const peerRoute = JSON.parse(await exchange("route", JSON.stringify({ ok: !failure, reason: failure })));
       if (!failure && peerRoute.ok) {
-        return { ...opened, reason: "Both hosts offered an active RDMA port and both streams answered the route check", offers };
+        return { ...opened, offers, reason: "Both hosts offered an active RDMA port and both streams answered the route check" +
+          (opened.pagingPath === "direct" ? "; pages use the pager's own queue pair"
+            : opened.pagingPath === "bridge" ? `; pages use the bridge (${offer.rdma.direct ? "the peer" : "this host"} has no direct pager transport)` : "") };
       }
       await opened?.close();
       reason = `RDMA route failed (${failure ? `here: ${failure}` : `peer: ${peerRoute.reason}`})`;

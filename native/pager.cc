@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "pager-model.h"
+#include "wire.h"
 
 namespace {
 using namespace v8;
@@ -128,7 +129,8 @@ struct Closing {
 class Pager {
  public:
   std::shared_ptr<BackingStore> backing;
-  FD stream, uffd, control;
+  std::shared_ptr<Wire> wire;
+  FD uffd, control;
   const size_t pageSize, length;
   uint8_t* const base;
   const bool primary;
@@ -147,10 +149,10 @@ class Pager {
   std::array<float, 91> initialWeights{};
   uint32_t modelRestored = 0;
   std::vector<PageProfile> profile;
-  Pager(std::shared_ptr<BackingStore> memory, int peer, bool primary, bool ahead, bool measure,
+  Pager(std::shared_ptr<BackingStore> memory, std::shared_ptr<Wire> link, bool primary, bool ahead, bool measure,
         bool compress, unsigned maxReadAhead, bool predictOwnership,
-        std::optional<std::span<const uint8_t>> seed)
-      : backing(std::move(memory)), stream(fcntl(peer, F_DUPFD_CLOEXEC, 3)),
+        std::optional<std::span<const uint8_t>> seed, int pollUs)
+      : backing(std::move(memory)), wire(std::move(link)),
         uffd(syscall(SYS_userfaultfd, UFFD_USER_MODE_ONLY | O_NONBLOCK | O_CLOEXEC)),
         control(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)),
         pageSize(sysconf(_SC_PAGESIZE)), length(backing->ByteLength()),
@@ -171,13 +173,7 @@ class Pager {
     initialTrainingCount = logistic.trainingCount;
     initialWeights = logistic.weights;
 
-    int type;
-    socklen_t n = sizeof(type);
-    check(getsockopt(stream, SOL_SOCKET, SO_TYPE, &type, &n) == 0, "SO_TYPE");
-    require(type == SOCK_STREAM, "pager requires a dedicated connected stream socket");
-    sockaddr_storage address{};
-    n = sizeof(address);
-    check(getpeername(stream, reinterpret_cast<sockaddr*>(&address), &n) == 0, "getpeername");
+    pollNs = uint64_t(pollUs < 0 ? wire->defaultPollUs() : unsigned(pollUs)) * 1000;
 
     auto closeFile = [](FILE* file) { fclose(file); };
     std::unique_ptr<FILE, decltype(closeFile)> maps(fopen("/proc/self/maps", "r"), closeFile);
@@ -212,6 +208,8 @@ class Pager {
     uint64_t hello[3] = {htobe64(pageSize), htobe64(length), htobe64(primary)};
     queue(compress ? HELLO_LZ4 : HELLO, 0, hello, sizeof(hello));
   }
+
+  unsigned pollMicroseconds() const { return pollNs / 1000; }
 
   void start() {
     thread = std::thread([this] {
@@ -317,7 +315,8 @@ class Pager {
   Bytes decoded;
   std::deque<Bytes> output;
   size_t outOffset = 0;
-  bool helloDone = false;
+  bool helloDone = false, tookFault = false;
+  uint64_t pollNs = 0;
   std::atomic<bool> stopping{false};
   std::thread thread;
 
@@ -553,6 +552,7 @@ class Pager {
     ssize_t n = read(uffd, &msg, sizeof(msg));
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
     check(n == sizeof(msg), "read userfaultfd");
+    tookFault = true;
     require(msg.event == UFFD_EVENT_PAGEFAULT, "unexpected userfaultfd event");
     auto offset = msg.arg.pagefault.address - reinterpret_cast<uintptr_t>(base);
     require(offset < length, "fault outside Wasm memory");
@@ -667,13 +667,9 @@ class Pager {
     }
   }
 
-  void receive() {
-    uint8_t chunk[64 * 1024];
-    ssize_t n = recv(stream, chunk, sizeof(chunk), MSG_DONTWAIT);
-    if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
-    check(n >= 0, "recv");
-    require(n > 0, "page peer disconnected");
-    input.insert(input.end(), chunk, chunk + n);
+  // True when bytes arrived.
+  bool receive() {
+    if (!wire->receive(input)) return false;
     size_t pos = 0;
     while (input.size() - pos >= sizeof(Header)) {
       Header h;
@@ -708,25 +704,22 @@ class Pager {
       pos += sizeof(h) + payloadSize;
     }
     input.erase(input.begin(), input.begin() + pos);
+    return true;
   }
 
-  void sendSome() {
+  // True when the transport accepted bytes.
+  bool sendSome() {
     iovec vectors[16];
     size_t count = std::min(output.size(), std::size(vectors));
     for (size_t i = 0; i < count; ++i) {
       auto offset = i == 0 ? outOffset : 0;
       vectors[i] = {output[i].data() + offset, output[i].size() - offset};
     }
-    msghdr message{};
-    message.msg_iov = vectors;
-    message.msg_iovlen = count;
-    auto n = count == 1 ? send(stream, vectors[0].iov_base, vectors[0].iov_len, MSG_NOSIGNAL | MSG_DONTWAIT)
-                        : sendmsg(stream, &message, MSG_NOSIGNAL | MSG_DONTWAIT);
-    if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
-    check(n > 0, "send");
+    size_t n = wire->send(vectors, count);
+    if (!n) return false;
     while (n > 0) {
       auto& packet = output.front();
-      size_t sent = std::min(static_cast<size_t>(n), packet.size() - outOffset);
+      size_t sent = std::min(n, packet.size() - outOffset);
       n -= sent;
       outOffset += sent;
       if (outOffset < packet.size()) break;
@@ -738,38 +731,154 @@ class Pager {
       output.pop_front();
       outOffset = 0;
     }
+    return true;
+  }
+
+  // Drain the transport, the fault queue and the output without sleeping.
+  // Returns whether anything moved.
+  bool work() {
+    // Export sees complete learner updates. V8 allocation stays outside the lock.
+    std::unique_lock guard(modelMutex, std::defer_lock);
+    if (ownershipModel) guard.lock();
+    bool moved = false, faulted = false;
+    wire->pump();
+    while (receive()) moved = true;
+    for (;;) {
+      tookFault = false;
+      onFault();
+      if (!tookFault) break;
+      moved = faulted = true;
+    }
+    if (moved && !faulted && windowLimit > 2) issueWindow();
+    while (!output.empty() && sendSome()) moved = true;
+    return moved;
   }
 
   void run() {
+    uint64_t lastWork = nanos();
     while (!stopping.load()) {
       if (finishRequested.load() && !localFinished && !inFlight) {
         queue(QUIESCED, 0);
         localFinished = true;
       }
       if (localFinished && peerFinished && output.empty()) return;
-      pollfd p[] = {{stream, short(POLLIN | (output.empty() ? 0 : POLLOUT)), 0},
+      if (work()) { lastWork = nanos(); continue; }
+      // A reply usually follows a request within microseconds. Waiting for it
+      // here avoids a sleep and a wake-up on every page.
+      if (pollNs && nanos() - lastWork < pollNs) {
+#if defined(__aarch64__)
+        __asm__ __volatile__("isb");
+#elif defined(__x86_64__)
+        __builtin_ia32_pause();
+#endif
+        continue;
+      }
+      if (!wire->arm()) continue;
+      pollfd p[] = {{wire->fd(), short(POLLIN | (wire->pollsOutput() && !output.empty() ? POLLOUT : 0)), 0},
                     {uffd, POLLIN, 0}, {control, POLLIN, 0}};
-      if (poll(p, 3, -1) < 0) { if (errno == EINTR) continue; check(false, "poll"); }
+      int woken = poll(p, 3, wire->idleProbeMs());
+      if (woken < 0) { if (errno == EINTR) continue; check(false, "poll"); }
       if (stopping.load()) return;
-      // Export sees complete learner updates. Polling and V8 allocation both stay outside the lock.
-      std::unique_lock guard(modelMutex, std::defer_lock);
-      if (ownershipModel) guard.lock();
+      if (!woken) { wire->probe(); continue; }
       require(!(p[0].revents & (POLLERR | POLLNVAL)) &&
               !(p[1].revents & (POLLERR | POLLHUP | POLLNVAL)), "pager descriptor error");
-      if (p[0].revents & (POLLIN | POLLHUP)) receive();
-      if (p[1].revents & POLLIN) onFault();
+      if (p[0].revents & POLLIN) wire->woke();
       if (p[2].revents & POLLIN) { uint64_t tick; check(read(control, &tick, sizeof(tick)) == sizeof(tick), "eventfd"); }
-      if (windowLimit > 2 && !(p[1].revents & POLLIN)) issueWindow();
-      if (!output.empty() && (!(p[0].events & POLLOUT) || (p[0].revents & POLLOUT))) sendSome();
+      lastWork = nanos();
     }
   }
 };
+
+// A direct RDMA wire is opened before attach() so both hosts can exchange
+// queue coordinates and check the route. attach() takes it in place of a socket.
+struct WireHolder {
+  std::shared_ptr<Wire> wire;
+  uint64_t sent = 0, received = 0;  // kept after close(), for receipts
+  void snapshot() { if (wire) { sent = wire->txBytes.load(); received = wire->rxBytes.load(); } }
+};
+
+WireHolder* holderOf(Isolate* isolate, Local<Context> ctx, Local<Value> value) {
+  if (!value->IsObject()) return nullptr;
+  Local<Value> handle;
+  if (!value.As<Object>()->Get(ctx, String::NewFromUtf8Literal(isolate, "handle")).ToLocal(&handle) ||
+      !handle->IsExternal()) return nullptr;
+  return static_cast<WireHolder*>(handle.As<External>()->Value());
+}
+
+#ifdef UNKERNEL_VERBS
+WireHolder* heldBy(const FunctionCallbackInfo<Value>& a) {
+  return static_cast<WireHolder*>(a.Data().As<External>()->Value());
+}
+VerbsWire* verbsOf(const FunctionCallbackInfo<Value>& a) {
+  auto* held = heldBy(a);
+  require(held->wire != nullptr, "RDMA wire is closed");
+  return static_cast<VerbsWire*>(held->wire.get());
+}
+template <class Body>
+void guarded(const FunctionCallbackInfo<Value>& a, Body body) {
+  try { body(); }
+  catch (const std::exception& e) {
+    a.GetIsolate()->ThrowException(Exception::Error(String::NewFromUtf8(a.GetIsolate(), e.what()).ToLocalChecked()));
+  }
+}
+
+void openWire(const FunctionCallbackInfo<Value>& args) {
+  auto isolate = args.GetIsolate();
+  auto ctx = isolate->GetCurrentContext();
+  guarded(args, [&] {
+    require(args.Length() == 3 && args[0]->IsString() && args[1]->IsUint32() && args[2]->IsUint32(),
+            "openWire requires (device, port, gidIndex)");
+    String::Utf8Value device(isolate, args[0]);
+    auto verbs = std::make_shared<VerbsWire>(*device, args[1].As<Uint32>()->Value(), args[2].As<Uint32>()->Value());
+    auto data = External::New(isolate, new WireHolder{verbs});
+    auto object = Object::New(isolate);
+    auto method = [&](const char* name, FunctionCallback callback) {
+      object->Set(ctx, String::NewFromUtf8(isolate, name).ToLocalChecked(),
+                  Function::New(ctx, callback, data).ToLocalChecked()).Check();
+    };
+    object->Set(ctx, String::NewFromUtf8Literal(isolate, "handle"), data).Check();
+    object->Set(ctx, String::NewFromUtf8Literal(isolate, "local"),
+                String::NewFromUtf8(isolate, verbs->local().c_str()).ToLocalChecked()).Check();
+    method("connect", [](const FunctionCallbackInfo<Value>& a) {
+      guarded(a, [&] {
+        require(a.Length() == 1 && a[0]->IsString(), "connect requires the peer's coordinates");
+        String::Utf8Value remote(a.GetIsolate(), a[0]);
+        verbsOf(a)->connect(*remote);
+      });
+    });
+    method("handshake", [](const FunctionCallbackInfo<Value>& a) {
+      guarded(a, [&] {
+        require(a.Length() == 1 && a[0]->IsUint32(), "handshake requires a timeout in milliseconds");
+        a.GetReturnValue().Set(verbsOf(a)->handshake(a[0].As<Uint32>()->Value()));
+      });
+    });
+    method("stats", [](const FunctionCallbackInfo<Value>& a) {
+      auto i = a.GetIsolate();
+      auto c = i->GetCurrentContext();
+      auto* held = heldBy(a);
+      held->snapshot();
+      auto result = Object::New(i);
+      result->Set(c, String::NewFromUtf8Literal(i, "sent"), Number::New(i, held->sent)).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "received"), Number::New(i, held->received)).Check();
+      a.GetReturnValue().Set(result);
+    });
+    // Drops this handle. An attached pager keeps the wire until it stops.
+    method("close", [](const FunctionCallbackInfo<Value>& a) {
+      auto* held = heldBy(a);
+      held->snapshot();
+      held->wire.reset();
+    });
+    args.GetReturnValue().Set(object);
+  });
+}
+#endif
 
 void attach(const FunctionCallbackInfo<Value>& args) {
   auto isolate = args.GetIsolate();
   auto ctx = isolate->GetCurrentContext();
   try {
-    require(args.Length() >= 3 && args.Length() <= 12 &&
+    auto* held = args.Length() >= 2 ? holderOf(isolate, ctx, args[1]) : nullptr;
+    require(args.Length() >= 3 && args.Length() <= 13 &&
             (args.Length() < 4 || args[3]->IsBoolean()) && (args.Length() < 5 || args[4]->IsBoolean()) &&
             (args.Length() < 6 || args[5]->IsBoolean()) && (args.Length() < 7 || args[6]->IsBoolean()) &&
             (args.Length() < 8 || (args[7]->IsUint32() && args[7].As<Uint32>()->Value() >= 2 &&
@@ -779,8 +888,12 @@ void attach(const FunctionCallbackInfo<Value>& args) {
              (args[10]->IsUint8Array() && node::Buffer::HasInstance(args[10]))) &&
             (args.Length() < 12 || args[11]->IsString()) &&
             args[0]->IsWasmMemoryObject() &&
-            args[1]->IsInt32() && args[2]->IsBoolean(),
-            "attach requires (WebAssembly.Memory, connectedFd, primary[, readAhead, profile, compression, false, maxReadAhead (2..32), false, predictOwnership, modelSeed, ownershipPolicy])");
+            (args.Length() < 13 || (args[12]->IsUint32() && args[12].As<Uint32>()->Value() <= 5000)) &&
+            (args[1]->IsInt32() || held) && args[2]->IsBoolean(),
+            "attach requires (WebAssembly.Memory, connectedFd | wire, primary[, readAhead, profile, compression, false, maxReadAhead (2..32), false, predictOwnership, modelSeed, ownershipPolicy, pollMicroseconds (0..5000)])");
+    require(!held || held->wire != nullptr, "RDMA wire is closed");
+    int pollUs = args.Length() == 13 ? int(args[12].As<Uint32>()->Value()) : -1;
+    std::shared_ptr<Wire> wire = held ? held->wire : std::make_shared<SocketWire>(args[1].As<Int32>()->Value());
     require(!(args.Length() >= 7 && args[6]->IsTrue()) && !(args.Length() >= 9 && args[8]->IsTrue()),
             "Learned page successors were removed; use deterministic read-ahead or logistic ownership");
     bool ownership = args.Length() >= 10 && args[9]->IsTrue();
@@ -801,13 +914,13 @@ void attach(const FunctionCallbackInfo<Value>& args) {
               "model seed requires an unshared Buffer");
       seed.emplace(reinterpret_cast<const uint8_t*>(node::Buffer::Data(args[10])), node::Buffer::Length(args[10]));
     }
-    auto pager = std::make_unique<Pager>(bytes, args[1].As<Int32>()->Value(),
+    auto pager = std::make_unique<Pager>(bytes, std::move(wire),
                                          args[2].As<Boolean>()->Value(),
                                          args.Length() >= 4 && args[3]->IsTrue(),
                                          args.Length() >= 5 && args[4]->IsTrue(),
                                          args.Length() >= 6 && args[5]->IsTrue(),
                                          args.Length() >= 8 ? args[7].As<Uint32>()->Value() : 2,
-                                         ownership, seed);
+                                         ownership, seed, pollUs);
     auto stats = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
       auto i = a.GetIsolate();
       auto c = i->GetCurrentContext();
@@ -841,6 +954,8 @@ void attach(const FunctionCallbackInfo<Value>& args) {
       result->Set(c, String::NewFromUtf8Literal(i, "windowIssued"), Number::New(i, p->windowIssued.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "windowResets"), Number::New(i, p->windowResets.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "waitNs"), Number::New(i, p->waitNs.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "transport"), String::NewFromUtf8(i, p->wire->kind()).ToLocalChecked()).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "pollUs"), Number::New(i, p->pollMicroseconds())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "waited"), Number::New(i, p->waited.load())).Check();
       if (a.Length() && a[0]->IsTrue()) {
         auto faults = Array::New(i);
@@ -941,6 +1056,11 @@ void probe(const FunctionCallbackInfo<Value>& args) {
   set("lz4", Boolean::New(i, block));
   if (!block) set("lz4Reason", text(lz4 ? "liblz4.so.1 lacks the block API" : "liblz4.so.1 not found"));
   if (lz4) dlclose(lz4);
+#ifdef UNKERNEL_VERBS
+  set("rdmaDirect", Boolean::New(i, true));
+#else
+  set("rdmaDirect", Boolean::New(i, false));
+#endif
   void* cuda = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
   set("cudaDriver", Boolean::New(i, cuda != nullptr));
   if (cuda) dlclose(cuda);
@@ -950,5 +1070,8 @@ void probe(const FunctionCallbackInfo<Value>& args) {
 NODE_MODULE_INIT() {
   NODE_SET_METHOD(exports, "attach", attach);
   NODE_SET_METHOD(exports, "probe", probe);
+#ifdef UNKERNEL_VERBS
+  NODE_SET_METHOD(exports, "openWire", openWire);
+#endif
 }
 }  // namespace

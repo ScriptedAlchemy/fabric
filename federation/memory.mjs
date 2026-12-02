@@ -20,7 +20,8 @@ export { serveQuiescentMemory };
  */
 export async function lendRegion(memory, { transport, codec, pageSize, signal, assetBase: base } = {}) {
   if (transport?.kind === "rdma") requireCapabilities(await probeCapabilities({ base, rdma: transport }), ["rdma"]);
-  const peer = await openPeer("primary", transport, { base, signal });
+  // The lender serves pages from JavaScript, so both ends keep a stream.
+  const peer = await openPeer("primary", { ...transport, paging: "bridge" }, { base, signal });
   let stats, receipts;
   try {
     peer.control.end();
@@ -41,7 +42,7 @@ export async function borrowRegion(memory, { transport, policy: requested, signa
   const capabilities = await probeCapabilities({ base, rdma: transport?.kind === "rdma" ? transport : undefined });
   requireCapabilities(capabilities, [...requiredCapabilities(policy), ...(transport?.kind === "rdma" ? ["rdma"] : [])]);
   const pager = await loadAddon("pager", { base });
-  const peer = await openPeer("secondary", transport, { base, signal, onListening });
+  const peer = await openPeer("secondary", { ...transport, paging: "bridge" }, { base, signal, onListening });
   peer.control.destroy();
   peer.paging.pause();
   peer.paging._handle.readStop();

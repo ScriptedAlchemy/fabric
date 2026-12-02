@@ -75,7 +75,7 @@ export async function bootFabric(kernel, { cpus, memoryMiB = 256, signal, fabric
   vm.stop = async (...args) => { const exit = await stop(...args); await closed; return exit; };
   vm.fabric = {
     role: "primary", policy, capabilities, remoteCapabilities: vm.cluster.remoteCapabilities,
-    transport: { kind: peer.kind, reason: peer.reason, offers: peer.offers },
+    transport: { kind: peer.kind, paging: peer.pagingPath, reason: peer.reason, offers: peer.offers },
     hosts: { primary: vm.cluster.primaryHost, secondary: vm.cluster.remoteHost },
     cpus: { primary: [0, vm.cluster.primaryCpus - 1], secondary: [vm.cluster.primaryCpus, vm.cluster.primaryCpus + vm.cluster.remoteCpus - 1] },
     stats: vm.cluster.stats,
@@ -102,6 +102,6 @@ export async function joinFabric(kernel, { signal, fabric }) {
   } finally {
     receipts = await peer.close();
   }
-  return { role: "secondary", policy, capabilities, transport: { kind: peer.kind, reason: peer.reason, offers: peer.offers },
+  return { role: "secondary", policy, capabilities, transport: { kind: peer.kind, paging: peer.pagingPath, reason: peer.reason, offers: peer.offers },
     stats: endpointStats(pager), receipts };
 }

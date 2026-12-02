@@ -193,6 +193,8 @@ console.log(await vm.fabric.stats());       // both endpoints' pager counters
 
 - `{ kind: "auto", directory, exchange, address, device, port, gidIndex, peerAddress }` negotiates before any fabric state exists. Each host offers RDMA only when its verbs port is active, it has a GID, and the remote ships an `rdma-link` for it. If both hosts offer RDMA, they open one reliable-connected queue pair per stream and send a check through each. Both hosts must report success to keep RDMA. Otherwise both use TLS 1.2 (`PSK-AES256-GCM-SHA384`) on two TCP connections to the secondary's `address`, keyed by a random 32-byte session key from the primary. Each stream authenticates as `<session>:<channel>`, so a client without the key cannot connect, and no connection can take the other stream's slot.
 - With `encryption: "off"` on both hosts, the fallback is authenticated TCP. Each side proves the session key with HMAC-SHA256 over a nonce and the stream name, and the pager reads the TCP socket directly. Use it only on a link you trust: it authenticates both ends but does not encrypt. On this Mac it cut the page round trip from 164–168 µs (TLS with relay) to 62–68 µs ([transport measurements](demos/cluster/BENCHMARKS.md#non-rdma-transports)). QUIC is not offered: no Node build at hand includes `node:quic`.
+- **Pages on RDMA take the pager's own queue pair.** When both hosts' pagers were built with libibverbs, the paging stream is a verbs queue pair inside the pager thread: no bridge process, socket or interrupt sits between a page fault and the NIC. The pager polls it for 200 µs after activity and sleeps when idle. Guest control stays on an `rdma-link` bridge. If either pager lacks the direct transport, or a host sets `paging: "bridge"`, both hosts carry pages over the bridge instead. `vm.fabric.transport.paging` reports `"direct"` or `"bridge"`, and the reason says why.
+- **Every path keeps fail-stop.** A lost peer ends the pager on any transport: at once on sockets, and within about 5 s on the direct queue pair, where an idle pager probes its peer once a second and the NIC retries before reporting the loss.
 - `{ kind: "rdma", … }` requires RDMA and fails if either host lacks it. The dedicated two-Spark experiments use it.
 - `{ kind: "unix", directory }` and `{ kind: "sockets", control, paging }` serve local tests and callers that bring their own streams.
 
@@ -200,8 +202,11 @@ console.log(await vm.fabric.stats());       // both endpoints' pager counters
 
 `exchange(channel, message)` carries the offers, RDMA queue coordinates and route results: a few hundred bytes per session, none of them guest data. [`scripts/fabric-launch.mjs`](scripts/fabric-launch.mjs) relays them over SSH, which it also uses to start the two host processes and collect their logs. The [host program](demos/fabric/host.mjs) runs boot, setup, an unpinned compiler workload and the pinned shared-counter proof, and prints both endpoints' receipts per phase.
 
+The paths in the order negotiation prefers them, with the median time for one 64 KiB page read between the two Sparks ([page latency](demos/cluster/BENCHMARKS.md#direct-rdma-paging)): direct RDMA 37 µs, bridge RDMA 145 µs, authenticated TCP 214 µs, TLS 706 µs.
+
 `policy` must be identical on both hosts. The handshake rejects differing policies, different kernel images, compression without LZ4 on both sides, and guests larger than the secondary's `maxMemoryMiB`:
 
+- `pollUs` is how long the pager polls its transport after activity before sleeping, 0–5000 µs. Left unset, the transport chooses: 200 on direct RDMA, 50 on sockets. `0` sleeps at once, as before.
 - `predictor` defaults to `"window"`. It reads ahead on a sequential scan, using a two-page window by default. A larger `window` lets the pager grow the window up to the specified cap of 32 pages. Choose `"off"` for demand paging.
 - `ownership` defaults to `"off"`, which acquires write ownership on demand. Choose `"logistic"` to let the pager learn which reads lead to writes.
 - `compression`: `"off"` or `"lz4"`. A page that does not shrink travels raw.

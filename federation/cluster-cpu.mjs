@@ -20,8 +20,9 @@ function session({ control, paging }, signal) {
   // libuv must never read frames belonging to the native pager.
   paging.pause();
   paging._handle?.readStop();
-  const fd = paging._handle?.fd;
-  if (!Number.isInteger(fd) || fd < 0) throw new Error("Expected a connected paging socket");
+  // A direct RDMA wire stands in for the socket; attach() accepts either.
+  const fd = paging.wire ?? paging._handle?.fd;
+  if (!paging.wire && (!Number.isInteger(fd) || fd < 0)) throw new Error("Expected a connected paging socket");
   control.setNoDelay();
   const lines = createInterface({ input: control, crlfDelay: Infinity, signal });
   const messages = lines[Symbol.asyncIterator]();

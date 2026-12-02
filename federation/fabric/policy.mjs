@@ -1,3 +1,6 @@
+//   pollUs: microseconds the pager polls its transport after activity before
+//     it sleeps (0..5000). Omitted, the transport chooses: 200 on direct RDMA,
+//     50 on sockets.
 export const defaultPolicy = Object.freeze({
   predictor: "window", window: 2, ownership: "off", compression: "off", measure: true,
 });
@@ -14,6 +17,9 @@ export function normalizePolicy(policy = {}) {
   if (p.ownership !== "off" && p.ownership !== "logistic") throw new RangeError(`Unknown ownership policy ${p.ownership}`);
   if (!["off", "lz4"].includes(p.compression)) throw new RangeError(`Unknown page codec ${p.compression}`);
   if (typeof p.measure !== "boolean") throw new TypeError("measure must be a boolean");
+  if (p.pollUs !== undefined && (!Number.isInteger(p.pollUs) || p.pollUs < 0 || p.pollUs > 5000)) {
+    throw new RangeError("pollUs must be 0..5000 microseconds");
+  }
   return Object.freeze(p);
 }
 
@@ -26,9 +32,11 @@ export function pagerArguments(policy, modelSeed) {
   const p = normalizePolicy(policy);
   // The fourth and sixth slots after primary are reserved by the native ABI.
   const args = [p.predictor === "window", p.measure, p.compression === "lz4", false, p.window, false];
-  if (p.ownership === "logistic") return [...args, true, modelSeed ?? null, "logistic"];
-  if (modelSeed != null) throw new Error("Restoring weights requires logistic ownership");
-  return args;
+  if (modelSeed != null && p.ownership !== "logistic") throw new Error("Restoring weights requires logistic ownership");
+  const ownership = p.ownership === "logistic" ? [true, modelSeed ?? null, "logistic"] : [false, null, "off"];
+  // The poll budget is the last slot, so setting it fills the ownership slots.
+  if (p.pollUs !== undefined) return [...args, ...ownership, p.pollUs];
+  return p.ownership === "logistic" ? [...args, ...ownership] : args;
 }
 
 export function pagerAttach(addon, policy) {

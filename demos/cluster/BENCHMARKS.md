@@ -110,6 +110,36 @@ node demos/fabric/report.mjs fabric.jsonl > results/fabric-trials.csv
 
 A spec names `manifest`, `kernel`, `cpus`, `primaryCpus`, `memoryMiB`, `numa`, `units`, `policy` (`predictor`, `window`, `compression`), `compiler`, `threads`, and `transport` with per-role `peerAddress`. The RDMA lend test runs with `--program demos/fabric/lend.mjs`.
 
+## Direct RDMA paging
+
+The link itself answers quickly. `ib_send_lat` between the two Sparks measured 1.5 µs for a 64-byte message and 8.6 µs for 64 KiB one way when polling, and 6.3 µs and 14.0 µs with a 100–140 µs tail when waiting for interrupts. A page through the pager and the `rdma-link` bridge took hundreds of microseconds: each page crossed six thread wake-ups, a UNIX socket and a second process on each host.
+
+`native/wire.h` puts the paging queue pair inside the pager thread, which polls it after activity. [`demos/fabric/wire-latency.mjs`](../fabric/wire-latency.mjs) times each access from a worker thread on the secondary: 2,048 distinct 64 KiB pages of random data read cold, then written (an ownership upgrade with no payload), then read back on the primary (a recall). Every path ran on one build, three runs each in rotation, while another agent's 40-vCPU compile loaded both Sparks. Values are the median run. [All runs](results/direct-rdma-page-latency.csv)
+
+| Paging path | Read p50 (µs) | Read p99 (µs) | Read mean (µs) | Upgrade p50 (µs) | Recall p50 (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Direct RDMA, pager polls 200 µs | 37.3 | 108 | 41.4 | 14.3 | 30.4 |
+| Bridge RDMA (bridge polls 40 µs, pager 50 µs) | 144.8 | 1,371 | 332.4 | 21.2 | 363.9 |
+| Bridge RDMA, pager not polling | 378.0 | 1,373 | 461.1 | 35.2 | 246.4 |
+| Authenticated TCP on the same link, pager polls 50 µs | 213.9 | 1,030 | 331.6 | 35.0 | 135.0 |
+| TLS with relay, pager polls 50 µs | 705.6 | 1,631 | 729.2 | 348.2 | 873.9 |
+
+Run-to-run spread was 36.6–46.9 µs for direct reads and 83–146 µs for bridge reads. The TCP read median ranged from 50 to 343 µs.
+
+Whole guests, through `connect().run()` on providers built from each commit, with the same 256-CPU kernel and default page policy. Four-vCPU guests placed two vCPUs on each Spark; rows rotated, three runs each, identical output hashes throughout. The bridge arm is commit `27bd942`, before the bridge was tuned. [All rows](results/direct-rdma-guest.csv)
+
+| Workload | Bridge RDMA (`27bd942`) | Direct RDMA | One Spark |
+| --- | ---: | ---: | ---: |
+| Shared writes, 4 vCPUs (s) | 19.9 (16.3–25.6) | 3.3 (2.9–4.6) | 0.15 |
+| Independent pipelines, 4 vCPUs (s) | 244.8 (240.7–280.4) | 91.2 (72.6–114.6) | 5.1–5.8 |
+| Boot, 4 vCPUs (s) | 12.4 (7.8–14.0) | 1.9 (1.6–2.1) | 0.17 |
+| Boot, 40 vCPUs, `0-39` online (s) | 30.0, 33.4 | 5.1, 5.1, 6.6 | |
+| Mean page wait, 4 vCPUs (µs) | 275–313 | 31–41 | |
+
+Faster transfers also mean more of them. The independent pipelines made a median 3.83 million page waits on the direct path against 2.29 million on the bridge, because a contended page changes hands more often when each change is cheap. Shared writes made fewer (180 thousand against 250 thousand). Direct RDMA removes most of the cost of each round trip; it does not reduce how many a workload needs, and two hosts remain 16–22 times slower than one for these workloads.
+
+Peer loss: with the primary killed by `SIGKILL`, the secondary's pager ended its process with `page peer lost: RDMA transport retry counter exceeded` 5.1 s later when idle and 5.4 s later mid-request. On TCP it ended within 0.2 s.
+
 ## Placement through run()
 
 These runs use the public compute path end to end, from a Mac client. The client imported `unkernel_remote/machine` through Module Federation and called `run()` for the Mac rows. For the Spark rows it called `connect(...).run()` against `scripts/fabric-serve.mjs` on `node-beta` over HTTPS. Two-host rows paired the provider with the peer daemon on `node-alpha`, and every one negotiated RDMA (`rocep1s0f1`, GID 5) with its route check passed. Each job booted a fresh 4-vCPU, 512 MiB guest with the stock 16-CPU kernel and the default page policy (window 2, no compression, no ownership prediction). The two-host guests placed vCPUs 0–1 on `node-beta` and 2–3 on `node-alpha`. Linux scheduled freely, with no pinning. Another agent's four-vCPU distributed Rspack build ran on both Sparks throughout, and its 40-vCPU boot overlapped the third two-host independent row. [All rows](results/run-placement.csv)

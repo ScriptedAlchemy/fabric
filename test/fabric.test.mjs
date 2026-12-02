@@ -293,3 +293,31 @@ test("a fabric pager's ownership weights open in the exported ownership model", 
   }
   assert.throws(() => fabricOwnership({}, normalizePolicy()).weights(), /does not expose ownership weights/);
 });
+
+test("pages use the pager's own RDMA queue only when both hosts offer it", async t => {
+  const offer = direct => async () => ({ available: true, gid: "::ffff:10.0.0.1", direct });
+  const asked = [];
+  async function pair(primaryDirect, secondaryDirect, secondary = {}) {
+    const [shared] = await privateDirs(t, 1);
+    const unix = role => (transport, { signal }) => {
+      asked.push(transport.paging);
+      return openPeer(role, { kind: "unix", directory: shared }, { signal });
+    };
+    asked.length = 0;
+    await negotiatePair(t, { secondary, options: [
+      { probeRdma: offer(primaryDirect), openRdma: unix("primary") }, { probeRdma: offer(secondaryDirect), openRdma: unix("secondary") },
+    ] });
+    return [...asked];
+  }
+  assert.deepEqual(await pair(true, true), ["direct", "direct"]);
+  // A host with an older pager keeps both on the bridge.
+  assert.deepEqual(await pair(true, false), ["bridge", "bridge"]);
+  // So does a host that asks for the bridge.
+  assert.deepEqual(await pair(true, true, { paging: "bridge" }), ["bridge", "bridge"]);
+});
+
+test("the pager's poll budget is validated and passed only when set", () => {
+  assert.equal(pagerArguments(normalizePolicy({})).length, 6);
+  assert.equal(pagerArguments(normalizePolicy({ pollUs: 0 })).at(-1), 0);
+  assert.throws(() => normalizePolicy({ pollUs: 6000 }), /pollUs must be 0\.\.5000/);
+});

@@ -37,6 +37,8 @@ export function sharedMemory64LimitMiB(ceilingMiB = 1 << 24) {
   return low;
 }
 
+// `direct` reports whether this host's pager can carry pages over verbs
+// itself; without it, paging uses the rdma-link bridge.
 export async function rdma({ device = "rocep1s0f1", port = 1, gidIndex = 5 } = {}, base) {
   if (process.platform !== "linux") return no("RDMA verbs need Linux");
   const root = `/sys/class/infiniband/${device}/ports/${port}`;
@@ -47,7 +49,8 @@ export async function rdma({ device = "rocep1s0f1", port = 1, gidIndex = 5 } = {
   if (!gid || /^[0:]+$/.test(gid)) return no(`${device} port ${port} has no GID ${gidIndex}`);
   const link = await resolveNative("rdma-link", { base });
   if (!link.path) return no(link.reason);
-  return yes({ device, port, gidIndex, gid, bridge: link.path });
+  const pager = await loadAddon("pager", { base });
+  return yes({ device, port, gidIndex, gid, bridge: link.path, direct: typeof pager.exports?.openWire === "function" });
 }
 
 // Throw for the first required capability this host lacks.

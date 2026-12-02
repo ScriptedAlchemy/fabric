@@ -22,7 +22,9 @@ mkdirSync(out, { recursive: true });
 const targets = {
   linux: [
     { name: "pager", file: "pager.node", abi: true, command: ["c++", "-std=c++20", "-O2", "-shared", "-fPIC", "-pthread",
-      `-I${nodeInclude}`, join(root, "native/pager.cc")] },
+      `-I${nodeInclude}`, join(root, "native/pager.cc"),
+      // With libibverbs present the pager also carries pages over RDMA itself.
+      ...(existsSync("/usr/include/infiniband/verbs.h") ? ["-libverbs"] : [])] },
     { name: "rdma-link", file: "rdma-link", when: "/usr/include/infiniband/verbs.h",
       command: ["c++", "-std=c++20", "-O2", join(root, "native/rdma-link.cc"), "-libverbs"] },
   ],

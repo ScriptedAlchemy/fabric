@@ -31,7 +31,7 @@ export function placement(vm, { hostName, cpus, memoryMiB, kernelCpuLimit, guest
       hosts: [{ name: hostName, role: "local", cpus: [0, count - 1] }], guest: report };
   }
   const { hosts, cpus: split, transport } = vm.fabric;
-  return { mode: "fabric", memoryMiB, transport: { kind: transport.kind, reason: transport.reason },
+  return { mode: "fabric", memoryMiB, transport: { kind: transport.kind, ...(transport.paging && { paging: transport.paging }), reason: transport.reason },
     hosts: [{ name: hosts.primary, role: "primary", cpus: split.primary }, { name: hosts.secondary, role: "secondary", cpus: split.secondary }],
     guest: report };
 }
