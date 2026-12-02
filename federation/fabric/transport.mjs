@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { Worker } from "node:worker_threads";
 import { connect as tlsConnect, createServer as tlsCreateServer } from "node:tls";
 import { rdma as probeRdma } from "./capabilities.mjs";
 import { loadAddon, resolveNative } from "./native.mjs";
@@ -228,25 +229,87 @@ function routeOutcome(local, remote) {
 
 // The native pager needs a kernel stream socket, so TLS paging is relayed
 // through a socket in the owner-only run directory.
-async function localRelay(directory, secure) {
+// A host's main thread can itself wait on a guest page: the primary runs CPU 0
+// there, and a secondary's reads guest memory. A relay on that thread could
+// then never deliver the page it is waiting for, so on both hosts the TLS
+// paging connection and its relay live on a worker thread. The secondary's
+// worker listens before the offer goes out and learns the session key after.
+const relaySource = `
+const { parentPort, workerData: d } = require("node:worker_threads");
+const tls = require("node:tls"), net = require("node:net");
+let key = d.key, sent = 0, received = 0, secure, attempts = 0;
+function relay(socket) {
+  secure = socket;
+  secure.setNoDelay(true);
+  const server = net.createServer(inner => {
+    server.close();
+    inner.on("data", chunk => { sent += chunk.length; });
+    secure.on("data", chunk => { received += chunk.length; });
+    inner.pipe(secure).pipe(inner);
+    for (const end of [inner, secure]) end.on("error", () => { inner.destroy(); secure.destroy(); });
+    secure.on("close", () => inner.destroy());
+  });
+  server.listen(d.path, () => parentPort.postMessage({ listening: true }));
+}
+function dial() {
+  const socket = tls.connect({ ...d.tls, host: d.host, port: d.port, checkServerIdentity: () => undefined,
+    pskCallback: () => ({ identity: key.identity, psk: Buffer.from(key.psk) }) });
+  socket.once("secureConnect", () => { socket.removeAllListeners("error"); relay(socket); });
+  // The listener may not have its key yet; it refuses until it does.
+  socket.once("error", error => ++attempts < 50 ? setTimeout(dial, 100) : parentPort.postMessage({ error: error.message }));
+}
+if (d.mode === "connect") dial();
+else {
+  const server = tls.createServer({ ...d.tls, pskCallback: (socket, identity) =>
+    key && identity === key.identity && !secure ? Buffer.from(key.psk) : null }, socket => { server.close(); relay(socket); });
+  server.on("tlsClientError", () => {});
+  server.listen(0, d.address, () => parentPort.postMessage({ port: server.address().port }));
+}
+parentPort.on("message", message => {
+  if (message.key) { key = message.key; return; }
+  secure?.end();
+  parentPort.postMessage({ sent, received });
+});`;
+
+// mode "connect": { host, port, key }. mode "listen": { address }, then setKey().
+async function pagingRelay(directory, data) {
   const path = join(directory, "paging.tls");
   await rm(path, { force: true });
-  const server = createServer();
-  const accepted = once(server, "connection");
-  server.listen(path);
-  await once(server, "listening");
-  const local = connect(path);
-  const [[inner]] = await Promise.all([accepted, once(local, "connect")]);
-  server.close();
-  await rm(path, { force: true });
-  const receipt = { channel: "paging", sent: 0, received: 0 };
-  inner.on("data", chunk => { receipt.sent += chunk.length; });
-  secure.on("data", chunk => { receipt.received += chunk.length; });
-  inner.pipe(secure).pipe(inner);
-  for (const socket of [inner, secure]) socket.on("error", () => { inner.destroy(); secure.destroy(); local.destroy(); });
-  secure.on("close", () => inner.destroy());
-  return { local, receipt };
+  const worker = new Worker(relaySource, { eval: true, workerData: { path, tls: tlsOptions, ...data } });
+  const next = async () => {
+    const [message] = await once(worker, "message");
+    if (message.error) throw new Error(`TLS paging stream: ${message.error}`);
+    return message;
+  };
+  const relay = {
+    port: undefined,
+    setKey: key => worker.postMessage({ key }),
+    // Resolves once the peer's connection is authenticated and relayed.
+    async opened() {
+      await next();
+      const local = connect(path);
+      await once(local, "connect");
+      await rm(path, { force: true });
+      return local;
+    },
+    async close() {
+      worker.postMessage({ close: true });
+      const counts = await next();
+      await worker.terminate();
+      return { channel: "paging", ...counts };
+    },
+    dispose: () => worker.terminate(),
+  };
+  try {
+    if (data.mode === "listen") relay.port = (await next()).port;
+    return relay;
+  } catch (error) {
+    await worker.terminate();
+    throw error;
+  }
 }
+
+const sessionKeyFor = (session, psk, channel) => ({ identity: `${session}:${channel}`, psk: new Uint8Array(psk) });
 
 // Both streams from a listener, or the abort reason.
 async function accepted(listener, signal) {
@@ -259,47 +322,48 @@ async function accepted(listener, signal) {
   }
 }
 
-async function openTls(role, { directory, session, psk, listener, peerEndpoint, signal }) {
-  let sockets;
+async function openTls(role, { directory, session, psk, listener, pagingListener, peerEndpoint, signal }) {
+  let control, paging, closePaging;
   if (role === "secondary") {
-    sockets = await accepted(listener, signal);
+    [control] = await accepted(listener, signal);
+    paging = await pagingListener.opened();
+    closePaging = pagingListener.close;
   } else {
-    sockets = await Promise.all(channels.map(async channel => {
-      const socket = tlsConnect({ ...tlsOptions, host: peerEndpoint.host, port: peerEndpoint.port,
-        pskCallback: () => ({ identity: `${session}:${channel}`, psk }), checkServerIdentity: () => undefined });
-      await once(socket, "secureConnect");
-      return socket;
-    }));
+    control = tlsConnect({ ...tlsOptions, host: peerEndpoint.host, port: peerEndpoint.port,
+      pskCallback: () => ({ identity: `${session}:control`, psk }), checkServerIdentity: () => undefined });
+    await once(control, "secureConnect");
+    if (!peerEndpoint.pagingPort) throw new Error("The peer offered no TLS paging port");
+    const relay = await pagingRelay(directory, { mode: "connect", host: peerEndpoint.host, port: peerEndpoint.pagingPort,
+      key: sessionKeyFor(session, psk, "paging") });
+    paging = await relay.opened();
+    closePaging = relay.close;
   }
-  for (const socket of sockets) socket.setNoDelay(true);
-  const [control, securePaging] = sockets;
-  const { local: paging, receipt } = await localRelay(directory, securePaging);
+  control.setNoDelay(true);
   return {
     control, paging, kind: "tls",
     close: async () => {
       control.destroy();
       paging.destroy();
-      securePaging.end();
-      return [{ channel: "control", sent: control.bytesWritten, received: control.bytesRead }, receipt];
+      return [{ channel: "control", sent: control.bytesWritten, received: control.bytesRead }, await closePaging()];
     },
   };
 }
 
 // Listens before the offer goes out and keeps the first authenticated
 // connection for each stream, so no connection can arrive unobserved.
-async function tlsServer(address, sessionKey) {
+async function tlsServer(address, sessionKey, served = channels) {
   const byChannel = new Map();
   let resolve;
   const accepted = new Promise(done => { resolve = done; });
   const server = tlsCreateServer({ ...tlsOptions, pskCallback(socket, identity) {
     const [session, channel] = identity.split(":");
     const key = sessionKey();
-    if (!key || session !== key.session || !channels.includes(channel) || byChannel.has(channel)) return null;
+    if (!key || session !== key.session || !served.includes(channel) || byChannel.has(channel)) return null;
     socket.fabricChannel = channel;
     return key.psk;
   } }, socket => {
     byChannel.set(socket.fabricChannel, socket);
-    if (byChannel.size === channels.length) resolve(channels.map(channel => byChannel.get(channel)));
+    if (byChannel.size === served.length) resolve(served.map(channel => byChannel.get(channel)));
   });
   server.on("tlsClientError", () => {});
   server.listen(0, address);
@@ -391,13 +455,14 @@ async function negotiate(role, transport, { base, signal, openRdma: rdmaOpener =
     rdma: local.available ? { available: true, gid: local.gid, direct: transport.paging !== "bridge" && Boolean(local.direct) }
       : { available: false, reason: local.reason },
     privateLink: transport.encryption === "off" };
-  let key, listener, tcpListener;
+  let key, listener, tcpListener, pagingListener;
   if (role === "primary") {
     key = { session: randomUUID(), psk: randomBytes(32) };
     Object.assign(offer, { session: key.session, psk: key.psk.toString("base64") });
   } else {
-    listener = await tlsServer(transport.address ?? "127.0.0.1", () => key);
-    offer.tls = { host: transport.address ?? "127.0.0.1", port: listener.server.address().port };
+    listener = await tlsServer(transport.address ?? "127.0.0.1", () => key, ["control"]);
+    pagingListener = await pagingRelay(directory, { mode: "listen", address: transport.address ?? "127.0.0.1" });
+    offer.tls = { host: transport.address ?? "127.0.0.1", port: listener.server.address().port, pagingPort: pagingListener.port };
     if (offer.privateLink) {
       tcpListener = await tcpServer(transport.address ?? "127.0.0.1", () => key);
       offer.tcp = { host: transport.address ?? "127.0.0.1", port: tcpListener.server.address().port };
@@ -459,11 +524,15 @@ async function negotiate(role, transport, { base, signal, openRdma: rdmaOpener =
       return { ...opened, reason: `${reason}; both hosts declared a private link, using authenticated TCP`, offers, attempts };
     }
     const peerEndpoint = role === "primary" ? peer.tls : undefined;
-    const opened = await openTls(role, { directory, session: key.session, psk: key.psk, listener, peerEndpoint, signal });
+    pagingListener?.setKey(sessionKeyFor(key.session, key.psk, "paging"));
+    const opened = await openTls(role, { directory, session: key.session, psk: key.psk, listener, pagingListener, peerEndpoint, signal });
+    pagingListener = undefined;
     attempts.push({ kind: "tls", control: "ok", paging: "ok" });
     return { ...opened, reason: `${reason}; using TLS`, offers, attempts };
   } finally {
     if (listener?.server.listening) listener.server.close();
+    // Unused when RDMA or authenticated TCP was chosen.
+    await pagingListener?.dispose();
     if (tcpListener?.server.listening) tcpListener.server.close();
   }
 }

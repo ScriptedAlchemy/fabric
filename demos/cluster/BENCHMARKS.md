@@ -138,6 +138,8 @@ Whole guests, through `connect().run()` on providers built from each commit, wit
 
 Faster transfers also mean more of them. The independent pipelines made a median 3.83 million page waits on the direct path against 2.29 million on the bridge, because a contended page changes hands more often when each change is cheap. Shared writes made fewer (180 thousand against 250 thousand). Direct RDMA removes most of the cost of each round trip; it does not reduce how many a workload needs, and two hosts remain 16–22 times slower than one for these workloads.
 
+The same 4-vCPU guest booted across both Sparks on every transport the provider can negotiate, each named by the job's receipt: direct RDMA in 2.9 s, authenticated TCP in 12.0 s (RDMA off on one host, both hosts declaring the link private), and TLS in 41.2 s (RDMA off on one host). The fallback receipts record the RDMA attempt as skipped with its reason, then the transport that carried the guest.
+
 Peer loss: with the primary killed by `SIGKILL`, the secondary's pager ended its process with `page peer lost: RDMA transport retry counter exceeded` 5.1 s later when idle and 5.4 s later mid-request. On TCP it ended within 0.2 s.
 
 ## Holding a page after winning it
@@ -162,7 +164,18 @@ Past 200 µs the waits stop falling while each one lengthens: the mean wait was 
 | adaptive, 400 µs ceiling | 58.0 (50.3–61.7) | 797 k | 1.11 (0.90–1.40) | 47 k |
 | adaptive, 1,000 µs ceiling | 48.5 (41.0–59.2) | 406 k | 1.25 (1.11–1.43) | 40 k |
 
-The adaptive rule made fewer page waits but was not measurably faster than a fixed 200 µs: its ranges overlap the fixed arm's on shared writes, and it was slower on the pipelines. Without a hold the pipelines varied from 86 s to 700 s between runs. The hold stays off by default until it has run on the Cargo and XZ workloads. The older cluster harness takes it as `PAGER_HOLD_US=200` (and `PAGER_HOLD=adaptive`, `PAGER_POLL_US`) on both hosts; that harness pages through bridge sockets, so it measures the hold without direct RDMA.
+The adaptive rule made fewer page waits but was not measurably faster than a fixed 200 µs: its ranges overlap the fixed arm's on shared writes, and it was slower on the pipelines. Without a hold the pipelines varied from 86 s to 700 s between runs. The hold stays off by default: it did not help a real multi-threaded program, below.
+
+An unmodified XZ Utils 5.4.5 binary from the Spark, sent into the guest with its libraries through `run()`'s input, compressed 122 MB of text with its automatic thread count (five threads under its default memory limit) in an 8-vCPU, 4 GiB guest. Peers were named per job. Three runs per arm, rotated, with both hosts at a load of 9–25 from other work; all twelve outputs were identical. [All rows](results/xz-hold.csv)
+
+| Placement and hold | XZ time (s) | Page waits | Mean wait (µs) |
+| --- | ---: | ---: | ---: |
+| One Spark | 86.6 (80.2–87.1) | | |
+| Two Sparks, no hold | 220.9 (217.4–256.6) | 5.1–9.9 M | 29–39 |
+| Two Sparks, fixed 200 µs | 222.0 (206.4–230.0) | 1.5–3.8 M | 88–131 |
+| Two Sparks, adaptive, 400 µs ceiling | 223.4 (175.7–256.8) | 0.65–2.0 M | 156–185 |
+
+The hold made no measurable difference to XZ. It cut the number of waits three to five times, and each wait grew by about as much, so the time threads spent blocked stayed near 330 s summed across threads with and without it. One Spark ran XZ 2.6 times faster than two. The older cluster harness takes it as `PAGER_HOLD_US=200` (and `PAGER_HOLD=adaptive`, `PAGER_POLL_US`) on both hosts; that harness pages through bridge sockets, so it measures the hold without direct RDMA.
 
 ## Placement through run()
 

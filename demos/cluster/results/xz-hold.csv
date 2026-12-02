@@ -1,0 +1,13 @@
+arm,cpus,exitCode,xzMs,outputSha256,outputBytes,nproc,bootMs,execMs,hosts,paging,pages,waits,holds,meanWaitUs,primaryLoad1m
+two-none,8,0,256550,87db03e8d56e0bce,2609184,8,2692,264459,node-beta:0-3 node-alpha:4-7,direct,6558670,9873891,0,33,15.68
+two-hold200,8,0,221960,87db03e8d56e0bce,2609184,8,1555,227632,node-beta:0-3 node-alpha:4-7,direct,2109608,3832167,1701314,88,16.84
+two-adaptive400,8,0,256800,87db03e8d56e0bce,2609184,8,1479,262469,node-beta:0-3 node-alpha:4-7,direct,1133048,1993014,751801,182,16.86
+one-host,8,0,86550,87db03e8d56e0bce,2609184,8,211,91686,node-beta:0-7,,,,,,15.26
+two-adaptive400,8,0,223430,87db03e8d56e0bce,2609184,8,1955,228898,node-beta:0-3 node-alpha:4-7,direct,986286,1725312,626853,156,17.23
+two-none,8,0,220890,87db03e8d56e0bce,2609184,8,3186,232505,node-beta:0-3 node-alpha:4-7,direct,6015491,9601105,0,29,8.78
+one-host,8,0,87070,87db03e8d56e0bce,2609184,8,238,92757,node-beta:0-7,,,,,,17.00
+two-hold200,8,0,229980,87db03e8d56e0bce,2609184,8,1627,235574,node-beta:0-3 node-alpha:4-7,direct,1613997,2667794,1157185,131,22.13
+two-hold200,8,0,206430,87db03e8d56e0bce,2609184,8,1705,212810,node-beta:0-3 node-alpha:4-7,direct,991960,1532821,598962,130,25.31
+one-host,8,0,80160,87db03e8d56e0bce,2609184,8,311,85656,node-beta:0-7,,,,,,22.14
+two-none,8,0,217350,87db03e8d56e0bce,2609184,8,2519,224155,node-beta:0-3 node-alpha:4-7,direct,3312499,5120540,0,39,24.97
+two-adaptive400,8,0,175700,87db03e8d56e0bce,2609184,8,2345,182766,node-beta:0-3 node-alpha:4-7,direct,367084,653223,204552,185,19.15
