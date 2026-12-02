@@ -44,9 +44,13 @@ export function createRemoteLoader(name, { read = fetch, loadEntry, createScript
   };
 }
 
-export async function bootRemote(remote, options) {
-  const machine = await remote.load("machine");
+export async function kernelBytes(remote) {
   const response = await remote.asset("unkernel.wasm");
   if (!response.ok) throw new Error(`Kernel request failed with HTTP ${response.status}`);
-  return machine.boot(new Uint8Array(await response.arrayBuffer()), options);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+export async function bootRemote(remote, options) {
+  const machine = await remote.load("machine");
+  return machine.boot(await kernelBytes(remote), options);
 }

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { bootRemote, createRemoteLoader } from "./remote.mjs";
+import { bootRemote, createRemoteLoader, kernelBytes } from "./remote.mjs";
 
 const require = createRequire(import.meta.url);
 const selectRemote = createRemoteLoader("unkernel_server", {
@@ -24,8 +24,20 @@ function useRemote(manifestUrl, use) {
   return task;
 }
 
-export function bootNodeMachine(manifestUrl, options) {
-  return useRemote(manifestUrl, remote => bootRemote(remote, options));
+export function bootNodeMachine(manifestUrl, options = {}) {
+  return useRemote(manifestUrl, async remote => {
+    if (!options.cluster) return bootRemote(remote, options);
+    const { cluster, cpus, memoryMiB, signal } = options;
+    const runtime = await remote.load("cluster");
+    return runtime.bootClusterKernel(await kernelBytes(remote), { ...cluster, cpus, memoryMiB, signal });
+  });
+}
+
+export function joinNodeMachine(manifestUrl, options) {
+  return useRemote(manifestUrl, async remote => {
+    const runtime = await remote.load("cluster");
+    return runtime.runClusterSecondary(await kernelBytes(remote), options);
+  });
 }
 
 export function loadNodeRemote(manifestUrl, expose) {

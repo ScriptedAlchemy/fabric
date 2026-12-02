@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
 import { defineConfig } from "@rsbuild/core";
 
@@ -23,7 +23,16 @@ export default defineConfig({
   server: { cors: { origin: /^https?:\/\/127\.0\.0\.1(:\d+)?$/ } },
   environments: {
     node: {
-      plugins: [remote("node", "node", { "./memory": "./federation/memory.mjs" })],
+      resolve: {
+        alias: {
+          "#unkernel-core": join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/core.mjs"),
+          "#unkernel-platform": join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/node.mjs"),
+        },
+      },
+      plugins: [remote("node", "node", {
+        "./memory": "./federation/memory.mjs",
+        "./cluster": "./federation/cluster-cpu.mjs",
+      })],
       output: { target: "node", module: false, copy: [kernelAsset], distPath: { root: join(dist, "node") } },
     },
     web: {
