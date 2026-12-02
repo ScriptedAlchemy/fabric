@@ -71,7 +71,7 @@ try {
           assert.equal((await model.train([observation]))[0], 0.5);
           assert.ok((await model.predict([observation]))[0] > 0.5);
         } finally { await model.dispose(); }
-        const vm = await bootNodeMachine(manifest, { memoryMiB: 128 });
+        const vm = await bootNodeMachine(manifest);
         try {
           const result = await vm.exec("uname", ["-sm"]);
           assert.equal(result.exitCode, 0, result.stderr);
