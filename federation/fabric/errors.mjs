@@ -5,3 +5,7 @@ export class FabricUnavailableError extends Error {
     this.capability = capability;
   }
 }
+
+export function distributedSnapshotError() {
+  return new FabricUnavailableError("distributed-checkpoint", "saving or resuming a coherent guest requires checkpointing both hosts together");
+}

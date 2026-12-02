@@ -8,9 +8,11 @@
 //   boot(options) / join(options) persistent guests; `fabric` spans two hosts
 import * as host from "#unkernel-fabric";
 import { ComputeError, connect } from "./fabric/client.mjs";
+import { distributedSnapshotError } from "./fabric/errors.mjs";
 import { runCommand } from "./fabric/run.mjs";
 
 export const { FabricUnavailableError } = host;
+export { encodeSnapshot, decodeSnapshot } from "unkernel";
 export { ComputeError, connect };
 
 function isKernel(value) {
@@ -28,6 +30,7 @@ export async function boot(kernel, options) {
   if (!isKernel(kernel)) [kernel, options] = [kernel?.kernel, kernel];
   options ??= {};
   if (!options.fabric) return host.boot(kernel, options);
+  if (options.restore !== undefined) throw distributedSnapshotError();
   if ((options.fabric.role ?? "primary") !== "primary") throw new RangeError("boot() starts the primary; call join() on the secondary");
   return host.bootFabric(kernel, options);
 }

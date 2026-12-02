@@ -1,3 +1,4 @@
+import { distributedSnapshotError } from "./fabric/errors.mjs";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { availableParallelism, hostname, loadavg } from "node:os";
@@ -334,6 +335,7 @@ export async function bootClusterKernel(kernel, {
       channel.send({ type: "stats-request", id });
       return { primary: endpointStats(pager), secondary: await remote };
     }
+    vm.snapshot = async () => { throw distributedSnapshotError(); };
     vm.cluster = { ...(store && { model: modelStatus }), primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus,
       remoteCapabilities: hello.capabilities, policy, pager, stats, closed };
     const stop = vm.stop.bind(vm);

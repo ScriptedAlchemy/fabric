@@ -1,0 +1,64 @@
+# Importing services and compute with Module Federation
+
+The Python and Node services are **separate remotes**. Each has a Node script container and a browser ES module container, with its own manifest and content-hashed assets. A consumer can register either remote, both, or two different deployments. The examples use ordinary guest CPython and Node.js binaries.
+
+| Import | What the caller gets |
+| --- | --- |
+| `python_service/machine` | `boot(options)` starts a fresh Linux VM. Use `vm.exec()` for your own command. A compatible Unkernel root image can be supplied through `distro`. |
+| `python_service/startup` | `install(vm)` unpacks the publisher's read-only runtime archive into that VM. `start(vm)` installs and starts the example HTTP service. `launch(options)` boots a fresh machine and starts the service. |
+| `node_service/state` | `resume(options)` downloads this publisher's checkpoint and returns an independent VM with the captured service process. Open a new connection with `vm.fetch()`. |
+| `spark_pair/compute` | `open(credentialFor)` resolves the advertised endpoint. The returned client queries live capabilities and submits work to the provider. |
+
+With these names registered in an ordinary Federation host, the following runs the caller's Python program and resumes a separate Node service.
+
+```js
+const machine = await federation.loadRemote("python_service/machine");
+const python = await federation.loadRemote("python_service/startup");
+const vm = await machine.boot({ memoryMiB: 512 });
+try {
+  await python.install(vm);
+  const answer = await vm.exec("/runtime/lib/ld-linux-aarch64.so.1", [
+    "--library-path", "/runtime/lib", "/runtime/bin/python3.11", "-S", "-c", "print(6 * 7)",
+  ], { env: { PYTHONHOME: "/runtime" } });
+  console.log(answer.stdout);
+} finally { await vm.stop(); }
+
+const state = await federation.loadRemote("node_service/state");
+const node = await state.resume();
+try {
+  console.log(await (await node.fetch("http://127.0.0.1:8080/")).json());
+} finally { await node.stop(); }
+```
+
+The default build exposes the machine. Set `UNKERNEL_REMOTE_NAME` to name a deployment, `UNKERNEL_STARTUP_FILE` to publish an ordinary JS module as `./startup`, and `UNKERNEL_STATE_FILE` to publish a compatible checkpoint as `./state`. Rsbuild emits the snapshot as a separate resource. Importing the startup module or discovering the service does not download the checkpoint. Restore uses the publisher's kernel build. External disks, mounts and devices must match the saved VM. This example puts the runtime in guest RAM and detaches its installation mount before saving.
+
+## Run the Python and Node trial
+
+From the repository root, with a built subtree kernel and Docker available, prepare ARM64 Linux runtimes. The host running the smoke test needs Node and Chromium. It does not need a local Python or Node installation for the **guest** services.
+
+```sh
+archives=$(mktemp -d)
+docker run --rm --platform linux/arm64 -v "$PWD/demos/services:/src:ro" -v "$archives:/out" \
+  node:26.13.1-bookworm sh /src/runtime-archives.sh
+CHROME_CHANNEL=chrome npm run test:services -- "$archives"
+```
+
+The test builds each publisher, launches its service, sends one request, takes a checkpoint, and builds the remote with its saved state. Separate HTTP servers host the two remotes. The test executes a custom command, cold-starts the service and resumes it on Node from disk and HTTP, and on Chromium over HTTP. It checks the original process ID, random instance UUID and request counter. Each test VM is stopped. The generated builds and checkpoints are temporary, and the two runtime archives remain in the supplied directory for reuse.
+
+## Discover a compute layout
+
+Set `UNKERNEL_PROVIDER_URL` when building the named remote to publish `./compute`. An HTTP(S) URL or a manifest-relative path on an HTTP deployment identifies the provider. The host chooses credentials for the resolved origin. A disk manifest can advertise an absolute provider URL. Browser callers also need the provider to allow their origin.
+
+Register the runtime plugin `fabricDiscovery(onRemote)` to observe expose names in Federation's manifest snapshots. Use `preloadRemote` to discover registered manifests or let discovery happen on a normal import. A snapshot here is Federation's manifest metadata. Guest RAM is downloaded only by the saved-machine API.
+
+```js
+const compute = await federation.loadRemote("spark_pair/compute");
+const provider = await compute.open(origin => credentials.get(origin));
+const status = await provider.capabilities();
+const result = await provider.run("cat", ["/sys/devices/system/cpu/online"], { hosts: 2 });
+console.log(status.peer, result.placement, result.stdout);
+```
+
+The runnable [discovery consumer](../fabric/discover.mjs) checks that the manifest advertises compute, resolves a token for a trusted origin, reports provider and peer capacity, and prints Linux CPU placement and the selected transport. A publisher advertising compute must point to a running provider. Federation resolves the control endpoint. The provider admits the job, coordinates the two hosts before boot and verifies the RDMA channels. If RDMA is unavailable, the host transport policy permits TLS or explicitly enabled authenticated TCP on a private link. Loading a manifest alone does not join a machine or reserve resources.
+
+The two-Spark trial discovered a provider over HTTP and reached it over HTTPS. Its configured peer offered 20 more cores. The selected RDMA route booted one guest with CPUs 0–39 and 2 GiB of configured RAM. Adding hardware to an already running guest, restoring a multi-host checkpoint and forming a three-host coherent guest require further implementation.

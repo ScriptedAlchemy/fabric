@@ -9,10 +9,21 @@ export { FabricUnavailableError };
 
 export const hostName = "browser";
 
-export async function boot(kernel, { cpus = globalThis.navigator?.hardwareConcurrency ?? 1, memoryMiB, signal, onProgress } = {}) {
-  if (kernel === undefined && __UNKERNEL_BUNDLED_CPU_LIMIT__) cpus = Math.min(cpus, __UNKERNEL_BUNDLED_CPU_LIMIT__);
-  kernel ??= new URL("unkernel.wasm", __webpack_public_path__);
-  return createKernel({ kernel, worker: true, cpus, memoryMiB, signal, onProgress });
+export async function boot(kernel, { cpus, ...options } = {}) {
+  if (options.restore === undefined) {
+    cpus ??= globalThis.navigator?.hardwareConcurrency ?? 1;
+    if (kernel === undefined && __UNKERNEL_BUNDLED_CPU_LIMIT__) cpus = Math.min(cpus, __UNKERNEL_BUNDLED_CPU_LIMIT__);
+  }
+  return createKernel({ ...options, kernel: kernel ?? new URL("unkernel.wasm", __webpack_public_path__), worker: true, cpus });
+}
+
+export function remoteBase() { return new URL(__webpack_public_path__); }
+
+export async function readAsset(name) {
+  const url = new URL(name, remoteBase());
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Failed to fetch ${url.href} (HTTP ${response.status})`);
+  return new Uint8Array(await response.arrayBuffer());
 }
 
 export async function capabilities() {

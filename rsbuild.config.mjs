@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
@@ -17,6 +17,11 @@ if (!existsSync(kernelFile)) {
 }
 const kernelAsset = { from: kernelFile, to: "unkernel.wasm" };
 
+const stateFile = process.env.UNKERNEL_STATE_FILE && realpathSync(process.env.UNKERNEL_STATE_FILE);
+const providerUrl = process.env.UNKERNEL_PROVIDER_URL;
+const startupFile = process.env.UNKERNEL_STARTUP_FILE && realpathSync(process.env.UNKERNEL_STARTUP_FILE);
+const stateAlias = stateFile ? { "#unkernel-saved-state": stateFile } : {};
+
 const bundledModule = new WebAssembly.Module(readFileSync(kernelFile));
 const cpuSection = WebAssembly.Module.customSections(bundledModule, "unkernel.smp-cpus")[0];
 // scripts/build-kernel.sh records CONFIG_NR_CPUS in every bundle it builds.
@@ -27,10 +32,17 @@ const bundledCpuLimit = new DataView(cpuSection).getUint32(0, true);
 
 function remote(environment, target, exposes, extra = {}) {
   return pluginModuleFederation({
-    name: "unkernel_remote",
+    name: process.env.UNKERNEL_REMOTE_NAME ?? "unkernel_remote",
     filename: "remoteEntry.js",
     ...extra,
-    exposes: { "./machine": "./federation/machine.mjs", "./ownershipModel": "./federation/ownership-model.mjs", ...exposes },
+    exposes: {
+      "./machine": "./federation/machine.mjs",
+      "./ownershipModel": "./federation/ownership-model.mjs",
+      ...(stateFile && { "./state": "./federation/saved-machine.mjs" }),
+      ...(startupFile && { "./startup": startupFile }),
+      ...(providerUrl && { "./compute": "./federation/compute-remote.mjs" }),
+      ...exposes,
+    },
     // The SDK is shared at its exact version and bundled as the fallback. A
     // container with shares also accepts per-load plugins from its host.
     shared: { unkernel: { singleton: true, version: unkernelVersion, requiredVersion: unkernelVersion } },
@@ -40,13 +52,14 @@ function remote(environment, target, exposes, extra = {}) {
 }
 
 export default defineConfig({
-  source: { entry: {}, define: { __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit) } },
+  source: { entry: {}, define: { __UNKERNEL_PROVIDER_URL__: JSON.stringify(providerUrl ?? ""), __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit) } },
   output: { cleanDistPath: !process.env.UNKERNEL_BUILD_DIR },
   server: { cors: { origin: /^https?:\/\/127\.0\.0\.1(:\d+)?$/ } },
   environments: {
     node: {
       resolve: {
         alias: {
+          ...stateAlias,
           "#unkernel-core": join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/core.mjs"),
           "#unkernel-platform": join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/node.mjs"),
           "#unkernel-fabric": resolve("federation/fabric/node.mjs"),
@@ -70,7 +83,7 @@ export default defineConfig({
       performance: { chunkSplit: { strategy: "all-in-one" } },
     },
     web: {
-      resolve: { alias: { "#unkernel-fabric": resolve("federation/fabric/web.mjs") } },
+      resolve: { alias: { ...stateAlias, "#unkernel-fabric": resolve("federation/fabric/web.mjs") } },
       // An ES module container: standard consumers import() it and preload its
       // module chunks with modulepreload, each resolved from the entry's URL.
       plugins: [remote("web", "web", { "./persistentOwnershipModel": "./federation/browser-ownership-model.mjs" },
@@ -95,6 +108,10 @@ export default defineConfig({
         config.output.chunkFormat = "module";
         config.output.chunkLoading = "import";
       }
+      if (stateFile) config.module.rules.push({
+        include: [stateFile], type: "asset/resource",
+        generator: { filename: "state/[contenthash].uks", publicPath: "" },
+      });
       config.module.rules.push({
         test: /unkernel[\\/]dist[\\/](node|web)\.mjs$/,
         parser: { url: false },

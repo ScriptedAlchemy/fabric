@@ -12,7 +12,8 @@ import { openPeer } from "./transport.mjs";
 
 export { probeCapabilities as capabilities };
 
-export { FabricUnavailableError };
+export { FabricUnavailableError, readAsset };
+export { remoteBase } from "./assets.mjs";
 
 export const hostName = hostname();
 
@@ -38,9 +39,12 @@ async function prepare({ transport, policy: requested, assetBase: base, attach }
   return { policy, capabilities, attach: pagerAttach(pager.exports, policy) };
 }
 
-export async function boot(kernel, { cpus = availableParallelism(), memoryMiB, disks, jit, signal, onProgress } = {}) {
-  if (kernel === undefined && __UNKERNEL_BUNDLED_CPU_LIMIT__) cpus = Math.min(cpus, __UNKERNEL_BUNDLED_CPU_LIMIT__);
-  return createKernel({ kernel: kernel ?? await readAsset("unkernel.wasm"), worker: true, cpus, memoryMiB, disks, jit, signal, onProgress });
+export async function boot(kernel, { cpus, ...options } = {}) {
+  if (options.restore === undefined) {
+    cpus ??= availableParallelism();
+    if (kernel === undefined && __UNKERNEL_BUNDLED_CPU_LIMIT__) cpus = Math.min(cpus, __UNKERNEL_BUNDLED_CPU_LIMIT__);
+  }
+  return createKernel({ ...options, kernel: kernel ?? await readAsset("unkernel.wasm"), worker: true, cpus });
 }
 
 /**
