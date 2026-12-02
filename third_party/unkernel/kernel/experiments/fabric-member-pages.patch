@@ -61,3 +61,41 @@
  }
  
  #define wasi_buf	(wasi_cpu_bufs[raw_smp_processor_id()])
+--- a/arch/wasm/kernel/park.c
++++ b/arch/wasm/kernel/park.c
+@@ -116,6 +116,7 @@
+ #include <linux/sched/task.h>
+ #include <linux/seq_file.h>
+ #include <linux/slab.h>
++#include <linux/sizes.h>
+ #include <linux/syscalls.h>
+ #include <linux/tick.h>
+ #include <linux/timekeeping.h>
+@@ -129,7 +130,9 @@
+ #include <asm/wasi.h>
+ #include <asm/wasm.h>
+ 
+-#define KW_PARK_TIMEOUT	(2 * HZ)
++/* Slow remote page recalls count against the guest parking deadline. */
++#define KW_PARK_TIMEOUT_SEC	60UL
++#define KW_PARK_TIMEOUT	(KW_PARK_TIMEOUT_SEC * HZ)
+ 
+ int kw_park_users;
+ int kw_park_kthreads;
+@@ -167,14 +170,14 @@
+  * CPU. The deadline and the round's start are CPU 0's (written by kwparkd
+  * before it sets kw_park_final).
+  */
+-#define KW_PARK_TIMEOUT_NS	(2 * NSEC_PER_SEC)
++#define KW_PARK_TIMEOUT_NS	((u64)KW_PARK_TIMEOUT_SEC * NSEC_PER_SEC)
+ #define KW_PARK_ROUND_NS	(5 * NSEC_PER_MSEC)
+ #define KW_PARK_CLAIMED		0x80000000U
+ 
+ static u32 kw_park_round;
+ static struct {
+ 	u32 round;
+-} ____cacheline_aligned kw_park_slots[NR_CPUS];
++} __aligned(SZ_64K) kw_park_slots[NR_CPUS];
+ static u64 kw_park_deadline, kw_park_round_t0, kw_park_window;
+ /* The CPU that had not checked in when CPU 0 last looked, or -1. */
+ static int kw_park_missing;
