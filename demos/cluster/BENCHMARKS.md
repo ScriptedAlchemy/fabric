@@ -114,6 +114,14 @@ The script checks the installed `rustc` build and target. Use `--toolchain /path
 
 Pass the image path as `PAGER_RSPACK_DISK` to the primary cluster workload. Its chroot uses `PATH=/toolchain/bin:/usr/bin:/bin`, `HOME=/home`, `CARGO_HOME=/cargo` and `CARGO_NET_OFFLINE=true`. An interactive login shell inside the mounted image gets the same settings from `/etc/profile`.
 
+### Rspack CSS lexer on two Sparks
+
+A single 2.5 GiB Linux guest ran two vCPUs on each Spark with direct RDMA for paging and control. The first in-guest Git clone and checkout took 573.0 seconds. The logistic run reused that checkout, started with empty model weights, booted in 68.28 seconds, and ran the AArch64 Rust compiler with two Cargo jobs. Guest scheduler samples placed `rustc` threads on all four vCPUs.
+
+Cargo compiled all five targets for `css-module-lexer` in 27m 17s. The guest hashed the Cargo-reported library to `f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174`. The earlier run reported 21m 38s but its verifier looked in the wrong directory. The logistic run took 26.1% longer by Cargo's clock. JIT, instrumentation, scheduling and cache state differed, so these timings do not isolate the cost of the predictor.
+
+At the transition to the full `rspack` crate, the two pagers had observed 3,810,978 page events and trained on 1,650,422 ownership outcomes. Predictions were scored before updating. Their combined mean Brier score was 0.1376, and 27,080 of 35,702 held-back high-confidence ownership requests correctly predicted a write (75.85%). These counts come from samples within 1.7 seconds of the phase boundary. The primary had persisted the current model 116 times in one database. The CSV ends at the CSS artifact verification. [Per-minute and phase counters](results/rspack-learning.csv)
+
 ## Browser ownership model
 
 Chrome 159.0.8154.33 on the Apple Metal 3 hardware adapter ran the portable 91-weight predictor with both backends. Each cell is median wall time per batch over 13 samples of eight awaited calls after five warm-up samples. The order of the backends alternated. Both received the same synthetic page observations and returned probabilities to JavaScript. Timings include input packing and GPU readback. These calls used the in-memory model. The timing excludes IndexedDB persistence.
