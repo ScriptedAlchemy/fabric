@@ -99,7 +99,8 @@ class Pager {
     n = sizeof(address);
     check(getpeername(stream, reinterpret_cast<sockaddr*>(&address), &n) == 0, "getpeername");
 
-    std::unique_ptr<FILE, decltype(&fclose)> maps(fopen("/proc/self/maps", "r"), fclose);
+    auto closeFile = [](FILE* file) { fclose(file); };
+    std::unique_ptr<FILE, decltype(closeFile)> maps(fopen("/proc/self/maps", "r"), closeFile);
     check(maps != nullptr, "open /proc/self/maps");
     char line[1024];
     uintptr_t start, end, addressInt = reinterpret_cast<uintptr_t>(base);

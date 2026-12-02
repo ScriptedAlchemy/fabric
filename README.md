@@ -58,35 +58,35 @@ This uses one Linux host process, 4 KiB host pages, and two single-vCPU guests w
 
 ## Boot one Linux guest on two hosts
 
-The experimental Node remote exposes `./cluster`. CPU 0 boots the guest. CPU 1 enters the same kernel on the peer. A Linux `userfaultfd` pager coordinates access to guest physical pages across a dedicated stream. Programs inside the guest use normal pointers, threads and CPU affinity. Use two dedicated Node processes, one per host. Loss of page ownership or a peer connection can terminate the process.
+The experimental Node remote exposes `./cluster`. CPU 0 boots the guest. The hosts split the vCPU IDs into two contiguous ranges and run the same guest kernel. Linux sees one NUMA node. A program can pin threads to vCPUs on either host using ordinary Linux affinity. A Linux `userfaultfd` pager coordinates access to guest physical pages across a dedicated stream. Threads on both hosts can use pointers into the same guest heap. Use two dedicated Node processes, one per host. Loss of page ownership or a peer connection can terminate the process.
 
-On two ARM64 Linux machines with a C++ compiler, Node 26.13.1 and matching Node and V8 headers, use the same checkout and build on both:
+Use the same checkout on both ARM64 Linux hosts, with a C++ compiler, Node 26.13.1 and matching Node and V8 headers. Run `scripts/build-kernel.sh` once on a machine with Docker and place the resulting `build/unkernel.wasm` at that path on both hosts. Build the Node remote and pager on each host.
 
 ```sh
 npm ci --ignore-scripts
-npm run build:federation
+UNKERNEL_KERNEL_FILE="$PWD/build/unkernel.wasm" npm run build:federation
 c++ -std=c++20 -O2 -shared -fPIC -pthread -I"$NODE_INCLUDE" native/pager.cc -o native/pager.node
 ```
 
-Set `NODE_INCLUDE` to the directory containing `node.h`. For a custom kernel bundle, set `UNKERNEL_KERNEL_FILE` before the Federation build. The peers compare kernel hashes at startup.
+Set `NODE_INCLUDE` to the directory containing `node.h`. The peers compare kernel hashes at startup.
 
 On each host, create a per-run socket directory with `mktemp -d` and save its absolute path. On the primary, set `LOCAL_DIR` and `PEER_DIR` to those paths. With key-authenticated SSH over the link, run this in one primary terminal. Replace `spark-peer` and `/path/to/lab` with your SSH alias and the peer checkout. Use fresh directories for each launch.
 
 ```sh
 ssh -T -o ExitOnForwardFailure=yes \
   -L "$LOCAL_DIR/control:$PEER_DIR/control" -L "$LOCAL_DIR/paging:$PEER_DIR/paging" \
-  spark-peer "cd /path/to/lab && timeout -k 5 300 node demos/cluster/run.mjs secondary '$PEER_DIR' dist/node/mf-manifest.json native/pager.node"
+  spark-peer "cd /path/to/lab && timeout -k 5 360 node demos/cluster/run.mjs secondary '$PEER_DIR' dist/node/mf-manifest.json native/pager.node 2048"
 ```
 
 After the peer reports ready, run this from the primary checkout in a second terminal with the same `LOCAL_DIR`. The test executable is a static ARM64 Linux binary.
 
 ```sh
 cc -std=c11 -O2 -static -pthread demos/cluster/threads.c -o "$LOCAL_DIR/threads"
-timeout -k 5 290 node demos/cluster/run.mjs primary "$LOCAL_DIR" \
-  dist/node/mf-manifest.json native/pager.node "$LOCAL_DIR/threads"
+timeout -k 5 340 node demos/cluster/run.mjs primary "$LOCAL_DIR" \
+  dist/node/mf-manifest.json native/pager.node "$LOCAL_DIR/threads" 40 2048
 ```
 
-Two Spark hosts ran one 128 MiB guest with one vCPU on each host. The guest saw CPUs 0 and 1 online. Two threads pinned themselves to those CPUs and each performed 1,024 atomic additions to a single heap allocation. The verified total was 2,048.
+On two Sparks, a single Linux guest configured with 2 GiB reported CPUs `0-39` online. The primary ran vCPUs 0–19 and the peer ran 20–39. Two threads in one guest process pinned themselves to CPUs 0 and 39 and each performed 1,024 atomic increments on the same heap counter. The process read back 2,048. From boot through that check, the primary sent 256,159 pages and received 224,858 pages of 64 KiB each (29.36 GiB in total). This measures traffic for that run. Application speedup has yet to be measured.
 
 The stock SMP kernel supports 16 CPUs. The vendored kernel source raises its configuration ceiling to 256. Node 26.13.1 on both Sparks rejects even a declaration for 200 GiB of shared Wasm memory, before allocation. Run `node kernel/check-memory64.mjs 204800` to check a runtime without allocating that memory. A 200 GB guest still requires a larger addressable memory implementation and kernel support.
 
