@@ -16,10 +16,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - id: subtree
+        run: echo "tree=$(git rev-parse HEAD:third_party/unkernel)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: kernel-cache
         with:
-          key: kernel-arm64-${{ hashFiles('third_party/unkernel/**', 'scripts/build-kernel.sh', 'scripts/extract-userland.mjs', 'package-lock.json') }}
+          key: kernel-arm64-${{ steps.subtree.outputs.tree }}-${{ hashFiles('scripts/build-kernel.sh', 'scripts/extract-userland.mjs', 'package-lock.json') }}
           path: build/unkernel.wasm
       - if: steps.kernel-cache.outputs.cache-hit != 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
