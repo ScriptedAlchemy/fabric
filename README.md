@@ -32,6 +32,26 @@ Open `http://127.0.0.1:4173`. Enter `http://127.0.0.1:4173/web/mf-manifest.json`
 
 Rsbuild emits CommonJS for the Node remote and a script entry with URL-loaded module chunks for the browser remote. Both use an explicit `script` registration and load the Wasm binary alongside the manifest. The builds contain no Node native add-ons.
 
-The Node-only [memory plugin](federation/shared-memory.mjs) makes named shares such as `memory/testingtesting` available through `loadShare()`. The result contains a shared buffer, byte offset and byte length. In the smoke test, two Node workers load the federated memory module over separate transports and update the same backing memory with atomics. Sharing between workers on one host uses the same RAM. Unkernel guests still have separate address spaces.
+The Node-only [memory plugin](federation/shared-memory.mjs) makes named shares such as `memory/testingtesting` available through `loadShare()`. The result contains a shared buffer, byte offset and byte length. In the smoke test, two Node workers load the federated memory module over separate transports and update the same backing memory with atomics. Sharing between workers on one host uses the same RAM. The guest experiment below maps one page across two separate guest address spaces.
 
 Run the four boot paths and the shared-memory check with `npm exec -- playwright install chromium` followed by `npm run test:federation`.
+
+## Share memory between Python and Node
+
+Run `npm run demo:shared-memory` on 64-bit macOS or Linux with Python 3.8+ and Node 26.1+ with its experimental FFI module.
+
+Python creates one POSIX shared-memory region. A separate Node process opens it by name and maps it with `MAP_SHARED`. Once both processes have mapped the region, Python writes four integers. Node reads them through a zero-copy Buffer and doubles the first two in place. Python reads the result from its original mapping. The pipes carry only the two readiness signals, and Python unlinks the region on exit.
+
+## Share a page between two Unkernel guests
+
+After `npm ci`, run the following from the repository root with Docker. The ARM64 Bookworm image supplies Python 3.11 and Node 26 for the two guests through read-only mounts. Networking is disabled during the test.
+
+```sh
+docker run --rm --network none --platform linux/arm64 -v "$PWD:/lab:ro" -w /lab \
+  node:26.13.1-bookworm timeout 120 node --experimental-wasm-memory-control \
+  demos/shared-memory/separate-guests.mjs
+```
+
+Each guest boots its own kernel and creates a 4 KiB tmpfs file. In the control, Python writes `[10, 20, 30, 40]` and the Node guest sees zeros in its own file. The experiment maps one experimental V8 `WebAssembly.MemoryMapDescriptor` at the page offset exported by each guest. Node maps its file before Python writes, doubles the first two integers in place, and exits. Python reads `[20, 40, 30, 40]` from its still-open mapping. The host signals readiness and completion and reads the result for verification. All payload writes come from the guest processes.
+
+This uses one Linux host process, 4 KiB host pages, and two single-vCPU guests with independent 32-bit Wasm memories. Both tmpfs exports stay allocated at a fixed size for the life of the guests. V8's experimental mapping API rejects shared Wasm memories of the kind used for SMP. The experiment covers CPU RAM on one machine. GPU memory, multiple hosts, and general-purpose mapping teardown require separate implementations.

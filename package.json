@@ -9,7 +9,8 @@
     "test": "node --test",
     "build:federation": "rsbuild build",
     "serve:federation": "node scripts/serve-federation.mjs",
-    "test:federation": "node scripts/federation-smoke.mjs"
+    "test:federation": "node scripts/federation-smoke.mjs",
+    "demo:shared-memory": "python3 demos/shared-memory/python_owner.py"
   },
   "dependencies": {
     "unkernel": "0.3.0-261130-3ef745b"
