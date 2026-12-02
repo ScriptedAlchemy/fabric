@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { loadAddon } from "../../federation/fabric/native.mjs";
 import { openPeer } from "../../federation/fabric/transport.mjs";
@@ -43,6 +44,7 @@ if (primary) {
 const digest = () => createHash("sha256").update(new Uint8Array(memory.buffer)).digest("hex");
 const original = primary ? digest() : undefined;
 const peer = await openPeer(role, { ...spec.transport, exchange: stdioExchange() }, { base });
+assert.equal(peer.kind, "rdma");
 peer.paging.pause();
 peer.paging._handle.readStop();
 const lines = createInterface({ input: peer.control })[Symbol.asyncIterator]();
@@ -50,7 +52,7 @@ async function barrier(name) {
   peer.control.write(name + "\n");
   assert.equal((await lines.next()).value, name);
 }
-function measure(name, operation) {
+async function measure(name, operation) {
   const samples = [];
   const before = pager.stats();
   for (const page of order) {
@@ -59,7 +61,14 @@ function measure(name, operation) {
     samples.push(Number(process.hrtime.bigint() - start) / 1000);
     assert.equal(value, page + 1);
   }
-  const after = pager.stats();
+  // UFFD can wake the application just before the pager records the final grant.
+  let after = pager.stats();
+  const deadline = performance.now() + 1000;
+  while ((after.waited < before.waited + count ||
+      (name === "read" && after.compressedReceived + after.rawReceived < count)) && performance.now() < deadline) {
+    await setImmediate();
+    after = pager.stats();
+  }
   const waited = after.waited - before.waited;
   assert.equal(waited, count);
   assert.equal(after.prefetched, 0);
@@ -76,9 +85,9 @@ await barrier("prepared");
 const pager = addon.attach(memory, peer.paging._handle.fd, primary, false, true, true);
 await barrier("ready");
 if (!primary) {
-  measure("read", page => Atomics.load(words, page * stride));
+  await measure("read", page => Atomics.load(words, page * stride));
   peer.control.write(digest() + "\n");
-  measure("upgrade", page => Atomics.exchange(words, page * stride, ~page));
+  await measure("upgrade", page => Atomics.exchange(words, page * stride, ~page));
 }
 if (primary) assert.equal((await lines.next()).value, original);
 await barrier("verify");
@@ -86,6 +95,7 @@ if (primary) for (const page of order) assert.equal(Atomics.load(words, page * s
 await barrier("done");
 await pager.close();
 const receipts = await peer.close();
-assert.ok(receipts.every(r => r.exitCode === 0));
+assert.deepEqual(receipts.map(r => r.channel), ["control", "paging"]);
+assert.ok(receipts.every(r => r.exitCode === 0 && r.sent > 0 && r.received > 0));
 console.log("RESULT " + JSON.stringify({ phase: "closed", trial: spec.trial, role, receipts }));
 process.exit(0);
