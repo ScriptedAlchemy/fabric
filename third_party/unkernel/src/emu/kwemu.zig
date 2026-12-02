@@ -22,6 +22,8 @@ const std = @import("std");
 const core = @import("../cpu/core.zig");
 const c = @import("kw_h"); // include/kw_emu.h via translate-c
 
+extern "unkernel" fn kw_host_user_page_grant(physical: u64, access: u32) void;
+
 pub const abi_version: u32 = 4;
 pub const cpu_size: usize = 9 << 20;
 
@@ -508,6 +510,10 @@ pub const Cpu = extern struct {
         if (pte & need != need) return self.fault(va, access);
         if (pte & (pte_w | pte_r) == pte_w) return self.fault(va, access); // reserved
         const host = self.phys_base +% (((pte >> 10) & ppn_mask) << page_shift);
+        // A successful grant lasts for this TLB entry's lifetime. The host
+        // must quiesce the CPU and invalidate aliases before revocation.
+        if (@import("kwemu_options").user_page_grants and @import("builtin").cpu.arch.isWasm())
+            kw_host_user_page_grant(host, @intFromEnum(access));
         const vpn = va >> page_shift;
         const i: usize = @intCast(vpn & (tlb_n - 1));
         const add = host -% (vpn << page_shift);

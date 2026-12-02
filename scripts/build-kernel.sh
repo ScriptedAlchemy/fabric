@@ -15,11 +15,12 @@
 set -euo pipefail
 case "${1:-}" in
   "") output=unkernel.wasm ;;
+  --user-page-grants) output=unkernel-user-page-grants.wasm ;;
   --numa) output=unkernel-numa.wasm ;;
   --numa-residency) output=unkernel-numa-residency.wasm ;;
   --numa-locality) output=unkernel-numa-locality.wasm ;;
   --numa-memory64) output=unkernel-numa-memory64.wasm ;;
-  *) echo "usage: $0 [--numa|--numa-locality|--numa-residency|--numa-memory64]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--user-page-grants|--numa|--numa-locality|--numa-residency|--numa-memory64]" >&2; exit 2 ;;
 esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$root/build"
@@ -63,6 +64,12 @@ if [ "$(cat vendor/.series 2>/dev/null)" != "$series" ]; then
 fi
 kernel/build.sh toolchain
 kernel/build.sh binaryen
+if [ "$OUTPUT" = unkernel-user-page-grants.wasm ]; then
+  KWEMU_USER_PAGE_GRANTS=1 kernel/build.sh kernel
+  node kernel/tools/bundle.mjs vendor/build/kernel/vmlinux32.wasm /out/userland/initrd.cpio.gz \
+    -o "/out/$OUTPUT" --smp-cpus 1 --cmdline "$(cat /out/userland/cmdline.txt)" --datadisk /out/userland/kwdata.kwsparse.gz
+  exit 0
+fi
 kernel/build.sh kernel
 if [ "$OUTPUT" != unkernel.wasm ]; then
   scratch="$(mktemp -d /work/fabric-numa.XXXXXXXX)"

@@ -1,0 +1,5 @@
+trial,jobs,bytes_per_job,elapsed_ms,spark_a_jobs,spark_b_jobs,mac_jobs
+solo1,6,67108864,14458,6,0,0
+all1,6,67108864,5040,2,2,2
+all2,6,67108864,5114,2,2,2
+solo2,6,67108864,14329,6,0,0

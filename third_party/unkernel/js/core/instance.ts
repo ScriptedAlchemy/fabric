@@ -28,7 +28,7 @@ import { prepareGl, startGl, type GlHost, type GlModuleSource, type GlOption } f
 import { prepareVk, startVk, type VkHost, type VkOption, type VkPlatform } from "./vk.ts";
 import { prepareVa, startVa, type VaHost, type VaOption } from "./va.ts";
 import { inlineGpuLink, VirglGpuBackend } from "./gl-gpu.ts";
-import { Kernel, bundledBoot, moduleIsMemory64, type ExitResult, type KernelStats, type MemoryStage, type NetDevice } from "./kernel.ts";
+import { Kernel, bundledBoot, moduleIsMemory64, type ExitResult, type KernelStats, type MemoryStage, type NetDevice, type UserPageGrant } from "./kernel.ts";
 import { BootError, loadBytes, loadKernelModule, type BytesSource, type DownloadProgress, type KernelSource } from "./load.ts";
 import { NetStack, type NetBackend, type NetStats, type NetTunnel } from "./net.ts";
 import type { TailscaleClient, TailscaleEvent } from "./tailscale/client.ts";
@@ -156,6 +156,8 @@ export interface CreateKernelOptions {
 	 * interpreter only.
 	 */
 	jit?: boolean;
+	/** Experimental inline guest user-page lease at TLB fill (read=0, write=1, execute=2). */
+	userPageGrant?: UserPageGrant;
 	/**
 	 * CPUs to give an SMP kernel (a kernel built with CONFIG_SMP; kernel.md,
 	 * SMP): each runs in its own thread on a shared memory, so it needs a
@@ -1186,6 +1188,9 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 		// A snapshot of an SMP machine boots the SMP kernel with its CPUs, unless told otherwise.
 		if (opts.cpus === undefined) opts = { ...opts, cpus: restoring.cpus ?? 1 };
 	}
+	if (opts.userPageGrant && (opts.worker || (opts.cpus ?? 1) !== 1)) {
+		throw new BootError("support", "userPageGrant needs an inline single-vCPU guest");
+	}
 	const { signal, onProgress } = opts;
 	const progress = (p: BootProgress) => { try { onProgress?.(p); } catch {} };
 	const vopt = opts.vsock ?? true;
@@ -1231,6 +1236,9 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 		loadKernelModule(kernelSource, { ...loadOpts, what: "kernel", smp: (opts.cpus ?? 1) > 1 }),
 		opts.initrd == null ? opts.initrd : loadBytes(opts.initrd, { ...loadOpts, what: "initrd" }),
 	]);
+	if (opts.userPageGrant && !WebAssembly.Module.imports(module).some(i => i.module === "unkernel" && i.name === "kw_host_user_page_grant")) {
+		throw new BootError("support", "kernel was built without user-page grant checks");
+	}
 	const compileMs = kernelSource instanceof WebAssembly.Module ? 0 : performance.now() - t0;
 	if (!(kernelSource instanceof WebAssembly.Module)) progress({ stage: "compiled", ms: compileMs, memory64: moduleIsMemory64(module) });
 	if (signal?.aborted) throw new BootError("download", "aborted", { cause: signal.reason });
@@ -1309,6 +1317,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 			memoryFallbackMiB: opts.memoryFallbackMiB ?? platform.defaultMemoryFallbackMiB,
 			memory64: opts.memory64,
 			jit: opts.jit,
+			userPageGrant: opts.userPageGrant,
 			cpus: opts.cpus,
 			spawnCpu: platform.spawnCpu,
 			whyNoCpus: platform.whyNoCpus,
