@@ -99,3 +99,74 @@
  static u64 kw_park_deadline, kw_park_round_t0, kw_park_window;
  /* The CPU that had not checked in when CPU 0 last looked, or -1. */
  static int kw_park_missing;
+--- a/kernel/fork.c
++++ b/kernel/fork.c
+@@ -14,6 +14,7 @@
+ 
+ #include <linux/anon_inodes.h>
+ #include <linux/slab.h>
++#include <linux/sizes.h>
+ #include <linux/sched/autogroup.h>
+ #include <linux/sched/mm.h>
+ #include <linux/sched/user.h>
+@@ -182,15 +183,16 @@
+ }
+ 
+ static struct kmem_cache *task_struct_cachep;
+-
+-static inline struct task_struct *alloc_task_struct_node(int node)
+-{
+-	return kmem_cache_alloc_node(task_struct_cachep, GFP_KERNEL, node);
++static struct kmem_cache *idle_task_cachep;
++
++static inline struct task_struct *alloc_task_struct_node(int node, bool idle)
++{
++	return kmem_cache_alloc_node(idle ? idle_task_cachep : task_struct_cachep, GFP_KERNEL, node);
+ }
+ 
+ static inline void free_task_struct(struct task_struct *tsk)
+ {
+-	kmem_cache_free(task_struct_cachep, tsk);
++	kfree(tsk);
+ }
+ 
+ #ifdef CONFIG_VMAP_STACK
+@@ -869,6 +871,12 @@
+ 			SLAB_PANIC|SLAB_ACCOUNT,
+ 			useroffset, usersize, NULL);
+ 
++	/* Idle tasks on different hosts must never write the same fabric page. */
++	idle_task_cachep = kmem_cache_create_usercopy("fabric_idle_task",
++			arch_task_struct_size, max_t(int, align, SZ_64K),
++			SLAB_PANIC|SLAB_ACCOUNT,
++			useroffset, usersize, NULL);
++
+ 	/* do the arch specific task caches init */
+ 	arch_task_cache_init();
+ 
+@@ -913,14 +921,14 @@
+ 	*stackend = STACK_END_MAGIC;	/* for overflow detection */
+ }
+ 
+-static struct task_struct *dup_task_struct(struct task_struct *orig, int node)
++static struct task_struct *dup_task_struct(struct task_struct *orig, int node, bool idle)
+ {
+ 	struct task_struct *tsk;
+ 	int err;
+ 
+ 	if (node == NUMA_NO_NODE)
+ 		node = tsk_fork_get_node(orig);
+-	tsk = alloc_task_struct_node(node);
++	tsk = alloc_task_struct_node(node, idle);
+ 	if (!tsk)
+ 		return NULL;
+ 
+@@ -2141,7 +2149,7 @@
+ 		goto fork_out;
+ 
+ 	retval = -ENOMEM;
+-	p = dup_task_struct(current, node);
++	p = dup_task_struct(current, node, args->idle);
+ 	if (!p)
+ 		goto fork_out;
+ 	/*

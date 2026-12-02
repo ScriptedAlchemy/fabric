@@ -1,0 +1,87 @@
+{
+  "selected": [
+    "spark_a",
+    "spark_b",
+    "mac"
+  ],
+  "online": "0-59",
+  "placement": {
+    "mode": "fabric",
+    "memoryMiB": 2048,
+    "transport": {
+      "kind": "group",
+      "reason": "requested"
+    },
+    "hosts": [
+      {
+        "name": "node-beta",
+        "role": "primary",
+        "cpus": [
+          0,
+          19
+        ]
+      },
+      {
+        "name": "node-alpha",
+        "role": "secondary",
+        "cpus": [
+          20,
+          39
+        ],
+        "link": "rdma",
+        "paging": "bridge"
+      },
+      {
+        "name": "workstation.example.test",
+        "role": "secondary",
+        "cpus": [
+          40,
+          59
+        ],
+        "link": "tcp"
+      }
+    ],
+    "guest": {
+      "requestedCpus": 60,
+      "online": "0-59",
+      "onlineCpus": 60,
+      "kernelCpuLimit": 256,
+      "memoryMiB": 2048,
+      "linuxMemTotalMiB": 1409,
+      "reservedMiB": 639
+    },
+    "decision": {
+      "requested": 3,
+      "hosts": 3,
+      "reason": "One coherent guest spans the selected providers.",
+      "providers": [
+        {
+          "provider": "http://192.168.231.63:18357",
+          "host": "node-beta",
+          "role": "primary",
+          "cpus": 20
+        },
+        {
+          "provider": "http://192.168.231.248:18357",
+          "host": "node-alpha",
+          "role": "secondary",
+          "cpus": 20,
+          "lease": "9c865811-0d61-4c95-88c3-1f475a2369ae"
+        },
+        {
+          "provider": "http://192.168.231.92:18357",
+          "host": "workstation.example.test",
+          "role": "secondary",
+          "cpus": 20,
+          "lease": "c62c98af-8bc4-48f4-98e9-8dc87f3feb7c"
+        }
+      ]
+    }
+  },
+  "released": [
+    "spark_a",
+    "spark_b",
+    "mac"
+  ],
+  "providerElapsedMs": 96358
+}
