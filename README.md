@@ -73,6 +73,8 @@ there.placement;  // { mode: "fabric", hosts: [node-beta 0-19, node-alpha 20-39]
                   //   decision: { hosts: 2, reason: "Two hosts were requested, so one coherent guest spans both, ..." } }
 ```
 
+With two hosts, one guest Linux kernel schedules the program's existing threads and child processes across both machines. The program uses normal Linux memory, locks and process APIs. For example, a multithreaded compressor can use both hosts without a Fabric client inside the guest. A single runnable thread uses one vCPU at a time. The executable and its dependencies must run on the guest's Linux/AArch64 userland.
+
 **Guest size.** A guest gets every available core unless the caller asks for fewer: this host's cores for `run()`, or whatever cores both fabric hosts offer once they connect. `run()` then asks Linux what it actually brought up and reports it in `placement.guest`:
 - **CPUs.** The online list from `/sys/devices/system/cpu/online` and the kernel's built CPU limit, with `limitedBy` when Linux brought up fewer than asked. A stock 16-CPU kernel offered 20 cores reports `0-15`; the lab kernel reports `0-19`, or `0-39` across both Sparks.
 - **Memory.** Guest RAM and Linux's `MemTotal`. The difference includes about 9 MiB of emulator state per online CPU: 410 MiB of 2,048 MiB with 40 CPUs.

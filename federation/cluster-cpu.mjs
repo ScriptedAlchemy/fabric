@@ -112,12 +112,12 @@ function startWorker(source, init, onMessage, onError) {
 }
 
 export async function bootClusterKernel(kernel, {
-  cpus, primaryCpus, memoryMiB, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, disks, modelPath, jit = false,
+  cpus, primaryCpus, memoryMiB, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, disks, modelPath, jit: requestedJit,
   policy, capabilities, log = console.error, onOutput, onProgress, bootTimeoutMs = 120_000,
 }) {
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
   if (typeof residencyAffinity !== "boolean") throw new TypeError("Expected a boolean residency affinity option");
-  if (typeof jit !== "boolean") throw new TypeError("Expected a boolean guest JIT option");
+  if (requestedJit !== undefined && typeof requestedJit !== "boolean") throw new TypeError("Expected a boolean guest JIT option");
   if (typeof workerSource !== "string" || !workerSource) throw new TypeError("Missing cluster CPU worker source");
   if (primaryCpus > availableParallelism()) throw new RangeError("Primary host lacks the requested available cores");
   const channel = session(peer, signal);
@@ -158,6 +158,7 @@ export async function bootClusterKernel(kernel, {
   try {
     const hello = await channel.receive();
     expect(hello, "ready");
+    const jit = requestedJit ?? (hello.jitControl === 1);
     if (jit && hello.jitControl !== 1) throw new Error("Secondary lacks guest JIT control");
     if (hello.digest !== sha256(kernel)) throw new Error("Hosts supplied different kernel images");
     if (policy !== undefined && JSON.stringify(hello.policy) !== JSON.stringify(policy)) {
