@@ -176,6 +176,20 @@ Cargo compiled all five targets for `css-module-lexer` in 27m 17s. The guest has
 
 At the transition to the full `rspack` crate, the two pagers had observed 3,810,978 page events and trained on 1,650,422 ownership outcomes. Predictions were scored before updating. Their combined mean Brier score was 0.1376, and 27,080 of 35,702 held-back high-confidence ownership requests correctly predicted a write (75.85%). These counts come from samples within 1.7 seconds of the phase boundary. The primary had persisted the current model 116 times in one database. The CSV ends at the CSS artifact verification. [Per-minute and phase counters](results/rspack-learning.csv)
 
+### Building the same library in three placements
+
+All three placements compiled Rspack's CSS lexer and its four dependencies from an empty Cargo target, offline with two Cargo jobs. They produced the same library SHA-256, `f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174`. The timers below are Cargo's and exclude boot, clone, and hash verification.
+
+| Placement | Cargo time |
+| --- | ---: |
+| Native AArch64 on the primary Spark, three clean builds | 0.92, 0.95, 0.94 s |
+| Unkernel guest on the primary Spark | 37.69 s |
+| Unkernel guest split across the Sparks | 1,637 s |
+
+The native control ran as the ordinary host user inside a private mount and network namespace with the guest's toolchain, filesystem paths and build flags. Native and single-host guest processes were restricted to host cores 0–3. The single-host guest used the same kernel digest (`195e72844159df1d4db550bf89bcc584bd6d0f38ce2c175089388c71e731757b`), JIT, four vCPUs and 2,560 MiB as the distributed guest, with its own ext4 build disk. The two-Spark guest used two vCPUs on each host, NUMA and coherent RDMA paging. The single-host guest finished this build 43.4 times faster than the distributed guest. The runs had different disk and paging paths, physical core placement and background load. This comparison measures the whole placement choice. It does not isolate RDMA latency or establish the ratio for a full Rspack build.
+
+In a sample 4 h 20 min into the separate distributed full-crate compilation, the two roles together sent 19,638,652 pages, or 1.287 TB at 64 KiB per page. CPU LZ4 and the raw-page fallback reduced that to 213.818 GB of page payload, a ratio of 6.02 to one. This counts sent bytes in each direction once and excludes framing. The native pagers recorded 34,679,253 completed demand-to-grant intervals averaging 1.146 ms. Waits on different pages and hosts overlap. A page can move repeatedly, so logical volume is distinct from the application's working-set size.
+
 ## Browser ownership model
 
 Chrome 159.0.8154.33 on the Apple Metal 3 hardware adapter ran the portable 91-weight predictor with both backends. Each cell is median wall time per batch over 13 samples of eight awaited calls after five warm-up samples. The order of the backends alternated. Both received the same synthetic page observations and returned probabilities to JavaScript. Timings include input packing and GPU readback. These calls used the in-memory model. The timing excludes IndexedDB persistence.
