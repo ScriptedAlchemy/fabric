@@ -1,0 +1,576 @@
+{
+  "workload": "cargo build --locked --offline -p css-module-lexer",
+  "rspackRevision": "07c8868736de8abeb1706f99b1ad2f2ce4d893e7",
+  "memoryMiB": 2560,
+  "pageBytes": 65536,
+  "guestJit": true,
+  "cargoJobs": "auto",
+  "residencyAffinity": true,
+  "compression": "CPU LZ4 with raw fallback",
+  "prediction": false,
+  "transport": "RDMA for control and paging",
+  "baselineCommit": "f116b91",
+  "runs": [
+    {
+      "trial": "layout-control",
+      "bootUtc": "2026-12-02T20:36:16.704000+00:00",
+      "kernelSha256": "8f3ef34240cd3ca92b55a94cdba52d24fc74f8201fc40dee17b444b3d99123de",
+      "hosts": {
+        "primary": "node-beta",
+        "secondary": "node-alpha"
+      },
+      "online": "0-39",
+      "bootMs": 27005.581098,
+      "cargoTime": "3m 27s",
+      "compilerWallMs": 214357.101103,
+      "rlibSha256": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+      "freshlyBuilt": [
+        "bitflags",
+        "css_module_lexer",
+        "memchr",
+        "rustc_hash",
+        "smallvec"
+      ],
+      "rustcSampledCpus": [2, 20, 21, 24, 25, 27, 29, 30, 31, 33, 35, 36, 37],
+      "guestBusyJiffies": {
+        "primary": 2205,
+        "secondary": 9307
+      },
+      "profilerHeaderPage": 16,
+      "sentPages": 756110,
+      "payloadBytes": 5198348452,
+      "grantWaits": 1409612,
+      "aggregateGrantWaitNs": 423665729313,
+      "meanGrantUs": 300.55,
+      "bootHotPages": {
+        "primary": [
+          [310, 9655, 7178],
+          [16, 3393, 11785],
+          [308, 5419, 2819],
+          [152, 4066, 2342],
+          [155, 2756, 1533]
+        ],
+        "secondary": [
+          [16, 88374, 4426],
+          [310, 52034, 5138],
+          [308, 12487, 2719],
+          [152, 9493, 3638],
+          [448, 10224, 542]
+        ]
+      },
+      "compileHotPages": {
+        "primary": [
+          [16, 83717, 132215],
+          [310, 96287, 35927],
+          [308, 15910, 8406],
+          [152, 14135, 6475],
+          [155, 6906, 10644]
+        ],
+        "secondary": [
+          [16, 1051177, 57163],
+          [310, 345865, 34916],
+          [155, 48812, 6635],
+          [308, 36963, 15458],
+          [152, 34698, 9727]
+        ]
+      },
+      "receipts": {
+        "primary": {
+          "control": {
+            "sent": 4396,
+            "received": 3608,
+            "exitCode": 0
+          },
+          "paging": {
+            "sent": 3092800763,
+            "received": 2924845235,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "sent": 3608,
+            "received": 4396,
+            "exitCode": 0
+          },
+          "paging": {
+            "sent": 2924845235,
+            "received": 3092800763,
+            "exitCode": 0
+          }
+        }
+      }
+    },
+    {
+      "trial": "layout-candidate",
+      "bootUtc": "2026-12-02T20:41:39.969000+00:00",
+      "kernelSha256": "770f94eafd52fd043120968b1b63855646f4ff654a7ca3a394b2f3e743089bfd",
+      "hosts": {
+        "primary": "node-beta",
+        "secondary": "node-alpha"
+      },
+      "online": "0-39",
+      "bootMs": 11856.600541000002,
+      "cargoTime": "3m 12s",
+      "compilerWallMs": 193094.923109,
+      "rlibSha256": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+      "freshlyBuilt": [
+        "bitflags",
+        "css_module_lexer",
+        "memchr",
+        "rustc_hash",
+        "smallvec"
+      ],
+      "rustcSampledCpus": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39],
+      "guestBusyJiffies": {
+        "primary": 18743,
+        "secondary": 6190
+      },
+      "profilerHeaderPage": 18,
+      "irqPages": {
+        "primary": [156, 159],
+        "secondary": [160]
+      },
+      "sentPages": 1151172,
+      "payloadBytes": 8589271279,
+      "grantWaits": 2023950,
+      "aggregateGrantWaitNs": 964076541131,
+      "meanGrantUs": 476.33,
+      "bootHotPages": {
+        "primary": [
+          [315, 2186, 4405],
+          [16, 1248, 4358],
+          [153, 2186, 2420],
+          [313, 1266, 1560],
+          [37704, 698, 1330]
+        ],
+        "secondary": [
+          [16, 8566, 1169],
+          [315, 7104, 1659],
+          [153, 3328, 2184],
+          [313, 2108, 942],
+          [37704, 1012, 939]
+        ]
+      },
+      "compileHotPages": {
+        "primary": [
+          [16, 21310, 43351],
+          [315, 27354, 36806],
+          [162, 11701, 44474],
+          [313, 21549, 30751],
+          [20632, 7215, 33420]
+        ],
+        "secondary": [
+          [315, 69354, 15460],
+          [16, 54641, 18957],
+          [313, 39233, 17628],
+          [20632, 9608, 39424],
+          [549, 6195, 29605]
+        ]
+      },
+      "receipts": {
+        "primary": {
+          "control": {
+            "sent": 4396,
+            "received": 3205,
+            "exitCode": 0
+          },
+          "paging": {
+            "sent": 5079203704,
+            "received": 3872207926,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "sent": 3205,
+            "received": 4396,
+            "exitCode": 0
+          },
+          "paging": {
+            "sent": 3872207926,
+            "received": 5079203704,
+            "exitCode": 0
+          }
+        }
+      }
+    },
+    {
+      "trial": "layout-repeat",
+      "bootUtc": "2026-12-02T20:45:21.020000+00:00",
+      "kernelSha256": "770f94eafd52fd043120968b1b63855646f4ff654a7ca3a394b2f3e743089bfd",
+      "hosts": {
+        "primary": "node-beta",
+        "secondary": "node-alpha"
+      },
+      "online": "0-39",
+      "bootMs": 15112.063591,
+      "cargoTime": "2m 53s",
+      "compilerWallMs": 176922.196177,
+      "rlibSha256": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+      "freshlyBuilt": [
+        "bitflags",
+        "css_module_lexer",
+        "memchr",
+        "rustc_hash",
+        "smallvec"
+      ],
+      "rustcSampledCpus": [0, 2, 3, 4, 6, 8, 13, 16, 17, 18, 20, 21, 22, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 39],
+      "guestBusyJiffies": {
+        "primary": 12595,
+        "secondary": 9272
+      },
+      "profilerHeaderPage": 18,
+      "irqPages": {
+        "primary": [156, 159],
+        "secondary": [160]
+      },
+      "sentPages": 754453,
+      "payloadBytes": 6073951339,
+      "grantWaits": 1393311,
+      "aggregateGrantWaitNs": 496561852703,
+      "meanGrantUs": 356.39,
+      "bootHotPages": {
+        "primary": [
+          [315, 4670, 4047],
+          [16, 2053, 5407],
+          [153, 2623, 2461],
+          [313, 1749, 1948],
+          [37704, 1012, 1820]
+        ],
+        "secondary": [
+          [16, 8134, 2553],
+          [315, 6317, 3859],
+          [153, 3292, 2723],
+          [313, 2690, 1323],
+          [37704, 1428, 1415]
+        ]
+      },
+      "compileHotPages": {
+        "primary": [
+          [16, 18714, 42091],
+          [315, 26652, 25332],
+          [162, 11221, 32680],
+          [313, 13566, 14852],
+          [153, 11509, 12794]
+        ],
+        "secondary": [
+          [16, 50471, 20923],
+          [315, 44344, 18081],
+          [162, 22804, 11773],
+          [313, 19330, 11987],
+          [153, 18356, 9099]
+        ]
+      },
+      "receipts": {
+        "primary": {
+          "control": {
+            "sent": 4396,
+            "received": 3317,
+            "exitCode": 0
+          },
+          "paging": {
+            "sent": 3450015840,
+            "received": 3099353612,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "sent": 3317,
+            "received": 4396,
+            "exitCode": 0
+          },
+          "paging": {
+            "sent": 3099353612,
+            "received": 3450015840,
+            "exitCode": 0
+          }
+        }
+      }
+    },
+    {
+      "trial": "layout-offset",
+      "bootUtc": "2026-12-02T20:48:56.330000+00:00",
+      "kernelSha256": "94e4b30aa0a19e8dbaf4379e40b3f0f21eb4499cc95037649a7ae3c34e1356fb",
+      "hosts": {
+        "primary": "node-beta",
+        "secondary": "node-alpha"
+      },
+      "online": "0-39",
+      "bootMs": 17021.442551,
+      "cargoTime": "5m 30s",
+      "compilerWallMs": 334936.520733,
+      "rlibSha256": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+      "freshlyBuilt": [
+        "bitflags",
+        "css_module_lexer",
+        "memchr",
+        "rustc_hash",
+        "smallvec"
+      ],
+      "rustcSampledCpus": [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39],
+      "guestBusyJiffies": {
+        "primary": 12860,
+        "secondary": 12324
+      },
+      "profilerHeaderPage": 18,
+      "irqPages": {
+        "primary": [156, 159],
+        "secondary": [160]
+      },
+      "sentPages": 1545565,
+      "payloadBytes": 11777832204,
+      "grantWaits": 2690246,
+      "aggregateGrantWaitNs": 1081116840054,
+      "meanGrantUs": 401.87,
+      "bootHotPages": {
+        "primary": [
+          [16, 2241, 6562],
+          [153, 2753, 3424],
+          [315, 2566, 2621],
+          [313, 1826, 2280],
+          [37704, 1448, 2223]
+        ],
+        "secondary": [
+          [16, 8180, 2674],
+          [153, 4055, 2744],
+          [315, 3750, 2021],
+          [448, 3806, 644],
+          [313, 2827, 1530]
+        ]
+      },
+      "compileHotPages": {
+        "primary": [
+          [595, 17382, 93447],
+          [16, 30140, 78630],
+          [594, 18373, 79683],
+          [313, 30793, 27245],
+          [162, 16650, 35102]
+        ],
+        "secondary": [
+          [16, 94006, 37520],
+          [594, 19985, 111512],
+          [595, 20334, 103720],
+          [313, 37453, 25978],
+          [315, 42009, 13900]
+        ]
+      },
+      "receipts": {
+        "primary": {
+          "control": {
+            "sent": 4396,
+            "received": 3292,
+            "exitCode": 0
+          },
+          "paging": {
+            "sent": 6577332654,
+            "received": 5801944805,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "sent": 3292,
+            "received": 4396,
+            "exitCode": 0
+          },
+          "paging": {
+            "sent": 5801944805,
+            "received": 6577332654,
+            "exitCode": 0
+          }
+        }
+      }
+    },
+    {
+      "trial": "layout-control-last",
+      "bootUtc": "2026-12-02T20:55:14.913000+00:00",
+      "kernelSha256": "8f3ef34240cd3ca92b55a94cdba52d24fc74f8201fc40dee17b444b3d99123de",
+      "hosts": {
+        "primary": "node-beta",
+        "secondary": "node-alpha"
+      },
+      "online": "0-39",
+      "bootMs": 22838.217107999997,
+      "cargoTime": "3m 15s",
+      "compilerWallMs": 198963.901226,
+      "rlibSha256": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+      "freshlyBuilt": [
+        "bitflags",
+        "css_module_lexer",
+        "memchr",
+        "rustc_hash",
+        "smallvec"
+      ],
+      "rustcSampledCpus": [8, 20, 21, 22, 23, 25, 26, 27, 29, 31, 33, 34, 36, 37, 38, 39],
+      "guestBusyJiffies": {
+        "primary": 2837,
+        "secondary": 13768
+      },
+      "profilerHeaderPage": 16,
+      "sentPages": 744805,
+      "payloadBytes": 5215150956,
+      "grantWaits": 1381868,
+      "aggregateGrantWaitNs": 476130677241,
+      "meanGrantUs": 344.56,
+      "bootHotPages": {
+        "primary": [
+          [16, 2594, 14059],
+          [310, 5956, 9064],
+          [308, 4311, 3171],
+          [152, 3138, 3046],
+          [155, 1987, 1683]
+        ],
+        "secondary": [
+          [16, 111015, 3029],
+          [310, 59452, 3403],
+          [152, 13615, 2631],
+          [308, 13271, 2167],
+          [155, 8711, 664]
+        ]
+      },
+      "compileHotPages": {
+        "primary": [
+          [16, 85361, 118226],
+          [310, 84066, 41193],
+          [308, 15153, 9416],
+          [155, 8540, 11162],
+          [152, 11483, 7758]
+        ],
+        "secondary": [
+          [16, 931180, 44474],
+          [310, 369929, 25985],
+          [155, 51681, 7967],
+          [308, 42400, 13107],
+          [152, 41221, 7782]
+        ]
+      },
+      "receipts": {
+        "primary": {
+          "control": {
+            "sent": 4396,
+            "received": 3358,
+            "exitCode": 0
+          },
+          "paging": {
+            "sent": 3101694838,
+            "received": 2997546439,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "sent": 3358,
+            "received": 4396,
+            "exitCode": 0
+          },
+          "paging": {
+            "sent": 2997546439,
+            "received": 3101694838,
+            "exitCode": 0
+          }
+        }
+      }
+    },
+    {
+      "trial": "layout-only",
+      "bootUtc": "2026-12-02T20:59:37.049000+00:00",
+      "kernelSha256": "770f94eafd52fd043120968b1b63855646f4ff654a7ca3a394b2f3e743089bfd",
+      "hosts": {
+        "primary": "node-beta",
+        "secondary": "node-alpha"
+      },
+      "online": "0-39",
+      "bootMs": 24426.034288,
+      "cargoTime": "3m 19s",
+      "compilerWallMs": 202394.585516,
+      "rlibSha256": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+      "freshlyBuilt": [
+        "bitflags",
+        "css_module_lexer",
+        "memchr",
+        "rustc_hash",
+        "smallvec"
+      ],
+      "rustcSampledCpus": [2, 3, 4, 5, 6, 8, 9, 10, 12, 13, 14, 15, 16, 17, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39],
+      "guestBusyJiffies": {
+        "primary": 6149,
+        "secondary": 12855
+      },
+      "profilerHeaderPage": 18,
+      "irqPages": {
+        "primary": [156, 159],
+        "secondary": [160]
+      },
+      "sentPages": 919449,
+      "payloadBytes": 6623529824,
+      "grantWaits": 1713766,
+      "aggregateGrantWaitNs": 770400800822,
+      "meanGrantUs": 449.54,
+      "bootHotPages": {
+        "primary": [
+          [315, 14576, 6571],
+          [16, 2204, 10670],
+          [448, 11486, 813],
+          [313, 4839, 2851],
+          [153, 2955, 1960]
+        ],
+        "secondary": [
+          [16, 80366, 3098],
+          [315, 42406, 5360],
+          [313, 11699, 2651],
+          [153, 6779, 2461],
+          [448, 6943, 867]
+        ]
+      },
+      "compileHotPages": {
+        "primary": [
+          [16, 48139, 122836],
+          [315, 67670, 52892],
+          [313, 32065, 22992],
+          [162, 14048, 15757],
+          [153, 17280, 11760]
+        ],
+        "secondary": [
+          [16, 1025298, 35290],
+          [315, 493096, 24564],
+          [313, 102843, 21239],
+          [153, 60224, 9662],
+          [162, 45397, 14929]
+        ]
+      },
+      "receipts": {
+        "primary": {
+          "control": {
+            "sent": 4396,
+            "received": 3577,
+            "exitCode": 0
+          },
+          "paging": {
+            "sent": 3645660646,
+            "received": 3793903164,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "sent": 3577,
+            "received": 4396,
+            "exitCode": 0
+          },
+          "paging": {
+            "sent": 3793903164,
+            "received": 3645660646,
+            "exitCode": 0
+          }
+        }
+      }
+    }
+  ],
+  "hotPageTuple": [
+    "pageIndex",
+    "readFaults",
+    "writeFaults"
+  ]
+}

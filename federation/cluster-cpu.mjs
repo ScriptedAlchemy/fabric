@@ -53,7 +53,10 @@ function relayWakeups(memory, wordSlots, irqWord0) {
         wordSlots.delete(slot);
       }
     }
-    for (const address of addresses) Atomics.notify(words, address / 4);
+    for (const address of addresses) {
+      const index = address / 4;
+      if (Atomics.load(words, index)) Atomics.notify(words, index);
+    }
   }, 2);
   timer.unref();
   return () => clearInterval(timer);

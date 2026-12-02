@@ -79,10 +79,11 @@ if [ "$OUTPUT" != unkernel.wasm ]; then
   fi
   if [ "$OUTPUT" = unkernel-numa-residency.wasm ]; then
     git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-residency.patch"
+    git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-fault-locality.patch"
   fi
   KSRC="$scratch/src" KOUT_SMP="$scratch/smp" KW_BASE_OUT="$scratch/base" kernel/build.sh smp
   grep -Fx CONFIG_NUMA=y "$scratch/smp/.config"
-  if [ "$OUTPUT" = unkernel-numa-locality.wasm ]; then
+  if [[ "$OUTPUT" = unkernel-numa-locality.wasm || "$OUTPUT" = unkernel-numa-residency.wasm ]]; then
     cp "$scratch/smp/vmlinux.map" "/out/${OUTPUT%.wasm}.map"
   fi
   # The wasm64 vmlinux keeps 64-bit memory addressing; vmlinux32.wasm is lowered to 4 GiB.

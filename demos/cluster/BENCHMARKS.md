@@ -1,6 +1,6 @@
 # Paging and compression on two Sparks
 
-Both hosts used NVIDIA GB10, AArch64 Linux with 64 KiB host pages, Node v26.13.1 and a private SSH-forwarded paging stream over the direct link. Timings include existing machine activity. Payload counts cover page contents and the compressed length prefix. SSH, control frames and packet headers add overhead.
+Both hosts used NVIDIA GB10, AArch64 Linux with 64 KiB host pages and Node v26.13.1. The initial cold-read tests used a private SSH-forwarded paging stream over the direct link. The later RDMA tests identify their transport in each section. Timings include existing machine activity. Payload counts cover page contents and the compressed length prefix. SSH, control frames and packet headers add overhead.
 
 ## Cold reads
 
@@ -238,6 +238,23 @@ One distributed Linux guest compiled Rspack's `css-module-lexer` and four depend
 | Same kernel and affinity, optimized RDMA path | 19.6 | 7m33s | 17.74 | 4.48 | 394 |
 
 The enabled runs made 121 and 270 residency-based scheduling choices during compilation. The disabled run made zero. The first three residency-kernel comparisons used the same pager and bridge build. The optimized RDMA build booted 60–65% faster than the two earlier affinity runs but took 59–66% longer in Cargo. Mean grant time improved slightly while the number of waits increased about 2.8-fold. The hosts ran concurrent work, so one run cannot establish which change caused the different access pattern. The 20-vCPU single-Spark guest took 8.83 seconds on the same package. This small build still benefits most from staying within one host's memory.
+
+### Interrupt and profiler page placement
+
+The residency kernel aligns the profiler header and separates the two hosts' interrupt words at 64 KiB page boundaries. The Node wake relay checks for pending interrupts before waking local vCPUs. In the first control the secondary recorded 1,108,340 compiler-phase faults on the page containing the disabled profiler header, Linux tick counter and locks. In both retained runs the profiler header dropped out of the five hottest pages. The guest exported all 40 IRQ word addresses, confirming that the two hosts polled disjoint pages.
+
+Each row is a fresh boot and clean build of the same Rspack package and four dependencies described above, in trial order. The two controls used the same kernel digest and original relay from `f116b91`. All runs used the same RDMA bridge, a 2,560 MiB guest, automatic Cargo parallelism, and the same Rust toolchain. Each produced the same library hash and matching control and paging byte counts at both endpoints. Compiler wall time runs from the host's Cargo launch through process completion. Payload and grant counters cover the compile phase on both hosts. [Per-run measurements and transport receipts](results/rspack-irq-locality.json)
+
+| Kernel and relay | Boot (s) | Compiler wall (s) | Page payload (GB) | Grant waits | Mean grant (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original control | 27.0 | 214.4 | 5.20 | 1,409,612 | 301 |
+| Isolated IRQ and profiler pages | 11.9 | 193.1 | 8.59 | 2,023,950 | 476 |
+| Same change, repeat | 15.1 | 176.9 | 6.07 | 1,393,311 | 356 |
+| Experimental per-CPU offset move | 17.0 | 334.9 | 11.78 | 2,690,246 | 402 |
+| Original control, repeat | 22.8 | 199.0 | 5.22 | 1,381,868 | 345 |
+| Isolated pages with the original wake relay | 24.4 | 202.4 | 6.62 | 1,713,766 | 450 |
+
+Across the two runs of each configuration, the retained changes reduced mean boot time by 46% and mean compiler wall time by 10.5%. Mean page payload increased from 5.21 to 7.33 GB. Across all grant waits, the mean rose from 322 to 427 µs. With the original wake relay the isolated pages alone took 202.4 seconds to compile and still transferred 6.62 GB. The hosts carried other workloads, and Linux placed compiler threads differently across runs. Moving the per-CPU offset table out of another hot page took 334.9 seconds and transferred 11.78 GB, so the residency kernel keeps the original offset table placement.
 
 ### Page-fault round trips on the two Sparks
 
