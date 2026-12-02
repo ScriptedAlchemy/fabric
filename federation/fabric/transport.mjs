@@ -4,7 +4,7 @@ import { lstat, rm } from "node:fs/promises";
 import { connect, createServer, isIP } from "node:net";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { connect as tlsConnect, createServer as tlsCreateServer } from "node:tls";
 import { rdma as probeRdma } from "./capabilities.mjs";
@@ -187,13 +187,21 @@ async function localRelay(directory, secure) {
   return { local, receipt };
 }
 
+// Both streams from a listener, or the abort reason.
+async function accepted(listener, signal) {
+  try {
+    return await Promise.race([listener.accepted, new Promise((_, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    })]);
+  } finally {
+    listener.server.close();
+  }
+}
+
 async function openTls(role, { directory, session, psk, listener, peerEndpoint, signal }) {
   let sockets;
   if (role === "secondary") {
-    sockets = await Promise.race([listener.accepted, new Promise((_, reject) => {
-      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-    })]);
-    listener.server.close();
+    sockets = await accepted(listener, signal);
   } else {
     sockets = await Promise.all(channels.map(async channel => {
       const socket = tlsConnect({ ...tlsOptions, host: peerEndpoint.host, port: peerEndpoint.port,
@@ -238,6 +246,74 @@ async function tlsServer(address, sessionKey) {
   return { server, accepted };
 }
 
+// Authenticated plain TCP for a link both hosts declare private. Each side
+// proves the session key with HMAC-SHA256 over a fresh nonce, the session and
+// the stream name. The bytes are not encrypted. The native pager then reads
+// the kernel socket directly, without the TLS relay.
+const proof = (psk, label, session, channel, nonce) =>
+  createHmac("sha256", psk).update(`UKFABRIC-TCP ${label} ${session} ${channel} `).update(nonce).digest();
+
+async function tcpServer(address, sessionKey, timeoutMs = 10_000) {
+  const byChannel = new Map();
+  let resolve;
+  const accepted = new Promise(done => { resolve = done; });
+  const server = createServer(async socket => {
+    socket.on("error", () => {});
+    try {
+      const nonce = randomBytes(32);
+      socket.write(nonce);
+      const claim = await readExactly(socket, 33, timeoutMs);
+      const channel = channels[claim[0]];
+      const key = sessionKey();
+      if (!key || !channel || byChannel.has(channel) ||
+          !timingSafeEqual(claim.subarray(1), proof(key.psk, "client", key.session, channel, nonce))) throw new Error("rejected");
+      socket.write(proof(key.psk, "server", key.session, channel, nonce));
+      socket.pause();
+      socket.setNoDelay(true);
+      byChannel.set(channel, socket);
+      if (byChannel.size === channels.length) resolve(channels.map(name => byChannel.get(name)));
+    } catch {
+      socket.destroy();
+    }
+  });
+  server.listen(0, address);
+  await once(server, "listening");
+  return { server, accepted };
+}
+
+async function openTcp(role, { session, psk, listener, peerEndpoint, timeoutMs = 10_000, signal }) {
+  let sockets;
+  if (role === "secondary") {
+    sockets = await accepted(listener, signal);
+  } else {
+    sockets = await Promise.all(channels.map(async (channel, index) => {
+      const socket = connect(peerEndpoint.port, peerEndpoint.host);
+      socket.on("error", () => {});
+      await once(socket, "connect");
+      const nonce = await readExactly(socket, 32, timeoutMs);
+      socket.write(Buffer.concat([Buffer.of(index), proof(psk, "client", session, channel, nonce)]));
+      const answer = await readExactly(socket, 32, timeoutMs);
+      if (!timingSafeEqual(answer, proof(psk, "server", session, channel, nonce))) {
+        socket.destroy();
+        throw new Error(`The TCP peer for ${channel} did not prove the session key`);
+      }
+      socket.pause();
+      socket.setNoDelay(true);
+      return socket;
+    }));
+  }
+  const [control, paging] = sockets;
+  return {
+    control, paging, kind: "tcp",
+    close: async () => {
+      control.destroy();
+      paging.destroy();
+      return [{ channel: "control", sent: control.bytesWritten, received: control.bytesRead },
+        { channel: "paging", sent: paging.bytesWritten, received: paging.bytesRead }];
+    },
+  };
+}
+
 /**
  * Choose a transport with the peer before any fabric state exists. RDMA is
  * used only when both hosts offer an active verbs port and both streams then
@@ -250,14 +326,19 @@ async function negotiate(role, transport, { base, signal, openRdma: rdmaOpener =
   if (typeof exchange !== "function") throw new TypeError("Transport negotiation needs a management exchange");
   const local = transport.rdma === false ? { available: false, reason: "RDMA disabled by this host" }
     : await probe(transport, base);
-  const offer = { version: 1, rdma: local.available ? { available: true, gid: local.gid } : { available: false, reason: local.reason } };
-  let key, listener;
+  const offer = { version: 1, rdma: local.available ? { available: true, gid: local.gid } : { available: false, reason: local.reason },
+    privateLink: transport.encryption === "off" };
+  let key, listener, tcpListener;
   if (role === "primary") {
     key = { session: randomUUID(), psk: randomBytes(32) };
     Object.assign(offer, { session: key.session, psk: key.psk.toString("base64") });
   } else {
     listener = await tlsServer(transport.address ?? "127.0.0.1", () => key);
     offer.tls = { host: transport.address ?? "127.0.0.1", port: listener.server.address().port };
+    if (offer.privateLink) {
+      tcpListener = await tcpServer(transport.address ?? "127.0.0.1", () => key);
+      offer.tcp = { host: transport.address ?? "127.0.0.1", port: tcpListener.server.address().port };
+    }
   }
   try {
     const peer = JSON.parse(await exchange("negotiate", JSON.stringify(offer)));
@@ -288,16 +369,23 @@ async function negotiate(role, transport, { base, signal, openRdma: rdmaOpener =
         return { ...opened, reason: "Both hosts offered an active RDMA port and both streams answered the route check", offers };
       }
       await opened?.close();
-      reason = `RDMA route failed (${failure ? `here: ${failure}` : `peer: ${peerRoute.reason}`}); using TLS`;
+      reason = `RDMA route failed (${failure ? `here: ${failure}` : `peer: ${peerRoute.reason}`})`;
     } else {
       reason = [!offer.rdma.available && `this host: ${offer.rdma.reason}`, !peer.rdma.available && `peer: ${peer.rdma.reason}`]
-        .filter(Boolean).join("; ") + "; using TLS";
+        .filter(Boolean).join("; ");
+    }
+    // Plain TCP only when both hosts declared the link private; TLS otherwise.
+    if (offer.privateLink && peer.privateLink) {
+      const peerEndpoint = role === "primary" ? peer.tcp : undefined;
+      const opened = await openTcp(role, { session: key.session, psk: key.psk, listener: tcpListener, peerEndpoint, signal });
+      return { ...opened, reason: `${reason}; both hosts declared a private link, using authenticated TCP`, offers };
     }
     const peerEndpoint = role === "primary" ? peer.tls : undefined;
     const opened = await openTls(role, { directory, session: key.session, psk: key.psk, listener, peerEndpoint, signal });
-    return { ...opened, reason, offers };
+    return { ...opened, reason: `${reason}; using TLS`, offers };
   } finally {
     if (listener?.server.listening) listener.server.close();
+    if (tcpListener?.server.listening) tcpListener.server.close();
   }
 }
 

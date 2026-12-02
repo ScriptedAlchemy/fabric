@@ -110,6 +110,24 @@ node demos/fabric/report.mjs fabric.jsonl > results/fabric-trials.csv
 
 A spec names `manifest`, `kernel`, `cpus`, `primaryCpus`, `memoryMiB`, `numa`, `units`, `policy` (`predictor`, `window`, `compression`), `compiler`, `threads`, and `transport` with per-role `peerAddress`. The RDMA lend test runs with `--program demos/fabric/lend.mjs`.
 
+## Non-RDMA transports
+
+When RDMA is unavailable, `transport.kind: "auto"` falls back to a conventional stream. These loopback measurements on the M1 Ultra (Node 26.12.1) isolate each stack's CPU cost; they do not include a network. A requester sent 2,000 eight-byte page requests, each answered by one 64 KiB page, then streamed 512 MiB in 64 KiB writes. The responder ran in a worker thread. Ranges cover three runs. [All runs](results/transport-loopback.csv) · [Benchmark](../fabric/transport-bench.mjs)
+
+| Transport | Page round trip median (µs) | p99 (µs) | Request-response (MiB/s) | Bulk (MiB/s) |
+| --- | ---: | ---: | ---: | ---: |
+| TCP, kernel socket | 62–68 | 130–139 | 869–940 | 4,229–4,525 |
+| WebSocket (`ws`, unencrypted) | 87–96 | 232–250 | 590–659 | 645–656 |
+| TLS 1.2 PSK, socket in Node | 108–113 | 176–183 | 540–562 | 1,038–1,060 |
+| TLS 1.2 PSK + pager relay (fallback default) | 164–168 | 262–273 | 365–372 | 443–451 |
+| UNIX socket | 77–97 | 217–234 | 591–688 | 695–738 |
+
+The native pager reads a kernel socket, so the TLS fallback relays paging through a UNIX socket. That relay, not the cipher, costs most: about 55 µs per page and 2.4 times the bulk throughput of TLS alone. When both hosts set `encryption: "off"` for a link they trust, negotiation selects authenticated TCP instead. Each host proves the session key with HMAC-SHA256 over a nonce, then the pager reads the TCP socket directly. That path matches the TCP row after one handshake per stream, without confidentiality. TLS remains the default until the two Sparks measure both fallbacks across the physical link.
+
+QUIC was not measured. Neither Homebrew's Node 26.12.1 nor the official Node 26.13.1 build on the Sparks includes `node:quic` or ngtcp2, even with `--experimental-quic`. Using QUIC would require a Node built with QUIC or a native QUIC library. A raw UDP protocol would need its own retransmission, ordering and congestion control to carry the pager's reliable byte stream. On the dedicated link, RDMA already moves those into the NIC. QUIC's distinguishing features, multiplexed streams without head-of-line blocking and connection migration, add little here. The fabric already uses one connection per stream between two fixed addresses.
+
+**Ordering across streams.** Every transport keeps each stream reliable and in order, but none orders one stream against the other: neither two RDMA queue pairs, nor two TCP connections, nor QUIC streams. The fabric does not need that. The primary attaches its pager before it sends the first remote CPU `start`. The secondary attaches its pager before it starts that CPU's worker, so the first page fault follows both attachments. Shutdown sends `stop` on control, then each pager drains and sends `QUIESCED` on paging, and pagers return only after both have quiesced. Counter snapshots from `vm.fabric.stats()` cross control while pages cross paging, so a phase boundary on the secondary can trail the guest by the time the snapshot takes. The receipts record each snapshot's time.
+
 ## Guest RAM beyond 4 GiB
 
 The published SMP bundle lowers the kernel to a 32-bit Wasm memory, so one guest stops at 4 GiB. `scripts/build-kernel.sh --numa-memory64` bundles the wasm64 NUMA kernel instead. On the M1 Ultra it booted two vCPUs with 8,192 MiB (MemTotal 8,216,300 kB) and 16,384 MiB (MemTotal 16,461,528 kB).

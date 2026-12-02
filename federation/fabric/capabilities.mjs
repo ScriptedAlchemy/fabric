@@ -81,5 +81,7 @@ export async function probeCapabilities({ rdma: rdmaPort, base } = {}) {
     cuda: native?.cudaDriver ? yes({ paging: false }) : no(native ? "libcuda.so.1 not found" : "needs the Linux pager probe"),
     metal: metal.path ? yes({ path: metal.path, paging: "lent regions" }) : no(metal.reason),
     rdma: await rdma(rdmaPort, base),
+    // Reported for planning; negotiation offers RDMA, TLS or authenticated TCP.
+    quic: process.getBuiltinModule?.("node:quic") ? yes({ transport: false }) : no("this Node build has no node:quic"),
   };
 }

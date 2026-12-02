@@ -218,3 +218,42 @@ test("the TLS fallback rejects a peer without the session key", async t => {
   t.after(() => Promise.all([primary.close(), peer.close()]));
   assert.equal(peer.kind, "tls");
 });
+
+test("authenticated TCP only when both hosts declare a private link", async t => {
+  const [onlyOne] = await negotiatePair(t, { primary: { encryption: "off" } });
+  assert.equal(onlyOne.kind, "tls");
+
+  const [primary, secondary] = await negotiatePair(t, { primary: { encryption: "off" }, secondary: { encryption: "off" } });
+  assert.equal(primary.kind, "tcp");
+  assert.match(primary.reason, /both hosts declared a private link, using authenticated TCP/);
+  // The pager reads these kernel sockets directly: no relay socket in between.
+  assert.equal(typeof primary.paging._handle.fd, "number");
+  primary.paging.write("page frame");
+  secondary.paging.resume();
+  assert.equal(String((await once(secondary.paging, "data"))[0]), "page frame");
+  secondary.control.write("control frame");
+  primary.control.resume();
+  assert.equal(String((await once(primary.control, "data"))[0]), "control frame");
+});
+
+test("the authenticated TCP server rejects a client without the session key", async t => {
+  const { connect } = await import("node:net");
+  const [a, b] = await privateDirs(t, 2);
+  const [toSecondary, toPrimary] = exchangePair();
+  let tcp;
+  const watched = (channel, value) => {
+    if (channel === "negotiate") tcp = JSON.parse(value).tcp;
+    return toPrimary(channel, value);
+  };
+  const secondary = openPeer("secondary", { kind: "auto", directory: b, exchange: watched, encryption: "off" });
+  while (!tcp) await new Promise(resolve => setTimeout(resolve, 5));
+  const rogue = connect(tcp.port, tcp.host);
+  await once(rogue, "connect");
+  rogue.on("error", () => {}).resume();
+  rogue.write(Buffer.concat([Buffer.of(0), Buffer.alloc(32, 7)]));
+  await once(rogue, "close");
+  const primary = await openPeer("primary", { kind: "auto", directory: a, exchange: toSecondary, encryption: "off" });
+  const peer = await secondary;
+  t.after(() => Promise.all([primary.close(), peer.close()]));
+  assert.equal(peer.kind, "tcp");
+});
