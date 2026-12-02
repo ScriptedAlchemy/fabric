@@ -5,6 +5,7 @@
 #   scripts/build-kernel.sh            # writes build/unkernel.wasm
 #   scripts/build-kernel.sh --numa     # writes build/unkernel-numa.wasm (SMP)
 #   scripts/build-kernel.sh --numa-locality  # also isolates per-host WASI buffers
+#   scripts/build-kernel.sh --numa-memory64  # NUMA SMP kernel on a 64-bit Wasm memory (> 4 GiB guests)
 # Both NUMA images take kw.numa_split_cpu=<first remote CPU>.
 #
 # The Linux tree needs a case-sensitive file system, so sources and the
@@ -15,7 +16,8 @@ case "${1:-}" in
   "") output=unkernel.wasm ;;
   --numa) output=unkernel-numa.wasm ;;
   --numa-locality) output=unkernel-numa-locality.wasm ;;
-  *) echo "usage: $0 [--numa|--numa-locality]" >&2; exit 2 ;;
+  --numa-memory64) output=unkernel-numa-memory64.wasm ;;
+  *) echo "usage: $0 [--numa|--numa-locality|--numa-memory64]" >&2; exit 2 ;;
 esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$root/build"
@@ -78,7 +80,10 @@ if [ "$OUTPUT" != unkernel.wasm ]; then
   if [ "$OUTPUT" = unkernel-numa-locality.wasm ]; then
     cp "$scratch/smp/vmlinux.map" "/out/${OUTPUT%.wasm}.map"
   fi
-  node kernel/tools/bundle.mjs "$scratch/smp/vmlinux32.wasm" /out/userland/initrd.cpio.gz \
+  # The wasm64 vmlinux keeps 64-bit memory addressing; vmlinux32.wasm is lowered to 4 GiB.
+  module="$scratch/smp/vmlinux32.wasm"
+  if [ "$OUTPUT" = unkernel-numa-memory64.wasm ]; then module="$scratch/smp/vmlinux"; fi
+  node kernel/tools/bundle.mjs "$module" /out/userland/initrd.cpio.gz \
     -o "/out/$OUTPUT" --cmdline "$(cat /out/userland/cmdline.txt)" --datadisk /out/userland/kwdata.kwsparse.gz
   exit 0
 fi

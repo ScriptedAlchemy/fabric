@@ -983,7 +983,44 @@ void attach(const FunctionCallbackInfo<Value>& args) {
   }
 }
 
+// Report what this host can support before a guest commits to a fabric shape.
+void probe(const FunctionCallbackInfo<Value>& args) {
+  auto i = args.GetIsolate();
+  auto c = i->GetCurrentContext();
+  auto result = Object::New(i);
+  auto set = [&](const char* key, Local<Value> value) {
+    result->Set(c, String::NewFromUtf8(i, key).ToLocalChecked(), value).Check();
+  };
+  auto text = [&](const char* value) { return String::NewFromUtf8(i, value).ToLocalChecked(); };
+  set("pageSize", Number::New(i, sysconf(_SC_PAGESIZE)));
+  int fd = syscall(SYS_userfaultfd, UFFD_USER_MODE_ONLY | O_NONBLOCK | O_CLOEXEC);
+  int error = fd < 0 ? errno : 0;
+  bool writeProtect = false, threadIds = false;
+  if (fd >= 0) {
+    uffdio_api api{};
+    api.api = UFFD_API;
+    if (ioctl(fd, UFFDIO_API, &api) == 0) {
+      writeProtect = api.features & UFFD_FEATURE_PAGEFAULT_FLAG_WP;
+      threadIds = api.features & UFFD_FEATURE_THREAD_ID;
+    } else error = errno;
+    close(fd);
+  }
+  set("userfaultfd", Boolean::New(i, fd >= 0 && writeProtect));
+  if (fd < 0 || !writeProtect) set("userfaultfdReason", text(fd < 0 ? strerror(error) : "no write-protect faults"));
+  set("threadIds", Boolean::New(i, threadIds));
+  void* lz4 = dlopen("liblz4.so.1", RTLD_NOW | RTLD_LOCAL);
+  bool block = lz4 && dlsym(lz4, "LZ4_compress_default") && dlsym(lz4, "LZ4_decompress_safe");
+  set("lz4", Boolean::New(i, block));
+  if (!block) set("lz4Reason", text(lz4 ? "liblz4.so.1 lacks the block API" : "liblz4.so.1 not found"));
+  if (lz4) dlclose(lz4);
+  void* cuda = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
+  set("cudaDriver", Boolean::New(i, cuda != nullptr));
+  if (cuda) dlclose(cuda);
+  args.GetReturnValue().Set(result);
+}
+
 NODE_MODULE_INIT() {
   NODE_SET_METHOD(exports, "attach", attach);
+  NODE_SET_METHOD(exports, "probe", probe);
 }
 }  // namespace

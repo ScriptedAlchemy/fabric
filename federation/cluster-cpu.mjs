@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { availableParallelism, hostname } from "node:os";
+import { readdirSync, readFileSync } from "node:fs";
+import { availableParallelism, hostname, loadavg } from "node:os";
 import { createInterface } from "node:readline";
 import { Worker } from "node:worker_threads";
 import { bundledKernelUrl, Kernel } from "unkernel/node";
@@ -57,7 +58,35 @@ function relayWakeups(memory, wordSlots, irqWord0) {
   return () => clearInterval(timer);
 }
 
-function checkShape(cpus, primaryCpus, memoryMiB) {
+// Other processes competing for this host during a measurement.
+function otherWork() {
+  try {
+    let node = 0, bridges = 0;
+    for (const pid of readdirSync("/proc")) {
+      if (!/^\d+$/.test(pid) || Number(pid) === process.pid) continue;
+      const name = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+      if (name === "node") node++;
+      else if (name === "rdma-link") bridges++;
+    }
+    return { otherNodeProcesses: node, rdmaBridges: bridges };
+  } catch {
+    return {};
+  }
+}
+
+// One endpoint's receipt: pager counters, demand faults by kind, the hottest
+// pages and this host's process CPU time. Fault counters reset on each call.
+export function endpointStats(pager) {
+  const { faults = [], ...counters } = pager.stats(true);
+  let readFaults = 0, writeFaults = 0;
+  for (const [, reads, writes] of faults) { readFaults += reads; writeFaults += writes; }
+  const hottest = faults.sort((a, b) => b[1] + b[2] - a[1] - a[2]).slice(0, 5);
+  const { user, system } = process.cpuUsage();
+  return { host: hostname(), timeMs: now(), ...counters, readFaults, writeFaults, faultedPages: faults.length, hottest,
+    cpuUserUs: user, cpuSystemUs: system, loadAverage1m: loadavg()[0], ...otherWork() };
+}
+
+export function checkShape(cpus, primaryCpus, memoryMiB) {
   if (!Number.isSafeInteger(cpus) || !Number.isSafeInteger(primaryCpus) ||
       primaryCpus < 1 || primaryCpus >= cpus) throw new RangeError("Both hosts need at least one vCPU");
   if (!Number.isSafeInteger(memoryMiB) || memoryMiB < 64) throw new RangeError("Expected at least 64 MiB of guest RAM");
@@ -81,7 +110,7 @@ function startWorker(source, init, onMessage, onError) {
 
 export async function bootClusterKernel(kernel, {
   cpus, primaryCpus = Math.ceil(cpus / 2), memoryMiB, peer, attach, workerSource, signal, numa = false, disks, modelPath, jit = false,
-  log = console.error, onOutput, onProgress, bootTimeoutMs = 120_000,
+  policy, capabilities, log = console.error, onOutput, onProgress, bootTimeoutMs = 120_000,
 }) {
   checkShape(cpus, primaryCpus, memoryMiB);
   if (typeof jit !== "boolean") throw new TypeError("Expected a boolean guest JIT option");
@@ -95,6 +124,8 @@ export async function bootClusterKernel(kernel, {
   let stopping = false;
   let store, modelTimer, receiver, modelPending = false, bootReady = false;
   const modelStatus = { restored: false, checkpoints: 0 };
+  const statsWaiters = new Map();
+  let statsId = 0;
 
   function saveModel(secondary) {
     store.save(pager.exportModel(), secondary);
@@ -124,6 +155,12 @@ export async function bootClusterKernel(kernel, {
     expect(hello, "ready");
     if (jit && hello.jitControl !== 1) throw new Error("Secondary lacks guest JIT control");
     if (hello.digest !== sha256(kernel)) throw new Error("Hosts supplied different kernel images");
+    if (policy !== undefined && JSON.stringify(hello.policy) !== JSON.stringify(policy)) {
+      throw new Error(`Hosts run different page policies: ${JSON.stringify(policy)} and ${JSON.stringify(hello.policy)}`);
+    }
+    if (policy?.compression === "lz4" && !(hello.capabilities?.lz4 && capabilities?.lz4?.available)) {
+      throw new Error("LZ4 page compression needs liblz4.so.1 on both hosts");
+    }
     if (cpus - primaryCpus > hello.cores) throw new RangeError("Secondary host lacks the requested available cores");
     if (memoryMiB > hello.maxMemoryMiB) throw new RangeError("Guest exceeds secondary memory budget");
     if (modelPath !== undefined) {
@@ -151,6 +188,11 @@ export async function bootClusterKernel(kernel, {
             try { saveModel(weights); }
             catch (error) { log(`[fabric] Could not save page model: ${error.message}`); }
           }
+          continue;
+        }
+        if (m.type === "stats") {
+          statsWaiters.get(m.id)?.(m.stats);
+          statsWaiters.delete(m.id);
           continue;
         }
         if (stopping && (m.type === "cpu" || m.type === "console")) continue;
@@ -253,7 +295,16 @@ export async function bootClusterKernel(kernel, {
       clearInterval(measurement);
     }
     bootReady = true;
-    vm.cluster = { ...(store && { model: modelStatus }), primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus, pager, closed };
+    // Both endpoints' counters, the secondary's over the control stream.
+    async function stats() {
+      if (stopping) throw new Error("The fabric guest is stopping");
+      const id = ++statsId;
+      const remote = new Promise(resolve => statsWaiters.set(id, resolve));
+      channel.send({ type: "stats-request", id });
+      return { primary: endpointStats(pager), secondary: await remote };
+    }
+    vm.cluster = { ...(store && { model: modelStatus }), primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus,
+      remoteCapabilities: hello.capabilities, policy, pager, stats, closed };
     const stop = vm.stop.bind(vm);
     vm.stop = async (...args) => { const exit = await stop(...args); await closed; return exit; };
     return vm;
@@ -269,7 +320,7 @@ export async function bootClusterKernel(kernel, {
 }
 
 export async function runClusterSecondary(kernel, {
-  control, paging, attach, workerSource, signal, maxMemoryMiB = 256, log = console.error,
+  control, paging, attach, workerSource, signal, maxMemoryMiB = 256, policy, capabilities, log = console.error,
 }) {
   if (typeof workerSource !== "string" || !workerSource) throw new TypeError("Missing cluster CPU worker source");
   const channel = session({ control, paging }, signal);
@@ -279,7 +330,9 @@ export async function runClusterSecondary(kernel, {
   try {
     const module = await loadKernelModule(kernel, { smp: true });
     const memory64 = moduleIsMemory64(module);
-    channel.send({ type: "ready", digest: sha256(kernel), pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB });
+    channel.send({ type: "ready", digest: sha256(kernel), pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB,
+      policy, capabilities: capabilities && { userfaultfd: capabilities.userfaultfd?.available === true, lz4: capabilities.lz4?.available === true,
+        threadIds: capabilities.userfaultfd?.threadIds === true } });
     expect(await channel.receive(), "clock");
     channel.send({ type: "clock", time: now() });
     for (;;) {
@@ -287,6 +340,10 @@ export async function runClusterSecondary(kernel, {
       if (start.type === "stop") {
         finalModel = modelEnabled && start.finalModel === true;
         break;
+      }
+      if (start.type === "stats-request") {
+        channel.send({ type: "stats", id: start.id, stats: pager ? endpointStats(pager) : null });
+        continue;
       }
       if (start.type === "page-model-request" && modelEnabled) {
         await channel.sendModel("page-model", pager);

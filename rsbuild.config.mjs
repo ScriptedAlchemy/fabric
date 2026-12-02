@@ -5,6 +5,7 @@ import { defineConfig } from "@rsbuild/core";
 
 const require = createRequire(import.meta.url);
 const dist = process.env.UNKERNEL_BUILD_DIR ?? "dist";
+const unkernelVersion = require("unkernel/package.json").version;
 const kernelAsset = {
   from: process.env.UNKERNEL_KERNEL_FILE
     ? resolve(process.env.UNKERNEL_KERNEL_FILE)
@@ -17,6 +18,9 @@ function remote(environment, target, exposes) {
     name: "unkernel_remote",
     filename: "remoteEntry.js",
     exposes: { "./machine": "./federation/machine.mjs", "./ownershipModel": "./federation/ownership-model.mjs", ...exposes },
+    // The SDK is shared at its exact version and bundled as the fallback. A
+    // container with shares also accepts per-load plugins from its host.
+    shared: { unkernel: { singleton: true, version: unkernelVersion, requiredVersion: unkernelVersion } },
     dts: false,
     manifest: true,
   }, { environment, target });
@@ -32,6 +36,7 @@ export default defineConfig({
         alias: {
           "#unkernel-core": join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/core.mjs"),
           "#unkernel-platform": join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/node.mjs"),
+          "#unkernel-fabric": resolve("federation/fabric/node.mjs"),
         },
       },
       plugins: [remote("node", "node", {
@@ -52,6 +57,7 @@ export default defineConfig({
       performance: { chunkSplit: { strategy: "all-in-one" } },
     },
     web: {
+      resolve: { alias: { "#unkernel-fabric": resolve("federation/fabric/web.mjs") } },
       plugins: [remote("web", "web", { "./persistentOwnershipModel": "./federation/browser-ownership-model.mjs" })],
       output: { target: "web", minify: false, assetPrefix: "auto", copy: [kernelAsset], distPath: { root: join(dist, "web") } },
     },

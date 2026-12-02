@@ -64,8 +64,10 @@ function send(stream, op, page, payload) {
  * Lend a quiescent shared Wasm memory to one native Linux secondary until its pager.close().
  * The caller must stop all local reads, writes and memory growth for the entire promise.
  * Dirty returns are staged until every outstanding grant has been revoked.
+ * Connect through `socketPath`, or pass an already connected `stream`
+ * (for example the paging stream of an RDMA fabric transport).
  */
-export async function serveQuiescentMemory(memory, { socketPath, pageSize = 65536, codec, signal }) {
+export async function serveQuiescentMemory(memory, { socketPath, stream: connected, pageSize = 65536, codec, signal }) {
   check(memory instanceof WebAssembly.Memory && types.isSharedArrayBuffer(memory.buffer), "Expected shared Wasm memory");
   check([4096, 16384, 65536].includes(pageSize), "Unsupported peer page size");
   const bytes = Buffer.from(memory.buffer);
@@ -76,7 +78,8 @@ export async function serveQuiescentMemory(memory, { socketPath, pageSize = 6553
   leased.add(memory);
   let stream;
   try {
-    stream = await privateSocket(socketPath, signal);
+    stream = connected ?? await privateSocket(socketPath, signal);
+    if (connected) stream.on("error", () => {});
     const read = reader(stream);
     const hello = Buffer.alloc(24);
     hello.writeBigUInt64BE(BigInt(pageSize), 0);

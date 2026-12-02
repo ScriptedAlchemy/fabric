@@ -1,0 +1,93 @@
+import { createKernel } from "unkernel";
+import { bootClusterKernel, checkShape, endpointStats, runClusterSecondary } from "../cluster-cpu.mjs";
+import { readAsset, readTextAsset } from "./assets.mjs";
+import { probeCapabilities, requireCapabilities } from "./capabilities.mjs";
+import { FabricUnavailableError } from "./errors.mjs";
+import { loadAddon } from "./native.mjs";
+import { normalizePolicy, pagerAttach, requiredCapabilities } from "./policy.mjs";
+import { openPeer } from "./transport.mjs";
+
+export { probeCapabilities as capabilities };
+
+export { FabricUnavailableError };
+
+async function kernelBytes(kernel, base) {
+  if (kernel === undefined) return readAsset("unkernel.wasm", base);
+  if (typeof kernel === "string" || kernel instanceof URL) return readAsset(String(kernel), base);
+  if (kernel instanceof ArrayBuffer) return new Uint8Array(kernel);
+  if (ArrayBuffer.isView(kernel)) return new Uint8Array(kernel.buffer, kernel.byteOffset, kernel.byteLength);
+  throw new TypeError("A fabric kernel must be bytes, a URL or the remote's own unkernel.wasm");
+}
+
+// Probe, check every feature the requested shape uses, then resolve the
+// pager addon this remote ships for the host.
+async function prepare({ transport, policy: requested, assetBase: base, attach }) {
+  const policy = normalizePolicy(requested);
+  const capabilities = await probeCapabilities({ base, rdma: transport?.kind === "rdma" ? transport : undefined });
+  // A caller-supplied attach owns its pager, so it skips the userfaultfd probe.
+  requireCapabilities(capabilities, [...requiredCapabilities(policy), ...(transport?.kind === "rdma" ? ["rdma"] : [])]
+    .filter(name => !(attach && name === "userfaultfd")));
+  if (attach) return { policy, capabilities, attach };
+  const pager = await loadAddon("pager", { base });
+  if (!pager.exports) throw new FabricUnavailableError("pager", pager.reason);
+  return { policy, capabilities, attach: pagerAttach(pager.exports, policy) };
+}
+
+export async function boot(kernel, options) {
+  return createKernel({ kernel: kernel ?? await readAsset("unkernel.wasm"), worker: true, cpus: options.cpus, memoryMiB: options.memoryMiB });
+}
+
+/**
+ * One Linux guest across two hosts. This host runs CPU 0, boots the kernel and
+ * arbitrates page ownership. Returns an ordinary Unkernel VM with `vm.fabric`.
+ */
+export async function bootFabric(kernel, { cpus, memoryMiB, signal, fabric }) {
+  const { transport, assetBase: base, primaryCpus = Math.ceil(cpus / 2), numa, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress } = fabric;
+  checkShape(cpus, primaryCpus, memoryMiB);
+  const { policy, capabilities, attach } = await prepare(fabric);
+  const [bytes, workerSource] = await Promise.all([kernelBytes(kernel, base), readTextAsset("worker/cluster-cpu-worker.js", base)]);
+  const peer = await openPeer("primary", transport, { base, signal });
+  let vm;
+  try {
+    vm = await bootClusterKernel(bytes, {
+      cpus, primaryCpus, memoryMiB, signal, numa, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress,
+      peer: { control: peer.control, paging: peer.paging }, attach, workerSource, policy, capabilities,
+    });
+  } catch (error) {
+    await peer.close();
+    throw error;
+  }
+  let receipts;
+  const closed = vm.cluster.closed.then(async () => { receipts = await peer.close(); return receipts; });
+  closed.catch(() => {});
+  const stop = vm.stop.bind(vm);
+  vm.stop = async (...args) => { const exit = await stop(...args); await closed; return exit; };
+  vm.fabric = {
+    role: "primary", policy, capabilities, remoteCapabilities: vm.cluster.remoteCapabilities, transport: peer.kind,
+    hosts: { primary: vm.cluster.primaryHost, secondary: vm.cluster.remoteHost },
+    cpus: { primary: [0, vm.cluster.primaryCpus - 1], secondary: [vm.cluster.primaryCpus, cpus - 1] },
+    stats: vm.cluster.stats,
+    get receipts() { return receipts; },
+  };
+  return vm;
+}
+
+/**
+ * Lend this host's cores to a guest booted elsewhere. Resolves after the guest
+ * stops with this endpoint's final counters and transport receipts.
+ */
+export async function joinFabric(kernel, { signal, fabric }) {
+  const { transport, assetBase: base, maxMemoryMiB, log, onListening } = fabric;
+  const { policy, capabilities, attach } = await prepare(fabric);
+  const [bytes, workerSource] = await Promise.all([kernelBytes(kernel, base), readTextAsset("worker/cluster-cpu-worker.js", base)]);
+  const peer = await openPeer("secondary", transport, { base, signal, onListening });
+  let pager, receipts;
+  try {
+    pager = await runClusterSecondary(bytes, {
+      control: peer.control, paging: peer.paging, attach, workerSource, signal, maxMemoryMiB, policy, capabilities, log,
+    });
+  } finally {
+    receipts = await peer.close();
+  }
+  return { role: "secondary", policy, capabilities, stats: endpointStats(pager), receipts };
+}

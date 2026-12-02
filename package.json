@@ -8,9 +8,11 @@
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "build:federation": "rsbuild build",
+    "build:native": "node scripts/build-native.mjs",
     "serve:federation": "node scripts/serve-federation.mjs",
     "test:federation": "node scripts/federation-smoke.mjs",
-    "demo:shared-memory": "python3 demos/shared-memory/python_owner.py"
+    "demo:shared-memory": "python3 demos/shared-memory/python_owner.py",
+    "fabric:launch": "node scripts/fabric-launch.mjs"
   },
   "dependencies": {
     "unkernel": "0.3.0-261130-3ef745b"

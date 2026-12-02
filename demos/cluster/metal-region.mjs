@@ -37,12 +37,12 @@ function verifyMix(raw, compressed) {
 }
 
 if (role === "primary") {
-  assert.ok(socketPath && addonPath && manifestPath,
-    "primary <private UNIX socket> <Metal codec addon> <Node federation manifest URL or path>");
+  assert.ok(socketPath && manifestPath,
+    "primary <private UNIX socket> <Metal codec addon, or \"\" for the remote's own> <Node federation manifest URL or path>");
   const { loadNodeRemote, openMetalPageCodec } = await import("../../federation/node.mjs");
   const manifest = URL.canParse(manifestPath) ? new URL(manifestPath) : pathToFileURL(resolve(manifestPath));
   const provider = await loadNodeRemote(manifest, "memory");
-  const codec = await openMetalPageCodec(manifest, addonPath);
+  const codec = await openMetalPageCodec(manifest, addonPath || undefined);
   const expected = initial();
   expected.copy(region);
   mutate(expected);

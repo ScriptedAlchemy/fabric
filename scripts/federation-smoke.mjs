@@ -9,17 +9,23 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { chromium } from "playwright";
-import { bootNodeMachine, loadNodeRemote } from "../federation/node.mjs";
+import { createInstance } from "@module-federation/enhanced/runtime";
+import { bootNodeMachine, loadNodeRemote, nodeRemotes } from "../federation/node.mjs";
 import { serve } from "../federation/serve.mjs";
 
 const directory = await mkdtemp(join(tmpdir(), "unkernel-federation-"));
+// A fresh digest cache, so HTTP remotes must download their native artifacts.
+process.env.XDG_CACHE_HOME = join(directory, "cache");
 try {
   await promisify(execFile)("npm", ["run", "build:federation"], {
     env: { ...process.env, UNKERNEL_BUILD_DIR: directory },
   });
 
   const files = await readdir(directory, { recursive: true });
-  assert.ok(files.every(file => !file.endsWith(".node")));
+  assert.ok(files.every(file => !file.endsWith(".node")), "Rsbuild output must stay free of native code");
+  await promisify(execFile)(process.execPath, ["scripts/build-native.mjs", directory]);
+  const native = (await readdir(directory, { recursive: true })).filter(file => file.endsWith(".node"));
+  assert.ok(native.every(file => file.startsWith(`node/native/${process.platform}-${process.arch}/`)), native.join());
   const browserManifest = JSON.parse(await readFile(join(directory, "web/mf-manifest.json"), "utf8"));
   assert.deepEqual(browserManifest.exposes.map(expose => expose.path).sort(), ["./machine", "./ownershipModel", "./persistentOwnershipModel"]);
 
@@ -41,6 +47,23 @@ try {
           bootNodeMachine(manifest, { cluster: {}, cpus: 1, memoryMiB: 128 }),
           /Both hosts need at least one vCPU/,
         );
+        // The standard runtime API, as an application host would use it.
+        const federation = createInstance({ name: `smoke_${transport}`, plugins: [nodeRemotes()],
+          remotes: [{ name: "unkernel_remote", entry: manifest.href, type: "script" }] });
+        const machine = await federation.loadRemote("unkernel_remote/machine");
+        const capabilities = await machine.capabilities();
+        if (!capabilities.userfaultfd.available) {
+          await assert.rejects(machine.boot({ cpus: 2, memoryMiB: 128, fabric: { transport: { kind: "unix", directory: directory } } }),
+            error => error.name === "FabricUnavailableError" && error.capability === "userfaultfd");
+        }
+        if (process.platform === "darwin") {
+          assert.equal(capabilities.metal.available, true, capabilities.metal.reason);
+          const { openMetalCodec } = await federation.loadRemote("unkernel_remote/memory");
+          const codec = await openMetalCodec();
+          const page = Buffer.alloc(65536, 0x52);
+          assert.deepEqual(codec.decode(codec.encode(page), page.length), page);
+        }
+        console.log(`Node ${transport} capabilities: ${Object.entries(capabilities).filter(([, v]) => v?.available).map(([k]) => k).join(", ") || "none"}`);
         const { createOwnershipModel } = await loadNodeRemote(manifest, "ownershipModel");
         const model = await createOwnershipModel({ device: null });
         try {
@@ -64,7 +87,8 @@ try {
     assert.ok(fetched.includes("/node/mf-manifest.json"));
     assert.ok(fetched.includes("/node/remoteEntry.js"));
     assert.ok(fetched.includes("/node/unkernel.wasm"));
-    assert.ok(fetched.includes("/node/worker/cluster-cpu-worker.js"));
+    assert.ok(fetched.includes("/node/native/manifest.json"));
+    if (process.platform === "darwin") assert.ok(fetched.includes("/node/native/darwin-arm64/metal-codec.node"));
 
     const wasmMemory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
     const memory = new Int32Array(wasmMemory.buffer, 0, 3);

@@ -25,16 +25,50 @@ The manual [disk handoff workflow](.github/workflows/disk-handoff.yml) writes a 
 
 ```sh
 npm run build:federation
+npm run build:native      # optional: this host's native artifacts, see below
 npm run serve:federation
 ```
 
-Open `http://127.0.0.1:4173`. Enter `http://127.0.0.1:4173/web/mf-manifest.json` to boot the HTTP remote, or select the built `dist/web` directory. In directory mode a service worker serves the selected files to the page for that boot. Node callers use `bootNodeMachine()` from `federation/node.mjs` with an HTTP manifest URL or a `file:` URL to `dist/node/mf-manifest.json`.
+Open `http://127.0.0.1:4173`. Enter `http://127.0.0.1:4173/web/mf-manifest.json` to boot the HTTP remote, or select the built `dist/web` directory. In directory mode a service worker serves the selected files to the page for that boot.
 
-Rsbuild emits CommonJS for the Node remote and a script entry with URL-loaded module chunks for the browser remote. Both use an explicit `script` registration and load the Wasm binary alongside the manifest. The disk and HTTP remotes contain no Node native add-ons. The optional two-host runtime uses a separate Linux pager installed on each host.
+A Node host imports the machine with the standard Module Federation runtime. [`nodeRemotes()`](federation/node.mjs) is a runtime plugin that loads `file:` remotes and tells each container where its host registered it. HTTP remotes need nothing more than an explicit `script` type.
 
-The Node-only [memory plugin](federation/shared-memory.mjs) makes named shares such as `memory/testingtesting` available through `loadShare()`. The result contains a shared buffer, byte offset and byte length. In the smoke test, two Node workers load the federated memory module over separate transports and update the same backing memory with atomics. Sharing between workers on one host uses the same RAM. The guest experiment below maps one page across two separate guest address spaces.
+```js
+import { createInstance } from "@module-federation/enhanced/runtime";
+import { nodeRemotes } from "./federation/node.mjs";
 
-Run the four boot paths and the shared-memory check with `npm exec -- playwright install chromium` followed by `npm run test:federation`.
+const federation = createInstance({
+  name: "host",
+  remotes: [{ name: "unkernel_remote", entry: "http://127.0.0.1:4173/node/mf-manifest.json", type: "script" }],
+  plugins: [nodeRemotes()],
+});
+const machine = await federation.loadRemote("unkernel_remote/machine");
+console.log(await machine.capabilities());
+const vm = await machine.boot({ cpus: 4, memoryMiB: 512 });
+```
+
+`boot()` reads `unkernel.wasm` from beside the manifest, so the same build works from a directory, an HTTP origin or the browser's service-worker mount. [`demos/fabric/import-machine.mjs`](demos/fabric/import-machine.mjs) runs this against either kind of manifest. `bootNodeMachine()` and `loadNodeRemote()` remain as shorthands. Rsbuild emits CommonJS for the Node remote and URL-loaded module chunks for the browser remote. Both remotes share the Unkernel SDK at its exact version and fall back to their bundled copy.
+
+### Native artifacts and capabilities
+
+Rsbuild output contains no native code. `npm run build:native` compiles what the current host supports into `dist/node/native/<platform>-<arch>/` and records SHA-256 digests and the Node ABI in `native/manifest.json`. Run it on each platform the remote serves. Linux builds the `userfaultfd` pager and, when `infiniband/verbs.h` exists, the RDMA bridge. macOS builds the Metal page codec. A `file:` remote loads an artifact in place after checking its digest. An HTTP remote downloads it into `~/.cache/unkernel-fabric/<sha256>/`, an owner-only directory, and checks the digest again. A native artifact has the same trust as the remote's JavaScript, which already runs in the host process.
+
+`machine.capabilities()` reports what this host can contribute, with a reason for anything missing:
+
+| Capability | Probe | Gates |
+| --- | --- | --- |
+| `userfaultfd` | Pager addon opens a user-mode userfaultfd with write-protect faults | Any guest across hosts |
+| `lz4` | `liblz4.so.1` block API | `policy.compression: "lz4"`, checked on both hosts |
+| `rdma` | Active verbs port and GID in sysfs, plus the remote's `rdma-link` | `transport.kind: "rdma"` |
+| `cuda` | `libcuda.so.1` | Reported only. Per-page GPU LZ4 was 150x slower than CPU LZ4 ([CUDA codecs](demos/cluster/BENCHMARKS.md#nvidia-gpu-codecs)) |
+| `metal` | macOS and the remote's Metal addon | `openMetalCodec()` for lent regions |
+| `sharedMemory64LimitMiB` | Compiles a shared memory64 declaration, without allocating | Largest guest RAM this engine accepts |
+
+A browser remote reports every native capability as unavailable. Its `boot({ fabric })` throws `FabricUnavailableError`, like a Node host that lacks a required capability.
+
+The Node-only [memory plugin](federation/shared-memory.mjs) makes named shares such as `memory/testingtesting` available through `loadShare()`. The result contains a shared buffer, byte offset and byte length. In the smoke test, two Node workers load the federated memory module over separate transports and update the same backing memory with atomics.
+
+Run all boot paths, both remotes' capability probes, native resolution and the shared-memory check with `npm exec -- playwright install chromium` followed by `npm run test:federation`.
 
 ## Share memory between Python and Node
 
@@ -58,56 +92,52 @@ This uses one Linux host process, 4 KiB host pages, and two single-vCPU guests w
 
 ## Boot one Linux guest on two hosts
 
-The experimental Node remote exposes `./cluster`. CPU 0 boots the guest. The hosts split the vCPU IDs into two contiguous ranges and run the same guest kernel. The standard kernel exposes one NUMA node. The optional fabric NUMA kernel exposes the CPU and guest memory split between hosts. A program can pin threads to vCPUs on either host using ordinary Linux affinity. A Linux `userfaultfd` pager coordinates access to guest physical pages across a dedicated stream. Threads on both hosts can use pointers into the same guest heap. Use two dedicated Node processes, one per host. Loss of page ownership or a peer connection can terminate the process.
+The fabric has two distinct memory relationships. Pick by what must stay live:
 
-Use the same checkout on both ARM64 Linux hosts, with a C++ compiler, Node 26.13.1 and matching Node and V8 headers. Run `scripts/build-kernel.sh` once on a machine with Docker and place the resulting `build/unkernel.wasm` at that path on both hosts. Build the Node remote and pager on each host.
+| | One guest across two hosts | Quiesced region exchange |
+| --- | --- | --- |
+| API | `machine.boot({ fabric })` on the primary, `machine.join({ fabric })` on the secondary | `serveQuiescentMemory(memory, …)` from `./memory` |
+| What is shared | One Linux kernel, one guest physical address space, vCPUs on both hosts | One explicitly lent Wasm memory, page by page |
+| Who runs | Linux schedules threads on any vCPU. Affinity works across hosts | The lender pauses all access until the lease ends |
+| Coherence | Single writer per 64 KiB page, many readers, primary arbitrates | Pages move to the borrower. Dirty pages come back at close |
+| Ends | Guest exit or failure of either host | `pager.close()` on the borrower |
 
-```sh
-npm ci --ignore-scripts
-UNKERNEL_KERNEL_FILE="$PWD/build/unkernel.wasm" npm run build:federation
-c++ -std=c++20 -O2 -shared -fPIC -pthread -I"$NODE_INCLUDE" native/pager.cc -o native/pager.node
+### One guest across two hosts
+
+```js
+const machine = await federation.loadRemote("unkernel_remote/machine");
+// Secondary host: lend 20 cores and 2 GiB of page frames to a guest booted elsewhere.
+await machine.join({ fabric: { transport, policy, maxMemoryMiB: 2048 } });
+// Primary host: boot CPUs 0-19 here and 20-39 on the secondary.
+const vm = await machine.boot({ cpus: 40, memoryMiB: 2048, kernel, fabric: {
+  transport, policy: { predictor: "off", compression: "lz4" }, numa: true, primaryCpus: 20 } });
+await vm.exec("nproc");                     // 40
+console.log(await vm.fabric.stats());       // both endpoints' pager counters
 ```
 
-Set `NODE_INCLUDE` to the directory containing `node.h`. The peers compare kernel hashes at startup.
+`transport` is `{ kind: "rdma", device, port, gidIndex, peerAddress, directory, exchange }`, `{ kind: "unix", directory }` or `{ kind: "sockets", control, paging }`. With RDMA the remote starts one verbs reliable-connected queue pair for guest control and one for guest paging. `exchange(channel, coordinates)` must return the peer's queue coordinates; it carries about 50 bytes per channel and nothing else. [`scripts/fabric-launch.mjs`](scripts/fabric-launch.mjs) does that over SSH, which it also uses to start the two host processes and collect their logs. The [host program](demos/fabric/host.mjs) runs boot, setup, an unpinned compiler workload and the pinned shared-counter proof, and prints both endpoints' receipts per phase.
 
-On each host, create a per-run socket directory with `mktemp -d` and save its absolute path. On the primary, set `LOCAL_DIR` and `PEER_DIR` to those paths. With key-authenticated SSH over the link, run this in one primary terminal. Replace `spark-peer` and `/path/to/lab` with your SSH alias and the peer checkout. Use fresh directories for each launch.
+`policy` must be identical on both hosts. The handshake rejects differing policies, different kernel images, compression without LZ4 on both sides, and guests larger than the secondary's `maxMemoryMiB`:
 
-```sh
-ssh -T -o ExitOnForwardFailure=yes \
-  -L "$LOCAL_DIR/control:$PEER_DIR/control" -L "$LOCAL_DIR/paging:$PEER_DIR/paging" \
-  spark-peer "cd /path/to/lab && timeout -k 5 360 node demos/cluster/run.mjs secondary '$PEER_DIR' dist/node/mf-manifest.json native/pager.node 2048"
-```
+- `predictor`: `"off"`, `"window"` (forward read-ahead of `window` 2–32 pages), `"first-order"` (successor table) or `"contextual"` (per-thread contextual experts).
+- `ownership`: `"off"`, `"heuristic"` or `"logistic"` (request exclusive access on a read that the model expects to be followed by a write).
+- `compression`: `"off"` or `"lz4"`. A page that does not shrink travels raw.
 
-After the peer reports ready, run this from the primary checkout in a second terminal with the same `LOCAL_DIR`. The test executable is a static ARM64 Linux binary.
+**Ownership.** Each 64 KiB guest page has one owner: the primary, the secondary, or both read-only. Only the primary grants write access. A secondary write fault requests the page. The primary recalls or invalidates its copy before granting it, and a competing request waits until the recall is acknowledged. Speculative reads use the ordinary read grant, so a misprediction costs bandwidth, never coherence.
 
-```sh
-cc -std=c11 -O2 -static -pthread demos/cluster/threads.c -o "$LOCAL_DIR/threads"
-timeout -k 5 340 node demos/cluster/run.mjs primary "$LOCAL_DIR" \
-  dist/node/mf-manifest.json native/pager.node "$LOCAL_DIR/threads" 40 2048
-```
+**Dirty pages and integrity.** A page travels only with ownership, so the single writer's copy is the only current one. A recall returns the written page before the primary installs it. The peers compare kernel digests, page size, region size and role at the start, and reject malformed, compressed-without-negotiation and out-of-order frames. RDMA reliable connections deliver bytes in order or fail the queue pair.
 
-On two Sparks, a single Linux guest configured with 2 GiB reported CPUs `0-39` online. The primary ran vCPUs 0–19 and the peer ran 20–39. Two threads in one guest process pinned themselves to CPUs 0 and 39 and each performed 1,024 atomic increments on the same heap counter. The process read back 2,048. From boot through that check, the primary sent 256,159 pages and received 224,858 pages of 64 KiB each (29.36 GiB in total). This measures traffic for that run. [Paging, placement and codec experiments](demos/cluster/BENCHMARKS.md) compare useful bandwidth, guest execution time and page payload bytes.
+**Failures.** One guest across two hosts has no redundancy: the loss of either host, either bridge or either stream ends the guest. A pager that loses its peer exits its process with status 75 rather than return, because returning would let a waiting vCPU read demand-zero memory in place of the peer's page. A bridge whose owner process exits closes its queue pair. A failed launch stops both hosts.
 
-The stock SMP kernel supports 16 CPUs. The vendored kernel source raises its configuration ceiling to 256. Node 26.13.1 on both Sparks rejects even a declaration for 200 GiB of shared Wasm memory, before allocation. Run `node kernel/check-memory64.mjs 204800` to check a runtime without allocating that memory. A 200 GB guest still requires a larger addressable memory implementation and kernel support.
+**Teardown.** On guest exit the primary asks the secondary to stop, both hosts join their vCPU workers, and each pager sends `QUIESCED` once its requests are drained. Pagers return when both sides have quiesced. Then each RDMA bridge sends end-of-stream, drains its completions and exits with its byte counts, which `vm.fabric.receipts` and `join()` report.
 
-## Lend Mac memory to a Linux peer
+**Visibility.** Until the guest's first shell responds, only pager counters are observable. `vm.fabric.stats()` is available after `boot()` resolves, and the guest's per-CPU accounting starts with that first sample.
 
-The Node Federation remote exposes `serveQuiescentMemory` through `./memory`. It lends a shared Wasm memory to one Linux pager and returns the modified pages when the Linux peer closes. Pause local access and memory growth until the promise settles. Build the Metal addon with the installed Node headers on Apple Silicon.
+### Lend a quiesced region
 
-```sh
-xcrun clang++ -O3 -std=c++17 -fobjc-arc -DMETAL_CODEC_ADDON -I"$NODE_INCLUDE" \
-  -framework Foundation -framework Metal -lcompression -bundle -undefined dynamic_lookup \
-  native/metal-codec.mm -o native/metal-codec.node
-npm run build:federation
-```
+The Node remote exposes `serveQuiescentMemory` and `openMetalCodec` through `./memory`. A lender stops every local read, write and growth of a shared Wasm memory, then lends it to one Linux pager. The borrower faults pages in on demand. At `pager.close()` the lender revokes every grant, stages the dirty pages and copies them back only after the last revocation succeeds. A connection lost midway leaves the lent memory exactly as it was ([test](test/memory-provider.test.mjs)).
 
-Use an owner-only socket directory on each machine. Start `node demos/cluster/metal-region.mjs secondary "$PEER_DIR/paging" native/pager.node` on Linux with an SSH local forward from the Mac’s `"$LOCAL_DIR/paging"` to that socket. On the Mac, run the command below. The final argument also accepts an HTTP Node federation manifest. The loader retrieves the Metal shader from the remote and uses the local addon to compile it once.
-
-```sh
-node demos/cluster/metal-region.mjs primary "$LOCAL_DIR/paging" native/metal-codec.node dist/node/mf-manifest.json
-```
-
-The M1 Ultra and a Spark verified the full 320 KiB region after Linux read and modified its pages. Four pages traveled from the Mac using 66,349 payload bytes, and three returned using 66,079. Both directions exercised compressed and raw frames. This mode transfers an explicitly lent memory region. The two-Spark guest above additionally shares executing vCPUs.
+On Apple Silicon, `openMetalCodec()` loads the remote's Metal addon and shader and compresses pages with Metal LZ4. Start `node demos/cluster/metal-region.mjs secondary "$PEER_DIR/paging" native/pager.node` on Linux behind an SSH local forward from the Mac's `"$LOCAL_DIR/paging"`, then run `node demos/cluster/metal-region.mjs primary "$LOCAL_DIR/paging" "" dist/node/mf-manifest.json` on the Mac. The M1 Ultra and a Spark verified the full 320 KiB region after Linux read and modified its pages. Four pages traveled from the Mac using 66,349 payload bytes, and three returned using 66,079.
 
 ## Boot more than 16 vCPUs
 

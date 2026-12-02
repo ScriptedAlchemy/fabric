@@ -59,8 +59,8 @@ if (role === "secondary") {
     console.log(`Secondary ready on ${hostname()}`);
     const [control, paging] = await Promise.all(peers);
     for (const server of listeners) server.close();
-    const pager = await joinNodeMachine(manifest, { control, paging, attach, maxMemoryMiB: Number(workload ?? 256) });
-    console.log(`Secondary ${hostname()} page transfers: ${JSON.stringify(pager.stats())}`);
+    const { stats } = await joinNodeMachine(manifest, { control, paging, attach, maxMemoryMiB: Number(workload ?? 256) });
+    console.log(`Secondary ${hostname()} page transfers: ${JSON.stringify(stats)}`);
   } finally {
     clearInterval(telemetry);
     for (const server of listeners) if (server.listening) server.close();
