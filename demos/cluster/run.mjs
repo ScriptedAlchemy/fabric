@@ -95,7 +95,7 @@ if (role === "secondary") {
           assert.equal(delta.compression, compression);
           const end = performance.now();
           console.log("PROOF", JSON.stringify({ phase, ...extra, timeMs: Date.now(), wallMs: end - started, readAhead, learned, contextual, ownership, window,
-            model: vm.cluster.model, logistic, primaryCpus: vm.cluster.primaryCpus, remoteCpus: vm.cluster.remoteCpus, ...delta }));
+            model: vm.cluster.model, primaryJit: rspackDisk ? vm.stats().jit : undefined, logistic, primaryCpus: vm.cluster.primaryCpus, remoteCpus: vm.cluster.remoteCpus, ...delta }));
           started = end;
         }
         checkpoint("boot");

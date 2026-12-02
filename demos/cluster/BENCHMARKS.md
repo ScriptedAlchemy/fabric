@@ -113,3 +113,15 @@ python3 demos/cluster/prepare-rspack-disk.py ./rspack-build.img
 The script checks the installed `rustc` build and target. Use `--toolchain /path/to/nightly-2026-11-13-aarch64-unknown-linux-gnu` for a custom installation. The host stages dependencies with a temporary home, and only the pinned mirror, public dependency data and build tools enter the image. A read-only filesystem check precedes publication to a new output path. Use `--size-gib` to change logical capacity. Temporary staging uses the output directory’s filesystem.
 
 Pass the image path as `PAGER_RSPACK_DISK` to the primary cluster workload. Its chroot uses `PATH=/toolchain/bin:/usr/bin:/bin`, `HOME=/home`, `CARGO_HOME=/cargo` and `CARGO_NET_OFFLINE=true`. An interactive login shell inside the mounted image gets the same settings from `/etc/profile`.
+
+## Browser ownership model
+
+Chrome 159.0.8154.33 on the Apple Metal 3 hardware adapter ran the portable 91-weight predictor with both backends. Each cell is median wall time per batch over 13 samples of eight awaited calls after five warm-up samples. The order of the backends alternated. Both received the same synthetic page observations and returned probabilities to JavaScript. Timings include input packing and GPU readback. These calls used the in-memory model. The timing excludes IndexedDB persistence.
+
+| Pages per batch | JS predict (ms) | WebGPU predict (ms) | JS train (ms) | WebGPU train (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.0013 | 0.5025 | 0.0013 | 0.4456 |
+| 256 | 0.0069 | 0.5119 | 0.0181 | 0.6119 |
+| 4,096 | 0.0656 | 0.6444 | 0.2619 | 2.1700 |
+
+JavaScript was faster at every tested batch size on this adapter. Native Spark page faults use the CPU. WebGPU is available to clients that already use a GPU device. [Model](../../federation/ownership-model.mjs)

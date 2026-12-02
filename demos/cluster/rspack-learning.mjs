@@ -1,20 +1,48 @@
 import assert from "node:assert/strict";
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
 
 const revision = "07c8868736de8abeb1706f99b1ad2f2ce4d893e7";
 
 export async function measureRspack(vm, checkpoint) {
-  async function command(label, args) {
+  async function command(label, args, onLine) {
     console.log("WORKLOAD", JSON.stringify({ phase: label, timeMs: Date.now() }));
     const child = await vm.spawn(args[0], args.slice(1), { pty: false, timeout: 240_000 });
     async function print(stream) {
       for await (const chunk of stream) process.stderr.write(chunk);
     }
+    async function consumeOutput() {
+      if (!onLine) return print(child.stdout);
+      for await (const line of createInterface({ input: Readable.fromWeb(child.stdout), crlfDelay: Infinity })) {
+        if (line) onLine(JSON.parse(line));
+      }
+    }
+    const monitor = new AbortController();
+    let sampling = false;
+    const timer = label.startsWith("cargo-") && setInterval(async () => {
+      if (sampling) return;
+      sampling = true;
+      try {
+        const result = await vm.exec("sh", ["-c", `for f in /proc/[0-9]*/task/*/stat; do
+          read -r line < "$f" 2>/dev/null || continue
+          case "$line" in *" (rustc) "*|*" (cargo) "*|*" (rust-lld) "*)
+            set -- $line
+            printf '%s %s %s %s %s\n' "$1" "$2" "\${39}" "\${14}" "\${15}" ;;
+          esac
+        done`], { signal: monitor.signal, timeout: 30_000 });
+        if (result.exitCode === 0) console.log("GUEST_CPU", JSON.stringify({ timeMs: Date.now(), tasks: result.stdout.trim() }));
+      } catch (error) {
+        if (!monitor.signal.aborted) console.error("Guest CPU sample:", error.message);
+      } finally { sampling = false; }
+    }, 60_000);
     try {
       await child.stdin.close();
-      const [end] = await Promise.all([child.ended, print(child.stdout), print(child.stderr)]);
+      const [end] = await Promise.all([child.ended, consumeOutput(), print(child.stderr)]);
       assert.ok(end.type === "exit" && end.code === 0, label + " " + JSON.stringify(end));
       checkpoint(label);
     } finally {
+      clearInterval(timer);
+      monitor.abort();
       await child.close();
     }
   }
@@ -53,9 +81,14 @@ sync`]);
   await command("toolchain", [...root, "rustc -Vv && cargo -V"]);
   const packages = process.env.PAGER_RSPACK_PREFLIGHT === "1" ? ["css-module-lexer"] : ["css-module-lexer", "rspack"];
   for (const pkg of packages) {
+    let library;
     await command("cargo-" + pkg, [...root, `cd /work/rspack
-cargo build --locked --offline -j2 -p ${pkg}
-sync
-sha256sum target/debug/lib${pkg.replaceAll("-", "_")}.rlib`]);
+cargo build --message-format=json-render-diagnostics --locked --offline -j2 -p ${pkg}`], event => {
+      if (event.reason !== "compiler-artifact") return;
+      console.log("CARGO_ARTIFACT", JSON.stringify({ timeMs: Date.now(), target: event.target.name, fresh: event.fresh }));
+      if (event.target.name === pkg.replaceAll("-", "_")) library = event.filenames.find(path => path.endsWith(".rlib"));
+    });
+    assert.ok(library?.startsWith("/"), "Cargo did not report the library path for " + pkg);
+    await command("verify-" + pkg, ["chroot", "/buildroot", "/bin/sh", "-ec", 'sync; sha256sum "$1"', "sh", library]);
   }
 }
