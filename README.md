@@ -102,7 +102,28 @@ pluginModuleFederation({
 
 `run(command, args, options)` boots a guest, runs one command and stops the guest on success, failure or `signal` abort. It resolves to `{ stdout, stderr, exitCode, signal, placement, timing: { bootMs, execMs, stopMs, totalMs } }`, plus `fabric: { policy, stats, receipts }` for a two-host guest. `onEvent` reports `boot`, `booted` (with placement), `exec` and `stop`. `boot()`/`join()` remain for persistent guests, shells, disks and anything that outlives one command. In Node the same code runs through the runtime API: [`demos/consumer/node.mjs`](demos/consumer/node.mjs).
 
-A browser cannot run a two-host guest itself; it has no `userfaultfd` or verbs. For that it needs an execution provider, [`scripts/fabric-serve.mjs`](scripts/fabric-serve.mjs). The provider loads the same remote through the standard runtime and accepts work over HTTP(S):
+A browser needs an execution provider to run a two-host guest. The Node remote exports `serve()` and `peer()` through `unkernel_remote/provider`. Save this example as a Node entry script. It handles `session` when the provider starts a child process for a job.
+
+```js
+import { createInstance } from "@module-federation/enhanced/runtime";
+import { nodeRemotes } from "./federation/node-remotes.mjs";
+
+const argv = process.argv.slice(2);
+const remote = argv[0] === "session"
+  ? process.env.UNKERNEL_PROVIDER_REMOTE
+  : new URL("./dist/node/mf-manifest.json", import.meta.url).href;
+const federation = createInstance({
+  name: "compute_host",
+  plugins: [nodeRemotes()],
+  remotes: [{ name: "unkernel_remote", entry: remote, type: "script" }],
+});
+const { main, serve } = await federation.loadRemote("unkernel_remote/provider");
+
+if (argv[0] === "session") await main(argv, { remote, entry: process.argv[1] });
+else await serve({ remote, listen: { host: "127.0.0.1", port: 7700 }, token: process.env.FABRIC_TOKEN });
+```
+
+The provider accepts work over HTTP(S). For the CLI, use [`scripts/fabric-serve.mjs`](scripts/fabric-serve.mjs).
 
 - **Requests.** `GET /v1/capabilities` describes this host, its limits, its active jobs and whether its peer is reachable. `POST /v1/runs` returns NDJSON events ending in `result` or `error`. A heartbeat every 15 s keeps long, silent commands from tripping clients' idle-body timeouts. `connect()` speaks this protocol from browsers and Node.
 - **Authorization.** Every request needs `Authorization: Bearer <token>`; the token file must be owner-only. Browsers are admitted only from `--allow-origin` origins. Keep the token out of URLs; the consumer reads it from the fragment.

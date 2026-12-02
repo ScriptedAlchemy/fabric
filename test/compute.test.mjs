@@ -7,7 +7,7 @@ import test from "node:test";
 import { connect } from "../federation/fabric/client.mjs";
 import { FabricUnavailableError } from "../federation/fabric/errors.mjs";
 import { runCommand } from "../federation/fabric/run.mjs";
-import { createComputeServer, planPlacement, validateJob } from "../federation/compute-server.mjs";
+import { createComputeServer, planPlacement, validateJob } from "../federation/fabric/provider-http.mjs";
 
 const require = createRequire(import.meta.url);
 

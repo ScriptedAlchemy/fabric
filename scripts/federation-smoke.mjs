@@ -5,6 +5,7 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
@@ -12,6 +13,38 @@ import { chromium } from "playwright";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { bootNodeMachine, loadNodeRemote, nodeRemotes } from "../federation/node.mjs";
 import { serve } from "../federation/serve.mjs";
+
+if (process.argv[2] === "session") await import("./fabric-serve.mjs");
+
+async function checkProvider(federation, machine, manifest) {
+  const { serve, planPlacement, validateJob } = await federation.loadRemote("unkernel_remote/provider");
+  assert.equal(typeof planPlacement, "function");
+  assert.equal(typeof validateJob, "function");
+  const token = "federation-smoke-token";
+  const provider = await serve({ remote: manifest, listen: { host: "127.0.0.1", port: 0 }, token });
+  try {
+    const client = machine.connect(`http://127.0.0.1:${provider.address.port}`, { token });
+    const result = await client.run("sh", ["-c", "grep -c processor /proc/cpuinfo"], { cpus: 2 });
+    assert.equal(result.stdout, "2\n", result.stderr);
+    assert.equal(result.placement.decision.hosts, 1);
+
+    const controller = new AbortController();
+    await assert.rejects(client.run("sleep", ["60"], {
+      cpus: 2,
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+      onEvent: event => { if (event.type === "exec") controller.abort(); },
+    }), { name: "AbortError" });
+    const deadline = Date.now() + 15_000;
+    let active;
+    do {
+      ({ active } = await client.capabilities());
+      if (active) await delay(25);
+    } while (active && Date.now() < deadline);
+    assert.equal(active, 0);
+  } finally {
+    await provider.close();
+  }
+}
 
 const directory = await mkdtemp(join(tmpdir(), "unkernel-federation-"));
 // A fresh digest cache, so HTTP remotes must download their native artifacts.
@@ -70,6 +103,8 @@ try {
         assert.equal(ran.placement.mode, "local");
         assert.deepEqual(ran.placement.hosts[0].cpus, [0, 1]);
         console.log(`Node ${transport} run(): ${ran.timing.totalMs} ms on ${ran.placement.hosts[0].name}`);
+        await checkProvider(federation, machine, manifest);
+        console.log(`Node ${transport} provider: 2 CPUs on one host, cancelled job released its slot`);
         const { createOwnershipModel } = await loadNodeRemote(manifest, "ownershipModel");
         const model = await createOwnershipModel({ device: null });
         try {

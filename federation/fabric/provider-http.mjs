@@ -1,9 +1,3 @@
-// HTTP front of an execution provider: authenticates, validates and admits
-// jobs, streams their events as NDJSON and cancels a job whose client goes
-// away. What a job does is the caller's `startJob`; scripts/fabric-serve.mjs
-// runs each one in its own process through the federated machine.
-//   GET  /v1/capabilities  -> JSON
-//   POST /v1/runs          -> NDJSON: accepted, boot, booted, exec, stop, then result or error
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
@@ -22,7 +16,6 @@ function digest(value) {
   return createHash("sha256").update(value).digest();
 }
 
-/** An error as JSON that keeps its name, code and unavailable capability. */
 export function serialize(error) {
   return { name: error?.name ?? "Error", message: String(error?.message ?? error),
     ...(error?.code !== undefined && { code: error.code }),
@@ -43,7 +36,6 @@ async function readJson(request) {
 
 const bad = message => new RequestError(400, { name: "BadRequest", message });
 
-/** Validate a run request against this provider's limits. */
 export function validateJob(body, limits) {
   if (!body || typeof body !== "object") throw bad("Expected a JSON object");
   // cpus omitted: every core the chosen host(s) offer. memoryMiB omitted: the
@@ -69,7 +61,6 @@ export function validateJob(body, limits) {
   return { command, args, cpus, memoryMiB, hosts, policy, input, env, cwd, user };
 }
 
-// What a user should know before a guest spans two hosts.
 const crossHostCost = "Every guest page written on one host and then used on the other crosses the link, one 64 KiB page at a time. " +
   "On two DGX Sparks over RDMA, measured workloads took 39 to 48 times as long across two hosts as on one.";
 
@@ -181,7 +172,6 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     });
     log(`job ${id} accepted: ${job.command} hosts=${job.hosts} cpus=${job.cpus} memoryMiB=${job.memoryMiB}`);
     send({ type: "accepted", id });
-    // Where the job runs and why, before anything boots.
     send({ type: "plan", plan });
     // A command can run silently for minutes; HTTP clients drop idle bodies
     // (Node's fetch after 300 s), so keep the stream moving.
