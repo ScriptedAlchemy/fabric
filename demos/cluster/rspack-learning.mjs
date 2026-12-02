@@ -60,6 +60,7 @@ grep MemTotal /proc/meminfo`]);
   const root = ["chroot", "/buildroot", "/usr/bin/env", "PATH=/toolchain/bin:/usr/bin:/bin",
     "HOME=/home", "LANG=C", "CARGO_HOME=/cargo", "CARGO_NET_OFFLINE=true",
     "CARGO_PROFILE_DEV_DEBUG=0", "CARGO_INCREMENTAL=0", "CC=/usr/bin/gcc", "CXX=/usr/bin/g++",
+    ...(process.env.CARGO_BUILD_JOBS ? ["CARGO_BUILD_JOBS=" + process.env.CARGO_BUILD_JOBS] : []),
     "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=/usr/bin/gcc", "GIT_CONFIG_NOSYSTEM=1", "/bin/sh", "-ec"];
   await command("clone", [...root, `cd /work
 git config --global --replace-all safe.directory /upstream.git
@@ -83,7 +84,7 @@ sync`]);
   for (const pkg of packages) {
     let library;
     await command("cargo-" + pkg, [...root, `cd /work/rspack
-cargo build --message-format=json-render-diagnostics --locked --offline -j2 -p ${pkg}`], event => {
+cargo build --message-format=json-render-diagnostics --locked --offline -p ${pkg}`], event => {
       if (event.reason !== "compiler-artifact") return;
       console.log("CARGO_ARTIFACT", JSON.stringify({ timeMs: Date.now(), target: event.target.name, fresh: event.fresh }));
       if (event.target.name === pkg.replaceAll("-", "_")) library = event.filenames.find(path => path.endsWith(".rlib"));

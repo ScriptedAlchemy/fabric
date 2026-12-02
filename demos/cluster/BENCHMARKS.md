@@ -188,6 +188,14 @@ All three placements compiled Rspack's CSS lexer and its four dependencies from 
 
 The native control ran as the ordinary host user inside a private mount and network namespace with the guest's toolchain, filesystem paths and build flags. Native and single-host guest processes were restricted to host cores 0–3. The single-host guest used the same kernel digest (`195e72844159df1d4db550bf89bcc584bd6d0f38ce2c175089388c71e731757b`), JIT, four vCPUs and 2,560 MiB as the distributed guest, with its own ext4 build disk. The two-Spark guest used two vCPUs on each host, NUMA and coherent RDMA paging. The single-host guest finished this build 43.4 times faster than the distributed guest. The runs had different disk and paging paths, physical core placement and background load. This comparison measures the whole placement choice. It does not isolate RDMA latency or establish the ratio for a full Rspack build.
 
+With all 20 host cores available, no host affinity override, and Cargo selecting its own parallelism, single-host guest Cargo times were 8.83, 8.76 and 8.91 seconds. Each run booted a fresh guest and built five targets from an empty target directory. All three hashes matched the table. A separate run through the public federated `machine.boot()` API reported CPUs 0–19 online and completed in 8.76 seconds with the same hash. The 4.27× difference relative to the 37.69-second control combines core selection, vCPU count and Cargo job scheduling.
+
+To use single-host placement, build a Node remote with a kernel supporting the host's vCPU count, then run the following with a prepared disk that is idle. The command runs the full Rust workload by default. Set `PAGER_RSPACK_PREFLIGHT=1` for the lexer alone. Cargo chooses its job count unless the caller explicitly supplies `CARGO_BUILD_JOBS` (use 2 to reproduce the older two-job runs).
+
+```sh
+node demos/cluster/rspack-local.mjs dist/node/mf-manifest.json /path/to/rspack-build.img
+```
+
 In a sample 4 h 20 min into the separate distributed full-crate compilation, the two roles together sent 19,638,652 pages, or 1.287 TB at 64 KiB per page. CPU LZ4 and the raw-page fallback reduced that to 213.818 GB of page payload, a ratio of 6.02 to one. This counts sent bytes in each direction once and excludes framing. The native pagers recorded 34,679,253 completed demand-to-grant intervals averaging 1.146 ms. Waits on different pages and hosts overlap. A page can move repeatedly, so logical volume is distinct from the application's working-set size.
 
 ## Browser ownership model

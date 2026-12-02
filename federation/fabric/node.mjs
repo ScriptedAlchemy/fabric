@@ -35,7 +35,7 @@ async function prepare({ transport, policy: requested, assetBase: base, attach }
 }
 
 export async function boot(kernel, options) {
-  return createKernel({ kernel: kernel ?? await readAsset("unkernel.wasm"), worker: true, cpus: options.cpus, memoryMiB: options.memoryMiB });
+  return createKernel({ kernel: kernel ?? await readAsset("unkernel.wasm"), worker: true, cpus: options.cpus, memoryMiB: options.memoryMiB, disks: options.disks, jit: options.jit });
 }
 
 /**
