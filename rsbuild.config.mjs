@@ -23,6 +23,7 @@ const startupFile = process.env.UNKERNEL_STARTUP_FILE && realpathSync(process.en
 const stateAlias = stateFile ? { "#unkernel-saved-state": stateFile } : {};
 
 const bundledModule = new WebAssembly.Module(readFileSync(kernelFile));
+const userPageGrants = WebAssembly.Module.imports(bundledModule).some(i => i.module === "unkernel" && i.name === "kw_host_user_page_grant");
 const cpuSection = WebAssembly.Module.customSections(bundledModule, "unkernel.smp-cpus")[0];
 // scripts/build-kernel.sh records CONFIG_NR_CPUS in every bundle it builds.
 if (!cpuSection) {
@@ -52,7 +53,7 @@ function remote(environment, target, exposes, extra = {}) {
 }
 
 export default defineConfig({
-  source: { entry: {}, define: { __UNKERNEL_PROVIDER_URL__: JSON.stringify(providerUrl ?? ""), __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit) } },
+  source: { entry: {}, define: { __UNKERNEL_USER_PAGE_GRANTS__: JSON.stringify(userPageGrants), __UNKERNEL_PROVIDER_URL__: JSON.stringify(providerUrl ?? ""), __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit) } },
   output: { cleanDistPath: !process.env.UNKERNEL_BUILD_DIR },
   server: { cors: { origin: /^https?:\/\/127\.0\.0\.1(:\d+)?$/ } },
   environments: {
@@ -111,6 +112,10 @@ export default defineConfig({
       if (stateFile) config.module.rules.push({
         include: [stateFile], type: "asset/resource",
         generator: { filename: "state/[contenthash].uks", publicPath: "" },
+      });
+      if (userPageGrants) config.module.rules.push({
+        include: [resolve("third_party/unkernel/js/core/gl.ts")],
+        parser: { importDynamic: false },
       });
       config.module.rules.push({
         test: /unkernel[\\/]dist[\\/](node|web)\.mjs$/,

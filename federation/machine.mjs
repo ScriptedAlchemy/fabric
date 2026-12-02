@@ -30,6 +30,14 @@ function isKernel(value) {
 export async function boot(kernel, options) {
   if (!isKernel(kernel)) [kernel, options] = [kernel?.kernel, kernel];
   options ??= {};
+  if (__UNKERNEL_USER_PAGE_GRANTS__) {
+    if (options.fabric) throw new FabricUnavailableError("user-page-grants", "the software pager covers one inline guest CPU");
+    if (typeof options.userPageGrant !== "function") throw new TypeError("This kernel requires a userPageGrant callback");
+    const { createKernelOn } = await import("../third_party/unkernel/js/core/instance.ts");
+    const image = kernel ?? await host.readAsset("unkernel.wasm");
+    return createKernelOn({ defaultKernel: () => image }, { ...options, kernel: image });
+  }
+  if (options.userPageGrant) throw new FabricUnavailableError("user-page-grants", "choose a remote built with user-page grant checks");
   if (!options.fabric) return host.boot(kernel, options);
   if (options.restore !== undefined) throw distributedSnapshotError();
   if ((options.fabric.role ?? "primary") !== "primary") throw new RangeError("boot() starts the primary; call join() on the secondary");
