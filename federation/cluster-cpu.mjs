@@ -1,3 +1,4 @@
+import irqWorkerSource from "./fabric/irq-worker.cjs?workerSource";
 import { distributedSnapshotError } from "./fabric/errors.mjs";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -42,26 +43,11 @@ function session({ control, paging }, signal) {
   };
 }
 
-// Wasm wait queues belong to one V8 process. Linux records the interrupt in
-// coherent RAM before notifying and rechecks the word after a wake.
-function relayWakeups(memory, wordSlots, irqWord0) {
-  const words = new Int32Array(memory.buffer);
-  const addresses = irqWord0 ? [irqWord0] : [];
-  const timer = setInterval(() => {
-    for (const slot of wordSlots) {
-      const address = Atomics.load(words, slot / 4) >>> 0;
-      if (address) {
-        addresses.push(address);
-        wordSlots.delete(slot);
-      }
-    }
-    for (const address of addresses) {
-      const index = address / 4;
-      if (Atomics.load(words, index)) Atomics.notify(words, index);
-    }
-  }, 2);
-  timer.unref();
-  return () => clearInterval(timer);
+function relayWakeups(memory, slots, irqWord0, onError) {
+  const worker = new Worker(irqWorkerSource, { eval: true, name: "unkernel-irq-relay",
+    workerData: { buffer: memory.buffer, slots, irqWord0 } });
+  worker.once("error", onError);
+  return () => worker.terminate();
 }
 
 // Other processes competing for this host during a measurement.
@@ -125,7 +111,6 @@ export async function bootClusterKernel(kernel, {
   const channel = session(peer, signal);
   const localWorkers = [];
   const startingCpus = [];
-  const irqSlots = new Set();
   const handlers = new Map();
   let vm, pager, stopWaking, closed, bootError;
   let stopping = false;
@@ -141,7 +126,7 @@ export async function bootClusterKernel(kernel, {
 
   async function shutdown(exit) {
     stopping = true;
-    stopWaking?.();
+    await stopWaking?.();
     clearInterval(modelTimer);
     clearInterval(residencyTimer);
     const finalModel = Boolean(store && pager && bootReady &&
@@ -244,7 +229,6 @@ export async function bootClusterKernel(kernel, {
           }
           const irqWordSlot = profile + 56 + init.cpu * 4;
           if (init.cpu < primaryCpus) {
-            irqSlots.add(irqWordSlot);
             return {
               listen(h) { localWorkers.push(startWorker(workerSource, init, h.message, h.error)); },
               terminate() {},
@@ -268,7 +252,8 @@ export async function bootClusterKernel(kernel, {
               }, 2000);
               residencyTimer.unref();
             }
-            stopWaking = relayWakeups(init.memory, irqSlots, init.irqWord0);
+            const slots = Array.from({ length: primaryCpus - 1 }, (_, i) => profile + 56 + (i + 1) * 4);
+            stopWaking = relayWakeups(init.memory, slots, init.irqWord0, error => vm.kernel.fatal(error.message));
             receiver = receiveCpuEvents();
             receiver.catch(error => { if (!stopping) vm.kernel.fatal(error.message); });
           }
@@ -370,7 +355,6 @@ export async function runClusterSecondary(kernel, {
   if (typeof workerSource !== "string" || !workerSource) throw new TypeError("Missing cluster CPU worker source");
   const channel = session({ control, paging }, signal);
   const workers = [];
-  const irqSlots = new Set();
   let memory, pager, output, stopWaking, primaryCpus, totalCpus, memberFirst, memberCount, guestJit, modelEnabled = false, finalModel = false;
   try {
     const module = await loadKernelModule(kernel, { smp: true });
@@ -415,7 +399,8 @@ export async function runClusterSecondary(kernel, {
         pager = seed ? attach(memory, channel.fd, false, seed) : attach(memory, channel.fd, false);
         if (modelEnabled && typeof pager.exportModel !== "function") throw new Error("Secondary pager lacks model export");
         log(`[fabric] ${hostname()} attached ${start.memoryMiB} MiB`);
-        stopWaking = relayWakeups(memory, irqSlots);
+        const slots = Array.from({ length: count }, (_, i) => start.irqWordSlot + i * 4);
+        stopWaking = relayWakeups(memory, slots, 0, error => control.destroy(error));
         const ring = new ConsoleRing(new SharedArrayBuffer(start.consoleBytes));
         output = new ConsoleRingReader(ring, batch => {
           channel.send({ type: "console", bytes: Buffer.from(batch.bytes).toString("base64") });
@@ -427,7 +412,6 @@ export async function runClusterSecondary(kernel, {
           first !== memberFirst || count !== memberCount || start.cpu !== memberFirst + workers.length || workers.length >= memberCount) {
         throw new Error("Invalid remote vCPU placement");
       }
-      irqSlots.add(start.irqWordSlot);
       const event = m => {
         if (m.t === "err") m = { ...m, bytes: Buffer.from(m.bytes).toString("base64") };
         if (["running", "fatal", "trap"].includes(m.t)) log(`[fabric] CPU ${start.cpu}: ${JSON.stringify(m)}`);
@@ -443,7 +427,7 @@ export async function runClusterSecondary(kernel, {
     if (!control.destroyed) channel.send({ type: "error", error: error.message });
     throw error;
   } finally {
-    stopWaking?.();
+    await stopWaking?.();
     await Promise.all(workers.map(stop => stop()));
     output?.take();
     output?.stop();

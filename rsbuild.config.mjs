@@ -105,6 +105,7 @@ export default defineConfig({
   tools: {
     rspack(config, { environment }) {
       if (["node", "web"].includes(environment.name)) config.entry = {};
+      config.module.rules.push({ resourceQuery: /^\?workerSource$/, type: "asset/source" });
       if (environment.name === "web") {
         // URL-keyed chunks allow the same page to switch remote origins.
         config.output.chunkFormat = "module";
