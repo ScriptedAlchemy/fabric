@@ -32,6 +32,10 @@ const policy = normalizePolicy({
   ownership: requested === "0" ? "off" : requested,
   predictor: readAhead ? "window" : "off", window: Number(process.env.PAGER_WINDOW ?? 2),
   compression: compression ? "lz4" : "off", measure: benchmark || measureProof,
+  // PAGER_HOLD_US=200 keeps a page a host has just won; PAGER_HOLD=adaptive makes it a per-page ceiling.
+  ...(process.env.PAGER_HOLD_US && { holdUs: Number(process.env.PAGER_HOLD_US) }),
+  ...(process.env.PAGER_HOLD && { hold: process.env.PAGER_HOLD }),
+  ...(process.env.PAGER_POLL_US && { pollUs: Number(process.env.PAGER_POLL_US) }),
 });
 const rspackDisk = process.env.PAGER_RSPACK_DISK;
 const modelPath = policy.ownership === "logistic"

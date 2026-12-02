@@ -162,7 +162,7 @@ Past 200 µs the waits stop falling while each one lengthens: the mean wait was 
 | adaptive, 400 µs ceiling | 58.0 (50.3–61.7) | 797 k | 1.11 (0.90–1.40) | 47 k |
 | adaptive, 1,000 µs ceiling | 48.5 (41.0–59.2) | 406 k | 1.25 (1.11–1.43) | 40 k |
 
-The adaptive rule made fewer page waits but was not measurably faster than a fixed 200 µs: its ranges overlap the fixed arm's on shared writes, and it was slower on the pipelines. Without a hold the pipelines varied from 86 s to 700 s between runs. The hold stays off by default until it has run on the Cargo and XZ workloads.
+The adaptive rule made fewer page waits but was not measurably faster than a fixed 200 µs: its ranges overlap the fixed arm's on shared writes, and it was slower on the pipelines. Without a hold the pipelines varied from 86 s to 700 s between runs. The hold stays off by default until it has run on the Cargo and XZ workloads. The older cluster harness takes it as `PAGER_HOLD_US=200` (and `PAGER_HOLD=adaptive`, `PAGER_POLL_US`) on both hosts; that harness pages through bridge sockets, so it measures the hold without direct RDMA.
 
 ## Placement through run()
 
