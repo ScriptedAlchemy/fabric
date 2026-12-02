@@ -1,26 +1,61 @@
-// Discover the contracts on registered manifests, then ask the published provider for a live layout.
+// Registry entries bind a local Federation name to its manifest and trusted API origin.
 import { readFile } from "node:fs/promises";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { fabricDiscovery } from "../../federation/discovery.mjs";
 import { nodeRemotes } from "../../federation/node-remotes.mjs";
 
-const [name, entry, trustedOrigin, tokenFile, hosts] = process.argv.slice(2);
+const [registryFile, ...selection] = process.argv.slice(2);
+const registry = JSON.parse(await readFile(registryFile, "utf8"));
+const remotes = Object.entries(registry).map(([name, { entry }]) => ({ name, entry, type: "script" }));
 const catalog = new Map();
-const federation = createInstance({ name: "fabric_consumer_discovery",
-  plugins: [nodeRemotes(), fabricDiscovery(remote => catalog.set(remote.name, remote))],
-  remotes: [{ name, entry, type: "script" }] });
-await federation.preloadRemote([{ nameOrAlias: name, filter: () => false, share: false, depsRemote: false }]);
-const remote = catalog.get(name);
-if (!remote?.exposes.includes("compute")) throw new Error(name + " does not advertise compute");
-const compute = await federation.loadRemote(name + "/compute");
-const provider = await compute.open(async origin => {
-  if (origin !== trustedOrigin) throw new Error("No credential configured for " + origin);
-  return (await readFile(tokenFile, "utf8")).trim();
-});
-const status = await provider.capabilities();
-console.log(JSON.stringify({ remote, host: status.host, limits: status.limits, peer: status.peer, active: status.active }));
-if (hosts) {
-  const result = await provider.run("cat", ["/sys/devices/system/cpu/online"], { hosts: Number(hosts) });
-  if (result.exitCode !== 0 || result.placement.hosts.length !== Number(hosts)) throw new Error("Unexpected placement");
-  console.log(JSON.stringify({ online: result.stdout.trim(), placement: result.placement, timing: result.timing }));
+const federation = createInstance({ name: "physical_machines", remotes,
+  plugins: [nodeRemotes(), fabricDiscovery(remote => catalog.set(remote.name, remote))] });
+await federation.preloadRemote(remotes.map(({ name }) => ({
+  nameOrAlias: name, filter: () => false, share: false, depsRemote: false,
+})));
+const machines = new Map();
+for (const { name } of remotes) {
+  if (!catalog.get(name)?.exposes.includes("compute")) throw new Error(name + " does not advertise compute");
+  const compute = await federation.loadRemote(name + "/compute");
+  const provider = await compute.open(async origin => {
+    if (origin !== registry[name].origin) throw new Error("No credential configured for " + origin);
+    return (await readFile(registry[name].tokenFile, "utf8")).trim();
+  });
+  const status = await provider.capabilities();
+  machines.set(name, provider);
+  console.log(JSON.stringify({ name, host: status.host, hostCores: status.limits.hostCores,
+    hostMemoryMiB: status.capabilities.memoryMiB, pager: status.capabilities.userfaultfd, rdma: status.capabilities.rdma }));
+}
+async function run(names) {
+  const clients = names.map(name => {
+    if (!machines.has(name)) throw new Error("Unknown machine " + name);
+    return machines.get(name);
+  });
+  const [primary, ...peers] = clients;
+  if (peers.length && typeof primary.advert !== "function") throw new Error("Rebuild the primary remote with explicit peer selection support");
+  const result = await primary.run("cat", ["/sys/devices/system/cpu/online"],
+    { hosts: clients.length, ...(peers.length && { peers }) });
+  if (result.exitCode !== 0 || result.placement.hosts.length !== clients.length) throw new Error("Unexpected placement");
+  console.log(JSON.stringify({ selected: names, online: result.stdout.trim(), placement: result.placement }));
+}
+if (selection[0] === "--batch") {
+  const { runIndependent } = await federation.loadRemote(remotes[0].name + "/machine");
+  const count = 6;
+  const jobs = Array.from({ length: count }, (_, i) => ({
+    command: "sh", args: ["-ec", 'printf %s "$1"; head -c 67108864 /dev/zero | sha256sum', "sh", i + " "],
+  }));
+  const chosen = selection.length > 1 ? selection.slice(1) : [...machines.keys()];
+  const start = performance.now();
+  const results = await runIndependent(chosen.map(name => machines.get(name)), jobs);
+  const placements = results.map((result, index) => {
+    if (result.status === "rejected") throw result.reason;
+    const { stdout, exitCode, placement } = result.value;
+    if (exitCode !== 0 || stdout.trim() !== index + " 3b6a07d0d404fab4e23b6d34bc6696a6a312dd92821332385e5af7c01c421351  -") throw new Error("Incorrect batch result " + stdout);
+    return placement.hosts[0].name;
+  });
+  console.log(JSON.stringify({ selected: chosen, jobs: count, wallMs: Math.round(performance.now() - start), placements }));
+} else if (selection.length === 1 && selection[0] === "--each") {
+  await Promise.all(remotes.map(({ name }) => run([name])));
+} else if (selection.length) {
+  await run(selection);
 }

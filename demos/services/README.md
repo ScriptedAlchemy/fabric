@@ -7,7 +7,7 @@ The Python and Node services are **separate remotes**. Each has a Node script co
 | `python_service/machine` | `boot(options)` starts a fresh Linux VM. Use `vm.exec()` for your own command. A compatible Unkernel root image can be supplied through `distro`. |
 | `python_service/startup` | `install(vm)` unpacks the publisher's read-only runtime archive into that VM. `start(vm)` installs and starts the example HTTP service. `launch(options)` boots a fresh machine and starts the service. |
 | `node_service/state` | `resume(options)` downloads this publisher's checkpoint and returns an independent VM with the captured service process. Open a new connection with `vm.fetch()`. |
-| `spark_pair/compute` | `open(credentialFor)` resolves the advertised endpoint. The returned client queries live capabilities and submits work to the provider. |
+| `spark_a/compute` | `open(credentialFor)` resolves the advertised endpoint. The returned client queries live capabilities and submits work to the provider. |
 
 With these names registered in an ordinary Federation host, the following runs the caller's Python program and resumes a separate Node service.
 
@@ -52,13 +52,12 @@ Set `UNKERNEL_PROVIDER_URL` when building the named remote to publish `./compute
 Register the runtime plugin `fabricDiscovery(onRemote)` to observe expose names in Federation's manifest snapshots. Use `preloadRemote` to discover registered manifests or let discovery happen on a normal import. A snapshot here is Federation's manifest metadata. Guest RAM is downloaded only by the saved-machine API.
 
 ```js
-const compute = await federation.loadRemote("spark_pair/compute");
-const provider = await compute.open(origin => credentials.get(origin));
-const status = await provider.capabilities();
-const result = await provider.run("cat", ["/sys/devices/system/cpu/online"], { hosts: 2 });
-console.log(status.peer, result.placement, result.stdout);
+const open = async name => (await federation.loadRemote(name + "/compute")).open(origin => credentials.get(origin));
+const [sparkA, sparkB, mac] = await Promise.all(["spark_a", "spark_b", "mac"].map(open));
+const local = await mac.run("uname", ["-m"], { hosts: 1 });
+const distributed = await sparkA.run("cat", ["/sys/devices/system/cpu/online"], { peers: [sparkB] });
 ```
 
-The runnable [discovery consumer](../fabric/discover.mjs) checks that the manifest advertises compute, resolves a token for a trusted origin, reports provider and peer capacity, and prints Linux CPU placement and the selected transport. A publisher advertising compute must point to a running provider. Federation resolves the control endpoint. The provider admits the job, coordinates the two hosts before boot and verifies the RDMA channels. If RDMA is unavailable, the host transport policy permits TLS or explicitly enabled authenticated TCP on a private link. Loading a manifest alone does not join a machine or reserve resources.
+Each physical provider has its own remote name, manifest, API origin and credential. The [discovery consumer](../fabric/discover.mjs) accepts a JSON registry mapping each name to `{ entry, origin, tokenFile }`. Passing `--each` starts a separate Linux guest on every provider. Passing `--batch` measures six independent SHA-256 guest jobs across the available hosts. Explicit selection sends only the chosen peer's origin to the primary. The primary must implement authenticated `GET /v1/advert` and trust that origin before the client submits the job. Earlier servers can serve single-host jobs; explicit peer selection fails closed.
 
-The two-Spark trial discovered a provider over HTTP and reached it over HTTPS. Its configured peer offered 20 more cores. The selected RDMA route booted one guest with CPUs 0–39 and 2 GiB of configured RAM. Adding hardware to an already running guest, restoring a multi-host checkpoint and forming a three-host coherent guest require further implementation.
+The three-provider trial ran a 20-vCPU guest independently on each physical machine. The separate coherent-guest trial used two preconfigured Spark endpoints, negotiated both RDMA channels and booted Linux with CPUs 0–39 and 2 GiB of configured RAM. That run predates explicit per-job peer selection. Three-host page coherence, live hardware addition and distributed checkpoint/restore are open work.

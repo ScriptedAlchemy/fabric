@@ -14,6 +14,7 @@ import { runCommand } from "./fabric/run.mjs";
 export const { FabricUnavailableError } = host;
 export { encodeSnapshot, decodeSnapshot } from "unkernel";
 export { ComputeError, connect };
+export { runIndependent } from "./fabric/batch.mjs";
 
 function isKernel(value) {
   return value instanceof Uint8Array || value instanceof ArrayBuffer || value instanceof URL ||
