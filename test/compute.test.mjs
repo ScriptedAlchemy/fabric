@@ -211,6 +211,24 @@ test("cancelling a provider job aborts it and frees the slot; job errors keep th
   await assert.rejects(client.run("unavailable"), error => error instanceof FabricUnavailableError && error.capability === "rdma");
 });
 
+test("provider shutdown cancels a running guest and closes admission", async t => {
+  const started = Promise.withResolvers();
+  const { url, server, close } = await provider({
+    startJob: (_job, { signal }) => {
+      started.resolve();
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    },
+  });
+  t.after(close);
+  const client = connect(url, { token });
+  const running = client.run("sleep");
+  await started.promise;
+  server.cancelJobs();
+  await assert.rejects(running, /Provider is shutting down/);
+  assert.equal(server.active.size, 0);
+  await assert.rejects(client.run("new"), { status: 429 });
+});
+
 const peerKey = Buffer.alloc(32, 7);
 const kernel = { digest: `sha256:${"a".repeat(64)}`, cpuLimit: 6 };
 

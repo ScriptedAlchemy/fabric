@@ -164,7 +164,8 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
   const kernel = host.kernel ?? { digest: null, cpuLimit: config.kernelCpuLimit ?? config.maxCpus };
   const localCapabilities = host.capabilities ?? {};
   const links = host.links ?? (() => []);
-  const busy = () => active.size >= config.concurrency;
+  let closing = false;
+  const busy = () => closing || active.size >= config.concurrency;
   const freeCores = () => busy() ? 0 : Math.max(0, usableCores - [...active.values()].reduce((sum, slot) => sum + slot.cpus, 0));
 
   function ownOrigin() {
@@ -273,7 +274,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const { signal } = controller;
     const timer = setTimeout(() => controller.abort(new DOMException(`Job exceeded ${config.maxSeconds} s`, "TimeoutError")),
       config.maxSeconds * 1000);
-    const slot = { cpus: primaryCpus };
+    const slot = { cpus: primaryCpus, controller };
     active.set(id, slot);
     let heartbeat, outcome;
     const cleanup = async () => {
@@ -383,8 +384,12 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const joined = slot?.lease?.join();
     if (joined) return { ...joined, ...slot.placement, policy: slot.policy };
   };
-  server.cancelLeases = () => {
-    for (const { lease } of active.values()) lease?.cancel();
+  server.cancelJobs = () => {
+    closing = true;
+    for (const { controller, lease } of active.values()) {
+      controller?.abort(new DOMException("Provider is shutting down", "AbortError"));
+      lease?.cancel();
+    }
   };
   return server;
 }

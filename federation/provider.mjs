@@ -294,7 +294,7 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
     log("warning: plaintext HTTP on a non-loopback address; use --tls-key/--tls-cert outside a trusted network");
   }
   return { ...listening, async close() {
-    server.cancelLeases();
+    server.cancelJobs();
     await Promise.all([coordinator?.close(), listening.close()]);
   } };
 }
@@ -375,7 +375,14 @@ export async function main(argv, { remote, entry }) {
   const peerKey = values["peer-key-file"] && await secret(values["peer-key-file"], "Peer key file");
   const tls = values["tls-key"] && { key: await readFile(values["tls-key"]), cert: await readFile(values["tls-cert"]) };
   const listen = hostPort(values.listen ?? "127.0.0.1:7700", "--listen");
-  const { address } = await startProvider({ remote, listen, token, allowOrigins: values["allow-origin"], tls, transport, limits,
+  const { address, close } = await startProvider({ remote, listen, token, allowOrigins: values["allow-origin"], tls, transport, limits,
     origin: values.origin, trustedPeers: values["trust-peer"], peerKey, modelPath: values["model-path"], coordinationPort: numeric("coordination-port") }, entry);
+  const shutdown = () => {
+    process.off("SIGTERM", shutdown);
+    process.off("SIGINT", shutdown);
+    close().catch(error => { log(error.message); process.exitCode = 1; });
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
   process.stdout.write(`LISTENING ${JSON.stringify({ host: address.address, port: address.port })}\n`);
 }
