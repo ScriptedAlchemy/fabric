@@ -13,6 +13,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -482,7 +483,12 @@ class Pager {
 
   void give(uint32_t page, Op reply, bool keepCopy) {
     // A newly booted primary owns its untouched, demand-zero pages as well.
-    if (primary) install(page, zero.data(), false, true);
+    if (primary) {
+      unsigned char resident;
+      auto r = range(page);
+      check(mincore(reinterpret_cast<void*>(r.start), pageSize, &resident) == 0, "query page before grant");
+      if (!(resident & 1)) install(page, zero.data(), false, true);
+    }
     protect(page, true);
     queue(reply, page, reinterpret_cast<void*>(range(page).start), pageSize);
     if (!keepCopy) discard(page);
@@ -819,13 +825,25 @@ class Pager {
   }
 
   void sendSome() {
-    auto& packet = output.front();
-    ssize_t n = send(stream, packet.data() + outOffset, packet.size() - outOffset,
-                     MSG_NOSIGNAL | MSG_DONTWAIT);
+    iovec vectors[16];
+    size_t count = std::min(output.size(), std::size(vectors));
+    for (size_t i = 0; i < count; ++i) {
+      auto offset = i == 0 ? outOffset : 0;
+      vectors[i] = {output[i].data() + offset, output[i].size() - offset};
+    }
+    msghdr message{};
+    message.msg_iov = vectors;
+    message.msg_iovlen = count;
+    auto n = count == 1 ? send(stream, vectors[0].iov_base, vectors[0].iov_len, MSG_NOSIGNAL | MSG_DONTWAIT)
+                        : sendmsg(stream, &message, MSG_NOSIGNAL | MSG_DONTWAIT);
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
     check(n > 0, "send");
-    outOffset += n;
-    if (outOffset == packet.size()) {
+    while (n > 0) {
+      auto& packet = output.front();
+      size_t sent = std::min(static_cast<size_t>(n), packet.size() - outOffset);
+      n -= sent;
+      outOffset += sent;
+      if (outOffset < packet.size()) break;
       Header h;
       memcpy(&h, packet.data(), sizeof(h));
       auto flags = ntohl(h.op);
@@ -853,12 +871,12 @@ class Pager {
       require(!(p[0].revents & (POLLERR | POLLNVAL)) &&
               !(p[1].revents & (POLLERR | POLLHUP | POLLNVAL)), "pager descriptor error");
       if (p[0].revents & (POLLIN | POLLHUP)) receive();
-      if (p[0].revents & POLLOUT) sendSome();
       if (p[1].revents & POLLIN) onFault();
       if (p[2].revents & POLLIN) { uint64_t tick; check(read(control, &tick, sizeof(tick)) == sizeof(tick), "eventfd"); }
       if (successors && !(p[1].revents & POLLIN)) issueLearned(*successors);
       if (contextual && !(p[1].revents & POLLIN)) issueLearned(*contextual);
       if (windowLimit > 2 && !(p[1].revents & POLLIN)) issueWindow();
+      if (!output.empty() && (!(p[0].events & POLLOUT) || (p[0].revents & POLLOUT))) sendSome();
     }
   }
 };

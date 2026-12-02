@@ -42,7 +42,7 @@ async function connectWhenReady(path, signal, child) {
 // private UNIX stream over verbs SEND/RECV. Only its queue coordinates leave
 // through `exchange`. Its stdin stays open for the life of this process, so
 // the bridge exits with its owner.
-async function rdmaChannel(channel, { directory, device, port = 1, gidIndex = 5, peerAddress, exchange, pollUs, base, signal }) {
+async function rdmaChannel(channel, { directory, device, port = 1, gidIndex = 5, peerAddress, exchange, pollUs = channel === "paging" ? 40 : 0, base, signal }) {
   const bridge = await resolveNative("rdma-link", { base });
   if (!bridge.path) throw new Error(bridge.reason);
   const path = join(directory, `${channel}.rdma`);

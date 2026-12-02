@@ -2,6 +2,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sched.h>
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -58,6 +59,7 @@ struct Link {
   ibv_cq *cq;
   ibv_qp *qp;
   ibv_mr *mr;
+  unsigned inlineBytes;
   std::vector<unsigned char> bytes = std::vector<unsigned char>(depth * 2 * block);
   std::vector<unsigned> available;
   struct Ready { unsigned id, length, offset; };
@@ -82,8 +84,15 @@ struct Link {
     pd = ibv_alloc_pd(ctx);
     events = ibv_create_comp_channel(ctx);
     need(pd && events, "protection domain and event channel");
-    cq = ibv_create_cq(ctx, depth * 2 + 4, nullptr, events, 0);
+    // Independent Fabric channels otherwise all deliver interrupts on vector zero.
+    int cpu = sched_getcpu();
+    int vector = cpu >= 0 && ctx->num_comp_vectors > 0 ? cpu % ctx->num_comp_vectors : 0;
+    cq = ibv_create_cq(ctx, depth * 2 + 4, nullptr, events, vector);
     need(cq && ibv_req_notify_cq(cq, 0) == 0, "arm completion queue");
+    ibv_modify_cq_attr attr{};
+    attr.attr_mask = IBV_CQ_ATTR_MODERATE;
+    attr.moderate.cq_count = 1;
+    const bool immediateEvents = ibv_modify_cq(cq, &attr) == 0;
     mr = ibv_reg_mr(pd, bytes.data(), bytes.size(), IBV_ACCESS_LOCAL_WRITE);
     need(mr, "register local staging buffers");
     ibv_qp_init_attr init{};
@@ -91,7 +100,11 @@ struct Link {
     init.qp_type = IBV_QPT_RC;
     init.cap.max_send_wr = init.cap.max_recv_wr = depth;
     init.cap.max_send_sge = init.cap.max_recv_sge = 1;
-    qp = ibv_create_qp(pd, &init);
+    auto withInline = init;
+    withInline.cap.max_inline_data = 64;
+    qp = ibv_create_qp(pd, &withInline);
+    inlineBytes = qp ? withInline.cap.max_inline_data : 0;
+    if (!qp) qp = ibv_create_qp(pd, &init);
     need(qp, "create reliable connected queue pair");
     ibv_qp_attr a{};
     a.qp_state = IBV_QPS_INIT; a.port_num = port;
@@ -119,6 +132,7 @@ struct Link {
     need(ibv_modify_qp(qp, &a, IBV_QP_STATE | IBV_QP_TIMEOUT | IBV_QP_RETRY_CNT | IBV_QP_RNR_RETRY |
          IBV_QP_SQ_PSN | IBV_QP_MAX_QP_RD_ATOMIC) == 0, "connect send queue");
     std::fprintf(stderr, "RDMA connected %s -> %s\n", local, remote);
+    std::fprintf(stderr, "RDMA vector %d, inline %u bytes, immediate completion events %s\n", vector, inlineBytes, immediateEvents ? "enabled" : "unavailable");
   }
 
   ibv_sge segment(unsigned id, unsigned length) {
@@ -139,6 +153,7 @@ struct Link {
     auto s = segment(id, n);
     ibv_send_wr w{}, *bad;
     w.wr_id = id; w.sg_list = &s; w.num_sge = n ? 1 : 0; w.opcode = IBV_WR_SEND; w.send_flags = IBV_SEND_SIGNALED;
+    if (n > 0 && n <= inlineBytes) w.send_flags |= IBV_SEND_INLINE;
     need(ibv_post_send(qp, &w, &bad) == 0, "post send");
     localEof = !n; txBytes += n;
   }
@@ -181,7 +196,12 @@ struct Link {
     using Clock = std::chrono::steady_clock;
     auto deadline = Clock::time_point::min();
     while (!(localEof && peerEof && ready.empty() && available.size() == depth)) {
+      bool wasEmpty = ready.empty();
       completions();
+      if (wasEmpty && !ready.empty()) {
+        writeTo(fd);
+        if (spinUs) deadline = Clock::now() + std::chrono::microseconds(spinUs);
+      }
       if (localEof && peerEof && ready.empty() && available.size() == depth) break;
       short io = (!localEof && !available.empty() ? POLLIN : 0) | (!ready.empty() ? POLLOUT : 0);
       pollfd fds[] = {{events->fd, POLLIN, 0}, {io ? fd : -1, io, 0}, {STDIN_FILENO, POLLIN, 0}};
