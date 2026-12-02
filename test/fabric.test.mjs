@@ -13,6 +13,9 @@ import { normalizePolicy, pagerArguments, pagerAttach } from "../federation/fabr
 import { openPeer } from "../federation/fabric/transport.mjs";
 
 test("page policies map to the native pager's arguments", () => {
+  assert.throws(() => pagerArguments({ latencyAware: true }), /requires online learning/);
+  assert.throws(() => pagerArguments({ latencyAware: 1 }), /boolean/);
+  assert.deepEqual(pagerArguments({ ownership: "logistic", latencyAware: true }).slice(9), [null, 0, false, true]);
   assert.deepEqual(pagerArguments(), [true, true, false, false, 2, false]);
   assert.deepEqual(pagerArguments({ predictor: "off", measure: false }),
     [false, false, false, false, 2, false]);
@@ -296,7 +299,7 @@ test("the authenticated TCP server rejects a client without the session key", as
 test("a fabric pager's ownership weights open in the exported ownership model", async () => {
   const { fabricOwnership } = await import("../federation/fabric/ownership.mjs");
   const { createOwnershipModel } = await import("../federation/ownership-model.mjs");
-  const learned = new Float32Array(91);
+  const learned = new Float32Array(1307);
   learned[0] = 0.4; learned[1] = 1.5; learned[85] = -0.25;
   const pager = { ownershipWeights: () => learned.slice() };
   const ownership = fabricOwnership(pager, normalizePolicy({ ownership: "logistic" }), { restored: true, checkpoints: 2 });

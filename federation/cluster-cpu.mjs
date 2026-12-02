@@ -162,6 +162,9 @@ export async function bootClusterKernel(kernel, {
       throw new RangeError(`The bundled kernel supports ${bundledCpuLimit} CPUs; this guest needs ${cpus}. Build the remote with a larger SMP kernel.`);
     }
     if (memoryMiB > hello.maxMemoryMiB) throw new RangeError("Guest exceeds secondary memory budget");
+    if ((modelPath !== undefined || policy?.latencyAware) && hello.modelFormat !== 3) {
+      throw new Error("A fabric member lacks the current online resource model format");
+    }
     if (modelPath !== undefined) {
       if (policy && policy.ownership !== "logistic") throw new Error("modelPath requires logistic ownership on both hosts");
       if (hello.pageModel !== 1) throw new Error("Secondary lacks page model checkpoint support");
@@ -359,7 +362,7 @@ export async function runClusterSecondary(kernel, {
   try {
     const module = await loadKernelModule(kernel, { smp: true });
     const memory64 = moduleIsMemory64(module);
-    channel.send({ type: "ready", resumeControl: 1, cpuRanges: 1, digest: sha256(kernel), pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB,
+    channel.send({ type: "ready", resumeControl: 1, cpuRanges: 1, digest: sha256(kernel), modelFormat: 3, pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB,
       policy, capabilities: capabilities && { coherentPaging: capabilities.coherentPaging?.backend, userfaultfd: capabilities.userfaultfd?.available === true, lz4: capabilities.lz4?.available === true,
         threadIds: capabilities.userfaultfd?.threadIds === true } });
     expect(await channel.receive(), "clock");

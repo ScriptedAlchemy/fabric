@@ -114,8 +114,11 @@ struct PageProfile {
   std::atomic<uint32_t> reads{0}, writes{0};
   uint64_t started = 0;
   Access desired = NONE;
+  uint8_t context = 0;
+  bool upgrade = false;
 };
 struct OwnershipObservation {
+  uint8_t context = 0;
   float probability = 0;
   int8_t score = 0;
 };
@@ -198,12 +201,13 @@ class Pager {
   std::atomic<uint64_t> ownershipMlObserved{0}, ownershipMlEvaluated{0};
   std::atomic<double> ownershipMlBrierSum{0};
   uint64_t initialTrainingCount = 0;
-  std::array<float, 91> initialWeights{};
+  std::array<float, OwnershipLogistic::count> initialWeights{};
   uint32_t modelRestored = 0;
+  std::atomic<uint64_t> grantSamples{0}, costChangedDecisions{0};
   std::vector<PageProfile> profile;
   Pager(std::shared_ptr<BackingStore> memory, std::shared_ptr<Wire> link, bool primary, bool ahead, bool measure,
         bool compress, unsigned maxReadAhead, bool predictOwnership,
-        std::optional<std::span<const uint8_t>> seed, int pollUs, unsigned holdUs, bool adaptive)
+        std::optional<std::span<const uint8_t>> seed, int pollUs, unsigned holdUs, bool adaptive, bool latencyAware)
       : backing(std::move(memory)), wire(std::move(link)),
 #ifndef __APPLE__
         uffd(syscall(SYS_userfaultfd, UFFD_USER_MODE_ONLY | O_NONBLOCK | O_CLOEXEC)),
@@ -211,7 +215,7 @@ class Pager {
 #endif
         pageSize(fabricPageSize), length(backing->ByteLength()),
         base(static_cast<uint8_t*>(backing->Data())), primary(primary),
-        profile(measure ? length / pageSize : 0), pages(length / pageSize), ownershipModel(predictOwnership),
+        profile(measure || predictOwnership ? length / pageSize : 0), pages(length / pageSize), ownershipModel(predictOwnership),
         ahead(ahead), observations(predictOwnership ? pages.size() : 0),
         windowLimit(ahead ? maxReadAhead : 2), zero(pageSize),
         codec(compress ? std::make_unique<Lz4>() : nullptr), decoded(compress ? pageSize : 0) {
@@ -230,6 +234,8 @@ class Pager {
     pollNs = uint64_t(pollUs < 0 ? wire->defaultPollUs() : unsigned(pollUs)) * 1000;
     holdNs = uint64_t(holdUs) * 1000;
     adaptiveHold = adaptive;
+    useLatency = latencyAware;
+    direct = !strcmp(wire->kind(), "rdma-direct");
 
 #ifdef __APPLE__
     darwin = std::make_unique<DarwinFaults>(base, length, pageSize, primary);
@@ -391,7 +397,14 @@ class Pager {
   size_t outOffset = 0;
   bool helloDone = false, tookFault = false;
   uint64_t pollNs = 0, holdNs = 0;
-  bool adaptiveHold = false;
+  bool adaptiveHold = false, useLatency = false, direct = false;
+  unsigned activeDemands = 0;
+  float recentGrantUs = 0;
+  uint8_t context(const State& p, uint64_t now) const {
+    unsigned cost = recentGrantUs < 100 ? 0 : recentGrantUs < 500 ? 1 : recentGrantUs < 2000 ? 2 : 3;
+    return cost | (primary ? 4 : 0) | (p.surrendered && now - p.surrendered < bounceNs ? 8 : 0) |
+           (activeDemands > 1 ? 16 : 0) | (direct ? 32 : 0);
+  }
   static constexpr uint64_t bounceNs = 2'000'000;
   // Requests to surrender a page this host only just won. A contended page
   // otherwise changes hands on every write and neither host makes progress.
@@ -519,7 +532,7 @@ class Pager {
     double error = double(observed.probability) - double(wrote);
     ownershipMlBrierSum.fetch_add(error * error, std::memory_order_relaxed);
     ++ownershipMlEvaluated;
-    logistic.train(page, observed.score, wrote);
+    logistic.train(page, observed.score, wrote, observed.context);
     p.upgradeScore = std::clamp(int(p.upgradeScore) + (wrote ? 1 : -2), -3, 5);
     if (p.auditUpgrade) {
       ++ownershipAudited;
@@ -674,7 +687,12 @@ class Pager {
     auto& sample = profile[page];
     (access == READ ? sample.reads : sample.writes).fetch_add(1, std::memory_order_relaxed);
     sample.desired = std::max(sample.desired, access);
-    if (!sample.started) sample.started = nanos();
+    if (!sample.started) {
+      sample.started = nanos();
+      sample.context = context(pages[page], sample.started);
+      sample.upgrade = pages[page].owner == SHARED && access == WRITE;
+      ++activeDemands;
+    }
   }
 
   void granted(uint32_t page) {
@@ -686,7 +704,15 @@ class Pager {
     auto& sample = profile[page];
     bool writable = pages[page].owner == (primary ? PRIMARY : SECONDARY);
     if (sample.started && (writable || (pages[page].owner == SHARED && sample.desired == READ))) {
-      waitNs += nanos() - sample.started;
+      const uint64_t elapsed = nanos() - sample.started;
+      waitNs += elapsed;
+      --activeDemands;
+      if (ownershipModel) {
+        const float micros = std::clamp(float(elapsed) / 1000, 1.0f, 1'000'000.0f);
+        recentGrantUs += (micros - recentGrantUs) / 32;
+        logistic.trainGrant(sample.context, sample.upgrade, micros);
+        ++grantSamples;
+      }
       ++waited;
       sample.started = 0;
       sample.desired = NONE;
@@ -720,9 +746,11 @@ class Pager {
     if (ownershipModel && newRead && !p.speculative) {
       auto& sample = observations[page];
       sample.score = p.upgradeScore;
-      sample.probability = logistic.predict(page, sample.score);
-      bool eligible = sample.probability >= 0.80f;
+      sample.context = context(p, nanos());
+      sample.probability = logistic.predict(page, sample.score, sample.context);
+      bool eligible = sample.probability >= (useLatency ? logistic.writeThreshold(sample.context) : .80f);
       ++ownershipMlObserved;
+      if (useLatency && eligible != (sample.probability >= .80f)) ++costChangedDecisions;
       p.auditUpgrade = eligible && (++p.upgradeVisits % 4 == 0);
       p.observingUpgrade = !eligible || p.auditUpgrade;
       if (!p.observingUpgrade) {
@@ -1044,7 +1072,7 @@ void attach(const FunctionCallbackInfo<Value>& args) {
   auto ctx = isolate->GetCurrentContext();
   try {
     auto* held = args.Length() >= 2 ? holderOf(isolate, ctx, args[1]) : nullptr;
-    require(args.Length() >= 3 && args.Length() <= 15 &&
+    require(args.Length() >= 3 && args.Length() <= 16 &&
             (args.Length() < 4 || args[3]->IsBoolean()) && (args.Length() < 5 || args[4]->IsBoolean()) &&
             (args.Length() < 6 || args[5]->IsBoolean()) && (args.Length() < 7 || args[6]->IsBoolean()) &&
             (args.Length() < 8 || (args[7]->IsUint32() && args[7].As<Uint32>()->Value() >= 2 &&
@@ -1057,8 +1085,11 @@ void attach(const FunctionCallbackInfo<Value>& args) {
             (args.Length() < 13 || args[12]->IsNull() || (args[12]->IsUint32() && args[12].As<Uint32>()->Value() <= 5000)) &&
             (args.Length() < 14 || (args[13]->IsUint32() && args[13].As<Uint32>()->Value() <= 5000)) &&
             (args.Length() < 15 || args[14]->IsBoolean()) &&
+            (args.Length() < 16 || args[15]->IsBoolean()) &&
             (args[1]->IsInt32() || held) && args[2]->IsBoolean(),
-            "attach requires (WebAssembly.Memory, connectedFd | wire, primary[, readAhead, profile, compression, false, maxReadAhead (2..32), false, predictOwnership, modelSeed, ownershipPolicy, pollMicroseconds (0..5000) | null, holdMicroseconds (0..5000), adaptiveHold])");
+            "attach requires (WebAssembly.Memory, connectedFd | wire, primary[, readAhead, profile, compression, false, maxReadAhead (2..32), false, predictOwnership, modelSeed, ownershipPolicy, pollMicroseconds (0..5000) | null, holdMicroseconds (0..5000), adaptiveHold, latencyAware])");
+    require(args.Length() < 16 || !args[15]->IsTrue() || args[9]->IsTrue(),
+            "Latency-aware ownership requires online learning");
     require(!held || held->wire != nullptr, "RDMA wire is closed");
     int pollUs = args.Length() >= 13 && args[12]->IsUint32() ? int(args[12].As<Uint32>()->Value()) : -1;
     unsigned holdUs = args.Length() >= 14 ? args[13].As<Uint32>()->Value() : 0;
@@ -1090,7 +1121,7 @@ void attach(const FunctionCallbackInfo<Value>& args) {
                                          args.Length() >= 5 && args[4]->IsTrue(),
                                          args.Length() >= 6 && args[5]->IsTrue(),
                                          args.Length() >= 8 ? args[7].As<Uint32>()->Value() : 2,
-                                         ownership, seed, pollUs, holdUs, adaptive);
+                                         ownership, seed, pollUs, holdUs, adaptive, args.Length() >= 16 && args[15]->IsTrue());
     auto stats = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
       auto i = a.GetIsolate();
       auto c = i->GetCurrentContext();
@@ -1109,6 +1140,8 @@ void attach(const FunctionCallbackInfo<Value>& args) {
       result->Set(c, String::NewFromUtf8Literal(i, "wireBytesReceived"), Number::New(i, p->incoming.wireBytes.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "prefetched"), Number::New(i, p->prefetched.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "prefetchInFlight"), Number::New(i, p->inFlight.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "grantLatencySamples"), Number::New(i, p->grantSamples.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "latencyChangedDecisions"), Number::New(i, p->costChangedDecisions.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "ownershipPredictions"), Number::New(i, p->ownershipPredictions.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "modelRestored"), Number::New(i, p->modelRestored)).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "ownershipAudited"), Number::New(i, p->ownershipAudited.load())).Check();

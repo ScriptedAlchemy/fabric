@@ -14,7 +14,7 @@ function samples(seed, n, drift) {
   const next = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return seed >>> 0; };
   return Array.from({ length: n }, () => {
     const page = next(), score = next() % 9 - 3;
-    return { page, score, wrote: drift ? score < 1 : score >= 1 };
+    return { page, score, context: page % 64, grantUs: 20 + page % 3000, upgrade: score > 0, wrote: drift ? score < 1 : score >= 1 };
   });
 }
 const corpus = {
@@ -61,19 +61,20 @@ async function nativeReference(t) {
 #include <cstdio>
 int main() {
   OwnershipLogistic model;
-  unsigned page; int score, wrote;
-  while (std::scanf("%u %d %d", &page, &score, &wrote) == 3) {
-    float p = model.predict(page, score);
+  unsigned page, context, us, upgrade; int score, wrote;
+  while (std::scanf("%u %d %d %u %u %u", &page, &score, &wrote, &context, &us, &upgrade) == 6) {
+    float p = model.predict(page, score, context);
     std::fwrite(&p, sizeof(p), 1, stdout);
-    model.train(page, score, wrote != 0);
+    model.train(page, score, wrote != 0, context);
+    model.trainGrant(context, upgrade != 0, us);
   }
   std::fwrite(model.weights.data(), sizeof(float), model.weights.size(), stdout);
 }`,
   });
-  const input = [...corpus.first, ...corpus.second].map(x => [x.page, x.score, +x.wrote].join(" ")).join("\n");
+  const input = [...corpus.first, ...corpus.second].map(x => [x.page, x.score, +x.wrote, x.context, x.grantUs, +x.upgrade].join(" ")).join("\n");
   const bytes = execFileSync(binary, [], { input });
   const values = Array.from({ length: bytes.length / 4 }, (_, i) => bytes.readFloatLE(i * 4));
-  return { predictions: values.slice(0, -91), weights: values.slice(-91) };
+  return { predictions: values.slice(0, -1307), weights: values.slice(-1307) };
 }
 
 function maximumError(actual, expected) {
@@ -108,12 +109,27 @@ test("ownership model validates the whole batch before updating", async () => {
   await assert.rejects(model.train([corpus.first[0], { page: 0x100000000, score: 0, wrote: false }]), /uint32/);
   await assert.rejects(model.train([{ page: 0, score: 3 }]), /outcome/);
   await assert.rejects(model.predict([{ page: 0, score: -4 }]), /score/);
-  assert.deepEqual(await model.exportWeights(), new Float32Array(91));
+  assert.deepEqual(await model.exportWeights(), new Float32Array(1307));
   assert.deepEqual(await model.predict([]), new Float32Array());
   await model.dispose();
   await assert.rejects(model.exportWeights(), /disposed/);
   await assert.rejects(createOwnershipModel({ weights: new Float32Array(3) }), /91/);
   await assert.rejects(createOwnershipModel({ weights: new Float32Array(91).fill(NaN) }), /finite/);
+});
+
+test("a migrated learner separates opposite write outcomes for the same page by context", async () => {
+  const legacy = new Float32Array(91);
+  legacy[0] = 0.125;
+  const model = await createOwnershipModel({ device: null, weights: legacy });
+  try {
+    const initial = await model.exportWeights();
+    assert.deepEqual(initial.slice(0, 91), legacy);
+    assert.ok(initial.slice(91).every(weight => weight === 0));
+    const observations = [0, 1].map(context => ({ page: 42, score: 0, context, wrote: Boolean(context) }));
+    await model.train(Array.from({ length: 1000 }, (_, i) => observations[i % 2]));
+    const [cold, hot] = await model.predict(observations);
+    assert.ok(cold < 0.05 && hot > 0.95);
+  } finally { await model.dispose(); }
 });
 
 test("hardware WebGPU batches match native ownership SGD", { skip: process.env.OWNERSHIP_WEBGPU !== "1" }, async t => {

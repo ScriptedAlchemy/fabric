@@ -71,8 +71,9 @@ class PagerModelFormat {
       occupied.set(slot);
     }
   }
-  static void validateWeight(float weight) {
+  static void validateWeight(float weight, unsigned index) {
     valid(std::isfinite(weight) && std::abs(weight) <= std::numeric_limits<float>::max() / 8);
+    if (index >= OwnershipLogistic::costBase) valid(weight >= 0 && weight <= 1'000'000);
   }
 
  public:
@@ -84,7 +85,7 @@ class PagerModelFormat {
                                    const OwnershipLogistic& logistic) {
     valid(pageSize && pages);
     std::vector<uint8_t> out;
-    for (uint32_t word : {magic, 2u, 2u, pageSize, pages, 0u, 0u})
+    for (uint32_t word : {magic, 3u, 2u, pageSize, pages, 0u, 0u})
       put(out, word, 4);
     out.insert(out.end(), legacyHeads, 6);
     uint32_t scores = 0;
@@ -98,8 +99,9 @@ class PagerModelFormat {
     }
     for (unsigned i = 0; i < 4; ++i) out[24 + i] = uint8_t(scores >> (8 * i));
     put(out, logistic.trainingCount, 8);
-    for (float weight : logistic.weights) {
-      validateWeight(weight);
+    for (unsigned i = 0; i < logistic.weights.size(); ++i) {
+      float weight = logistic.weights[i];
+      validateWeight(weight, i);
       put(out, std::bit_cast<uint32_t>(weight), 4);
     }
     put(out, crc(out), 4);
@@ -117,13 +119,13 @@ class PagerModelFormat {
     auto version = get(bytes, pos, 4), flags = get(bytes, pos, 4);
     bool legacy = flags & 1, hasScores = flags & 2;
     valid(flags <= 3 && (!hasScores || ownership) &&
-          (version == 1 || (version == 2 && hasScores && logistic)));
+          (version == 1 || ((version == 2 || version == 3) && hasScores && logistic)));
     valid(get(bytes, pos, 4) == pageSize && get(bytes, pos, 4) == pages);
     auto entries = get(bytes, pos, 4), scores = get(bytes, pos, 4);
     valid(entries <= maxEntries && (legacy || !entries) &&
           scores <= std::min(pages, maxScores) && (hasScores || !scores) &&
           checksum == headerBytes + entries * entryBytes + scores * scoreBytes +
-                      (version == 2 ? logisticBytes : 0));
+                      (version == 3 ? logisticBytes : version == 2 ? 8 + 91 * 4 : 0));
     skipLegacyEntries(bytes, pos, uint32_t(entries), legacy, pages);
     size_t startScores = pos;
     uint32_t previous = 0;
@@ -133,11 +135,13 @@ class PagerModelFormat {
       previous = uint32_t(page);
     }
     OwnershipLogistic restored;
-    if (version == 2) {
+    if (version >= 2) {
       restored.trainingCount = get(bytes, pos, 8);
-      for (float& weight : restored.weights) {
+      const unsigned count = version == 2 ? 91 : OwnershipLogistic::count;
+      for (unsigned i = 0; i < count; ++i) {
+        float& weight = restored.weights[i];
         weight = std::bit_cast<float>(uint32_t(get(bytes, pos, 4)));
-        validateWeight(weight);
+        validateWeight(weight, i);
       }
     }
 
@@ -147,7 +151,7 @@ class PagerModelFormat {
       setScore(page, int8_t(int(get(bytes, pos, 1)) - 3));
     }
     if (logistic) *logistic = restored;
-    if (restoredHead) *restoredHead = version == 2;
+    if (restoredHead) *restoredHead = version >= 2;
     return uint32_t(scores);
   }
 };

@@ -54,7 +54,7 @@ async function boot(run) {
     assert.equal(ownership.policy, "logistic");
     assert.equal(ownership.learning, true);
     const atBoot = Float32Array.from(ownership.weights());
-    assert.equal(atBoot.length, 91);
+    assert.equal(atBoot.length, 1307);
     assert.ok(atBoot.every(Number.isFinite));
     // What the pager started from, before boot trained it: zero or restored.
     const atAttach = Float32Array.from(ownership.weights({ atBoot: true }));
@@ -85,7 +85,7 @@ async function boot(run) {
       movedDuringWorkload: moved, bias: settled[0], scoreWeight: settled[1], md5: stdout.trim().split(/\s+/)[0],
       writeFaults: { primary: stats.primary.writeFaults, secondary: stats.secondary.writeFaults },
       trainingCountAtAttach: stats.primary.ownershipMlTrainingCount - stats.primary.ownershipMlEvaluated });
-    return { atBoot, atAttach, settled, trainingCountAtAttach: report.at(-1).trainingCountAtAttach };
+    return { atBoot, atAttach, settled, trainingCountBeforeSnapshot: stats.primary.ownershipMlTrainingCount, trainingCountAtAttach: report.at(-1).trainingCountAtAttach };
   } finally {
     await vm.stop();
     await once(secondary, "exit");
@@ -93,14 +93,14 @@ async function boot(run) {
   }
 }
 
-// The v2 trailer stores the uint64 training count and 91 float32 weights before the CRC32.
+// The v3 trailer stores the uint64 training count and 1307 float32 weights before the CRC32.
 function storedOwnership(path) {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     const bytes = Buffer.from(db.prepare("SELECT p FROM model WHERE id=1").get().p);
-    assert.equal(bytes.readUInt32LE(4), 2, "saved model has no ownership head");
+    assert.equal(bytes.readUInt32LE(4), 3, "saved model has no ownership head");
     assert.equal(bytes.readUInt32LE(8), 2, "expected a standalone ownership checkpoint");
-    const end = bytes.length - 4, start = end - 91 * 4;
+    const end = bytes.length - 4, start = end - 1307 * 4;
     return { trainingCount: Number(bytes.readBigUInt64LE(start - 8)),
       weights: new Float32Array(bytes.buffer.slice(bytes.byteOffset + start, bytes.byteOffset + end)) };
   } finally {
@@ -113,13 +113,13 @@ try {
   assert.ok(one.atAttach.every(v => v === 0), "a cold pager did not start from zero weights");
   assert.equal(one.trainingCountAtAttach, 0);
   assert.ok(report[0].movedDuringWorkload > 0, "the live pager learned nothing from the workload");
-  // The checkpoint written at stop holds the weights the fabric API read, plus
-  // any examples the guest's shutdown trained. One step moves each of at most
-  // five weights by under 0.03, so allow a few steps and report the drift.
   const saved = storedOwnership(modelPath);
   assert.ok(saved.trainingCount > 0);
   const drift = saved.weights.map((v, i) => Math.abs(v - one.settled[i]));
-  assert.ok(Math.max(...drift) < 0.1, "saved ownership weights are not the fabric snapshot");
+  const laterUpdates = saved.trainingCount - one.trainingCountBeforeSnapshot;
+  assert.ok(laterUpdates >= 0);
+  // Each labelled outcome moves any classifier coefficient by at most the SGD rate.
+  assert.ok(Math.max(...drift.subarray(0, 1179)) <= laterUpdates * 0.03001);
   const two = await boot(2);
   assert.equal(report[1].model.restored, true, "second boot did not restore the SQLite model");
   // Exact warm restart: the second pager starts from the saved bits and count.

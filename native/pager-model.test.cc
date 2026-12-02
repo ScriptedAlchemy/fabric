@@ -33,7 +33,7 @@ static Bytes legacy(unsigned version, const OwnershipLogistic& model) {
   put(b, 12, 4); b.push_back(1);
   if (version == 2) {
     put(b, model.trainingCount, 8);
-    for (float w : model.weights) put(b, std::bit_cast<uint32_t>(w), 4);
+    for (unsigned i = 0; i < 91; ++i) put(b, std::bit_cast<uint32_t>(model.weights[i]), 4);
   }
   seal(b);
   const uint8_t oldCrc[2][4] = {{0x80, 0x07, 0x29, 0x20}, {0xac, 0xd0, 0xf1, 0xa4}};
@@ -49,7 +49,7 @@ static void same(const OwnershipLogistic& actual, const OwnershipLogistic& expec
 int main() {
   OwnershipLogistic original;
   original.trainingCount = 4294967303ull;
-  for (unsigned i = 0; i < original.weights.size(); ++i) original.weights[i] = float(int(i) - 45) / 64;
+  for (unsigned i = 0; i < 91; ++i) original.weights[i] = float(int(i) - 45) / 64;
   Scores expected{};
   expected[7] = 5;
   expected[12] = -2;
@@ -67,7 +67,7 @@ int main() {
   same(restored, original);
   auto score = [&](uint32_t p) { return expected[p]; };
   const auto migrated = PagerModelFormat::save(65536, 64, score, restored);
-  assert(migrated.size() == combined.size() - 36 && migrated[4] == 2 && migrated[8] == 2 && migrated[20] == 0);
+  assert(migrated.size() == combined.size() - 36 + (OwnershipLogistic::count - 91) * 4 && migrated[4] == 3 && migrated[8] == 2 && migrated[20] == 0);
   decoded = {};
   restored = {};
   assert(load(migrated) == 2 && hadHead && decoded == expected);
@@ -100,7 +100,7 @@ int main() {
   auto badCrc = combined;
   badCrc.back() ^= 1;
   reject(badCrc);
-  damage(4, 3);     // unsupported version
+  damage(4, 4);     // unsupported version
   damage(8, 2);     // legacy records without their presence flag
   damage(12, 1);    // incompatible page size
   damage(28, 13);   // out-of-range legacy prior
@@ -121,6 +121,17 @@ int main() {
   seal(oldOnly);
   assert(load(oldOnly) == 0 && !hadHead);
   same(restored, OwnershipLogistic{});
+  OwnershipLogistic costs;
+  assert(costs.writeThreshold(7) == .80f);
+  costs.trainGrant(7, false, 120);
+  costs.trainGrant(7, true, 900);
+  assert(costs.writeThreshold(7) == .65f);
+  costs.trainGrant(8, false, 900);
+  costs.trainGrant(8, true, 100);
+  assert(costs.writeThreshold(8) == .95f);
+  costs.weights[OwnershipLogistic::costBase] = -1;
+  try { PagerModelFormat::save(65536, 64, score, costs); assert(false); }
+  catch (const std::runtime_error&) {}
   expected[7] = 6;
   try { PagerModelFormat::save(65536, 64, score, original); assert(false); }
   catch (const std::runtime_error&) {}

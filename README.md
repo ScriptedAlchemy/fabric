@@ -316,15 +316,15 @@ Linux schedules all 128 CPUs in one address space. Beyond the host's 20 threads,
 
 ## Online page ownership learning
 
-The Linux pager trains one logistic model with 91 coefficients from page addresses and observed ownership history. When the model predicts a write with at least 80% probability, the pager can request exclusive ownership on the demand read. It holds back one in four qualifying predictions to observe whether a write actually follows. The native pager, JavaScript CPU and WebGPU implementations use the same feature order and weights. [Guest benchmarks](demos/cluster/BENCHMARKS.md)
+During boot and application execution, the pager trains one ownership model from observed reads, writes and page-grant times. Its 1,307 parameters include 128 running estimates of fetch and upgrade latency. Predictions use page history, recent latency, outstanding demands, ownership contention, endpoint role and transport. The default threshold for requesting exclusive ownership on a read is 80%. With `latencyAware: true`, each context can adjust that threshold between 65% and 95% after observing both fetches and upgrades. It holds back one in four qualifying predictions to observe whether a write actually follows. The native pager, JavaScript CPU and WebGPU implementations use the same feature order and weights. [Guest benchmarks](demos/cluster/BENCHMARKS.md)
 
-To enable learning, both hosts pass `policy: { ownership: "logistic" }`. To resume training between boots, the primary supplies `fabric.modelPath` in an existing private directory. The fabric atomically updates one SQLite row holding both hosts' model states as the guest runs. Reopening it with the same kernel and machine shape restores both. Use `vm.fabric.ownership` to read the primary's weights or run predictions with them.
+To enable learning, both hosts pass `policy: { ownership: "logistic" }`. To resume training between boots, the primary supplies `fabric.modelPath` in an existing private directory. The fabric atomically updates one SQLite row holding all participating hosts’ model states as the guest runs. Reopening it with the same kernel and machine shape restores their training state. Existing 91-coefficient checkpoints seed the larger model on the first boot. Use `vm.fabric.ownership` to read the primary's weights or run predictions with them.
 
 ```js
 const vm = await machine.boot({ cpus: 4, memoryMiB: 768, fabric: { transport, modelPath,
-  policy: { ownership: "logistic", compression: "lz4" } } });
+  policy: { ownership: "logistic", latencyAware: true, compression: "lz4" } } });
 vm.fabric.ownership.model;                       // { restored, checkpoints }
-const weights = vm.fabric.ownership.weights();   // the primary's 91 float32 coefficients
+const weights = vm.fabric.ownership.weights();   // the primary's current parameters
 vm.fabric.ownership.weights({ atBoot: true });   // what this boot started from: restored or zero
 const model = await vm.fabric.ownership.open();  // WebGPU when available, else CPU
 const [p] = await model.predict([{ page: 17, score: 3 }]);

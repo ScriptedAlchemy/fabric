@@ -1,3 +1,4 @@
+import { ownershipParameterCount } from "./ownership-model.mjs";
 import { unpackMemberModels } from "./member-model.mjs";
 import { statSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -6,7 +7,8 @@ import { crc32 } from "node:zlib";
 
 const require = createRequire(import.meta.url);
 const applicationId = 0x554b4d31;
-const logisticBytes = 8 + 91 * 4;
+
+const logisticBytes = 8 + ownershipParameterCount * 4;
 const maxBytes = 32 + 2048 * 18 + 4194304 * 5 + logisticBytes + 4;
 
 export function decodePageModel(text, members = 1) {
@@ -20,11 +22,11 @@ function validate(primary, secondary, memoryMiB, members) {
   const models = members ? unpackMemberModels(secondary, members.length) : [secondary];
   for (const bytes of [primary, ...models]) {
     if (!Buffer.isBuffer(bytes) || bytes.length < 36 || bytes.length > maxBytes ||
-        bytes.readUInt32LE(0) !== 0x4d504b55 || ![1, 2].includes(bytes.readUInt32LE(4)) ||
+        bytes.readUInt32LE(0) !== 0x4d504b55 || ![1, 2, 3].includes(bytes.readUInt32LE(4)) ||
         bytes.readUInt32LE(8) > 3 || ![4096, 16384, 65536].includes(bytes.readUInt32LE(12)) ||
         bytes.readUInt32LE(12) * bytes.readUInt32LE(16) !== memoryMiB * 1048576 ||
         36 + 18 * bytes.readUInt32LE(20) + 5 * bytes.readUInt32LE(24) +
-          (bytes.readUInt32LE(4) === 2 ? logisticBytes : 0) !== bytes.length ||
+          (bytes.readUInt32LE(4) === 3 ? logisticBytes : bytes.readUInt32LE(4) === 2 ? 8 + 91 * 4 : 0) !== bytes.length ||
         crc32(bytes.subarray(0, -4)) !== bytes.readUInt32LE(bytes.length - 4)) {
       throw new Error("Invalid or incompatible native page model");
     }

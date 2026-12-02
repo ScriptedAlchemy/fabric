@@ -4,7 +4,7 @@ import { normalizePolicy } from "./policy.mjs";
 /**
  * The fabric guest's page-ownership learner, seen through the same portable
  * model that ./ownershipModel exports. `weights()` snapshots the primary
- * pager's 91 coefficients; `weights({ atBoot: true })` returns those it
+ * pager's coefficients and learned grant costs; `weights({ atBoot: true })` returns those it
  * started from (restored from modelPath, else zero). `open()` runs them on the
  * CPU or a WebGPU device. `model` reports SQLite restore and checkpoint counts
  * when modelPath is set.
