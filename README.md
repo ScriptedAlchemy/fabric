@@ -278,6 +278,8 @@ The paths in the order negotiation prefers them, with the median time for one 64
 
 **Measured.** A 4-vCPU guest split across two Sparks booted, compiled four TinyCC units on vCPUs of both hosts, matched the native object hashes and passed the pinned counter proof, with both streams on RDMA. A 40-vCPU guest booted in 147.2 s. [Receipts and pending comparisons](demos/cluster/BENCHMARKS.md#federated-fabric-over-rdma)
 
+**Move a running service.** Call `vm.snapshot({ stop: true })` on the source. Send the result of `machine.encodeSnapshot(snapshot)` to the destination and call `machine.boot({ restore: machine.decodeSnapshot(bytes), fabric })` there. Supply the saved guest's kernel and compatible disks. Omit `fabric` to resume all vCPUs on one host. New members may take over the original vCPU numbers at restore. Distributed checkpoints currently support ordinary snapshots and stop-after-save. [Hardware results](demos/cluster/results/checkpoint-layouts.csv)
+
 **Guest RAM.** The published SMP bundle uses a 32-bit Wasm memory, so one guest stops at 4 GiB. `scripts/build-kernel.sh --numa-memory64` builds a wasm64 kernel that booted with 16 GiB. V8 limits any memory64 to 262,144 pages (16 GiB), so a 200 GiB guest is blocked by the engine ([details](demos/cluster/BENCHMARKS.md#guest-ram-beyond-4-gib)).
 
 ### Lend a quiesced region
@@ -288,7 +290,7 @@ On Apple Silicon, `openMetalCodec()` loads the remote's Metal addon and shader a
 
 ## Boot more than 16 vCPUs
 
-The published SMP kernel is built with `CONFIG_NR_CPUS=16`, and upstream's Kconfig allows at most 32. When asked for more, the guest brings up 16 CPUs, but `vm.stats().cpus` still reports the requested number. [`third_party/unkernel`](third_party/unkernel) is a squashed subtree of upstream `v0.3.0-261130-3ef745b`. One lab commit widens the range to 2-4096 and builds with 256. Each online CPU reserves about 9 MiB of kwemu state in guest RAM, so a CPU costs memory only when the host offers it.
+The published SMP kernel is built with `CONFIG_NR_CPUS=16`, and upstream's Kconfig allows at most 32. When asked for more, the guest brings up 16 CPUs, but `vm.stats().cpus` still reports the requested number. [`third_party/unkernel`](third_party/unkernel) is a squashed subtree of upstream Unkernel. Its build fetches pinned Linux sources and applies the kernel patch series. One lab commit widens the range to 2-4096 and builds with 256. Each online CPU reserves about 9 MiB of kwemu state in guest RAM, so a CPU costs memory only when the host offers it.
 
 Build the bundle with Docker, then compare the CPUs Linux brings online with the number requested:
 

@@ -114,7 +114,7 @@ function startWorker(source, init, onMessage, onError) {
 }
 
 export async function bootClusterKernel(kernel, {
-  cpus, primaryCpus, memoryMiB, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, disks, modelPath, jit: requestedJit,
+  cpus, primaryCpus, memoryMiB, restore, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, disks, modelPath, jit: requestedJit,
   policy, capabilities, log = console.error, onOutput, onProgress, bootTimeoutMs = 120_000,
 }) {
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
@@ -124,6 +124,7 @@ export async function bootClusterKernel(kernel, {
   if (primaryCpus > availableParallelism()) throw new RangeError("Primary host lacks the requested available cores");
   const channel = session(peer, signal);
   const localWorkers = [];
+  const startingCpus = [];
   const irqSlots = new Set();
   const handlers = new Map();
   let vm, pager, stopWaking, closed, bootError;
@@ -160,6 +161,7 @@ export async function bootClusterKernel(kernel, {
   try {
     const hello = await channel.receive();
     expect(hello, "ready");
+    if (restore && hello.resumeControl !== 1) throw new Error("A fabric member lacks vCPU restore support");
     const jit = requestedJit ?? (hello.jitControl === 1);
     if (jit && hello.jitControl !== 1) throw new Error("Secondary lacks guest JIT control");
     if (hello.digest !== sha256(kernel)) throw new Error("Hosts supplied different kernel images");
@@ -231,9 +233,10 @@ export async function bootClusterKernel(kernel, {
 
     vm = await createKernelOn({
       ...platform,
-      spawnCpu(init) {
+      spawnCpu: function spawnCpu(init) {
+        // kw_resume requests every secondary before createKernelOn returns its handle.
+        if (!vm) return { listen(h) { startingCpus.push(() => spawnCpu(init).listen(h)); }, terminate() {} };
         try {
-          if (!vm) throw new Error("Secondary started before the boot CPU");
           if (init.jit !== jit) throw new Error("vCPU JIT mode differs from boot CPU configuration");
           const profile = Number(vm.kernel.exports.kw_prof?.value);
           if (!Number.isSafeInteger(profile) || new DataView(init.memory.buffer).getUint32(profile, true) !== 2) {
@@ -271,7 +274,7 @@ export async function bootClusterKernel(kernel, {
           }
           log(`[fabric] Starting CPU ${init.cpu} on ${hello.host}, RAM ${memoryMiB} MiB`);
           channel.send({
-            type: "start", cpus, primaryCpus, memoryMiB, jit: init.jit, cpu: init.cpu, idle: init.idle.toString(),
+            type: "start", cpus, primaryCpus, memoryMiB, resume: init.resume, jit: init.jit, cpu: init.cpu, idle: init.idle.toString(),
             irqWord0: init.irqWord0, irqWordSlot, initFlag: init.initFlag,
             epochMs: init.epochMs + clockOffset, consoleBytes: init.console.byteLength,
             ...(init.cpu === primaryCpus && store && { pageModel: 1, modelSeed: store.seed?.secondary.toString("base64") }),
@@ -294,11 +297,12 @@ export async function bootClusterKernel(kernel, {
           throw error;
         }
       },
-    }, { kernel: module, worker: false, jit, cpus, memoryMiB, memoryFallbackMiB: [], disks, signal, onOutput, onProgress, log,
+    }, { kernel: module, restore, worker: false, jit, cpus, memoryMiB, memoryFallbackMiB: [], disks, signal, onOutput, onProgress, log,
       ...(numa && { cmdline: `${bundledBoot(module).cmdline ?? ""} kw.numa_split_cpu=${primaryCpus}`.trim() }),
     });
     closed = vm.exited.then(shutdown);
     closed.catch(() => {});
+    for (const start of startingCpus.splice(0)) start();
     const measurement = setInterval(() => {
       if (pager) log(`[fabric] Waiting for guest boot, pages ${JSON.stringify(pager.stats())}`);
     }, 5000);
@@ -337,7 +341,13 @@ export async function bootClusterKernel(kernel, {
       channel.send({ type: "stats-request", id });
       return { primary: endpointStats(pager), secondary: await remote };
     }
-    vm.snapshot = async () => { throw distributedSnapshotError(); };
+    const snapshot = vm.snapshot.bind(vm);
+    vm.snapshot = async (options = {}) => {
+      if (options.commit || options.hold) throw distributedSnapshotError();
+      const captured = await snapshot(options);
+      if (options.stop) await vm.stop();
+      return captured;
+    };
     vm.cluster = { ...(store && { model: modelStatus }), primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus,
       remoteCapabilities: hello.capabilities, members: hello.members?.map(m => ({ ...m, first: m.first + primaryCpus })), policy, pager, stats, closed };
     const stop = vm.stop.bind(vm);
@@ -365,7 +375,7 @@ export async function runClusterSecondary(kernel, {
   try {
     const module = await loadKernelModule(kernel, { smp: true });
     const memory64 = moduleIsMemory64(module);
-    channel.send({ type: "ready", cpuRanges: 1, digest: sha256(kernel), pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB,
+    channel.send({ type: "ready", resumeControl: 1, cpuRanges: 1, digest: sha256(kernel), pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB,
       policy, capabilities: capabilities && { coherentPaging: capabilities.coherentPaging?.backend, userfaultfd: capabilities.userfaultfd?.available === true, lz4: capabilities.lz4?.available === true,
         threadIds: capabilities.userfaultfd?.threadIds === true } });
     expect(await channel.receive(), "clock");
@@ -424,7 +434,7 @@ export async function runClusterSecondary(kernel, {
         channel.send({ type: "cpu", cpu: start.cpu, event: m });
       };
       workers.push(startWorker(workerSource, {
-        cpu: start.cpu, cpus: totalCpus, idle: BigInt(start.idle),
+        cpu: start.cpu, cpus: totalCpus, resume: start.resume === true, idle: BigInt(start.idle),
         initFlag: start.initFlag, irqWord0: start.irqWord0, epochMs: start.epochMs,
         module, memory, memory64, jit: guestJit, console: output.ring.buffer, consoleFull: "wait",
       }, event, error => event({ t: "fatal", msg: error.message })));

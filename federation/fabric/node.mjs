@@ -49,10 +49,19 @@ export async function boot(kernel, { cpus, ...options } = {}) {
 }
 
 /**
- * One Linux guest across two hosts. This host runs CPU 0, boots the kernel and
+ * One Linux guest across the selected hosts. This host runs CPU 0 and
  * arbitrates page ownership. Returns an ordinary Unkernel VM with `vm.fabric`.
  */
-export async function bootFabric(kernel, { cpus, memoryMiB = 256, signal, fabric }) {
+export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fabric }) {
+  if (restore !== undefined) {
+    const savedCpus = restore?.cpus ?? 1, savedMiB = restore?.memory?.byteLength / 1048576;
+    if ((cpus !== undefined && cpus !== savedCpus) || (memoryMiB !== undefined && memoryMiB !== savedMiB)) {
+      throw new RangeError("A resumed guest needs its saved CPU count and RAM size");
+    }
+    cpus = savedCpus;
+    memoryMiB = savedMiB;
+  }
+  memoryMiB ??= 256;
   const { transport, assetBase: base, primaryCpus, numa, residencyAffinity, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress } = fabric;
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
   const { policy, capabilities, attach } = await prepare(fabric);
@@ -62,7 +71,7 @@ export async function bootFabric(kernel, { cpus, memoryMiB = 256, signal, fabric
   let vm;
   try {
     vm = await bootClusterKernel(bytes, {
-      cpus, primaryCpus, memoryMiB, signal, numa, residencyAffinity, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress,
+      cpus, primaryCpus, memoryMiB, restore, signal, numa, residencyAffinity, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress,
       bundledCpuLimit: kernel === undefined && base === undefined ? __UNKERNEL_BUNDLED_CPU_LIMIT__ : undefined,
       peer: { control: peer.control, paging: peer.paging }, attach, workerSource, policy, capabilities,
     });

@@ -8,5 +8,5 @@ export class FabricUnavailableError extends Error {
 }
 
 export function distributedSnapshotError() {
-  return new FabricUnavailableError("distributed-checkpoint", "saving or resuming a coherent guest requires checkpointing both hosts together");
+  return new FabricUnavailableError("distributed-checkpoint", "commit and hold callbacks require a coordinated clock update on every fabric host");
 }

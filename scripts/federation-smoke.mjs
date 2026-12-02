@@ -125,6 +125,11 @@ try {
         const federation = createInstance({ name: `smoke_${transport}`, plugins: [nodeRemotes()],
           remotes: [{ name: "unkernel_remote", entry: manifest.href, type: "script" }] });
         const machine = await federation.loadRemote("unkernel_remote/machine");
+        const shape = { cpus: 3, memory: { byteLength: 160 * 1048576 } };
+        for (const incompatible of [{ cpus: 2 }, { memoryMiB: 128 }]) {
+          await assert.rejects(machine.boot({ restore: shape, ...incompatible, fabric: {} }),
+            /saved CPU count and RAM size/);
+        }
         const capabilities = await machine.capabilities();
         if (!capabilities.coherentPaging.available) {
           await assert.rejects(machine.boot({ cpus: 2, memoryMiB: 128, fabric: { transport: { kind: "unix", directory: directory } } }),
