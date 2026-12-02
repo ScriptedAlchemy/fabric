@@ -115,7 +115,15 @@ await vm.exec("nproc");                     // 40
 console.log(await vm.fabric.stats());       // both endpoints' pager counters
 ```
 
-`transport` is `{ kind: "rdma", device, port, gidIndex, peerAddress, directory, exchange }`, `{ kind: "unix", directory }` or `{ kind: "sockets", control, paging }`. With RDMA the remote starts one verbs reliable-connected queue pair for guest control and one for guest paging. `exchange(channel, coordinates)` must return the peer's queue coordinates; it carries about 50 bytes per channel and nothing else. [`scripts/fabric-launch.mjs`](scripts/fabric-launch.mjs) does that over SSH, which it also uses to start the two host processes and collect their logs. The [host program](demos/fabric/host.mjs) runs boot, setup, an unpinned compiler workload and the pinned shared-counter proof, and prints both endpoints' receipts per phase.
+`transport` selects how the two fabric streams, guest control and guest paging, travel:
+
+- `{ kind: "auto", directory, exchange, address, device, port, gidIndex, peerAddress }` negotiates before any fabric state exists. Each host offers RDMA only when its verbs port is active, it has a GID, and the remote ships an `rdma-link` for it. If both hosts offer RDMA, they open one reliable-connected queue pair per stream and send a check through each. Both hosts must report success to keep RDMA. Otherwise both use TLS 1.2 (`PSK-AES256-GCM-SHA384`) on two TCP connections to the secondary's `address`, keyed by a random 32-byte session key from the primary. Each stream authenticates as `<session>:<channel>`, so a client without the key cannot connect, and no connection can take the other stream's slot.
+- `{ kind: "rdma", … }` requires RDMA and fails if either host lacks it. The dedicated two-Spark experiments use it.
+- `{ kind: "unix", directory }` and `{ kind: "sockets", control, paging }` serve local tests and callers that bring their own streams.
+
+`vm.fabric.transport` and the result of `join()` report `{ kind, reason, offers }`, for example `"this host: RDMA verbs need Linux; peer: RDMA verbs need Linux; using TLS"` or `"RDMA route failed (peer: …); using TLS"`. Offers never include the session key. Fallback happens only while the transport is being chosen. After it returns, the pager handshake starts, and a stream failure ends the session on any transport. TLS relays the paging stream through a socket in the owner-only run directory, because the native pager reads a kernel socket directly.
+
+`exchange(channel, message)` carries the offers, RDMA queue coordinates and route results: a few hundred bytes per session, none of them guest data. [`scripts/fabric-launch.mjs`](scripts/fabric-launch.mjs) relays them over SSH, which it also uses to start the two host processes and collect their logs. The [host program](demos/fabric/host.mjs) runs boot, setup, an unpinned compiler workload and the pinned shared-counter proof, and prints both endpoints' receipts per phase.
 
 `policy` must be identical on both hosts. The handshake rejects differing policies, different kernel images, compression without LZ4 on both sides, and guests larger than the secondary's `maxMemoryMiB`:
 

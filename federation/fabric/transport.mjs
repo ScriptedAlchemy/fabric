@@ -4,7 +4,10 @@ import { lstat, rm } from "node:fs/promises";
 import { connect, createServer, isIP } from "node:net";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
+import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { connect as tlsConnect, createServer as tlsCreateServer } from "node:tls";
+import { rdma as probeRdma } from "./capabilities.mjs";
 import { resolveNative } from "./native.mjs";
 
 export const channels = ["control", "paging"];
@@ -54,11 +57,16 @@ async function rdmaChannel(channel, { directory, device, port = 1, gidIndex = 5,
     if (match) Object.assign(receipt, { sent: Number(match[1]), received: Number(match[2]) });
   });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const aborted = () => child.kill();
+  signal?.addEventListener("abort", aborted, { once: true });
+  let sent = false;
   try {
     const first = await Promise.race([lines.next(), exited.then(code => { throw new Error(`RDMA bridge exited with ${code}: ${receipt.log.join(" ")}`); })]);
     const local = first.value?.trim();
     if (!/^\d+ \d+ \d \S+$/.test(local ?? "")) throw new Error("RDMA bridge did not report queue coordinates");
+    sent = true;
     const remote = String(await exchange(channel, local)).trim();
+    if (remote.startsWith("error ")) throw new Error(`peer: ${remote.slice(6)}`);
     const [qpn, psn, mtu, gid] = remote.split(" ");
     const mapped = gid?.startsWith("::ffff:") ? gid.slice(7) : gid;
     if (!(Number(qpn) > 0 && Number(qpn) < 2 ** 24 && Number(psn) >= 0 && Number(psn) < 2 ** 24 &&
@@ -81,7 +89,11 @@ async function rdmaChannel(channel, { directory, device, port = 1, gidIndex = 5,
     };
   } catch (error) {
     child.kill();
+    // Answer in place of coordinates, so the peer fails now rather than at its deadline.
+    if (!sent) exchange(channel, `error ${error.message}`);
     throw error;
+  } finally {
+    signal?.removeEventListener("abort", aborted);
   }
 }
 
@@ -100,18 +112,218 @@ async function listen(paths, signal) {
   }
 }
 
+async function openRdma(transport, options) {
+  if (typeof transport.exchange !== "function") throw new TypeError("RDMA transport needs a coordinate exchange");
+  const opened = [];
+  try {
+    for (const channel of channels) opened.push(await rdmaChannel(channel, { ...transport, ...options }));
+  } catch (error) {
+    await Promise.all(opened.map(link => link.close()));
+    throw error;
+  }
+  const [control, paging] = opened;
+  return {
+    control: control.socket, paging: paging.socket, kind: "rdma",
+    bridges: opened.map(link => link.receipt),
+    close: () => Promise.all(opened.map(link => link.close())),
+  };
+}
+
+// TLS 1.2 with a pre-shared key that the primary creates for this session
+// and sends through the same management exchange as RDMA coordinates. Each
+// stream authenticates as "<session>:<channel>", so a peer without the key
+// cannot join, and a connection cannot be taken for the other stream.
+const tlsOptions = { ciphers: "PSK-AES256-GCM-SHA384", minVersion: "TLSv1.2", maxVersion: "TLSv1.2" };
+const MAGIC = Buffer.from("UKFABRIC");
+
+function readExactly(socket, size, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(new Error(`No route answer within ${timeoutMs} ms`)), timeoutMs);
+    function finish(error, value) {
+      clearTimeout(timer);
+      socket.off("readable", tryRead).off("error", finish).off("end", ended);
+      error ? reject(error) : resolve(value);
+    }
+    function ended() { finish(new Error("Peer closed the stream during the route check")); }
+    function tryRead() {
+      const chunk = socket.read(size);
+      if (chunk) finish(null, chunk);
+    }
+    socket.on("readable", tryRead).on("error", finish).on("end", ended);
+    tryRead();
+  });
+}
+
+// Prove each RDMA stream carries bytes end to end before any fabric state.
+async function checkRoute(peer, timeoutMs) {
+  await Promise.all([peer.control, peer.paging].map(async socket => {
+    const hello = Buffer.concat([MAGIC, randomBytes(8)]);
+    socket.write(hello);
+    const answer = await readExactly(socket, hello.length, timeoutMs);
+    if (!answer.subarray(0, MAGIC.length).equals(MAGIC)) throw new Error("Unexpected bytes during the RDMA route check");
+    socket.pause();
+  }));
+}
+
+// The native pager needs a kernel stream socket, so TLS paging is relayed
+// through a socket in the owner-only run directory.
+async function localRelay(directory, secure) {
+  const path = join(directory, "paging.tls");
+  await rm(path, { force: true });
+  const server = createServer();
+  const accepted = once(server, "connection");
+  server.listen(path);
+  await once(server, "listening");
+  const local = connect(path);
+  const [[inner]] = await Promise.all([accepted, once(local, "connect")]);
+  server.close();
+  await rm(path, { force: true });
+  const receipt = { channel: "paging", sent: 0, received: 0 };
+  inner.on("data", chunk => { receipt.sent += chunk.length; });
+  secure.on("data", chunk => { receipt.received += chunk.length; });
+  inner.pipe(secure).pipe(inner);
+  for (const socket of [inner, secure]) socket.on("error", () => { inner.destroy(); secure.destroy(); local.destroy(); });
+  secure.on("close", () => inner.destroy());
+  return { local, receipt };
+}
+
+async function openTls(role, { directory, session, psk, listener, peerEndpoint, signal }) {
+  let sockets;
+  if (role === "secondary") {
+    sockets = await Promise.race([listener.accepted, new Promise((_, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    })]);
+    listener.server.close();
+  } else {
+    sockets = await Promise.all(channels.map(async channel => {
+      const socket = tlsConnect({ ...tlsOptions, host: peerEndpoint.host, port: peerEndpoint.port,
+        pskCallback: () => ({ identity: `${session}:${channel}`, psk }), checkServerIdentity: () => undefined });
+      await once(socket, "secureConnect");
+      return socket;
+    }));
+  }
+  for (const socket of sockets) socket.setNoDelay(true);
+  const [control, securePaging] = sockets;
+  const { local: paging, receipt } = await localRelay(directory, securePaging);
+  return {
+    control, paging, kind: "tls",
+    close: async () => {
+      control.destroy();
+      paging.destroy();
+      securePaging.end();
+      return [{ channel: "control", sent: control.bytesWritten, received: control.bytesRead }, receipt];
+    },
+  };
+}
+
+// Listens before the offer goes out and keeps the first authenticated
+// connection for each stream, so no connection can arrive unobserved.
+async function tlsServer(address, sessionKey) {
+  const byChannel = new Map();
+  let resolve;
+  const accepted = new Promise(done => { resolve = done; });
+  const server = tlsCreateServer({ ...tlsOptions, pskCallback(socket, identity) {
+    const [session, channel] = identity.split(":");
+    const key = sessionKey();
+    if (!key || session !== key.session || !channels.includes(channel) || byChannel.has(channel)) return null;
+    socket.fabricChannel = channel;
+    return key.psk;
+  } }, socket => {
+    byChannel.set(socket.fabricChannel, socket);
+    if (byChannel.size === channels.length) resolve(channels.map(channel => byChannel.get(channel)));
+  });
+  server.on("tlsClientError", () => {});
+  server.listen(0, address);
+  await once(server, "listening");
+  return { server, accepted };
+}
+
+/**
+ * Choose a transport with the peer before any fabric state exists. RDMA is
+ * used only when both hosts offer an active verbs port and both streams then
+ * carry a route check. Otherwise both hosts fall back to TLS with a session
+ * key. The result names the selected kind and why. Once streams are returned,
+ * a failure ends the session as with any other transport.
+ */
+async function negotiate(role, transport, { base, signal, openRdma: rdmaOpener = openRdma, probeRdma: probe = probeRdma }) {
+  const { exchange, directory } = transport;
+  if (typeof exchange !== "function") throw new TypeError("Transport negotiation needs a management exchange");
+  const local = transport.rdma === false ? { available: false, reason: "RDMA disabled by this host" }
+    : await probe(transport, base);
+  const offer = { version: 1, rdma: local.available ? { available: true, gid: local.gid } : { available: false, reason: local.reason } };
+  let key, listener;
+  if (role === "primary") {
+    key = { session: randomUUID(), psk: randomBytes(32) };
+    Object.assign(offer, { session: key.session, psk: key.psk.toString("base64") });
+  } else {
+    listener = await tlsServer(transport.address ?? "127.0.0.1", () => key);
+    offer.tls = { host: transport.address ?? "127.0.0.1", port: listener.server.address().port };
+  }
+  try {
+    const peer = JSON.parse(await exchange("negotiate", JSON.stringify(offer)));
+    if (peer.version !== 1) throw new Error(`Peer speaks fabric negotiation version ${peer.version}`);
+    if (role === "secondary") {
+      if (typeof peer.session !== "string" || typeof peer.psk !== "string") throw new Error("Primary sent no session key");
+      key = { session: peer.session, psk: Buffer.from(peer.psk, "base64") };
+      if (key.psk.length !== 32) throw new Error("Primary sent a malformed session key");
+    }
+    const offers = { local: { ...offer, psk: undefined }, peer: { ...peer, psk: undefined } };
+    let reason;
+    if (offer.rdma.available && peer.rdma.available) {
+      let opened, failure;
+      const attemptAbort = new AbortController();
+      const attemptSignal = signal ? AbortSignal.any([signal, attemptAbort.signal]) : attemptAbort.signal;
+      const attempt = rdmaOpener(transport, { base, signal: attemptSignal });
+      try {
+        opened = await withTimeout(attempt, transport.rdmaTimeoutMs ?? 20_000, "RDMA setup");
+        await checkRoute(opened, transport.routeTimeoutMs ?? 5_000);
+      } catch (error) {
+        failure = error.message;
+        // Stop bridges or listeners still setting up, and close any that finish late.
+        attemptAbort.abort();
+        attempt.then(late => late.close(), () => {});
+      }
+      const peerRoute = JSON.parse(await exchange("route", JSON.stringify({ ok: !failure, reason: failure })));
+      if (!failure && peerRoute.ok) {
+        return { ...opened, reason: "Both hosts offered an active RDMA port and both streams answered the route check", offers };
+      }
+      await opened?.close();
+      reason = `RDMA route failed (${failure ? `here: ${failure}` : `peer: ${peerRoute.reason}`}); using TLS`;
+    } else {
+      reason = [!offer.rdma.available && `this host: ${offer.rdma.reason}`, !peer.rdma.available && `peer: ${peer.rdma.reason}`]
+        .filter(Boolean).join("; ") + "; using TLS";
+    }
+    const peerEndpoint = role === "primary" ? peer.tls : undefined;
+    const opened = await openTls(role, { directory, session: key.session, psk: key.psk, listener, peerEndpoint, signal });
+    return { ...opened, reason, offers };
+  } finally {
+    if (listener?.server.listening) listener.server.close();
+  }
+}
+
+function withTimeout(promise, ms, what) {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} exceeded ${ms} ms`)), ms);
+  })]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Open the two fabric streams for one host.
- *   { kind: "sockets", control, paging }      already connected streams
- *   { kind: "unix", directory }               secondary listens, primary connects
+ *   { kind: "auto", directory, exchange, address, ...rdma }  negotiate RDMA, else TLS
  *   { kind: "rdma", directory, device, port, gidIndex, peerAddress, exchange }
- * Returns { control, paging, close() }. close() resolves to transport receipts.
+ *   { kind: "unix", directory }               secondary listens, primary connects
+ *   { kind: "sockets", control, paging }      already connected streams
+ * Returns { control, paging, kind, reason, close() }. close() resolves to
+ * per-stream byte receipts.
  */
-export async function openPeer(role, transport, { base, signal, onListening } = {}) {
+// openRdma and probeRdma replace the verbs path in tests.
+export async function openPeer(role, transport, { base, signal, onListening, openRdma: rdmaOpener, probeRdma: probe } = {}) {
   if (transport?.kind === "sockets") {
-    return { control: transport.control, paging: transport.paging, kind: "sockets", close: async () => [] };
+    return { control: transport.control, paging: transport.paging, kind: "sockets", reason: "caller supplied the streams", close: async () => [] };
   }
   await privateDirectory(transport?.directory ?? "");
+  if (transport.kind === "auto") return negotiate(role, transport, { base, signal, openRdma: rdmaOpener, probeRdma: probe });
   if (transport.kind === "unix") {
     const paths = channels.map(name => join(transport.directory, name));
     let control, paging;
@@ -122,23 +334,8 @@ export async function openPeer(role, transport, { base, signal, onListening } = 
     } else {
       [control, paging] = await Promise.all(paths.map(path => connectWhenReady(path, signal)));
     }
-    return { control, paging, kind: "unix", close: async () => { control.destroy(); paging.destroy(); return []; } };
+    return { control, paging, kind: "unix", reason: "requested", close: async () => { control.destroy(); paging.destroy(); return []; } };
   }
-  if (transport.kind === "rdma") {
-    if (typeof transport.exchange !== "function") throw new TypeError("RDMA transport needs a coordinate exchange");
-    const opened = [];
-    try {
-      for (const channel of channels) opened.push(await rdmaChannel(channel, { ...transport, base, signal }));
-    } catch (error) {
-      await Promise.all(opened.map(link => link.close()));
-      throw error;
-    }
-    const [control, paging] = opened;
-    return {
-      control: control.socket, paging: paging.socket, kind: "rdma",
-      bridges: opened.map(link => link.receipt),
-      close: () => Promise.all(opened.map(link => link.close())),
-    };
-  }
-  throw new TypeError("Expected a sockets, unix or rdma fabric transport");
+  if (transport.kind === "rdma") return { ...await openRdma(transport, { base, signal }), reason: "requested" };
+  throw new TypeError("Expected an auto, rdma, unix or sockets fabric transport");
 }

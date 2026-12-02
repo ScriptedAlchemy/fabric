@@ -37,7 +37,7 @@ export function sharedMemory64LimitMiB(ceilingMiB = 1 << 24) {
   return low;
 }
 
-async function rdma({ device = "rocep1s0f1", port = 1, gidIndex = 5 } = {}, base) {
+export async function rdma({ device = "rocep1s0f1", port = 1, gidIndex = 5 } = {}, base) {
   if (process.platform !== "linux") return no("RDMA verbs need Linux");
   const root = `/sys/class/infiniband/${device}/ports/${port}`;
   const state = await readFile(`${root}/state`, "utf8").catch(() => null);

@@ -30,7 +30,7 @@ const log = message => process.stderr.write(`${message}\n`);
 
 if (role === "secondary") {
   const result = await machine.join({ kernel, fabric: { transport, policy: spec.policy, maxMemoryMiB: spec.memoryMiB, log } });
-  emit("RESULT", { phase: "final", stats: result.stats, receipts: result.receipts, capabilities: summarize(result.capabilities) });
+  emit("RESULT", { phase: "final", stats: result.stats, receipts: result.receipts, transport: result.transport, capabilities: summarize(result.capabilities) });
   process.exit(0);
 }
 
@@ -82,7 +82,7 @@ try {
     cpuBefore = cpu;
     phaseStart = performance.now();
   }
-  await phase("boot", { hosts: vm.fabric.hosts, cpus: vm.fabric.cpus, policy: vm.fabric.policy,
+  await phase("boot", { hosts: vm.fabric.hosts, cpus: vm.fabric.cpus, policy: vm.fabric.policy, transport: vm.fabric.transport,
     capabilities: summarize(vm.fabric.capabilities), remoteCapabilities: vm.fabric.remoteCapabilities,
     kernelSha256: kernel ? createHash("sha256").update(kernel).digest("hex") : "remote unkernel.wasm" });
 

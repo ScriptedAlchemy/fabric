@@ -88,3 +88,133 @@ test("the unix transport pairs both fabric streams", { skip: process.platform ==
   await Promise.all([primary.close(), remote.close()]);
   await assert.rejects(openPeer("primary", { kind: "rdma", directory }), /coordinate exchange/);
 });
+
+// Two in-process hosts and the management exchange between them.
+function exchangePair() {
+  const mail = [new Map(), new Map()], waiting = [new Map(), new Map()];
+  const side = me => (channel, value) => {
+    const other = 1 - me;
+    if (waiting[other].has(channel)) { waiting[other].get(channel)(value); waiting[other].delete(channel); } else mail[other].set(channel, value);
+    return mail[me].has(channel) ? mail[me].get(channel) : new Promise(resolve => waiting[me].set(channel, resolve));
+  };
+  return [side(0), side(1)];
+}
+
+async function privateDirs(t, count) {
+  return Promise.all(Array.from({ length: count }, async () => {
+    const directory = await mkdtemp(join(tmpdir(), "uk-auto-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    await chmod(directory, 0o700);
+    return directory;
+  }));
+}
+
+async function negotiatePair(t, { primary = {}, secondary = {}, options = [{}, {}] } = {}) {
+  const [a, b] = await privateDirs(t, 2);
+  const [toSecondary, toPrimary] = exchangePair();
+  const [p, s] = await Promise.all([
+    openPeer("primary", { kind: "auto", directory: a, exchange: toSecondary, ...primary }, options[0]),
+    openPeer("secondary", { kind: "auto", directory: b, exchange: toPrimary, ...secondary }, options[1]),
+  ]);
+  t.after(() => Promise.all([p.close(), s.close()]));
+  return [p, s];
+}
+
+test("negotiation selects TLS with each host's reason when RDMA is unavailable, then lends a region", async t => {
+  const [primary, secondary] = await negotiatePair(t);
+  assert.equal(primary.kind, "tls");
+  assert.equal(secondary.kind, "tls");
+  if (process.platform !== "linux") assert.match(primary.reason, /this host: RDMA verbs need Linux; peer: RDMA verbs need Linux; using TLS/);
+  assert.equal(primary.offers.peer.psk, undefined, "Receipts must not carry the session key");
+
+  // A real operation: lend two pages, take one back dirty, quiesce.
+  const { serveQuiescentMemory } = await import("../federation/memory-provider.mjs");
+  const pageSize = 65536;
+  const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+  Buffer.from(memory.buffer).fill(17);
+  const lent = serveQuiescentMemory(memory, { stream: primary.paging, signal: AbortSignal.timeout(10_000) });
+  const borrower = secondary.paging;
+  borrower.resume();
+  const chunks = borrower[Symbol.asyncIterator]();
+  let pending = Buffer.alloc(0);
+  async function read(size) {
+    while (pending.length < size) pending = Buffer.concat([pending, (await chunks.next()).value]);
+    const out = pending.subarray(0, size);
+    pending = pending.subarray(size);
+    return out;
+  }
+  const frame = (op, page, payload = Buffer.alloc(0)) => {
+    const header = Buffer.alloc(8);
+    header.writeUInt32BE(op);
+    header.writeUInt32BE(page, 4);
+    return Buffer.concat([header, payload]);
+  };
+  const hello = await read(32);
+  assert.equal(hello.readUInt32BE(), 0x554b4602);
+  const reply = Buffer.from(hello.subarray(8));
+  reply.writeBigUInt64BE(0n, 16);
+  borrower.write(Buffer.concat([frame(0x554b4602, 0, reply), frame(2, 1), frame(13, 0)]));
+  const grant = await read(8 + pageSize);
+  assert.deepEqual([grant.readUInt32BE(), grant.readUInt32BE(4)], [4, 1]);
+  assert.deepEqual(await read(8), frame(8, 1));
+  borrower.write(frame(11, 1, Buffer.alloc(pageSize, 99)));
+  assert.deepEqual(await read(8), frame(13, 0));
+  const stats = await lent;
+  assert.equal(stats.rawReceived, 1);
+  assert.equal(Buffer.from(memory.buffer)[pageSize], 99);
+  assert.equal(Buffer.from(memory.buffer)[0], 17);
+});
+
+test("a failed RDMA route falls back to TLS on both hosts before any fabric state", async t => {
+  const [shared] = await privateDirs(t, 1);
+  const available = async () => ({ available: true, gid: "::ffff:10.0.0.1" });
+  const unix = role => (transport, { signal }) => openPeer(role, { kind: "unix", directory: shared }, { signal });
+  // The secondary's half never connects: it gives up at its own deadline.
+  const [primary, secondary] = await negotiatePair(t, { secondary: { rdmaTimeoutMs: 300 }, options: [
+    { probeRdma: available, openRdma: async () => { throw new Error("queue pair did not connect"); } },
+    { probeRdma: available, openRdma: unix("secondary") },
+  ] });
+  assert.equal(primary.kind, "tls");
+  assert.equal(secondary.kind, "tls");
+  assert.match(primary.reason, /RDMA route failed \(here: queue pair did not connect\); using TLS/);
+  assert.match(secondary.reason, /RDMA route failed \(here: RDMA setup exceeded 300 ms\); using TLS/);
+  primary.control.write("still one session");
+  secondary.control.resume();
+  assert.equal(String((await once(secondary.control, "data"))[0]), "still one session");
+});
+
+test("both hosts must offer RDMA and pass the route check to use it", async t => {
+  const [shared] = await privateDirs(t, 1);
+  const available = async () => ({ available: true, gid: "::ffff:10.0.0.1" });
+  const unix = role => (transport, { signal }) => openPeer(role, { kind: "unix", directory: shared }, { signal });
+  const [primary, secondary] = await negotiatePair(t, { options: [
+    { probeRdma: available, openRdma: unix("primary") }, { probeRdma: available, openRdma: unix("secondary") },
+  ] });
+  assert.equal(primary.kind, "unix");
+  assert.match(primary.reason, /Both hosts offered an active RDMA port/);
+
+  const [forcedPrimary] = await negotiatePair(t, { secondary: { rdma: false },
+    options: [{ probeRdma: available }, { probeRdma: available }] });
+  assert.equal(forcedPrimary.kind, "tls");
+  assert.match(forcedPrimary.reason, /peer: RDMA disabled by this host; using TLS/);
+});
+
+test("the TLS fallback rejects a peer without the session key", async t => {
+  const { connect: tlsConnect } = await import("node:tls");
+  const [a, b] = await privateDirs(t, 2);
+  const [toSecondary, toPrimary] = exchangePair();
+  let port;
+  const watched = (channel, value) => {
+    if (channel === "negotiate") port = JSON.parse(value).tls?.port;
+    return toPrimary(channel, value);
+  };
+  const secondary = openPeer("secondary", { kind: "auto", directory: b, exchange: watched });
+  while (!port) await new Promise(resolve => setTimeout(resolve, 5));
+  const rogue = tlsConnect({ host: "127.0.0.1", port, ciphers: "PSK-AES256-GCM-SHA384", maxVersion: "TLSv1.2",
+    pskCallback: () => ({ identity: "guess:control", psk: Buffer.alloc(32, 1) }), checkServerIdentity: () => undefined });
+  await assert.rejects(once(rogue, "secureConnect"));
+  const primary = await openPeer("primary", { kind: "auto", directory: a, exchange: toSecondary });
+  const peer = await secondary;
+  t.after(() => Promise.all([primary.close(), peer.close()]));
+  assert.equal(peer.kind, "tls");
+});

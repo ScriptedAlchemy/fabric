@@ -28,7 +28,7 @@ export async function lendRegion(memory, { transport, codec, pageSize, signal, a
   } finally {
     receipts = await peer.close();
   }
-  return { stats, receipts };
+  return { stats, receipts, transport: { kind: peer.kind, reason: peer.reason } };
 }
 
 /**
@@ -47,6 +47,7 @@ export async function borrowRegion(memory, { transport, policy: requested, signa
   peer.paging._handle.readStop();
   const attached = pager.exports.attach(memory, peer.paging._handle.fd, false, ...pagerArguments(policy));
   return {
+    transport: { kind: peer.kind, reason: peer.reason },
     stats: () => attached.stats(),
     async close() {
       await attached.close();
