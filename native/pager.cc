@@ -205,6 +205,7 @@ class Pager {
   std::atomic<uint64_t> ownershipMlObserved{0}, ownershipMlEvaluated{0};
   std::atomic<double> ownershipMlBrierSum{0};
   uint64_t initialTrainingCount = 0;
+  std::array<float, 91> initialWeights{};
   uint32_t modelRestored = 0;
   std::vector<PageProfile> profile;
   Pager(std::shared_ptr<BackingStore> memory, int peer, bool primary, bool ahead, bool measure,
@@ -231,6 +232,7 @@ class Pager {
         pageSize, pages.size(), [this](uint32_t page, int8_t score) { pages[page].upgradeScore = score; },
         &logistic, &hasStoredHead);
     initialTrainingCount = logistic.trainingCount;
+    initialWeights = logistic.weights;
 
     int type;
     socklen_t n = sizeof(type);
@@ -331,9 +333,10 @@ class Pager {
                                  [this](uint32_t page) { return pages[page].upgradeScore; },
                                  hasStoredHead || !observations.empty() ? &logistic : nullptr);
   }
-  auto ownershipWeights() {
+  // The weights now, or as this pager started (restored or zero).
+  auto ownershipWeights(bool atAttach) {
     std::lock_guard guard(modelMutex);
-    return logistic.weights;
+    return atAttach ? initialWeights : logistic.weights;
   }
 
   void stop() {
@@ -957,7 +960,7 @@ void attach(const FunctionCallbackInfo<Value>& args) {
     handle->Set(ctx, String::NewFromUtf8Literal(isolate, "exportModel"), exportModel).Check();
     auto weights = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
       auto* p = static_cast<Pager*>(a.Data().As<External>()->Value());
-      auto snapshot = p->ownershipWeights();
+      auto snapshot = p->ownershipWeights(a.Length() && a[0]->IsTrue());
       auto buffer = ArrayBuffer::New(a.GetIsolate(), snapshot.size() * sizeof(float));
       memcpy(buffer->Data(), snapshot.data(), buffer->ByteLength());
       a.GetReturnValue().Set(Float32Array::New(buffer, 0, snapshot.size()));

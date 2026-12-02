@@ -56,6 +56,8 @@ async function boot(run) {
     const atBoot = Float32Array.from(ownership.weights());
     assert.equal(atBoot.length, 91);
     assert.ok(atBoot.every(Number.isFinite));
+    // What the pager started from, before boot trained it: zero or restored.
+    const atAttach = Float32Array.from(ownership.weights({ atBoot: true }));
     const { stdout } = await vm.exec("sh", ["-c", contend]);
     const stats = await vm.fabric.stats();
     // The pager thread keeps training while the guest runs. open() snapshots
@@ -81,8 +83,9 @@ async function boot(run) {
     const moved = settled.reduce((n, v, i) => n + (v !== atBoot[i]), 0);
     report.push({ run, bootMs, model: { ...ownership.model }, nonzeroAtBoot: atBoot.reduce((n, v) => n + (v !== 0), 0),
       movedDuringWorkload: moved, bias: settled[0], scoreWeight: settled[1], md5: stdout.trim().split(/\s+/)[0],
-      writeFaults: { primary: stats.primary.writeFaults, secondary: stats.secondary.writeFaults } });
-    return { atBoot, settled };
+      writeFaults: { primary: stats.primary.writeFaults, secondary: stats.secondary.writeFaults },
+      trainingCountAtAttach: stats.primary.ownershipMlTrainingCount - stats.primary.ownershipMlEvaluated });
+    return { atBoot, atAttach, settled, trainingCountAtAttach: report.at(-1).trainingCountAtAttach };
   } finally {
     await vm.stop();
     await once(secondary, "exit");
@@ -107,6 +110,8 @@ function storedOwnership(path) {
 
 try {
   const one = await boot(1);
+  assert.ok(one.atAttach.every(v => v === 0), "a cold pager did not start from zero weights");
+  assert.equal(one.trainingCountAtAttach, 0);
   assert.ok(report[0].movedDuringWorkload > 0, "the live pager learned nothing from the workload");
   // The checkpoint written at stop holds the weights the fabric API read, plus
   // any examples the guest's shutdown trained. One step moves each of at most
@@ -117,13 +122,11 @@ try {
   assert.ok(Math.max(...drift) < 0.1, "saved ownership weights are not the fabric snapshot");
   const two = await boot(2);
   assert.equal(report[1].model.restored, true, "second boot did not restore the SQLite model");
-  // Boot itself trains the learner, so the second boot's first snapshot has
-  // already moved from the restored weights; it must sit nearer them than cold.
-  const distance = reference => Math.hypot(...two.atBoot.map((v, i) => v - reference[i]));
+  // Exact warm restart: the second pager starts from the saved bits and count.
+  assert.deepEqual(two.atAttach, saved.weights, "restored ownership weights differ from the checkpoint");
+  assert.equal(two.trainingCountAtAttach, saved.trainingCount, "restored training count differs from the checkpoint");
   report.push({ savedTrainingCount: saved.trainingCount, savedWeightsChangedSinceSnapshot: drift.filter(Boolean).length,
-    savedMaxDriftFromSnapshot: Math.max(...drift),
-    secondBootDistanceFromSaved: distance(saved.weights), secondBootDistanceFromCold: distance(new Float32Array(91)),
-    coldBootDistanceFromCold: Math.hypot(...one.atBoot) });
+    savedMaxDriftFromSnapshot: Math.max(...drift), restoredWeightsExact: true, restoredTrainingCountExact: true });
   for (const row of report) console.log(JSON.stringify(row));
   console.log("ownership-live: ok");
 } finally {

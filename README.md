@@ -189,13 +189,14 @@ const vm = await machine.boot({ cpus: 4, memoryMiB: 768, fabric: { transport, mo
   policy: { predictor: "contextual", ownership: "logistic", compression: "lz4" } } });
 vm.fabric.ownership.model;                       // { restored, checkpoints }
 const weights = vm.fabric.ownership.weights();   // the primary's 91 float32 coefficients
+vm.fabric.ownership.weights({ atBoot: true });   // what this boot started from: restored or zero
 const model = await vm.fabric.ownership.open();  // WebGPU when available, else CPU
 const [p] = await model.predict([{ page: 17, score: 3 }]);
 ```
 
 The same weights can seed a new browser model with `openBrowserOwnershipModel(name, { weights })`; a name that already has a stored record keeps its own weights. The pager keeps training while the guest runs, so successive `weights()` calls can differ.
 
-`node demos/fabric/ownership-live.mjs` checks this against a live native pager on one Linux host, with both endpoints connected over the unix transport. It boots a 4-vCPU guest whose vCPUs on both hosts write the same pages. It checks that the weights move and that `open()` predicts exactly like `./ownershipModel` given the same weights. It also checks that the SQLite checkpoint holds those weights, plus any examples trained during shutdown, and that a second boot restores them. On a DGX Spark it passed 5 of 5 runs. Each run took 70k–90k training examples, and the checkpoint drifted from the API snapshot by at most 0.034 on any weight. The weights at the start of the second boot were about half as far from the saved weights as from zero.
+`node demos/fabric/ownership-live.mjs` checks this against a live native pager on one Linux host, with both endpoints connected over the unix transport. It boots a 4-vCPU guest whose vCPUs on both hosts write the same pages. It checks that the weights move and that `open()` predicts exactly like `./ownershipModel` given the same weights. It also checks that the SQLite checkpoint holds those weights, plus any examples trained during shutdown. On a second boot it checks that `weights({ atBoot: true })` and the restored training count equal the checkpoint bit for bit. On a DGX Spark it passed 5 of 5 runs, and then 3 of 3 with the exact restore check. Each run took 66k–90k training examples.
 
 The older `demos/cluster/run.mjs` reads `PAGER_CONTEXT`, `PAGER_OWNERSHIP` and `PAGER_MODEL_PATH` instead.
 
