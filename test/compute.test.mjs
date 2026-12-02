@@ -1,0 +1,217 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import test from "node:test";
+import { connect } from "../federation/fabric/client.mjs";
+import { FabricUnavailableError } from "../federation/fabric/errors.mjs";
+import { runCommand } from "../federation/fabric/run.mjs";
+import { createComputeServer, planPlacement, validateJob } from "../federation/compute-server.mjs";
+
+const require = createRequire(import.meta.url);
+
+// A stand-in guest that records its lifecycle.
+function fakeBoot({ exec, fabric } = {}) {
+  const calls = [];
+  const boot = async options => {
+    calls.push(["boot", options.cpus, options.memoryMiB]);
+    return {
+      memoryMiB: options.memoryMiB ?? 2048,
+      exec: async (command, args, { signal }) => {
+        if (args[1]?.includes("/sys/devices/system/cpu/online")) {
+          return { stdout: `0-${Math.min(options.cpus ?? 8, 3) - 1}\nMemTotal:        1800000 kB\n`, stderr: "", exitCode: 0, signal: null };
+        }
+        calls.push(["exec", command, ...args]);
+        return exec ? exec(signal) : { stdout: "ok\n", stderr: "", exitCode: 0, signal: null };
+      },
+      stop: async () => { calls.push(["stop"]); },
+      ...(fabric && { fabric }),
+    };
+  };
+  return { boot, calls };
+}
+
+test("run() boots, runs, stops and reports where it ran", async () => {
+  const { boot, calls } = fakeBoot();
+  const events = [];
+  const result = await runCommand(boot, "here", "echo", ["ok"], { cpus: 2, onEvent: event => events.push(event.type) });
+  assert.equal(result.stdout, "ok\n");
+  assert.deepEqual(result.placement.hosts, [{ name: "here", role: "local", cpus: [0, 1] }]);
+  assert.deepEqual(result.placement.guest, { requestedCpus: 2, online: "0-1", onlineCpus: 2, kernelCpuLimit: undefined,
+    memoryMiB: 2048, linuxMemTotalMiB: 1758, reservedMiB: 290 });
+  assert.deepEqual(calls, [["boot", 2, undefined], ["exec", "echo", "ok"], ["stop"]]);
+  assert.deepEqual(events, ["boot", "booted", "exec", "stop"]);
+  for (const key of ["bootMs", "execMs", "stopMs", "totalMs"]) assert.equal(typeof result.timing[key], "number");
+});
+
+test("run() reports fewer online CPUs than asked, and why", async () => {
+  const { boot } = fakeBoot();
+  const limited = await runCommand(boot, "here", "true", [], { cpus: 8 });
+  assert.equal(limited.placement.guest.onlineCpus, 3);
+  assert.equal(limited.placement.guest.limitedBy, "Linux brought 3 of 8 CPUs online");
+  assert.deepEqual(limited.placement.hosts[0].cpus, [0, 2]);
+  const everything = await runCommand(boot, "here", "true");
+  assert.equal(everything.placement.guest.requestedCpus, "available");
+});
+
+test("run() names both hosts and the negotiated transport of a fabric guest", async () => {
+  const fabric = { hosts: { primary: "a", secondary: "b" }, cpus: { primary: [0, 1], secondary: [2, 3] },
+    transport: { kind: "rdma", reason: "both offered" }, policy: { ownership: "off" },
+    stats: async () => ({ primary: { sent: 1 }, secondary: { sent: 2 } }), receipts: [{ channel: "paging", sent: 9 }] };
+  const { boot } = fakeBoot({ fabric });
+  const result = await runCommand(boot, "a", "true", [], { cpus: 4, fabric: {} });
+  assert.deepEqual(result.placement.hosts, [{ name: "a", role: "primary", cpus: [0, 1] }, { name: "b", role: "secondary", cpus: [2, 3] }]);
+  assert.deepEqual(result.placement.transport, { kind: "rdma", reason: "both offered" });
+  assert.deepEqual(result.fabric.stats, { primary: { sent: 1 }, secondary: { sent: 2 } });
+});
+
+test("run() releases the guest when the command fails or is aborted", async () => {
+  const failing = fakeBoot({ exec: async () => { throw new Error("guest refused"); } });
+  await assert.rejects(runCommand(failing.boot, "here", "x"), /guest refused/);
+  assert.deepEqual(failing.calls.at(-1), ["stop"]);
+
+  const controller = new AbortController();
+  const hanging = fakeBoot({ exec: signal => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("ABORTED")))) });
+  const running = runCommand(hanging.boot, "here", "sleep", ["60"], { signal: controller.signal });
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(running, { name: "AbortError" });
+  assert.equal(hanging.calls.filter(([type]) => type === "stop").length, 1);
+
+  const before = fakeBoot();
+  await assert.rejects(runCommand(before.boot, "here", "true", [], { signal: AbortSignal.abort() }), { name: "AbortError" });
+  assert.deepEqual(before.calls, []);
+});
+
+test("run() on a real local guest", async () => {
+  // The same createKernel call the Node remote's boot() makes.
+  const { createKernel } = await import("unkernel");
+  const kernel = new Uint8Array(await readFile(require.resolve("unkernel/unkernel.wasm")));
+  const boot = ({ cpus, memoryMiB, signal }) => createKernel({ kernel, worker: true, cpus, memoryMiB, signal });
+  const result = await runCommand(boot, "test-host", "sh", ["-c", "grep -c processor /proc/cpuinfo"], { cpus: 2 });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stdout.trim(), "2");
+  assert.equal(result.placement.hosts[0].name, "test-host");
+});
+
+const token = "t".repeat(32);
+
+async function provider(options = {}) {
+  const server = createComputeServer({ token, capabilities: async () => ({ host: "test" }),
+    startJob: async (job, { onEvent }) => {
+      onEvent({ type: "booted" });
+      // Outlast two heartbeats; the client must absorb them.
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return { stdout: job.command, exitCode: 0 };
+    },
+    ...options, limits: { heartbeatMs: 20, ...options.limits } });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return { server, url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
+}
+
+test("validateJob enforces the provider's limits", () => {
+  const limits = { maxCpus: 4, maxMemoryMiB: 1024 };
+  assert.equal(validateJob({ command: "x", hosts: 2 }, limits).cpus, undefined);
+  assert.equal(validateJob({ command: "x" }, limits).memoryMiB, 1024);
+  assert.equal(validateJob({ command: "x" }, limits).hosts, "auto");
+  assert.throws(() => validateJob({ command: "x", cpus: 5 }, limits), /cpus must be 1 to 4/);
+  assert.throws(() => validateJob({ command: "x", memoryMiB: 2048 }, limits), /memoryMiB/);
+  assert.throws(() => validateJob({ command: "x", args: [1] }, limits), /args must be strings/);
+  assert.throws(() => validateJob({ command: "x", hosts: 3 }, limits), /hosts must be 1, 2 or "auto"/);
+  assert.throws(() => validateJob({ command: "" }, limits), /command/);
+});
+
+test("placement picks one host whenever the guest fits and explains a two-host guest first", () => {
+  const twoHosts = { maxCpus: 40, oneHostCpus: 20, maxMemoryMiB: 4096, hosts: 2, hostName: "a" };
+  const job = (cpus, hosts = "auto") => ({ cpus, memoryMiB: 512, hosts });
+  const small = planPlacement(job(4), twoHosts);
+  assert.equal(small.hosts, 1);
+  assert.match(small.reason, /4 vCPUs and 512 MiB fit on a \(20 cores\)/);
+  assert.equal(small.advisory, undefined);
+  const large = planPlacement(job(24), twoHosts);
+  assert.equal(large.hosts, 2);
+  assert.match(large.reason, /do not fit on a/);
+  assert.match(large.advisory, /39 to 48 times as long/);
+  // An explicit request is honoured, with a note when one host would do.
+  const everything = planPlacement(job(undefined), twoHosts);
+  assert.equal(everything.hosts, 1);
+  assert.match(everything.reason, /all 20 cores of a/);
+  assert.equal(planPlacement(job(undefined, 2), twoHosts).advisory, undefined);
+  const stockKernel = planPlacement(job(undefined), { ...twoHosts, oneHostCpus: 16, hostCores: 20, kernelCpuLimit: 16 });
+  assert.match(stockKernel.reason, /gets 16 cores of a.*at most 16 CPUs, so it uses 16 of the host's 20 cores/);
+  const stockPair = planPlacement(job(undefined, 2), { ...twoHosts, oneHostCpus: 16, hostCores: 20, kernelCpuLimit: 16 });
+  assert.equal(stockPair.cpus, 16);
+  assert.match(stockPair.reason, /at most 16 CPUs, so the guest gets 16 vCPUs split between them/);
+  assert.equal(planPlacement(job(undefined, 2), { ...twoHosts, hostCores: 20, kernelCpuLimit: 256 }).cpus, undefined);
+  const asked = planPlacement(job(4, 2), twoHosts);
+  assert.equal(asked.hosts, 2);
+  assert.match(asked.advisory, /would fit on a alone/);
+  assert.throws(() => planPlacement(job(24, 1), twoHosts), { status: 400 });
+  assert.throws(() => planPlacement(job(24), { ...twoHosts, hosts: 1 }), error => error.status === 503 && error.error.capability === "peer");
+});
+
+test("an execution provider authenticates, streams results and reports unavailable hosts", async t => {
+  const { url, close } = await provider();
+  t.after(close);
+  const events = [];
+  const result = await connect(url, { token }).run("hello", [], { onEvent: event => events.push(event.type) });
+  assert.equal(result.stdout, "hello");
+  assert.match(result.provider.id, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(events, ["accepted", "plan", "booted"]);
+  await assert.rejects(connect(url, { token: "x".repeat(32) }).run("hello"), { name: "Unauthorized", status: 401 });
+  await assert.rejects(connect(url, { token }).run("hello", [], { hosts: 2 }),
+    error => error instanceof FabricUnavailableError && error.capability === "peer" && error.status === 503);
+  await assert.rejects(connect(url, { token }).run("hello", [], { cpus: 99 }), { name: "BadRequest", status: 400 });
+  assert.deepEqual(await connect(url, { token }).capabilities(), { host: "test", limits: { maxCpus: 4, maxMemoryMiB: 2048,
+    concurrency: 1, maxSeconds: 3600, hosts: 1, heartbeatMs: 20 }, active: 0 });
+  await assert.rejects(connect("http://127.0.0.1:9", { token }).run("x"), { name: "ProviderUnreachable" });
+});
+
+test("an execution provider answers CORS preflight only for allowed origins", async t => {
+  const { url, close } = await provider({ allowOrigins: ["http://app.test"] });
+  t.after(close);
+  const allowed = await fetch(`${url}/v1/runs`, { method: "OPTIONS", headers: { origin: "http://app.test" } });
+  assert.equal(allowed.status, 204);
+  assert.equal(allowed.headers.get("access-control-allow-origin"), "http://app.test");
+  assert.match(allowed.headers.get("access-control-allow-headers"), /authorization/);
+  const other = await fetch(`${url}/v1/runs`, { method: "OPTIONS", headers: { origin: "http://evil.test" } });
+  assert.equal(other.headers.get("access-control-allow-origin"), null);
+});
+
+test("cancelling a provider job aborts it and frees the slot; job errors keep their type", async t => {
+  let aborted;
+  const { url, server, close } = await provider({
+    startJob: (job, { signal }) => {
+      if (job.command === "unavailable") throw new FabricUnavailableError("rdma", "no port");
+      return new Promise((_, reject) => signal.addEventListener("abort", () => { aborted = signal.reason; reject(signal.reason); }));
+    },
+  });
+  t.after(close);
+  const client = connect(url, { token });
+  const controller = new AbortController();
+  const running = client.run("sleep", [], { signal: controller.signal });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await assert.rejects(client.run("second"), { name: "Busy", status: 429 });
+  controller.abort();
+  await assert.rejects(running, { name: "AbortError" });
+  for (let i = 0; i < 50 && server.active.size; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(aborted?.name, "AbortError");
+  assert.equal(server.active.size, 0);
+  await assert.rejects(client.run("unavailable"), error => error instanceof FabricUnavailableError && error.capability === "rdma");
+});
+
+test("kernel CPU limits come from the bundle, and Linux CPU lists are counted", async () => {
+  const { countCpuList, kernelCpuLimit, parseGuestProbe } = await import("../federation/fabric/kernel-info.mjs");
+  const stock = new Uint8Array(await readFile(require.resolve("unkernel/unkernel.wasm")));
+  assert.equal(kernelCpuLimit(stock), 16);
+  // A module whose only section is unkernel.smp-cpus = 256.
+  const name = new TextEncoder().encode("unkernel.smp-cpus");
+  const payload = [name.length, ...name, 0, 1, 0, 0];
+  const marked = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 0, payload.length, ...payload]);
+  assert.equal(kernelCpuLimit(marked), 256);
+  assert.equal(kernelCpuLimit(new WebAssembly.Module(marked)), 256);
+  assert.equal(kernelCpuLimit(new URL("http://x/unkernel.wasm")), undefined);
+  assert.equal(countCpuList("0-19"), 20);
+  assert.equal(countCpuList("0,2-3\n"), 3);
+  assert.deepEqual(parseGuestProbe("0-39\nMemTotal:        3984000 kB\n"), { online: "0-39", onlineCpus: 40, linuxMemTotalMiB: 3891 });
+});

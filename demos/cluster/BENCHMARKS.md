@@ -110,6 +110,23 @@ node demos/fabric/report.mjs fabric.jsonl > results/fabric-trials.csv
 
 A spec names `manifest`, `kernel`, `cpus`, `primaryCpus`, `memoryMiB`, `numa`, `units`, `policy` (`predictor`, `window`, `compression`), `compiler`, `threads`, and `transport` with per-role `peerAddress`. The RDMA lend test runs with `--program demos/fabric/lend.mjs`.
 
+## Placement through run()
+
+These runs use the public compute path end to end, from a Mac client. The client imported `unkernel_remote/machine` through Module Federation and called `run()` for the Mac rows. For the Spark rows it called `connect(...).run()` against `scripts/fabric-serve.mjs` on `node-beta` over HTTPS. Two-host rows paired the provider with the peer daemon on `node-alpha`, and every one negotiated RDMA (`rocep1s0f1`, GID 5) with its route check passed. Each job booted a fresh 4-vCPU, 512 MiB guest with the stock 16-CPU kernel and the default page policy (window 2, no compression, no ownership prediction). The two-host guests placed vCPUs 0–1 on `node-beta` and 2–3 on `node-alpha`. Linux scheduled freely, with no pinning. Another agent's four-vCPU distributed Rspack build ran on both Sparks throughout, and its 40-vCPU boot overlapped the third two-host independent row. [All rows](results/run-placement.csv)
+
+- **independent:** `for i in 1 2 3 4; do (seq 1 2000000 | sha256sum) & done; wait`. Four pipelines share nothing.
+- **shared-write:** four shells each rewrite the same 4 MiB file 40 times with `dd`, then `md5sum` it.
+
+| Workload | Mac M1 Ultra, local guest | Spark, one host | Spark, 2+2 over RDMA | Two hosts vs one |
+| --- | ---: | ---: | ---: | ---: |
+| independent, exec median (s) | 6.26 | 5.56 | 269.0 (243–356) | 48x |
+| shared-write, exec median (s) | 0.44 | 0.43 | 16.7 (5.4–19.6) | 39x |
+| boot median (s) | 0.20 | 0.15 | 11.0–11.8 | |
+
+Every run in a workload produced the same output hash in all three places. On two hosts, the independent workload moved a median of 675,158 pages from the primary and 85 GB of page traffic, and accumulated 691 s of summed page wait. Shared writes moved 54,297 pages and 6.7 GB. Unpinned, Linux puts a pipeline's producer and consumer on different hosts, so pipe buffers, page cache and kernel data bounce between Sparks with every write. One host keeps all of that local. This is why the provider places a job on one host whenever it fits, and explains the cost before a two-host guest boots.
+
+With the lab kernel (CPU limit 256) and no CPU count, the same provider gave a one-host job all 20 cores of `node-beta`; Linux reported `0-19`. With `hosts: 2`, it gave 40, split 0–19 and 20–39 over RDMA, and Linux reported `0-39`. Boot took 0.18 s and 25.4 s. The 2,048 MiB guests showed 1,821 and 1,638 MiB of `MemTotal`, which includes about 9–10 MiB per online CPU of emulator state.
+
 ## Non-RDMA transports
 
 When RDMA is unavailable, `transport.kind: "auto"` falls back to a conventional stream. These loopback measurements on the M1 Ultra (Node 26.12.1) isolate each stack's CPU cost; they do not include a network. A requester sent 2,000 eight-byte page requests, each answered by one 64 KiB page, then streamed 512 MiB in 64 KiB writes. The responder ran in a worker thread. Ranges cover three runs. [All runs](results/transport-loopback.csv) · [Benchmark](../fabric/transport-bench.mjs)

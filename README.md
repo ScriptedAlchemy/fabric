@@ -47,7 +47,75 @@ console.log(await machine.capabilities());
 const vm = await machine.boot({ cpus: 4, memoryMiB: 512 });
 ```
 
-`boot()` reads `unkernel.wasm` from beside the manifest, so the same build works from a directory, an HTTP origin or the browser's service-worker mount. [`demos/fabric/import-machine.mjs`](demos/fabric/import-machine.mjs) runs this against either kind of manifest. `bootNodeMachine()` and `loadNodeRemote()` remain as shorthands. Rsbuild emits CommonJS for the Node remote and URL-loaded module chunks for the browser remote. Both remotes share the Unkernel SDK at its exact version and fall back to their bundled copy.
+`boot()` reads `unkernel.wasm` from beside the manifest, so the same build works from a directory, an HTTP origin or the browser's service-worker mount. [`demos/fabric/import-machine.mjs`](demos/fabric/import-machine.mjs) runs this against either kind of manifest. `bootNodeMachine()` and `loadNodeRemote()` remain as shorthands. Rsbuild emits CommonJS for the Node remote. The browser remote is an ES module container, so a standard consumer `import()`s it and preloads its module chunks with `modulepreload`, each resolved from the entry's URL. Both remotes share the Unkernel SDK at its exact version and fall back to their bundled copy.
+
+### Import and compute
+
+Three decisions stay separate:
+- **Loading** the program is Module Federation's job. Importing the machine gives a value in the importing runtime and runs nothing anywhere.
+- **Placement** is explicit. `run()` places a guest in this process (or this tab). `connect()` names an execution provider that accepts work. `fabric` spans a guest across two hosts.
+- **Shared storage** is a named region (`memory/*` shares, or lent regions). A JavaScript value is never a cross-host pointer.
+
+A [consumer app](demos/consumer/) builds with Rsbuild and imports the remote at compile time:
+
+```js
+// demos/consumer/rsbuild.config.mjs: remotes: { unkernel_remote: "unkernel_remote@http://127.0.0.1:4173/web/mf-manifest.json" }
+import { connect, run } from "unkernel_remote/machine";
+
+const here = await run("sh", ["-c", "uname -m; nproc"], { cpus: 2 });
+here.placement;   // { mode: "local", hosts: [{ name: "browser", role: "local", cpus: [0, 1] }], transport: { kind: "none" } }
+
+const provider = connect("https://compute.example:7700", { token });
+const there = await provider.run("sh", ["-c", "uname -m; nproc"], { hosts: 2, signal });
+there.placement;  // { mode: "fabric", hosts: [node-beta 0-19, node-alpha 20-39], transport: { kind: "rdma", reason },
+                  //   guest: { online: "0-39", kernelCpuLimit: 256, memoryMiB: 2048, linuxMemTotalMiB: 1638 },
+                  //   decision: { hosts: 2, reason: "Two hosts were requested, so one coherent guest spans both, ..." } }
+```
+
+**Guest size.** A guest gets every available core unless the caller asks for fewer: this host's cores for `run()`, or whatever cores both fabric hosts offer once they connect. `run()` then asks Linux what it actually brought up and reports it in `placement.guest`:
+- **CPUs.** The online list from `/sys/devices/system/cpu/online` and the kernel's built CPU limit, with `limitedBy` when Linux brought up fewer than asked. A stock 16-CPU kernel offered 20 cores reports `0-15`; the lab kernel reports `0-19`, or `0-39` across both Sparks.
+- **Memory.** Guest RAM and Linux's `MemTotal`. The difference includes about 9 MiB of emulator state per online CPU: 410 MiB of 2,048 MiB with 40 CPUs.
+
+Guest memory defaults to the SDK's: 2,048 MiB on Node, sized to the device in a browser. Asking for `cpus` or `memoryMiB` explicitly always gives a guest of that size.
+
+Registration is ordinary Module Federation configuration:
+- **Browser.** Point the alias at `web/mf-manifest.json`; no runtime plugin is needed. The browser remote is an ES module container, so the runtime `import()`s it and resolves its chunks from its own URL on any origin.
+- **Node.** Use `node/mf-manifest.json` with `remoteType: "script"`, plus [`federation/node-remotes.mjs`](federation/node-remotes.mjs) as a build-time runtime plugin. That plugin loads `file:` remotes and gives the container the directory it was registered from:
+
+```js
+// rsbuild.config.mjs, Node environment
+pluginModuleFederation({
+  name: "app",
+  remotes: { unkernel_remote: "unkernel_remote@http://127.0.0.1:4173/node/mf-manifest.json" },
+  remoteType: "script",
+  runtimePlugins: [require.resolve("./federation/node-remotes.mjs")],
+}, { environment: "node", target: "node" });
+```
+
+[`demos/consumer/rsbuild.config.mjs`](demos/consumer/rsbuild.config.mjs) builds both environments. `npm run test:consumer` serves the remote on one origin and the consumer on another. It runs the Node bundle from an unrelated directory and the page in Chromium. Then it checks that both fetched `remoteEntry.js` and `unkernel.wasm` from the remote's origin.
+
+`run(command, args, options)` boots a guest, runs one command and stops the guest on success, failure or `signal` abort. It resolves to `{ stdout, stderr, exitCode, signal, placement, timing: { bootMs, execMs, stopMs, totalMs } }`, plus `fabric: { policy, stats, receipts }` for a two-host guest. `onEvent` reports `boot`, `booted` (with placement), `exec` and `stop`. `boot()`/`join()` remain for persistent guests, shells, disks and anything that outlives one command. In Node the same code runs through the runtime API: [`demos/consumer/node.mjs`](demos/consumer/node.mjs).
+
+A browser cannot run a two-host guest itself; it has no `userfaultfd` or verbs. For that it needs an execution provider, [`scripts/fabric-serve.mjs`](scripts/fabric-serve.mjs). The provider loads the same remote through the standard runtime and accepts work over HTTP(S):
+
+- **Requests.** `GET /v1/capabilities` describes this host, its limits, its active jobs and whether its peer is reachable. `POST /v1/runs` returns NDJSON events ending in `result` or `error`. A heartbeat every 15 s keeps long, silent commands from tripping clients' idle-body timeouts. `connect()` speaks this protocol from browsers and Node.
+- **Authorization.** Every request needs `Authorization: Bearer <token>`; the token file must be owner-only. Browsers are admitted only from `--allow-origin` origins. Keep the token out of URLs; the consumer reads it from the fragment.
+- **Isolation and release.** Each job runs in its own process, inside a guest without network access. Cancelling (client `signal`, or the client disconnecting) kills the program and stops the guest. `--max-seconds` bounds a job and `--concurrency` admits that many at once; a busy provider answers 429. `--max-cpus` defaults to every core the job could reach (this host's, plus the peer's), capped by the kernel's limit, and `--max-memory-mib` to 2,048. Explicit limits override both.
+- **Failures keep their type.** An unavailable target is a `FabricUnavailableError` naming the capability and reason; for example, `hosts: 2` without a peer answers 503 `peer`. A lost fabric peer ends the job as `PeerLost`: the pager is fail-stop, so it takes down the job's process, not the provider. Limits are 400 `BadRequest`, a wrong token 401, and an unreachable provider `ProviderUnreachable`.
+- **Placement is decided, and explained, before anything boots.** `hosts` defaults to `"auto"`, which runs on one host whenever the requested vCPUs and memory fit there, capped by the kernel's CPU limit. The first event after `accepted` is a `plan` that says where the job will run and why, in plain language. When a guest will span two hosts, the plan adds an advisory that the measured cost across hosts was 39–48 times one host. An explicit `hosts: 2` is honoured, with that advisory when one host would have been enough; an explicit `hosts: 1` that does not fit is refused. The plan is repeated in the result as `placement.decision`.
+- **Two hosts.** `--peer host:port --peer-key-file k` pairs the provider with `fabric-serve.mjs peer` on the second host. Their TLS-PSK channel carries only transport negotiation, and the guest's pages and control move over the negotiated transport.
+
+```sh
+# second host
+node scripts/fabric-serve.mjs peer --remote dist/node/mf-manifest.json --listen 192.168.231.248:7710 \
+  --peer-key-file peer.key --link-address 10.203.0.2 --rdma-device rocep1s0f1 --rdma-gid 5
+# first host: HTTPS for browsers on http://localhost:3300
+node scripts/fabric-serve.mjs serve --remote dist/node/mf-manifest.json --listen 192.168.231.63:7700 \
+  --token-file token --tls-key key.pem --tls-cert cert.pem --allow-origin http://localhost:3300 \
+  --peer 192.168.231.248:7710 --peer-key-file peer.key --link-address 10.203.0.1 --rdma-device rocep1s0f1 --rdma-gid 5
+```
+
+With `FABRIC_PROVIDER` and `FABRIC_TOKEN` set, `npm run test:consumer` also runs a job on that provider from both consumers, and the page cancels a second job. On the DGX Spark pair, a Mac browser and a Mac Node bundle each ran a 40-vCPU guest through the provider with `hosts: 2` and no CPU count. Linux reported `0-39`, split 20+20 over RDMA, and boot took 25.6 s for the Node bundle and 32.0 s for the browser. The browser's cancelled job freed the provider's only slot. [Placement costs](demos/cluster/BENCHMARKS.md#placement-through-run) shows what that costs.
 
 ### Native artifacts and capabilities
 

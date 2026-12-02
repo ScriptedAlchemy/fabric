@@ -64,6 +64,12 @@ try {
           assert.deepEqual(codec.decode(codec.encode(page), page.length), page);
         }
         console.log(`Node ${transport} capabilities: ${Object.entries(capabilities).filter(([, v]) => v?.available).map(([k]) => k).join(", ") || "none"}`);
+        // One command on a guest released afterwards, with its placement.
+        const ran = await machine.run("sh", ["-c", "grep -c processor /proc/cpuinfo"], { cpus: 2, memoryMiB: 128 });
+        assert.equal(ran.stdout, "2\n", ran.stderr);
+        assert.equal(ran.placement.mode, "local");
+        assert.deepEqual(ran.placement.hosts[0].cpus, [0, 1]);
+        console.log(`Node ${transport} run(): ${ran.timing.totalMs} ms on ${ran.placement.hosts[0].name}`);
         const { createOwnershipModel } = await loadNodeRemote(manifest, "ownershipModel");
         const model = await createOwnershipModel({ device: null });
         try {
@@ -139,15 +145,16 @@ try {
           await page.getByRole("textbox", { name: "HTTP manifest" }).fill(`${hosting.origin}/web/mf-manifest.json`);
           await page.getByRole("button", { name: "Boot HTTP remote" }).click();
           await assertBoot();
-          const resumed = await page.evaluate(async () => {
-            const factory = await globalThis.unkernel_remote.get("./persistentOwnershipModel");
+          const resumed = await page.evaluate(async entry => {
+            const container = await import(entry);
+            const factory = await container.get("./persistentOwnershipModel");
             const { openBrowserOwnershipModel } = factory();
             const event = { page: 9, score: 2, wrote: true };
             const first = await openBrowserOwnershipModel("smoke", { device: null });
             try { await first.train([event]); } finally { await first.dispose(); }
             const second = await openBrowserOwnershipModel("smoke", { device: null });
             try { return (await second.predict([event]))[0]; } finally { await second.dispose(); }
-          });
+          }, new URL("/web/remoteEntry.js", hosting.origin).href);
           assert.ok(resumed > 0.5, "Browser remote lost its trained weights");
           assert.ok(fetched.includes("/web/mf-manifest.json"));
           assert.ok(fetched.includes("/web/remoteEntry.js"));

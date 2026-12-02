@@ -1,28 +1,11 @@
-import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createInstance } from "@module-federation/enhanced/runtime";
-import { artifactPlugin } from "./remote.mjs";
+import { nodeRemotes } from "./node-remotes.mjs";
+
+export { nodeRemotes };
 
 const require = createRequire(import.meta.url);
-
-/**
- * Runtime plugin that lets a Node host load script remotes from disk as well as
- * HTTP. Register remotes with `type: "script"` and an mf-manifest.json entry.
- */
-export function nodeRemotes() {
-  return artifactPlugin({
-    read: async (url, init) => url.protocol === "file:" ? new Response(await readFile(url)) : fetch(url, init),
-    // The runtime derives remoteInfo.entry from the public path and treats a
-    // file: path as protocol-relative, so resolve from the registered manifest.
-    loadEntry({ origin, remoteInfo }) {
-      const registered = origin.options.remotes.find(remote => remote.name === remoteInfo.name)?.entry;
-      if (!registered || !registered.startsWith("file:")) return;
-      return require(fileURLToPath(new URL(remoteInfo.entry.split("/").pop(), registered)));
-    },
-  });
-}
 
 const remoteName = "unkernel_remote";
 let federation, registered, pending = Promise.resolve();

@@ -20,10 +20,11 @@ const cpuSection = WebAssembly.Module.customSections(bundledModule, "unkernel.sm
 const bundledCpuLimit = cpuSection ? new DataView(cpuSection).getUint32(0, true)
   : kernelAsset.from === require.resolve("unkernel/unkernel.wasm") ? 16 : undefined;
 
-function remote(environment, target, exposes) {
+function remote(environment, target, exposes, extra = {}) {
   return pluginModuleFederation({
     name: "unkernel_remote",
     filename: "remoteEntry.js",
+    ...extra,
     exposes: { "./machine": "./federation/machine.mjs", "./ownershipModel": "./federation/ownership-model.mjs", ...exposes },
     // The SDK is shared at its exact version and bundled as the fallback. A
     // container with shares also accepts per-load plugins from its host.
@@ -65,8 +66,11 @@ export default defineConfig({
     },
     web: {
       resolve: { alias: { "#unkernel-fabric": resolve("federation/fabric/web.mjs") } },
-      plugins: [remote("web", "web", { "./persistentOwnershipModel": "./federation/browser-ownership-model.mjs" })],
-      output: { target: "web", minify: false, assetPrefix: "auto", copy: [kernelAsset], distPath: { root: join(dist, "web") } },
+      // An ES module container: standard consumers import() it and preload its
+      // module chunks with modulepreload, each resolved from the entry's URL.
+      plugins: [remote("web", "web", { "./persistentOwnershipModel": "./federation/browser-ownership-model.mjs" },
+        { library: { type: "module" } })],
+      output: { target: "web", module: true, minify: false, assetPrefix: "auto", copy: [kernelAsset], distPath: { root: join(dist, "web") } },
     },
     client: {
       source: { entry: { index: "./federation/client.mjs" } },

@@ -12,7 +12,9 @@
     "serve:federation": "node scripts/serve-federation.mjs",
     "test:federation": "node scripts/federation-smoke.mjs",
     "demo:shared-memory": "python3 demos/shared-memory/python_owner.py",
-    "fabric:launch": "node scripts/fabric-launch.mjs"
+    "fabric:launch": "node scripts/fabric-launch.mjs",
+    "test:consumer": "node demos/consumer/smoke.mjs",
+    "fabric:serve": "node scripts/fabric-serve.mjs"
   },
   "dependencies": {
     "unkernel": "0.3.0-261130-3ef745b"

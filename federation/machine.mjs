@@ -1,11 +1,17 @@
 // The federated machine. A host imports it with the standard runtime:
-//   const { boot } = await federation.loadRemote("unkernel_remote/machine");
-//   const vm = await boot({ cpus: 4, memoryMiB: 512 });
+//   const { run } = await federation.loadRemote("unkernel_remote/machine");
+//   const { stdout, placement } = await run("uname", ["-m"]);
 // The remote reads its kernel, worker and native artifacts relative to the
-// manifest it was loaded from. `fabric` runs one guest across two hosts.
+// manifest it was loaded from.
+//   run(command, args, options)   one command on a guest released afterwards
+//   connect(url, { token })       the same run() on an execution provider
+//   boot(options) / join(options) persistent guests; `fabric` spans two hosts
 import * as host from "#unkernel-fabric";
+import { ComputeError, connect } from "./fabric/client.mjs";
+import { runCommand } from "./fabric/run.mjs";
 
 export const { FabricUnavailableError } = host;
+export { ComputeError, connect };
 
 function isKernel(value) {
   return value instanceof Uint8Array || value instanceof ArrayBuffer || value instanceof URL ||
@@ -24,6 +30,16 @@ export async function boot(kernel, options) {
   if (!options.fabric) return host.boot(kernel, options);
   if ((options.fabric.role ?? "primary") !== "primary") throw new RangeError("boot() starts the primary; call join() on the secondary");
   return host.bootFabric(kernel, options);
+}
+
+/**
+ * Run one command on a guest that exists only for it, here. With
+ * `options.fabric` the guest spans this host and a joined secondary. The guest
+ * is stopped on success, failure and `signal` abort. The result carries
+ * stdout, stderr, exitCode, timing and `placement` (hosts, vCPUs, transport).
+ */
+export function run(command, args, options) {
+  return runCommand(boot, host.hostName, command, args, options);
 }
 
 /** Contribute this host's vCPUs and pages to a guest booted by a primary. */

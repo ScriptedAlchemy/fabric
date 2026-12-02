@@ -1,0 +1,19 @@
+rep,workload,place,exitCode,outputSha256,bootMs,execMs,totalMs,clientMs,hosts,transport,pagesSent,pagesReceived,waitMs,pagingBytes
+1,independent,mac-local,0,1b91b0eebec7dc73,215,6258,6477,6477,mac-studio:local:0-3,none,,,,
+1,independent,spark-1host,0,1b91b0eebec7dc73,151,5508,5663,5764,node-beta:local:0-3,none,,,,
+1,independent,spark-2host-rdma,0,1b91b0eebec7dc73,7922,242593,250545,250632,node-beta:primary:0-1 node-alpha:secondary:2-3,rdma,669082,626196,604313,84926707856
+1,shared-write,mac-local,0,fb3a65dbae93713c,210,518,732,732,mac-studio:local:0-3,none,,,,
+1,shared-write,spark-1host,0,fb3a65dbae93713c,148,429,581,657,node-beta:local:0-3,none,,,,
+1,shared-write,spark-2host-rdma,0,fb3a65dbae93713c,12302,19573,31892,31990,node-beta:primary:0-1 node-alpha:secondary:2-3,rdma,73151,65915,68630,9118459520
+2,independent,spark-2host-rdma,0,1b91b0eebec7dc73,14324,268990,283458,283539,node-beta:primary:0-1 node-alpha:secondary:2-3,rdma,675158,613654,690644,84512862416
+2,independent,spark-1host,0,1b91b0eebec7dc73,152,5563,5718,5799,node-beta:local:0-3,none,,,,
+2,independent,mac-local,0,1b91b0eebec7dc73,192,6129,6324,6324,mac-studio:local:0-3,none,,,,
+2,shared-write,spark-2host-rdma,0,fb3a65dbae93713c,9144,16748,25926,26009,node-beta:primary:0-1 node-alpha:secondary:2-3,rdma,54297,48045,53804,6714716480
+2,shared-write,spark-1host,0,fb3a65dbae93713c,152,465,621,696,node-beta:local:0-3,none,,,,
+2,shared-write,mac-local,0,fb3a65dbae93713c,195,439,636,637,mac-studio:local:0-3,none,,,,
+3,independent,spark-1host,0,1b91b0eebec7dc73,203,5594,5800,5927,node-beta:local:0-3,none,,,,
+3,independent,spark-2host-rdma,0,1b91b0eebec7dc73,11842,355829,367719,367823,node-beta:primary:0-1 node-alpha:secondary:2-3,rdma,1104561,967007,966986,135825578560
+3,independent,mac-local,0,1b91b0eebec7dc73,195,6925,7123,7123,mac-studio:local:0-3,none,,,,
+3,shared-write,spark-1host,0,fb3a65dbae93713c,167,338,509,613,node-beta:local:0-3,none,,,,
+3,shared-write,spark-2host-rdma,0,fb3a65dbae93713c,11050,5365,16426,16524,node-beta:primary:0-1 node-alpha:secondary:2-3,rdma,32099,27103,31614,3882879248
+3,shared-write,mac-local,0,fb3a65dbae93713c,177,427,607,607,mac-studio:local:0-3,none,,,,
