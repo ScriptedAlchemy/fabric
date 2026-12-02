@@ -48,7 +48,7 @@ export async function boot(kernel, { cpus = availableParallelism(), memoryMiB, d
  * arbitrates page ownership. Returns an ordinary Unkernel VM with `vm.fabric`.
  */
 export async function bootFabric(kernel, { cpus, memoryMiB = 256, signal, fabric }) {
-  const { transport, assetBase: base, primaryCpus, numa, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress } = fabric;
+  const { transport, assetBase: base, primaryCpus, numa, residencyAffinity, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress } = fabric;
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
   const { policy, capabilities, attach } = await prepare(fabric);
   const [bytes, workerSource] = await Promise.all([kernelBytes(kernel, base), readTextAsset("worker/cluster-cpu-worker.js", base)]);
@@ -56,7 +56,7 @@ export async function bootFabric(kernel, { cpus, memoryMiB = 256, signal, fabric
   let vm;
   try {
     vm = await bootClusterKernel(bytes, {
-      cpus, primaryCpus, memoryMiB, signal, numa, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress,
+      cpus, primaryCpus, memoryMiB, signal, numa, residencyAffinity, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress,
       bundledCpuLimit: kernel === undefined && base === undefined ? __UNKERNEL_BUNDLED_CPU_LIMIT__ : undefined,
       peer: { control: peer.control, paging: peer.paging }, attach, workerSource, policy, capabilities,
     });

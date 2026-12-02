@@ -109,10 +109,11 @@ function startWorker(source, init, onMessage, onError) {
 }
 
 export async function bootClusterKernel(kernel, {
-  cpus, primaryCpus, memoryMiB, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, disks, modelPath, jit = false,
+  cpus, primaryCpus, memoryMiB, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, disks, modelPath, jit = false,
   policy, capabilities, log = console.error, onOutput, onProgress, bootTimeoutMs = 120_000,
 }) {
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
+  if (typeof residencyAffinity !== "boolean") throw new TypeError("Expected a boolean residency affinity option");
   if (typeof jit !== "boolean") throw new TypeError("Expected a boolean guest JIT option");
   if (typeof workerSource !== "string" || !workerSource) throw new TypeError("Missing cluster CPU worker source");
   if (primaryCpus > availableParallelism()) throw new RangeError("Primary host lacks the requested available cores");
@@ -122,7 +123,7 @@ export async function bootClusterKernel(kernel, {
   const handlers = new Map();
   let vm, pager, stopWaking, closed, bootError;
   let stopping = false;
-  let store, modelTimer, receiver, modelPending = false, bootReady = false;
+  let store, modelTimer, residencyTimer, receiver, modelPending = false, bootReady = false;
   const modelStatus = { restored: false, checkpoints: 0 };
   const statsWaiters = new Map();
   let statsId = 0;
@@ -136,6 +137,7 @@ export async function bootClusterKernel(kernel, {
     stopping = true;
     stopWaking?.();
     clearInterval(modelTimer);
+    clearInterval(residencyTimer);
     const finalModel = Boolean(store && pager && bootReady &&
       (exit.kind === "stopped" || (exit.kind === "halt" && exit.code === 0)));
     try {
@@ -178,6 +180,11 @@ export async function bootClusterKernel(kernel, {
     expect(sample, "clock");
     const clockOffset = sample.time - (t0 + now()) / 2;
     const module = await loadKernelModule(kernel, { smp: true });
+    if (residencyAffinity && (!numa || memoryMiB > 4096 || moduleIsMemory64(module) ||
+        !["kw_fabric_residency", "kw_fabric_epoch"].every(name =>
+          WebAssembly.Module.exports(module).some(e => e.kind === "global" && e.name === name)))) {
+      throw new Error("Residency affinity needs the two-node wasm32 residency kernel");
+    }
     if (!moduleIsMemory64(module) && memoryMiB > 4096) throw new RangeError("More than 4 GiB requires a memory64 SMP kernel");
 
     async function receiveCpuEvents() {
@@ -234,6 +241,22 @@ export async function bootClusterKernel(kernel, {
           }
           if (!pager) {
             pager = store?.seed ? attach(init.memory, channel.fd, true, store.seed.primary) : attach(init.memory, channel.fd, true);
+            if (residencyAffinity) {
+              if (typeof pager.residency !== "function") throw new Error("The primary pager lacks residency sampling");
+              const table = new Uint8Array(init.memory.buffer, Number(vm.kernel.exports.kw_fabric_residency.value), memoryMiB * 16);
+              const epoch = new Uint32Array(init.memory.buffer, Number(vm.kernel.exports.kw_fabric_epoch.value), 1);
+              residencyTimer = setInterval(() => {
+                try {
+                  table.set(pager.residency());
+                  Atomics.add(epoch, 0, 1);
+                } catch (error) {
+                  clearInterval(residencyTimer);
+                  Atomics.store(epoch, 0, 0);
+                  log(`[fabric] Disabled residency sampling: ${error.message}`);
+                }
+              }, 2000);
+              residencyTimer.unref();
+            }
             stopWaking = relayWakeups(init.memory, irqSlots, init.irqWord0);
             receiver = receiveCpuEvents();
             receiver.catch(error => { if (!stopping) vm.kernel.fatal(error.message); });

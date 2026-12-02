@@ -64,7 +64,7 @@ enum Op : uint32_t {
 enum Owner : uint8_t { PRIMARY, SECONDARY, SHARED };
 enum Access : uint8_t { NONE, READ, WRITE };
 struct State {
-  Owner owner = PRIMARY;
+  std::atomic<Owner> owner{PRIMARY};
   Access local = NONE, remote = NONE;
   Op recall = HELLO;
   bool waiting = false, speculative = false, predictionUnobserved = false;
@@ -326,6 +326,23 @@ class Pager {
     return resolver->GetPromise();
   }
 
+  std::vector<int8_t> residency() const {
+    constexpr size_t region = 65536;
+    require(primary && pageSize <= region && region % pageSize == 0 && length <= (1ULL << 32),
+            "residency hints need a wasm32 primary with host pages dividing 64 KiB");
+    std::vector<unsigned char> resident(pages.size());
+    check(mincore(base, length, resident.data()) == 0, "sample page residency");
+    const size_t stride = region / pageSize;
+    std::vector<int8_t> result((pages.size() + stride - 1) / stride);
+    for (size_t i = 0; i < pages.size(); ++i) {
+      const auto owner = pages[i].owner.load(std::memory_order_relaxed);
+      if (owner == SECONDARY) ++result[i / stride];
+      else if (owner == PRIMARY && (resident[i] & 1)) --result[i / stride];
+    }
+    for (auto& vote : result) vote = (vote > 0) - (vote < 0);
+    return result;
+  }
+
   const ContextualSuccessors* model() const { return contextual.get(); }
   Bytes exportModel() {
     std::lock_guard guard(modelMutex);
@@ -481,11 +498,11 @@ class Pager {
       bool write = p.remote == WRITE;
       if (p.owner == PRIMARY) {
         give(page, write ? GRANT_WRITE : GRANT_READ, !write);
-        p.owner = write ? SECONDARY : SHARED;
+        p.owner.store(write ? SECONDARY : SHARED, std::memory_order_relaxed);
       } else if (p.owner == SHARED && write) {
         discard(page);
         queue(UPGRADE, page);
-        p.owner = SECONDARY;
+        p.owner.store(SECONDARY, std::memory_order_relaxed);
       } else queue(SATISFIED, page);
       p.remote = NONE;
     }
@@ -720,7 +737,7 @@ class Pager {
                 (op == INVALIDATED && p.recall == INVALIDATE), "unexpected recall response");
         if (op == INVALIDATED) protect(page, false);
         else { install(page, data, op == RETURN_READ); ++received; }
-        p.owner = op == RETURN_READ ? SHARED : PRIMARY;
+        p.owner.store(op == RETURN_READ ? SHARED : PRIMARY, std::memory_order_relaxed);
         if (p.owner == PRIMARY || p.local == READ) p.local = NONE;
         p.recall = HELLO;
         granted(page);
@@ -737,19 +754,19 @@ class Pager {
         require(p.owner == SECONDARY, "recalled page without exclusive ownership");
         give(page, op == RECALL_WRITE ? RETURN_WRITE : RETURN_READ, op == RECALL_READ);
       }
-      p.owner = op == RECALL_READ ? SHARED : PRIMARY;
+      p.owner.store(op == RECALL_READ ? SHARED : PRIMARY, std::memory_order_relaxed);
     } else {
       require(p.waiting, "unsolicited page grant");
       p.waiting = false;
       if (op == GRANT_READ || op == GRANT_WRITE) {
         require(p.owner == PRIMARY, "page grant would overwrite resident memory");
         install(page, data, op == GRANT_READ);
-        p.owner = op == GRANT_READ ? SHARED : SECONDARY;
+        p.owner.store(op == GRANT_READ ? SHARED : SECONDARY, std::memory_order_relaxed);
         ++received;
       } else if (op == UPGRADE) {
         require(p.owner == SHARED, "upgrading a missing page");
         protect(page, false);
-        p.owner = SECONDARY;
+        p.owner.store(SECONDARY, std::memory_order_relaxed);
       } else {
         require(op == SATISFIED && p.owner != PRIMARY, "unexpected page grant");
         wake(page);
@@ -958,6 +975,19 @@ void attach(const FunctionCallbackInfo<Value>& args) {
       }
     }, External::New(isolate, pager.get())).ToLocalChecked();
     handle->Set(ctx, String::NewFromUtf8Literal(isolate, "exportModel"), exportModel).Check();
+    auto residency = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
+      auto i = a.GetIsolate();
+      auto* p = static_cast<Pager*>(a.Data().As<External>()->Value());
+      try {
+        auto votes = p->residency();
+        Local<Object> buffer;
+        if (node::Buffer::Copy(i, reinterpret_cast<const char*>(votes.data()), votes.size()).ToLocal(&buffer))
+          a.GetReturnValue().Set(buffer);
+      } catch (const std::exception& e) {
+        i->ThrowException(Exception::Error(String::NewFromUtf8(i, e.what()).ToLocalChecked()));
+      }
+    }, External::New(isolate, pager.get())).ToLocalChecked();
+    handle->Set(ctx, String::NewFromUtf8Literal(isolate, "residency"), residency).Check();
     auto weights = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
       auto* p = static_cast<Pager*>(a.Data().As<External>()->Value());
       auto snapshot = p->ownershipWeights(a.Length() && a[0]->IsTrue());

@@ -80,7 +80,7 @@ if (role === "secondary") {
     const disks = disk ? [disk] : undefined;
     const bootStart = performance.now();
     const vm = await bootNodeMachine(manifest, {
-      cluster: { disks, jit: process.env.PAGER_GUEST_JIT === "1", modelPath: process.env.PAGER_MODEL_PATH, numa: process.env.PAGER_NUMA === "1", peer: { control, paging }, attach, onOutput: bytes => process.stderr.write(bytes), bootTimeoutMs: Number(process.env.UNKERNEL_BOOT_TIMEOUT_MS ?? 240_000) }, cpus: Number(cpuCount), memoryMiB: Number(memorySize),
+      cluster: { disks, residencyAffinity: process.env.PAGER_RESIDENCY_AFFINITY === "1", jit: process.env.PAGER_GUEST_JIT === "1", modelPath: process.env.PAGER_MODEL_PATH, numa: process.env.PAGER_NUMA === "1", peer: { control, paging }, attach, onOutput: bytes => process.stderr.write(bytes), bootTimeoutMs: Number(process.env.UNKERNEL_BOOT_TIMEOUT_MS ?? 240_000) }, cpus: Number(cpuCount), memoryMiB: Number(memorySize),
     });
     try {
       const bootMs = performance.now() - bootStart;

@@ -64,7 +64,7 @@ async function cpuTimes(vm) {
 
 const bootStart = performance.now();
 const vm = await machine.boot({ kernel, cpus: spec.cpus, memoryMiB: spec.memoryMiB, fabric: {
-  transport, policy: spec.policy, numa: spec.numa, primaryCpus: spec.primaryCpus, jit: spec.jit ?? false,
+  transport, policy: spec.policy, numa: spec.numa, residencyAffinity: spec.residencyAffinity, primaryCpus: spec.primaryCpus, jit: spec.jit ?? false,
   bootTimeoutMs: spec.bootTimeoutMs ?? 900_000, log, onOutput: bytes => process.stderr.write(bytes) } });
 try {
   const split = vm.fabric.cpus.secondary[0];

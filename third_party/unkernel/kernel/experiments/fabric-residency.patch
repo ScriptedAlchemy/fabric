@@ -1,0 +1,189 @@
+--- a/arch/wasm/Makefile
++++ b/arch/wasm/Makefile
+@@ -41,6 +41,7 @@
+ LDFLAGS_vmlinux += --export-table
+ LDFLAGS_vmlinux += --export=_start --export=ret_from_fork --export=kw_resume
+ LDFLAGS_vmlinux += --export=wasm_host_irqs --export=linux_banner
++LDFLAGS_vmlinux += --export-if-defined=kw_fabric_residency --export-if-defined=kw_fabric_epoch
+ LDFLAGS_vmlinux += --export=_end --export=kw_prof
+ LDFLAGS_vmlinux += --export-if-defined=kw_secondary_entry
+ LDFLAGS_vmlinux += --export-if-defined=kw_secondary_resume
+--- a/arch/wasm/include/asm/processor.h
++++ b/arch/wasm/include/asm/processor.h
+@@ -26,6 +26,11 @@
+ #ifndef __ASSEMBLER__
+ 
+ struct task_struct;
++#ifdef CONFIG_NUMA
++void kw_record_residency_sample(void);
++int kw_record_residency_redirect(int cpu);
++extern u32 kw_fabric_epoch;
++#endif
+ struct pt_regs;
+ 
+ #ifdef CONFIG_SMP
+@@ -57,6 +62,10 @@
+ #ifdef CONFIG_SMP
+ 	/* The CPU whose host thread holds the task's wasm stack (process.c). */
+ 	int stack_cpu;
++#ifdef CONFIG_NUMA
++	u32 fabric_epoch;
++	int fabric_score;
++#endif
+ 	/*
+ 	 * Switched in on another CPU than stack_cpu, the task starts there on
+ 	 * a fresh stack: a user task switched out at the reschedule on its way
+--- a/arch/wasm/kernel/traps.c
++++ b/arch/wasm/kernel/traps.c
+@@ -23,6 +23,30 @@
+ #include <asm/tlbflush.h>
+ #include <asm/wasm.h>
+ 
++#ifdef CONFIG_NUMA
++/* The primary pager publishes exclusive 64 KiB regions here. Both shared
++ * and untouched regions are neutral. No page-table walks in the scheduler. */
++#include <linux/sizes.h>
++s8 kw_fabric_residency[65536] __aligned(SZ_64K);
++u32 kw_fabric_epoch __aligned(SZ_64K);
++extern int kw_residency_score(struct kw_cpu *, const struct kw_regs *, const s8 *);
++
++static void kw_sample_residency(struct kw_cpu *cpu, struct pt_regs *regs)
++{
++	u32 epoch = smp_load_acquire(&kw_fabric_epoch);
++	int score;
++
++	if (!epoch || epoch == current->thread.fabric_epoch)
++		return;
++	current->thread.fabric_epoch = epoch;
++	score = kw_residency_score(cpu, &regs->user, kw_fabric_residency);
++	if (score)
++		kw_record_residency_sample();
++	WRITE_ONCE(current->thread.fabric_score,
++		   READ_ONCE(current->thread.fabric_score) / 2 + score);
++}
++#endif
++
+ /*
+  * Instructions per slice; timers, host IRQs and the host yield are checked
+  * between slices. The slice belongs to the CPU, not to one kw_run() call:
+@@ -199,6 +223,10 @@
+ #endif
+ 		ev = kw_run(cpu, &regs->user);
+ 		local_irq_disable();
++#ifdef CONFIG_NUMA
++		if (ev == KW_EV_BUDGET || ev == KW_EV_INTERRUPT)
++			kw_sample_residency(cpu, regs);
++#endif
+ 
+ 		/*
+ 		 * A stop only for an instruction sample: user code goes on, as if
+--- a/arch/wasm/kernel/kwemu_stub.c
++++ b/arch/wasm/kernel/kwemu_stub.c
+@@ -49,3 +49,8 @@
+ 	*block = 0;
+ 	return 0;
+ }
++
++__weak int kw_residency_score(struct kw_cpu *cpu, const struct kw_regs *regs, const s8 *owners)
++{
++	return 0;
++}
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -3762,6 +3762,28 @@
+ 	return dest_cpu;
+ }
+ 
++static inline int fabric_idle_cpu(struct task_struct *p, int chosen, int prev_cpu,
++				 const struct cpumask *allowed)
++{
++#if defined(CONFIG_WASM) && defined(CONFIG_NUMA)
++	int score = READ_ONCE(p->thread.fabric_score);
++	int cpu, node;
++
++	if ((score > -4 && score < 4) || !READ_ONCE(kw_fabric_epoch))
++		return chosen;
++	node = score > 0;
++	if (cpu_to_node(chosen) == node || !node_online(node))
++		return chosen;
++	if (cpu_to_node(prev_cpu) == node && cpumask_test_cpu(prev_cpu, cpu_rq(chosen)->rd->span) &&
++	    cpumask_test_cpu(prev_cpu, allowed) && cpu_active(prev_cpu) && available_idle_cpu(prev_cpu))
++		return kw_record_residency_redirect(prev_cpu);
++	for_each_cpu_and(cpu, allowed, cpumask_of_node(node))
++		if (cpumask_test_cpu(cpu, cpu_rq(chosen)->rd->span) && cpu_active(cpu) && available_idle_cpu(cpu))
++			return kw_record_residency_redirect(cpu);
++#endif
++	return chosen;
++}
++
+ #ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
+ /*
+  * @p, held on @cpu by its stack (sched_stay_release()), wakes there. If
+@@ -3791,7 +3813,7 @@
+ 	}
+ 	for_each_cpu_wrap(dest, &p->cpus_mask, cpu) {
+ 		if (dest != cpu && available_idle_cpu(dest) && cpu_active(dest)) {
+-			arch_stay_move_to(p, dest);
++			arch_stay_move_to(p, fabric_idle_cpu(p, dest, cpu, &p->cpus_mask));
+ 			return;
+ 		}
+ 	}
+@@ -3807,7 +3829,11 @@
+ 	lockdep_assert_held(&p->pi_lock);
+ 
+ 	if (p->nr_cpus_allowed > 1 && !is_migration_disabled(p)) {
++		int prev = cpu;
++
+ 		cpu = p->sched_class->select_task_rq(p, cpu, *wake_flags);
++		if (p->sched_class == &fair_sched_class && !(*wake_flags & (WF_SYNC | WF_CURRENT_CPU)))
++			cpu = fabric_idle_cpu(p, cpu, prev, p->cpus_ptr);
+ 		*wake_flags |= WF_RQ_SELECTED;
+ 	} else {
+ 		cpu = cpumask_any(p->cpus_ptr);
+--- a/arch/wasm/kernel/process.c
++++ b/arch/wasm/kernel/process.c
+@@ -70,6 +70,7 @@
+ 
+ /* /proc/kwmove */
+ struct kw_move_stats {
++	unsigned long residency_samples, residency_redirects;
+ 	unsigned long released;		/* user tasks switched out where they may move */
+ 	unsigned long resumed;		/* ... and switched in on their stack's CPU */
+ 	unsigned long moved;		/* ... and started on another CPU */
+@@ -81,6 +82,19 @@
+ };
+ 
+ static DEFINE_PER_CPU(struct kw_move_stats, kw_move_stats);
++#ifdef CONFIG_NUMA
++void kw_record_residency_sample(void)
++{
++	this_cpu_inc(kw_move_stats.residency_samples);
++}
++
++int kw_record_residency_redirect(int cpu)
++{
++	this_cpu_inc(kw_move_stats.residency_redirects);
++	return cpu;
++}
++#endif
++
+ 
+ /* @t started on a fresh stack here: @cpu's host must drop its old one. */
+ static void kw_stack_drop(int cpu, struct task_struct *t)
+@@ -140,6 +154,8 @@
+ 	for_each_possible_cpu(cpu) {
+ 		struct kw_move_stats *c = per_cpu_ptr(&kw_move_stats, cpu);
+ 
++		s.residency_samples += READ_ONCE(c->residency_samples);
++		s.residency_redirects += READ_ONCE(c->residency_redirects);
+ 		s.released += READ_ONCE(c->released);
+ 		s.resumed += READ_ONCE(c->resumed);
+ 		s.moved += READ_ONCE(c->moved);
+@@ -151,6 +167,7 @@
+ 	}
+ 	seq_printf(m, "released %lu resumed %lu moved %lu restarted %lu dropped %lu lost %lu hinted %lu followed %lu\n",
+ 		   s.released, s.resumed, s.moved, s.restarted, s.dropped, s.lost, s.hinted, s.followed);
++	seq_printf(m, "residency_samples %lu residency_redirects %lu\n", s.residency_samples, s.residency_redirects);
+ 	return 0;
+ }
+ 

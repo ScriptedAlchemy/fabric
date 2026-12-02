@@ -127,6 +127,7 @@ pub fn setIsa(cpu: *Cpu, isa: u64) u64 {
 pub fn exportAbi() void {
     @export(&kw_cpu_init, .{ .name = "kw_cpu_init" });
     @export(&kw_run, .{ .name = "kw_run" });
+    @export(&kw_residency_score, .{ .name = "kw_residency_score" });
     @export(&kw_set_pgd, .{ .name = "kw_set_pgd" });
     @export(&kw_flush_tlb_all, .{ .name = "kw_flush_tlb_all" });
     @export(&kw_flush_tlb_range, .{ .name = "kw_flush_tlb_range" });
@@ -172,6 +173,25 @@ fn kw_cpu_init(cpu: *Cpu) callconv(.c) void {
 fn kw_run(cpu: *Cpu, regs: *Regs) callconv(.c) u32 {
     return run(cpu, regs);
 }
+/// Sample cached translations of likely live pointers without walking or faulting guest memory.
+fn kw_residency_score(cpu: *Cpu, regs: *const Regs, owners: [*]const volatile i8) callconv(.c) i32 {
+    const pointers = regs.x[19..30].* ++ [2]u64{ regs.sp, regs.tpidr_el0 };
+    var seen: [pointers.len]u64 = undefined;
+    var count: usize = 0;
+    var score: i32 = 0;
+    for (pointers) |va| {
+        if (va == 0 or va >> 48 != 0) continue;
+        const writable = cpu.writeFast(va, 1);
+        const addr = writable orelse cpu.readFast(va, 1) orelse continue;
+        const region = addr >> 16;
+        if (region >= 65536 or std.mem.indexOfScalar(u64, seen[0..count], region) != null) continue;
+        seen[count] = region;
+        count += 1;
+        score += @as(i32, owners[@intCast(region)]) * @as(i32, if (writable != null) 2 else 1);
+    }
+    return score;
+}
+
 fn kw_set_pgd(cpu: *Cpu, pgd: u64) callconv(.c) void {
     kwemu.setPgd(cpu, pgd);
 }

@@ -5,6 +5,7 @@
 #   scripts/build-kernel.sh            # writes build/unkernel.wasm
 #   scripts/build-kernel.sh --numa     # writes build/unkernel-numa.wasm (SMP)
 #   scripts/build-kernel.sh --numa-locality  # also isolates per-host WASI buffers
+#   scripts/build-kernel.sh --numa-residency # also accepts soft scheduling hints from the pager
 #   scripts/build-kernel.sh --numa-memory64  # NUMA SMP kernel on a 64-bit Wasm memory (> 4 GiB guests)
 # Both NUMA images take kw.numa_split_cpu=<first remote CPU>.
 #
@@ -15,9 +16,10 @@ set -euo pipefail
 case "${1:-}" in
   "") output=unkernel.wasm ;;
   --numa) output=unkernel-numa.wasm ;;
+  --numa-residency) output=unkernel-numa-residency.wasm ;;
   --numa-locality) output=unkernel-numa-locality.wasm ;;
   --numa-memory64) output=unkernel-numa-memory64.wasm ;;
-  *) echo "usage: $0 [--numa|--numa-locality|--numa-memory64]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--numa|--numa-locality|--numa-residency|--numa-memory64]" >&2; exit 2 ;;
 esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$root/build"
@@ -72,8 +74,11 @@ if [ "$OUTPUT" != unkernel.wasm ]; then
   trap cleanup EXIT
   git -C "$src" worktree add -q --detach "$scratch/src" HEAD
   git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-numa.patch"
-  if [ "$OUTPUT" = unkernel-numa-locality.wasm ]; then
+  if [[ "$OUTPUT" = unkernel-numa-locality.wasm || "$OUTPUT" = unkernel-numa-residency.wasm ]]; then
     git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-wasi-locality.patch"
+  fi
+  if [ "$OUTPUT" = unkernel-numa-residency.wasm ]; then
+    git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-residency.patch"
   fi
   KSRC="$scratch/src" KOUT_SMP="$scratch/smp" KW_BASE_OUT="$scratch/base" kernel/build.sh smp
   grep -Fx CONFIG_NUMA=y "$scratch/smp/.config"
