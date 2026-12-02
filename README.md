@@ -182,7 +182,18 @@ Linux schedules all 128 CPUs in one address space. Beyond the host's 20 threads,
 
 The Linux pager can learn which remotely fetched pages a host later writes. On a demand read, the logistic model can request exclusive ownership immediately through the ordinary coherence protocol. One in four qualifying predictions is held back so the next observed write or revocation can grade the prediction. Model inputs are page faults and ownership history. The [guest benchmarks](demos/cluster/BENCHMARKS.md) report build time and prediction quality separately.
 
-For the distributed demo, set `PAGER_CONTEXT=1 PAGER_OWNERSHIP=logistic` on both endpoints. Set `PAGER_MODEL_PATH` on the primary to a persistent file in an existing private directory. The fabric atomically updates one SQLite row for both endpoints, including during a running guest. Reopening it with the same kernel and machine shape restores both models. `vm.cluster.model` reports restoration and saves. `vm.cluster.pager.ownershipWeights()` returns the 91 portable float32 coefficients for the primary.
+Through the federated machine, both hosts pass `policy: { predictor: "contextual", ownership: "logistic" }`, and the primary adds `fabric.modelPath`, a persistent file in an existing private directory. The fabric atomically updates one SQLite row holding both hosts' models, including during a running guest. Reopening it with the same kernel and machine shape restores both. `vm.fabric.ownership` exposes the learner through the same model that `./ownershipModel` exports:
+
+```js
+const vm = await machine.boot({ cpus: 4, memoryMiB: 768, fabric: { transport, modelPath,
+  policy: { predictor: "contextual", ownership: "logistic", compression: "lz4" } } });
+vm.fabric.ownership.model;                       // { restored, checkpoints }
+const weights = vm.fabric.ownership.weights();   // the primary's 91 float32 coefficients
+const model = await vm.fabric.ownership.open();  // WebGPU when available, else CPU
+const [p] = await model.predict([{ page: 17, score: 3 }]);
+```
+
+The same weights can seed a new browser model with `openBrowserOwnershipModel(name, { weights })`; a name that already has a stored record keeps its own weights. The older `demos/cluster/run.mjs` reads `PAGER_CONTEXT`, `PAGER_OWNERSHIP` and `PAGER_MODEL_PATH` instead.
 
 The Node and browser Federation remotes expose `./ownershipModel`. It accepts a WebGPU device or uses an available browser adapter. Passing `device: null` selects CPU execution. The browser also exposes `./persistentOwnershipModel` for training across reloads.
 

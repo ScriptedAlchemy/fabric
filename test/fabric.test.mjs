@@ -257,3 +257,24 @@ test("the authenticated TCP server rejects a client without the session key", as
   t.after(() => Promise.all([primary.close(), peer.close()]));
   assert.equal(peer.kind, "tcp");
 });
+
+test("a fabric pager's ownership weights open in the exported ownership model", async () => {
+  const { fabricOwnership } = await import("../federation/fabric/ownership.mjs");
+  const { createOwnershipModel } = await import("../federation/ownership-model.mjs");
+  const learned = new Float32Array(91);
+  learned[0] = 0.4; learned[1] = 1.5; learned[85] = -0.25;
+  const pager = { ownershipWeights: () => learned.slice() };
+  const ownership = fabricOwnership(pager, normalizePolicy({ ownership: "logistic" }), { restored: true, checkpoints: 2 });
+  assert.equal(ownership.learning, true);
+  assert.deepEqual(ownership.model, { restored: true, checkpoints: 2 });
+  const fromFabric = await ownership.open({ device: null });
+  const reference = await createOwnershipModel({ device: null, weights: learned });
+  const pages = [{ page: 17, score: 3 }, { page: 4096, score: -2 }];
+  try {
+    assert.deepEqual(await fromFabric.predict(pages), await reference.predict(pages));
+    assert.deepEqual(await fromFabric.exportWeights(), learned);
+  } finally {
+    await Promise.all([fromFabric.dispose(), reference.dispose()]);
+  }
+  assert.throws(() => fabricOwnership({}, normalizePolicy()).weights(), /does not expose ownership weights/);
+});

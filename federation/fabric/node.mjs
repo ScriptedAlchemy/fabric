@@ -4,6 +4,7 @@ import { readAsset, readTextAsset } from "./assets.mjs";
 import { probeCapabilities, requireCapabilities } from "./capabilities.mjs";
 import { FabricUnavailableError } from "./errors.mjs";
 import { loadAddon } from "./native.mjs";
+import { fabricOwnership } from "./ownership.mjs";
 import { normalizePolicy, pagerAttach, requiredCapabilities } from "./policy.mjs";
 import { openPeer } from "./transport.mjs";
 
@@ -68,6 +69,7 @@ export async function bootFabric(kernel, { cpus, memoryMiB, signal, fabric }) {
     hosts: { primary: vm.cluster.primaryHost, secondary: vm.cluster.remoteHost },
     cpus: { primary: [0, vm.cluster.primaryCpus - 1], secondary: [vm.cluster.primaryCpus, cpus - 1] },
     stats: vm.cluster.stats,
+    ownership: fabricOwnership(vm.cluster.pager, policy, vm.cluster.model),
     get receipts() { return receipts; },
   };
   return vm;
