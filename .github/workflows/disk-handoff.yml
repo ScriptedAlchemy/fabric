@@ -1,0 +1,72 @@
+name: Unkernel disk handoff
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  HANDOFF_MARKER: unkernel-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  write-disk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - name: Write and shut down Alpine
+        run: |
+          node scripts/disk-handoff.mjs write "$RUNNER_TEMP/unkernel.ext4" "$HANDOFF_MARKER"
+          tar --sparse -cf "$RUNNER_TEMP/unkernel-disk.tar" -C "$RUNNER_TEMP" unkernel.ext4
+          unlink "$RUNNER_TEMP/unkernel.ext4"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        id: upload
+        with:
+          name: unkernel-disk
+          path: ${{ runner.temp }}/unkernel-disk.tar
+          if-no-files-found: error
+          retention-days: 1
+      - run: unlink "$RUNNER_TEMP/unkernel-disk.tar"
+
+  read-disk:
+    needs: write-disk
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.write-disk.outputs.artifact-id }}
+          path: ${{ runner.temp }}
+      - name: Boot Alpine with the transferred disk
+        run: |
+          tar -xf "$RUNNER_TEMP/unkernel-disk.tar" -C "$RUNNER_TEMP"
+          unlink "$RUNNER_TEMP/unkernel-disk.tar"
+          node scripts/disk-handoff.mjs read "$RUNNER_TEMP/unkernel.ext4" "$HANDOFF_MARKER"
+          unlink "$RUNNER_TEMP/unkernel.ext4"
+      - name: Delete the handoff artifact
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.write-disk.outputs.artifact-id }}
+        run: gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
