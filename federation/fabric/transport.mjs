@@ -56,7 +56,7 @@ function checkCoordinates(remote, channel, peerAddress) {
 // The paging stream inside the pager itself: a verbs queue pair the pager
 // thread polls, with no bridge process or socket between a fault and the NIC.
 // attach() takes the returned `wire` in place of a socket.
-async function directPaging({ device = "rocep1s0f1", port = 1, gidIndex = 5, peerAddress, exchange, base }) {
+async function directPaging({ device, port = 1, gidIndex = 5, peerAddress, exchange, base }) {
   let wire, sent = false;
   try {
     const { exports: addon, reason } = await loadAddon("pager", { base });
@@ -80,7 +80,7 @@ async function directPaging({ device = "rocep1s0f1", port = 1, gidIndex = 5, pee
     };
   } catch (error) {
     wire?.close();
-    if (!sent) exchange("paging", `error ${error.message}`);
+    if (!sent) void exchange("paging", `error ${error.message}`).catch(() => {});
     throw error;
   }
 }
@@ -127,7 +127,7 @@ async function rdmaChannel(channel, { directory, device, port = 1, gidIndex = 5,
   } catch (error) {
     child.kill();
     // Answer in place of coordinates, so the peer fails now rather than at its deadline.
-    if (!sent) exchange(channel, `error ${error.message}`);
+    if (!sent) void exchange(channel, `error ${error.message}`).catch(() => {});
     throw error;
   } finally {
     signal?.removeEventListener("abort", aborted);
@@ -163,7 +163,8 @@ async function openRdma(transport, options) {
         : await rdmaChannel(channel, { ...transport, ...options }));
     }
   } catch (error) {
-    await Promise.all(opened.map(link => link.close()));
+    await Promise.allSettled(opened.map(link => link.close()));
+    error.channel = channels[opened.length];
     throw error;
   }
   const [control, paging] = opened;
@@ -202,17 +203,27 @@ function readExactly(socket, size, timeoutMs) {
 
 // Prove each RDMA stream carries bytes end to end before any fabric state.
 async function checkRoute(peer, timeoutMs) {
-  await Promise.all([peer.control, peer.paging].map(async socket => {
+  const outcomes = await Promise.all(channels.map(async channel => {
+    const socket = peer[channel];
     if (socket.wire) {
       if (!socket.wire.handshake(timeoutMs)) throw new Error(`No route answer on the direct paging queue within ${timeoutMs} ms`);
-      return;
+      return "ok";
     }
     const hello = Buffer.concat([MAGIC, randomBytes(8)]);
     socket.write(hello);
     const answer = await readExactly(socket, hello.length, timeoutMs);
     if (!answer.subarray(0, MAGIC.length).equals(MAGIC)) throw new Error("Unexpected bytes during the RDMA route check");
     socket.pause();
-  }));
+    return "ok";
+  }).map(promise => promise.catch(error => error)));
+  const [control, paging] = outcomes;
+  const reason = outcomes.find(outcome => outcome !== "ok")?.message;
+  return { control: control === "ok" ? control : "failed", paging: paging === "ok" ? paging : "failed", reason };
+}
+
+function routeOutcome(local, remote) {
+  if (local === "failed" || remote === "failed") return "failed";
+  return local === "ok" && remote === "ok" ? "ok" : "skipped";
 }
 
 // The native pager needs a kernel stream socket, so TLS paging is relayed
@@ -401,44 +412,56 @@ async function negotiate(role, transport, { base, signal, openRdma: rdmaOpener =
       if (key.psk.length !== 32) throw new Error("Primary sent a malformed session key");
     }
     const offers = { local: { ...offer, psk: undefined }, peer: { ...peer, psk: undefined } };
+    const attempts = [];
     let reason;
     if (offer.rdma.available && peer.rdma.available) {
-      let opened, failure;
+      let opened, route, selected = false;
       const attemptAbort = new AbortController();
       const attemptSignal = signal ? AbortSignal.any([signal, attemptAbort.signal]) : attemptAbort.signal;
-      // Pages go through the pager's own queue pair only when both pagers can.
       const paging = offer.rdma.direct && peer.rdma.direct ? "direct" : "bridge";
-      const attempt = rdmaOpener({ ...transport, paging }, { base, signal: attemptSignal });
+      const attempt = rdmaOpener({ ...transport, device: local.device ?? transport.device, port: local.port ?? transport.port,
+        gidIndex: local.gidIndex ?? transport.gidIndex, paging }, { base, signal: attemptSignal });
       try {
-        opened = await withTimeout(attempt, transport.rdmaTimeoutMs ?? 20_000, "RDMA setup");
-        await checkRoute(opened, transport.routeTimeoutMs ?? 5_000);
-      } catch (error) {
-        failure = error.message;
-        // Stop bridges or listeners still setting up, and close any that finish late.
-        attemptAbort.abort();
-        attempt.then(late => late.close(), () => {});
+        try {
+          opened = await withTimeout(attempt, transport.rdmaTimeoutMs ?? 20_000, "RDMA setup");
+          route = await checkRoute(opened, transport.routeTimeoutMs ?? 5_000);
+        } catch (error) {
+          route = { control: error.channel === "paging" ? "skipped" : "failed",
+            paging: error.channel === "control" ? "skipped" : "failed", reason: error.message };
+          attemptAbort.abort();
+          if (!opened) attempt.then(late => late.close()).catch(() => {});
+        }
+        const remote = JSON.parse(await exchange("route", JSON.stringify({ ...route, ok: !route.reason })));
+        const control = routeOutcome(route.control, remote.control ?? (remote.ok ? "ok" : "failed"));
+        const pagingRoute = routeOutcome(route.paging, remote.paging ?? (remote.ok ? "ok" : "failed"));
+        selected = control === "ok" && pagingRoute === "ok";
+        if (selected) {
+          attempts.push({ kind: "rdma", control, paging: pagingRoute });
+          return { ...opened, offers, attempts, reason: "Both hosts offered an active RDMA port and both streams answered the route check" +
+            (opened.pagingPath === "direct" ? "; pages use the pager's own queue pair"
+              : opened.pagingPath === "bridge" ? `; pages use the bridge (${offer.rdma.direct ? "the peer" : "this host"} has no direct pager transport)` : "") };
+        }
+        reason = `RDMA route failed (${route.reason ? `here: ${route.reason}` : `peer: ${remote.reason}`})`;
+        attempts.push({ kind: "rdma", control, paging: pagingRoute, reason });
+      } finally {
+        if (!selected) await opened?.close();
       }
-      const peerRoute = JSON.parse(await exchange("route", JSON.stringify({ ok: !failure, reason: failure })));
-      if (!failure && peerRoute.ok) {
-        return { ...opened, offers, reason: "Both hosts offered an active RDMA port and both streams answered the route check" +
-          (opened.pagingPath === "direct" ? "; pages use the pager's own queue pair"
-            : opened.pagingPath === "bridge" ? `; pages use the bridge (${offer.rdma.direct ? "the peer" : "this host"} has no direct pager transport)` : "") };
-      }
-      await opened?.close();
-      reason = `RDMA route failed (${failure ? `here: ${failure}` : `peer: ${peerRoute.reason}`})`;
     } else {
       reason = [!offer.rdma.available && `this host: ${offer.rdma.reason}`, !peer.rdma.available && `peer: ${peer.rdma.reason}`]
         .filter(Boolean).join("; ");
+      attempts.push({ kind: "rdma", control: "skipped", paging: "skipped", reason });
     }
     // Plain TCP only when both hosts declared the link private; TLS otherwise.
     if (offer.privateLink && peer.privateLink) {
       const peerEndpoint = role === "primary" ? peer.tcp : undefined;
       const opened = await openTcp(role, { session: key.session, psk: key.psk, listener: tcpListener, peerEndpoint, signal });
-      return { ...opened, reason: `${reason}; both hosts declared a private link, using authenticated TCP`, offers };
+      attempts.push({ kind: "tcp", control: "ok", paging: "ok" });
+      return { ...opened, reason: `${reason}; both hosts declared a private link, using authenticated TCP`, offers, attempts };
     }
     const peerEndpoint = role === "primary" ? peer.tls : undefined;
     const opened = await openTls(role, { directory, session: key.session, psk: key.psk, listener, peerEndpoint, signal });
-    return { ...opened, reason: `${reason}; using TLS`, offers };
+    attempts.push({ kind: "tls", control: "ok", paging: "ok" });
+    return { ...opened, reason: `${reason}; using TLS`, offers, attempts };
   } finally {
     if (listener?.server.listening) listener.server.close();
     if (tcpListener?.server.listening) tcpListener.server.close();

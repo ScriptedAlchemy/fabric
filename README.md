@@ -69,16 +69,13 @@ import { connect, run } from "unkernel_remote/machine";
 const here = await run("sh", ["-c", "uname -m; nproc"], { cpus: 2 });
 here.placement;   // { mode: "local", hosts: [{ name: "browser", role: "local", cpus: [0, 1] }], transport: { kind: "none" } }
 
-const provider = connect("https://compute.example:7700", { token });
-const there = await provider.run("sh", ["-c", "uname -m; nproc"], { hosts: 2, signal });
-there.placement;  // { mode: "fabric", hosts: [node-beta 0-19, node-alpha 20-39], transport: { kind: "rdma", reason },
-                  //   guest: { online: "0-39", kernelCpuLimit: 256, memoryMiB: 2048, linuxMemTotalMiB: 1638 },
-                  //   decision: { hosts: 2, reason: "Two hosts were requested, so one coherent guest spans both, ..." } }
+const provider = connect("https://compute-a.example:7700", { token });
+const there = await provider.run("sh", ["-c", "uname -m; nproc"], { hosts: 1, signal });
 ```
 
 With two hosts, one guest Linux kernel schedules the program's existing threads and child processes across both machines. The program uses normal Linux memory, locks and process APIs. For example, a multithreaded compressor can use both hosts without a Fabric client inside the guest. A single runnable thread uses one vCPU at a time. The executable and its dependencies must run on the guest's Linux/AArch64 userland.
 
-**Guest size.** A guest gets every available core unless the caller asks for fewer: this host's cores for `run()`, or whatever cores both fabric hosts offer once they connect. `run()` then asks Linux what it actually brought up and reports it in `placement.guest`:
+**Guest size.** A guest gets the available cores unless you ask for fewer. A two-host guest also gets the secondary's grant. The kernel's CPU limit caps the total. `run()` asks Linux which CPUs came online and reports them in `placement.guest`.
 - **CPUs.** The online list from `/sys/devices/system/cpu/online` and the kernel's built CPU limit, with `limitedBy` when Linux brought up fewer than asked. A stock 16-CPU kernel offered 20 cores reports `0-15`; the lab kernel reports `0-19`, or `0-39` across both Sparks.
 - **Memory.** Guest RAM and Linux's `MemTotal`. The difference includes about 9 MiB of emulator state per online CPU: 410 MiB of 2,048 MiB with 40 CPUs.
 
@@ -102,7 +99,7 @@ pluginModuleFederation({
 
 `run(command, args, options)` boots a guest, runs one command and stops the guest on success, failure or `signal` abort. It resolves to `{ stdout, stderr, exitCode, signal, placement, timing: { bootMs, execMs, stopMs, totalMs } }`, plus `fabric: { policy, stats, receipts }` for a two-host guest. `onEvent` reports `boot`, `booted` (with placement), `exec` and `stop`. `boot()`/`join()` remain for persistent guests, shells, disks and anything that outlives one command. In Node the same code runs through the runtime API: [`demos/consumer/node.mjs`](demos/consumer/node.mjs).
 
-A browser needs an execution provider to run a two-host guest. The Node remote exports `serve()` and `peer()` through `unkernel_remote/provider`. Save this example as a Node entry script. It handles `session` when the provider starts a child process for a job.
+A browser needs an execution provider to run a two-host guest. The Node remote exports `serve()` through `unkernel_remote/provider`. Save this example as a Node entry script. It handles `session` when the provider starts a child process for a job.
 
 ```js
 import { createInstance } from "@module-federation/enhanced/runtime";
@@ -125,24 +122,44 @@ else await serve({ remote, listen: { host: "127.0.0.1", port: 7700 }, token: pro
 
 The provider accepts work over HTTP(S). For the CLI, use [`scripts/fabric-serve.mjs`](scripts/fabric-serve.mjs).
 
-- **Requests.** `GET /v1/capabilities` describes this host, its limits, its active jobs and whether its peer is reachable. `POST /v1/runs` returns NDJSON events ending in `result` or `error`. A heartbeat every 15 s keeps long, silent commands from tripping clients' idle-body timeouts. `connect()` speaks this protocol from browsers and Node.
-- **Authorization.** Every request needs `Authorization: Bearer <token>`; the token file must be owner-only. Browsers are admitted only from `--allow-origin` origins. Keep the token out of URLs; the consumer reads it from the fragment.
-- **Isolation and release.** Each job runs in its own process, inside a guest without network access. Cancelling (client `signal`, or the client disconnecting) kills the program and stops the guest. `--max-seconds` bounds a job and `--concurrency` admits that many at once; a busy provider answers 429. `--max-cpus` defaults to every core the job could reach (this host's, plus the peer's), capped by the kernel's limit, and `--max-memory-mib` to 2,048. Explicit limits override both.
-- **Failures keep their type.** An unavailable target is a `FabricUnavailableError` naming the capability and reason; for example, `hosts: 2` without a peer answers 503 `peer`. A lost fabric peer ends the job as `PeerLost`: the pager is fail-stop, so it takes down the job's process, not the provider. Limits are 400 `BadRequest`, a wrong token 401, and an unreachable provider `ProviderUnreachable`.
-- **Placement is decided, and explained, before anything boots.** `hosts` defaults to `"auto"`, which runs on one host whenever the requested vCPUs and memory fit there, capped by the kernel's CPU limit. The first event after `accepted` is a `plan` that says where the job will run and why, in plain language. When a guest will span two hosts, the plan adds an advisory that the measured cost across hosts was 39–48 times one host. An explicit `hosts: 2` is honoured, with that advisory when one host would have been enough; an explicit `hosts: 1` that does not fit is refused. The plan is repeated in the result as `placement.decision`.
-- **Two hosts.** `--peer host:port --peer-key-file k` pairs the provider with `fabric-serve.mjs peer` on the second host. Their TLS-PSK channel carries only transport negotiation, and the guest's pages and control move over the negotiated transport.
+- **Requests.** `GET /v1/advert` reports the provider's kernel digest, CPU and memory limits, free cores, links, roles, trusted peer origins, and active jobs. `GET /v1/capabilities` reports runtime capabilities. Both use bearer authentication. `POST /v1/runs` streams NDJSON events ending in `result` or `error`.
+- **Authorization.** Use an owner-only token file. For browser requests, allow the application's origin with `--allow-origin`. Each provider lists the other provider's origin with `--trust-peer` and loads the same owner-only key file with `--peer-key-file`. Use at least 32 random bytes encoded as base64.
+- **Placement.** `hosts` defaults to `"auto"` and uses one host when the job fits there. `hosts: 2` requires one `peers` entry. Before boot, the primary asks that provider to reserve the secondary's cores and memory. The secondary checks the kernel digest, capacity, and fabric capabilities. The providers sign lease requests with the shared peer key. The bearer token stays with the primary.
+- **Release.** A lease uses a job slot. It expires if the primary never joins, and the providers release it when the guest ends or the primary cancels. A busy secondary returns 409 during admission. A busy provider returns 429 to new job requests. Each job runs in its own process inside a guest without network access.
+- **Receipt.** The `plan` event names each provider origin, host, role, and vCPU count. It includes the secondary's lease ID for a two-host job. `result.placement.decision` repeats the plan and records the selected transport, paging path, and which streams passed each transport attempt.
+
+Run `serve` once on each host. Pass `--origin` when clients use an origin that differs from the listen address. The coordination listener uses TLS with the shared peer key and defaults to the HTTP port plus 10. Each provider discovers its RDMA and IPv4 links. To select a particular interface, use `--link-address` and the `--rdma-device`, `--rdma-port`, and `--rdma-gid` overrides.
 
 ```sh
-# second host
-node scripts/fabric-serve.mjs peer --remote dist/node/mf-manifest.json --listen 192.168.231.248:7710 \
-  --peer-key-file peer.key --link-address 10.203.0.2 --rdma-device rocep1s0f1 --rdma-gid 5
-# first host: HTTPS for browsers on http://localhost:3300
+# Host A
 node scripts/fabric-serve.mjs serve --remote dist/node/mf-manifest.json --listen 192.168.231.63:7700 \
-  --token-file token --tls-key key.pem --tls-cert cert.pem --allow-origin http://localhost:3300 \
-  --peer 192.168.231.248:7710 --peer-key-file peer.key --link-address 10.203.0.1 --rdma-device rocep1s0f1 --rdma-gid 5
+  --origin https://compute-a.example:7700 --token-file token --tls-key key.pem --tls-cert cert.pem \
+  --allow-origin http://localhost:3300 --trust-peer https://compute-b.example:7700 --peer-key-file peer.key
+# Host B
+node scripts/fabric-serve.mjs serve --remote dist/node/mf-manifest.json --listen 192.168.231.248:7700 \
+  --origin https://compute-b.example:7700 --token-file token --tls-key key.pem --tls-cert cert.pem \
+  --allow-origin http://localhost:3300 --trust-peer https://compute-a.example:7700 --peer-key-file peer.key
 ```
 
-With `FABRIC_PROVIDER` and `FABRIC_TOKEN` set, `npm run test:consumer` also runs a job on that provider from both consumers, and the page cancels a second job. On the DGX Spark pair, a Mac browser and a Mac Node bundle each ran a 40-vCPU guest through the provider with `hosts: 2` and no CPU count. Linux reported `0-39`, split 20+20 over RDMA, and boot took 25.6 s for the Node bundle and 32.0 s for the browser. The browser's cancelled job freed the provider's only slot. [Placement costs](demos/cluster/BENCHMARKS.md#placement-through-run) shows what that costs.
+Publish each host's Module Federation remote with its own `UNKERNEL_REMOTE_NAME` and set `UNKERNEL_PROVIDER_URL` to the provider origin when you build it. The `./compute` expose then carries the endpoint for that host. Send a two-host job to the primary's origin and name the secondary in `peers`.
+
+```js
+const response = await fetch("https://compute-a.example:7700/v1/runs", {
+  method: "POST",
+  headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+  body: JSON.stringify({
+    command: "sh",
+    args: ["-c", "uname -m; nproc"],
+    hosts: 2,
+    peers: [{ provider: "https://compute-b.example:7700" }],
+  }),
+  signal,
+});
+```
+
+If the peer is missing, the primary returns 400 `PeerRequired`. An origin outside the trusted list returns 403 `PeerNotTrusted`. A missing fabric capability, such as `userfaultfd`, returns 503 `FabricUnavailableError` with the capability and reason. During a running guest, losing the peer stops the job with `PeerLost`.
+
+With `FABRIC_PROVIDER` and `FABRIC_TOKEN` set, `npm run test:consumer` also runs a job on that provider from both consumers and cancels a second job in the browser. [Placement costs](demos/cluster/BENCHMARKS.md#placement-through-run) reports measured overhead for a guest across two hosts.
 
 ### Native artifacts and capabilities
 

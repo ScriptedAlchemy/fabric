@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { createRequire } from "node:module";
+import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { connect } from "../federation/fabric/client.mjs";
 import { FabricUnavailableError } from "../federation/fabric/errors.mjs";
@@ -108,9 +111,9 @@ async function provider(options = {}) {
       return { stdout: job.command, exitCode: 0 };
     },
     ...options, limits: { heartbeatMs: 20, ...options.limits } });
-  server.listen(0, "127.0.0.1");
+  server.listen(options.port ?? 0, "127.0.0.1");
   await once(server, "listening");
-  return { server, url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
+  return { server, url: `http://127.0.0.1:${server.address().port}`, close: () => server[Symbol.asyncDispose]() };
 }
 
 test("validateJob enforces the provider's limits", () => {
@@ -126,8 +129,9 @@ test("validateJob enforces the provider's limits", () => {
 });
 
 test("placement picks one host whenever the guest fits and explains a two-host guest first", () => {
-  const twoHosts = { maxCpus: 40, oneHostCpus: 20, maxMemoryMiB: 4096, hosts: 2, hostName: "a" };
-  const job = (cpus, hosts = "auto") => ({ cpus, memoryMiB: 512, hosts });
+  const peer = { provider: "http://peer.test" };
+  const twoHosts = { maxCpus: 40, oneHostCpus: 20, maxMemoryMiB: 4096, hostName: "a", trustedPeers: [peer.provider] };
+  const job = (cpus, hosts = "auto", peers = [peer]) => ({ cpus, memoryMiB: 512, hosts, peers });
   const small = planPlacement(job(4), twoHosts);
   assert.equal(small.hosts, 1);
   assert.match(small.reason, /4 vCPUs and 512 MiB fit on a \(20 cores\)/);
@@ -143,15 +147,19 @@ test("placement picks one host whenever the guest fits and explains a two-host g
   assert.equal(planPlacement(job(undefined, 2), twoHosts).advisory, undefined);
   const stockKernel = planPlacement(job(undefined), { ...twoHosts, oneHostCpus: 16, hostCores: 20, kernelCpuLimit: 16 });
   assert.match(stockKernel.reason, /gets 16 cores of a.*at most 16 CPUs, so it uses 16 of the host's 20 cores/);
-  const stockPair = planPlacement(job(undefined, 2), { ...twoHosts, oneHostCpus: 16, hostCores: 20, kernelCpuLimit: 16 });
-  assert.equal(stockPair.cpus, 16);
-  assert.match(stockPair.reason, /at most 16 CPUs, so the guest gets 16 vCPUs split between them/);
-  assert.equal(planPlacement(job(undefined, 2), { ...twoHosts, hostCores: 20, kernelCpuLimit: 256 }).cpus, undefined);
   const asked = planPlacement(job(4, 2), twoHosts);
   assert.equal(asked.hosts, 2);
   assert.match(asked.advisory, /would fit on a alone/);
   assert.throws(() => planPlacement(job(24, 1), twoHosts), { status: 400 });
-  assert.throws(() => planPlacement(job(24), { ...twoHosts, hosts: 1 }), error => error.status === 503 && error.error.capability === "peer");
+  assert.throws(() => planPlacement(job(24, "auto", []), twoHosts),
+    error => error.status === 400 && error.error.name === "PeerRequired" && /24 vCPUs and 512 MiB do not fit/.test(error.message));
+  assert.throws(() => planPlacement(job(4, 2, []), twoHosts),
+    error => error.status === 400 && error.error.name === "PeerRequired");
+  assert.throws(() => planPlacement(job(4, 2), { ...twoHosts, trustedPeers: [] }),
+    error => error.status === 403 && error.error.name === "PeerNotTrusted");
+  assert.throws(() => planPlacement(job(4, 2, [peer, { provider: "http://third.test" }]), twoHosts),
+    error => error.status === 503 && error.error.name === "FabricUnavailableError" &&
+      error.error.capability === "hosts" && error.error.reason === "three-host fabrics are not supported");
 });
 
 test("an execution provider authenticates, streams results and reports unavailable hosts", async t => {
@@ -164,7 +172,7 @@ test("an execution provider authenticates, streams results and reports unavailab
   assert.deepEqual(events, ["accepted", "plan", "booted"]);
   await assert.rejects(connect(url, { token: "x".repeat(32) }).run("hello"), { name: "Unauthorized", status: 401 });
   await assert.rejects(connect(url, { token }).run("hello", [], { hosts: 2 }),
-    error => error instanceof FabricUnavailableError && error.capability === "peer" && error.status === 503);
+    { name: "PeerRequired", status: 400 });
   await assert.rejects(connect(url, { token }).run("hello", [], { cpus: 99 }), { name: "BadRequest", status: 400 });
   assert.deepEqual(await connect(url, { token }).capabilities(), { host: "test", limits: { maxCpus: 4, maxMemoryMiB: 2048,
     concurrency: 1, maxSeconds: 3600, hosts: 1, heartbeatMs: 20 }, active: 0 });
@@ -202,6 +210,131 @@ test("cancelling a provider job aborts it and frees the slot; job errors keep th
   assert.equal(aborted?.name, "AbortError");
   assert.equal(server.active.size, 0);
   await assert.rejects(client.run("unavailable"), error => error instanceof FabricUnavailableError && error.capability === "rdma");
+});
+
+const peerKey = Buffer.alloc(32, 7);
+const kernel = { digest: `sha256:${"a".repeat(64)}`, cpuLimit: 6 };
+
+async function portForProvider() {
+  const socket = createServer().listen(0, "127.0.0.1");
+  await once(socket, "listening");
+  const { port } = socket.address();
+  await socket[Symbol.asyncDispose]();
+  return port;
+}
+
+function postRun(url, body, signal) {
+  return fetch(`${url}/v1/runs`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ command: "test", ...body }), signal });
+}
+
+async function advert(url) {
+  const response = await fetch(`${url}/v1/advert`, { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
+async function assertError(response, status, name) {
+  assert.equal(response.status, status);
+  assert.equal((await response.json()).error.name, name);
+}
+
+test("providers authenticate leases and release their slot on expiry, DELETE and primary cancellation", async t => {
+  const port = await portForProvider();
+  const primary = `http://127.0.0.1:${port}`;
+  const caps = { userfaultfd: { available: true } };
+  const coordination = { host: "127.0.0.1", port: 7000 };
+  const secondary = await provider({ peerKey, trustedPeers: [primary], coordination: () => coordination,
+    host: { name: "secondary", platform: "test", cores: 4, kernel, capabilities: caps } });
+  t.after(secondary.close);
+
+  const attempts = [{ kind: "rdma", control: "skipped", paging: "skipped" }, { kind: "tls", control: "ok", paging: "ok" }];
+  const serving = await provider({ port, peerKey, trustedPeers: [secondary.url],
+    host: { name: "primary", cores: 4, kernel, capabilities: caps }, limits: { maxCpus: 6, oneHostCpus: 4 },
+    startJob: (job, { signal }) => {
+      if (job.command === "test") {
+        assert.equal(job.cpus, 6);
+        assert.equal(job.primaryCpus, 3);
+        return { exitCode: 0, placement: { transport: { kind: "tls", attempts } } };
+      }
+      return delay(10_000, undefined, { signal });
+    },
+  });
+  t.after(serving.close);
+
+  const defaults = { role: "secondary", cpus: "available", memoryMiB: 128, kernelDigest: kernel.digest, policy: {}, primary, ttlMs: 10_000 };
+  function lease(body = defaults, { key = peerKey, time = String(Date.now()), id } = {}) {
+    const raw = id ? "" : JSON.stringify(body);
+    const mac = createHmac("sha256", key).update(`${time}.${raw}`).digest("hex");
+    return fetch(`${secondary.url}/v1/leases${id ? `/${id}` : ""}`, {
+      method: id ? "DELETE" : "POST", body: id ? undefined : raw, headers: { authorization: `Peer ${mac}`, "x-fabric-time": time },
+    });
+  }
+
+  assert.equal((await fetch(`${secondary.url}/v1/advert`)).status, 401);
+  assert.deepEqual(await advert(secondary.url), { api: 1, host: "secondary", platform: "test", cores: 4, freeCores: 4,
+    maxGuestMemoryMiB: 2048, kernel, roles: ["primary", "secondary"], links: [], trustedPeers: [primary], active: 0 });
+  await assertError(await lease(defaults, { key: Buffer.alloc(32) }), 401, "Unauthorized");
+  await assertError(await lease(defaults, { time: String(Date.now() - 60_100) }), 401, "Unauthorized");
+  await assertError(await lease({ ...defaults, primary: "http://unknown.test" }), 403, "PeerNotTrusted");
+  await assertError(await lease({ ...defaults, cpus: 5 }), 422, "InsufficientCores");
+  await assertError(await lease({ ...defaults, memoryMiB: 2049 }), 422, "InsufficientMemory");
+  await assertError(await lease({ ...defaults, kernelDigest: "sha256:wrong" }), 412, "KernelMismatch");
+
+  const granted = await lease({ ...defaults, cpus: 2 });
+  assert.equal(granted.status, 201);
+  const { lease: id, expiresAt, ...details } = await granted.json();
+  assert.ok(expiresAt > Date.now());
+  assert.deepEqual(details, { grant: { cpus: 2, memoryMiB: 128 }, host: "secondary", links: [], coordination });
+  assert.equal((await advert(secondary.url)).freeCores, 0);
+  await assertError(await lease(), 409, "Busy");
+  await assertError(await postRun(secondary.url, {}), 429, "Busy");
+  await assertError(await postRun(primary, { hosts: 2, peers: [{ provider: secondary.url }] }), 409, "Busy");
+  assert.equal((await advert(primary)).active, 0);
+  assert.equal((await lease(null, { id })).status, 204);
+  assert.equal((await lease(null, { id })).status, 204);
+  assert.equal((await advert(secondary.url)).freeCores, 4);
+
+  const secondarySession = await lease();
+  const { lease: joinedId } = await secondarySession.json();
+  const joined = secondary.server.joinLease(joinedId);
+  assert.ok(joined);
+  assert.equal(secondary.server.joinLease(joinedId), undefined);
+  assert.equal((await lease(null, { id: joinedId })).status, 204);
+  assert.equal(joined.signal.aborted, true);
+  assert.equal((await advert(secondary.url)).active, 1);
+  joined.finish();
+  joined.finish();
+  assert.equal((await advert(secondary.url)).active, 0);
+
+  const expiring = await lease({ ...defaults, ttlMs: 250 });
+  assert.equal(expiring.status, 201);
+  assert.deepEqual((await expiring.json()).grant, { cpus: 4, memoryMiB: 128 });
+  assert.equal((await advert(secondary.url)).active, 1);
+  for (let i = 0; i < 50 && (await advert(secondary.url)).active; i++) await delay(20);
+  assert.equal((await advert(secondary.url)).active, 0);
+
+  const peers = [{ provider: secondary.url }];
+  const completed = await postRun(primary, { hosts: 2, peers });
+  assert.equal(completed.status, 200);
+  const [accepted, plan, result] = (await completed.text()).trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(accepted.type, "accepted");
+  assert.equal(plan.type, "plan");
+  const [first, second] = plan.plan.providers;
+  assert.deepEqual(first, { provider: primary, host: "primary", role: "primary", cpus: 3 });
+  assert.deepEqual(second, { provider: secondary.url, host: "secondary", role: "secondary", cpus: 3, lease: second.lease });
+  assert.match(second.lease, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(result.result.placement.decision, { ...plan.plan, transport: { selected: "tls", attempts } });
+  assert.equal((await advert(secondary.url)).active, 0);
+
+  const controller = new AbortController();
+  const running = await postRun(primary, { command: "wait", hosts: 2, cpus: 2, peers }, controller.signal);
+  assert.equal(running.status, 200);
+  assert.equal((await advert(secondary.url)).active, 1);
+  controller.abort();
+  for (let i = 0; i < 50 && ((await advert(primary)).active || (await advert(secondary.url)).active); i++) await delay(20);
+  assert.equal((await advert(secondary.url)).active, 0);
+  assert.equal((await advert(primary)).active, 0);
 });
 
 test("kernel CPU limits come from the bundle, and Linux CPU lists are counted", async () => {

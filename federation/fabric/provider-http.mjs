@@ -2,6 +2,11 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 
+import { authenticatePeer, createLease, leaseTtlMs, providerOrigin, requestLease, validLinks } from "./leases.mjs";
+import { normalizePolicy, requiredCapabilities } from "./policy.mjs";
+import { negotiateCpus } from "./cpus.mjs";
+import { pairLinks } from "./links.mjs";
+
 const maxBody = 16 * 1048576;
 
 class RequestError extends Error {
@@ -22,15 +27,19 @@ export function serialize(error) {
     ...(error?.capability !== undefined && { capability: error.capability, reason: error.reason }) };
 }
 
-async function readJson(request) {
+async function readBody(request, limit = maxBody) {
   let size = 0;
   const chunks = [];
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > maxBody) throw new RequestError(413, { name: "TooLarge", message: `Request body exceeds ${maxBody} bytes` });
+    if (size > limit) throw new RequestError(413, { name: "TooLarge", message: `Request body exceeds ${limit} bytes` });
     chunks.push(chunk);
   }
-  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  return Buffer.concat(chunks);
+}
+
+function parseJson(body) {
+  try { return JSON.parse(body.toString("utf8")); }
   catch { throw new RequestError(400, { name: "BadRequest", message: "Request body is not JSON" }); }
 }
 
@@ -40,10 +49,13 @@ export function validateJob(body, limits) {
   if (!body || typeof body !== "object") throw bad("Expected a JSON object");
   // cpus omitted: every core the chosen host(s) offer. memoryMiB omitted: the
   // SDK's Node default, which leaves room for each online CPU's emulator state.
-  const { command, args = [], hosts = "auto", cpus, memoryMiB = Math.min(2048, limits.maxMemoryMiB), policy, input, env, cwd, user } = body;
+  const { command, args = [], hosts = "auto", peers = [], cpus, memoryMiB = Math.min(2048, limits.maxMemoryMiB), policy, input, env, cwd, user } = body;
   if (typeof command !== "string" || !command) throw bad("command must be a non-empty string");
   if (!Array.isArray(args) || !args.every(arg => typeof arg === "string")) throw bad("args must be strings");
   if (hosts !== 1 && hosts !== 2 && hosts !== "auto") throw bad('hosts must be 1, 2 or "auto"');
+  if (!Array.isArray(peers) || !peers.every(peer => providerOrigin(peer?.provider))) {
+    throw bad("peers must be an array of { provider: HTTP(S) origin }");
+  }
   const least = hosts === 2 ? 2 : 1;
   if (cpus !== undefined && (!Number.isSafeInteger(cpus) || cpus < least || cpus > limits.maxCpus)) {
     throw bad(`cpus must be ${least} to ${limits.maxCpus}, or omitted for every available core`);
@@ -52,73 +64,112 @@ export function validateJob(body, limits) {
     throw bad(`memoryMiB must be 64 to ${limits.maxMemoryMiB}`);
   }
   if (policy !== undefined && (typeof policy !== "object" || Array.isArray(policy))) throw bad("policy must be an object");
-  if (env !== undefined && (typeof env !== "object" || !Object.values(env).every(value => typeof value === "string"))) {
+  if (env !== undefined && (!env || typeof env !== "object" || !Object.values(env).every(value => typeof value === "string"))) {
     throw bad("env values must be strings");
   }
   if (input !== undefined && typeof input !== "string" && typeof input?.base64 !== "string") throw bad("input must be a string or { base64 }");
   if (cwd !== undefined && typeof cwd !== "string") throw bad("cwd must be a string");
   if (user !== undefined && typeof user !== "string" && !Number.isSafeInteger(user)) throw bad("user must be a name or uid");
-  return { command, args, cpus, memoryMiB, hosts, policy, input, env, cwd, user };
+  return { command, args, cpus, memoryMiB, hosts, peers: peers.map(peer => ({ provider: providerOrigin(peer.provider) })), policy, input, env, cwd, user };
 }
 
 const crossHostCost = "Every guest page written on one host and then used on the other crosses the link, one 64 KiB page at a time. " +
   "On two DGX Sparks over RDMA, measured workloads took 39 to 48 times as long across two hosts as on one.";
 
-/**
- * Decide where a validated job runs, in words a user can read before it starts.
- * One host whenever the guest fits; two only when asked, or when it does not fit.
- *   limits: { oneHostCpus, hostCores, kernelCpuLimit, maxMemoryMiB, hosts: 1 | 2, peerReason, hostName }
- *   (oneHostCpus is what one guest can use here: the host's cores, capped by
- *   the kernel's CPU limit.)
- * Returns { requested, hosts, reason, advisory? } or throws a RequestError.
- */
+const failure = (status, name, message) => new RequestError(status, { name, message });
+
+function unavailable(capability, reason) {
+  return new RequestError(503, { name: "FabricUnavailableError", capability, reason,
+    message: `Fabric needs ${capability}: ${reason}` });
+}
+
+const notTrusted = provider => failure(403, "PeerNotTrusted", `Provider ${provider} is not trusted`);
+
 export function planPlacement(job, limits) {
-  const { oneHostCpus = limits.maxCpus, hostName = "this host" } = limits;
+  const { oneHostCpus = limits.maxCpus, hostName = "this host", trustedPeers = [] } = limits;
+  const peers = job.peers ?? [];
+  if (peers.length > 1) throw unavailable("hosts", "three-host fabrics are not supported");
+  for (const { provider } of peers) {
+    if (!trustedPeers.includes(provider)) throw notTrusted(provider);
+  }
   const fits = (job.cpus === undefined || job.cpus <= oneHostCpus) && job.memoryMiB <= limits.maxMemoryMiB;
   const size = job.cpus === undefined ? `Every available core and ${job.memoryMiB} MiB`
     : `${job.cpus} vCPU${job.cpus === 1 ? "" : "s"} and ${job.memoryMiB} MiB`;
-  const unavailable = reason => new RequestError(503, { name: "FabricUnavailableError", capability: "peer", reason,
-    message: `Fabric needs peer: ${reason}` });
-  const peerReason = limits.peerReason ?? "this provider has no secondary host configured";
   if (job.hosts === 1 || (job.hosts === "auto" && fits)) {
     if (!fits) throw bad(`${size} do not fit on ${hostName} (${oneHostCpus} cores); ask for hosts: 2 or "auto"`);
-    const limited = limits.hostCores > oneHostCpus
+    const limited = limits.hostCores > oneHostCpus && limits.kernelCpuLimit === oneHostCpus
       ? ` This kernel brings up at most ${limits.kernelCpuLimit} CPUs, so it uses ${oneHostCpus} of the host's ${limits.hostCores} cores.` : "";
     return { requested: job.hosts, hosts: 1, reason: job.cpus === undefined
       ? `The guest gets ${limits.hostCores > oneHostCpus ? oneHostCpus : `all ${oneHostCpus}`} cores of ${hostName}, and every page stays local.${limited}`
       : `${size} fit on ${hostName} (${oneHostCpus} cores), so the whole guest runs there and every page stays local.` };
   }
-  if (limits.hosts < 2) {
-    throw unavailable(job.hosts === 2 ? peerReason : `${size} do not fit on ${hostName} (${oneHostCpus} cores) and ${peerReason}`);
-  }
-  // A guest across both hosts gets every core they offer, unless the kernel
-  // brings up fewer; then it gets the kernel's limit, split between them.
-  const kernelCaps = job.cpus === undefined && limits.kernelCpuLimit !== undefined && limits.kernelCpuLimit < 2 * (limits.hostCores ?? oneHostCpus);
-  const both = kernelCaps
-    ? { cpus: limits.kernelCpuLimit, note: ` This kernel brings up at most ${limits.kernelCpuLimit} CPUs, so the guest gets ${limits.kernelCpuLimit} vCPUs split between them.` }
-    : { note: job.cpus === undefined ? ", with every core they offer (counted when they connect)." : "." };
+  const cannotFit = `${size} do not fit on ${hostName} (${oneHostCpus} cores)`;
+  if (!peers.length) throw failure(400, "PeerRequired", job.hosts === 2 ? "hosts: 2 needs one peer origin" : `${cannotFit}; name one peer origin`);
   if (job.hosts === 2) {
-    return { requested: 2, hosts: 2, ...(both.cpus && { cpus: both.cpus }),
-      reason: `Two hosts were requested, so one coherent guest spans both${kernelCaps ? "." : ""}${both.note}`,
+    return { requested: 2, hosts: 2, reason: "Two hosts were requested, so one coherent guest spans both.",
       ...(fits && job.cpus !== undefined && { advisory: `${size} would fit on ${hostName} alone. ${crossHostCost}` }) };
   }
-  return { requested: "auto", hosts: 2,
-    reason: `${size} do not fit on ${hostName} (${oneHostCpus} cores), so one coherent guest spans two hosts.`,
+  return { requested: "auto", hosts: 2, reason: `${cannotFit}, so one coherent guest spans two hosts.`,
     advisory: `${crossHostCost} Work that splits into independent jobs usually finishes sooner as separate one-host runs.` };
 }
 
-/**
- * createComputeServer({ token, startJob, capabilities, limits, allowOrigins, tls })
- *   startJob(job, { id, signal, onEvent }) -> Promise<result>
- *   capabilities() -> JSON-serializable description of what this provider offers
- *   limits: { maxCpus, oneHostCpus, maxMemoryMiB, concurrency, maxSeconds, hosts: 1 | 2, peerReason, hostName, heartbeatMs }
- * Returns a node:http(s) Server; call listen() on it.
- */
-export function createComputeServer({ token, startJob, capabilities, limits, allowOrigins = [], tls, log = () => {} }) {
+function leaseRequest(body) {
+  const { role, cpus, memoryMiB, kernelDigest, policy, primary, ttlMs } = body ?? {};
+  if (role !== "secondary" || (cpus !== "available" && (!Number.isSafeInteger(cpus) || cpus < 1)) ||
+      !Number.isSafeInteger(memoryMiB) || memoryMiB < 64 || typeof kernelDigest !== "string" ||
+      !providerOrigin(primary) || !Number.isSafeInteger(ttlMs) || ttlMs < 1 || !Number.isSafeInteger(Date.now() + ttlMs) ||
+      !policy || typeof policy !== "object" || Array.isArray(policy)) throw bad("Invalid secondary lease request");
+  try { return { cpus, memoryMiB, kernelDigest, policy: normalizePolicy(policy), primary: providerOrigin(primary), ttlMs }; }
+  catch (error) { throw bad(error.message); }
+}
+
+function requirePolicy(capabilities, policy = {}) {
+  for (const capability of requiredCapabilities(policy)) {
+    if (!capabilities[capability]?.available) throw unavailable(capability, capabilities[capability]?.reason ?? "unavailable");
+  }
+}
+
+const isLeaseId = value => typeof value === "string" && /^[\da-f-]{36}$/i.test(value);
+
+function leaseResponse(body, cpus, memoryMiB) {
+  const { lease, expiresAt, grant, host, links, coordination } = body ?? {};
+  if (!isLeaseId(lease) || !Number.isSafeInteger(expiresAt) ||
+      typeof host !== "string" || !grant || !Number.isSafeInteger(grant.cpus) || grant.cpus < 1 ||
+      (cpus !== "available" && grant.cpus !== cpus) || grant.memoryMiB !== memoryMiB || !validLinks(links) ||
+      typeof coordination?.host !== "string" || !coordination.host ||
+      !Number.isInteger(coordination.port) || coordination.port < 1 || coordination.port > 65535) {
+    throw unavailable("peer", "the peer returned an invalid lease");
+  }
+  return { lease, grant, host, links, coordination };
+}
+
+export function createComputeServer({ token, startJob, capabilities, limits, allowOrigins = [], tls, log = () => {},
+  host = {}, origin, trustedPeers = [], peerKey, coordination = () => undefined }) {
   if (typeof token !== "string" || token.length < 16) throw new TypeError("An execution provider needs a bearer token of at least 16 characters");
   const expected = digest(`Bearer ${token}`);
+  trustedPeers = [...new Set(trustedPeers.map(value => {
+    const peer = providerOrigin(value);
+    if (!peer) throw new TypeError(`Expected an HTTP(S) peer origin, got ${value}`);
+    return peer;
+  }))];
+  if (trustedPeers.length && !peerKey) throw new TypeError("Trusted peers need a shared peer key");
+  if (origin !== undefined && !providerOrigin(origin)) throw new TypeError("Expected an HTTP(S) provider origin");
   const active = new Map();
   const config = { maxCpus: 4, maxMemoryMiB: 2048, concurrency: 1, maxSeconds: 3600, hosts: 1, ...limits };
+  const usableCores = config.oneHostCpus ?? config.maxCpus;
+  const hostName = host.name ?? config.hostName ?? "this host";
+  const kernel = host.kernel ?? { digest: null, cpuLimit: config.kernelCpuLimit ?? config.maxCpus };
+  const localCapabilities = host.capabilities ?? {};
+  const links = host.links ?? (() => []);
+  const busy = () => active.size >= config.concurrency;
+  const freeCores = () => busy() ? 0 : Math.max(0, usableCores - [...active.values()].reduce((sum, slot) => sum + slot.cpus, 0));
+
+  function ownOrigin() {
+    if (origin) return providerOrigin(origin);
+    const { address, port } = server.address();
+    const host = address.includes(":") ? `[${address}]` : address;
+    return new URL(`${tls ? "https" : "http"}://${host}:${port}`).origin;
+  }
 
   function cors(request, response) {
     const origin = request.headers.origin;
@@ -136,69 +187,190 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     response.end(JSON.stringify(body));
   }
 
+  async function handleLease(request, response, id) {
+    const body = await readBody(request, 64 * 1024);
+    if (!authenticatePeer(peerKey, request.headers, body)) {
+      throw failure(401, "Unauthorized", "A valid peer signature and timestamp are required");
+    }
+    if (request.method === "DELETE") {
+      if (body.length) throw bad("DELETE requires an empty body");
+      active.get(id)?.lease?.cancel();
+      response.writeHead(204).end();
+      return;
+    }
+
+    const job = leaseRequest(parseJson(body));
+    if (!trustedPeers.includes(job.primary) || job.primary === ownOrigin()) throw notTrusted(job.primary);
+    const endpoint = coordination();
+    requirePolicy(localCapabilities, job.policy);
+    if (!endpoint) throw unavailable("peer", "the coordination listener is unavailable");
+    if (job.kernelDigest !== kernel.digest) throw failure(412, "KernelMismatch", "The providers use different guest kernels");
+    if (job.memoryMiB > config.maxMemoryMiB) throw failure(422, "InsufficientMemory", "The guest exceeds this provider's memory limit");
+
+    const availableLinks = await links();
+    if (busy()) throw failure(409, "Busy", "This provider has no free job slots");
+    const available = freeCores();
+    const cpus = job.cpus === "available" ? available : job.cpus;
+    if (cpus < 1 || cpus > available) throw failure(422, "InsufficientCores", `This provider has ${available} free cores`);
+    const lease = randomUUID();
+    const expiresAt = Date.now() + job.ttlMs;
+    const grant = { cpus, memoryMiB: job.memoryMiB };
+    const placement = { lease, expiresAt, grant, host: hostName, links: availableLinks, coordination: endpoint };
+    active.set(lease, { cpus, placement, policy: job.policy, lease: createLease({ expiresAt, onRelease: () => active.delete(lease) }) });
+    reply(response, 201, placement);
+  }
+
   async function handle(request, response) {
     cors(request, response);
     if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
+    const { pathname } = new URL(request.url, "http://provider");
+    const leaseId = /^\/v1\/leases\/([\da-f-]{36})$/i.exec(pathname)?.[1];
+    if ((request.method === "POST" && pathname === "/v1/leases") || (request.method === "DELETE" && leaseId)) {
+      return handleLease(request, response, leaseId);
+    }
     const supplied = digest(String(request.headers.authorization ?? ""));
     if (!timingSafeEqual(supplied, expected)) {
       response.setHeader("www-authenticate", "Bearer");
       return reply(response, 401, { error: { name: "Unauthorized", message: "A valid bearer token is required" } });
     }
-    const { pathname } = new URL(request.url, "http://provider");
     if (request.method === "GET" && pathname === "/v1/capabilities") {
       return reply(response, 200, { ...await capabilities(), limits: config, active: active.size });
+    }
+    if (request.method === "GET" && pathname === "/v1/advert") {
+      const availableLinks = await links();
+      return reply(response, 200, { api: 1, host: hostName, platform: host.platform ?? process.platform,
+        cores: host.cores ?? config.hostCores ?? usableCores, freeCores: freeCores(), maxGuestMemoryMiB: config.maxMemoryMiB,
+        kernel, roles: localCapabilities.userfaultfd?.available ? ["primary", "secondary"] : ["primary"],
+        links: availableLinks, trustedPeers, active: active.size });
     }
     if (request.method !== "POST" || pathname !== "/v1/runs") {
       return reply(response, 404, { error: { name: "NotFound", message: `${request.method} ${pathname} is not an endpoint` } });
     }
-    const job = validateJob(await readJson(request), config);
-    const plan = planPlacement(job, config);
-    job.hosts = plan.hosts;
-    if (plan.cpus !== undefined) job.cpus = plan.cpus;
-    if (active.size >= config.concurrency) {
+
+    const job = validateJob(parseJson(await readBody(request)), config);
+    const plan = planPlacement(job, { ...config, hostName, trustedPeers });
+    const provider = ownOrigin();
+    const secondary = plan.hosts === 2 ? job.peers[0].provider : undefined;
+    if (secondary === provider) throw notTrusted(secondary);
+    if (busy()) {
       response.setHeader("retry-after", "5");
-      throw new RequestError(429, { name: "Busy", message: `This provider runs ${config.concurrency} job(s) at a time` });
+      throw failure(429, "Busy", `This provider runs ${config.concurrency} job(s) at a time`);
     }
+
+    const available = freeCores();
+    let cpus = job.cpus ?? available;
+    let primaryCpus = cpus;
+    if (secondary && job.cpus !== undefined) primaryCpus = Math.min(available, Math.ceil(cpus / 2));
+    if (primaryCpus < 1 || primaryCpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
+    const wanted = job.cpus === undefined ? "available" : cpus - primaryCpus;
     const id = randomUUID();
     const controller = new AbortController();
+    const { signal } = controller;
     const timer = setTimeout(() => controller.abort(new DOMException(`Job exceeded ${config.maxSeconds} s`, "TimeoutError")),
       config.maxSeconds * 1000);
-    active.set(id, controller);
-    response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-    const send = event => { if (!response.writableEnded) response.write(`${JSON.stringify(event)}\n`); };
-    // A client that disconnects cancels its job, which releases the guest.
-    response.on("close", () => {
-      if (!response.writableFinished) controller.abort(new DOMException("The client disconnected", "AbortError"));
-    });
-    log(`job ${id} accepted: ${job.command} hosts=${job.hosts} cpus=${job.cpus} memoryMiB=${job.memoryMiB}`);
-    send({ type: "accepted", id });
-    send({ type: "plan", plan });
-    // A command can run silently for minutes; HTTP clients drop idle bodies
-    // (Node's fetch after 300 s), so keep the stream moving.
-    const heartbeat = setInterval(() => send({ type: "heartbeat" }), config.heartbeatMs ?? 15_000);
-    const started = Date.now();
-    try {
-      const result = await startJob(job, { id, signal: controller.signal, onEvent: send });
-      if (result?.placement) result.placement.decision = plan;
-      send({ type: "result", result });
-      log(`job ${id} finished in ${Date.now() - started} ms, exit ${result.exitCode}`);
-    } catch (error) {
-      send({ type: "error", error: serialize(error) });
-      log(`job ${id} failed after ${Date.now() - started} ms: ${error?.name}: ${error?.message}`);
-    } finally {
+    const slot = { cpus: primaryCpus };
+    active.set(id, slot);
+    let lease, heartbeat, outcome;
+    const cleanup = async () => {
       clearTimeout(timer);
       clearInterval(heartbeat);
-      active.delete(id);
-      response.end();
+      try {
+        if (lease) {
+          const released = await requestLease(secondary, peerKey, "DELETE", `/v1/leases/${lease}`);
+          if (!released.ok) log(`lease ${lease} release returned HTTP ${released.status}`);
+          await released.body?.cancel();
+        }
+      } catch (error) {
+        log(`lease ${lease} release failed: ${error.message}`);
+      } finally {
+        active.delete(id);
+      }
+    };
+
+    const disconnect = () => {
+      if (!response.writableFinished) controller.abort(new DOMException("The client disconnected", "AbortError"));
+    };
+    response.once("close", disconnect);
+    if (response.destroyed) disconnect();
+    const started = Date.now();
+    const send = event => {
+      if (!response.writableEnded && !response.destroyed) response.write(`${JSON.stringify(event)}\n`);
+    };
+    try {
+      let peer;
+      if (secondary) {
+        if (Math.min(config.maxCpus, kernel.cpuLimit) < 2) throw unavailable("hosts", "the guest CPU limit leaves no secondary vCPU");
+        const localLinks = await links();
+        signal.throwIfAborted();
+        let admitted, body;
+        try {
+          admitted = await requestLease(secondary, peerKey, "POST", "/v1/leases", JSON.stringify({
+            role: "secondary", cpus: wanted, memoryMiB: job.memoryMiB, kernelDigest: kernel.digest,
+            policy: job.policy ?? {}, primary: provider, ttlMs: leaseTtlMs,
+          }));
+          body = await admitted.json();
+        } catch (error) {
+          throw unavailable("peer", `admission at ${secondary} failed: ${error.message}`);
+        }
+        if (admitted.status !== 201) throw new RequestError(admitted.status, body?.error ?? unavailable("peer", "the peer refused admission").error);
+        if (isLeaseId(body?.lease)) lease = body.lease;
+        const remote = leaseResponse(body, wanted, job.memoryMiB);
+        signal.throwIfAborted();
+        requirePolicy(localCapabilities, job.policy ?? {});
+        if (job.cpus === undefined) {
+          cpus = Math.min(primaryCpus + remote.grant.cpus, config.maxCpus, kernel.cpuLimit);
+          ({ primaryCpus } = negotiateCpus(cpus, undefined, primaryCpus, remote.grant.cpus));
+        }
+        const pair = pairLinks(localLinks, remote.links);
+        peer = { lease, coordination: remote.coordination, pair };
+        plan.providers = [{ provider, host: hostName, role: "primary", cpus: primaryCpus },
+          { provider: secondary, host: remote.host, role: "secondary", cpus: cpus - primaryCpus, lease }];
+      } else {
+        if (job.cpus === undefined && cpus < usableCores) {
+          plan.reason = `The guest gets ${cpus} free cores of ${hostName}, and every page stays local.`;
+        }
+        plan.providers = [{ provider, host: hostName, role: "primary", cpus }];
+      }
+      slot.cpus = primaryCpus;
+      signal.throwIfAborted();
+      response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+      log(`job ${id} accepted: ${job.command} hosts=${plan.hosts} cpus=${cpus} memoryMiB=${job.memoryMiB}`);
+      send({ type: "accepted", id });
+      send({ type: "plan", plan });
+      heartbeat = setInterval(() => send({ type: "heartbeat" }), config.heartbeatMs ?? 15_000);
+      const result = await startJob({ ...job, hosts: plan.hosts, cpus, primaryCpus }, { id, signal, onEvent: send, peer });
+      if (result?.placement) {
+        const { kind, paging, attempts } = result.placement.transport ?? {};
+        result.placement.decision = { ...plan, ...(attempts && { transport: { selected: kind, paging, attempts } }) };
+      }
+      outcome = { type: "result", result };
+      log(`job ${id} finished in ${Date.now() - started} ms, exit ${result.exitCode}`);
+    } catch (error) {
+      if (!response.headersSent) throw error;
+      outcome = { type: "error", error: serialize(error) };
+      log(`job ${id} failed after ${Date.now() - started} ms: ${error?.name}: ${error?.message}`);
+    } finally {
+      await cleanup();
     }
+    send(outcome);
+    response.end();
   }
 
   const listener = (request, response) => handle(request, response).catch(error => {
+    if (response.destroyed) return;
     if (response.headersSent) { response.end(); return; }
     reply(response, error instanceof RequestError ? error.status : 500,
       { error: error instanceof RequestError ? error.error : serialize(error) });
   });
   const server = tls ? createHttpsServer(tls, listener) : createHttpServer(listener);
   server.active = active;
+  server.joinLease = id => {
+    const slot = active.get(id);
+    const joined = slot?.lease?.join();
+    if (joined) return { ...joined, ...slot.placement, policy: slot.policy };
+  };
+  server.cancelLeases = () => {
+    for (const { lease } of active.values()) lease?.cancel();
+  };
   return server;
 }

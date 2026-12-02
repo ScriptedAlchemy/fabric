@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { availableParallelism, totalmem } from "node:os";
 import { FabricUnavailableError } from "./errors.mjs";
+import { discoverLinks } from "./links.mjs";
 import { hostKey, loadAddon, resolveNative } from "./native.mjs";
 
 const yes = detail => ({ available: true, ...detail });
@@ -39,12 +40,19 @@ export function sharedMemory64LimitMiB(ceilingMiB = 1 << 24) {
 
 // `direct` reports whether this host's pager can carry pages over verbs
 // itself; without it, paging uses the rdma-link bridge.
-export async function rdma({ device = "rocep1s0f1", port = 1, gidIndex = 5 } = {}, base) {
+export async function rdma(transport = {}, base) {
+  if (transport.rdma === false) return no("RDMA disabled by this host");
   if (process.platform !== "linux") return no("RDMA verbs need Linux");
+  let { device, port, gidIndex } = transport;
+  if (device === undefined || port === undefined || gidIndex === undefined) {
+    const link = (await discoverLinks({ transport })).find(candidate => candidate.kind === "rdma");
+    if (!link) return no("No active RoCE v2 link with an IPv4 address");
+    ({ device, port, gidIndex } = link);
+  }
   const root = `/sys/class/infiniband/${device}/ports/${port}`;
   const state = await readFile(`${root}/state`, "utf8").catch(() => null);
   if (state === null) return no(`No RDMA device ${device} port ${port}`);
-  if (!/ACTIVE/.test(state)) return no(`${device} port ${port} is ${state.trim()}`);
+  if (!/\bACTIVE\b/.test(state)) return no(`${device} port ${port} is ${state.trim()}`);
   const gid = (await readFile(`${root}/gids/${gidIndex}`, "utf8").catch(() => "")).trim();
   if (!gid || /^[0:]+$/.test(gid)) return no(`${device} port ${port} has no GID ${gidIndex}`);
   const link = await resolveNative("rdma-link", { base });

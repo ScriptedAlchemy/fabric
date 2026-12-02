@@ -3,6 +3,7 @@ export class FabricUnavailableError extends Error {
     super(`Fabric needs ${capability}: ${reason}`);
     this.name = "FabricUnavailableError";
     this.capability = capability;
+    this.reason = reason;
   }
 }
 

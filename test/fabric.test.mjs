@@ -137,6 +137,8 @@ test("negotiation selects TLS with each host's reason when RDMA is unavailable, 
   const [primary, secondary] = await negotiatePair(t);
   assert.equal(primary.kind, "tls");
   assert.equal(secondary.kind, "tls");
+  assert.deepEqual(primary.attempts.map(({ kind, control, paging }) => [kind, control, paging]),
+    [["rdma", "skipped", "skipped"], ["tls", "ok", "ok"]]);
   if (process.platform !== "linux") assert.match(primary.reason, /this host: RDMA verbs need Linux; peer: RDMA verbs need Linux; using TLS/);
   assert.equal(primary.offers.peer.psk, undefined, "Receipts must not carry the session key");
 
@@ -204,12 +206,32 @@ test("both hosts must offer RDMA and pass the route check to use it", async t =>
     { probeRdma: available, openRdma: unix("primary") }, { probeRdma: available, openRdma: unix("secondary") },
   ] });
   assert.equal(primary.kind, "unix");
+  assert.deepEqual(primary.attempts, [{ kind: "rdma", control: "ok", paging: "ok" }]);
   assert.match(primary.reason, /Both hosts offered an active RDMA port/);
 
   const [forcedPrimary] = await negotiatePair(t, { secondary: { rdma: false },
     options: [{ probeRdma: available }, { probeRdma: available }] });
   assert.equal(forcedPrimary.kind, "tls");
   assert.match(forcedPrimary.reason, /peer: RDMA disabled by this host; using TLS/);
+});
+
+test("the transport receipt distinguishes control and paging route outcomes", async t => {
+  const [shared] = await privateDirs(t, 1);
+  const probe = async () => ({ available: true, direct: true, gid: "::ffff:10.0.0.1" });
+  const withPagingRoute = (role, passes) => async (transport, { signal }) => {
+    const peer = await openPeer(role, { kind: "unix", directory: shared }, { signal });
+    peer.paging.wire = { handshake: () => passes };
+    return peer;
+  };
+  const [primary, secondary] = await negotiatePair(t, { options: [
+    { probeRdma: probe, openRdma: withPagingRoute("primary", true) },
+    { probeRdma: probe, openRdma: withPagingRoute("secondary", false) },
+  ] });
+  for (const peer of [primary, secondary]) {
+    assert.equal(peer.kind, "tls");
+    assert.deepEqual(peer.attempts.map(({ kind, control, paging }) => [kind, control, paging]),
+      [["rdma", "ok", "failed"], ["tls", "ok", "ok"]]);
+  }
 });
 
 test("the TLS fallback rejects a peer without the session key", async t => {
