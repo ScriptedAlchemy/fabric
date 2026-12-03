@@ -40,10 +40,16 @@ export async function routePages(upstream, members, signal, onRegionOwners, onPr
   }
 
   function send(socket, op, page, body) {
-    let frame = body?.op === op ? body.frame : undefined;
+    const header = op + (body?.compressed ? compressed : 0);
+    let frame = body?.frame;
+    if (frame && !body.sentAs) {
+      // Socket writes can retain this buffer. Only its first send can rewrite the header.
+      frame.writeUInt32BE(header);
+      body.sentAs = op;
+    } else if (body?.sentAs !== op) frame = undefined;
     if (!frame) {
       frame = Buffer.allocUnsafe(8 + (body?.bytes.length ?? 0));
-      frame.writeUInt32BE(op + (body?.compressed ? compressed : 0));
+      frame.writeUInt32BE(header);
       frame.writeUInt32BE(page, 4);
       body?.bytes.copy(frame, 8);
     }
@@ -193,7 +199,7 @@ export async function routePages(upstream, members, signal, onRegionOwners, onPr
         let body;
         if (size) {
           const frame = bytes.subarray(0, 8 + size);
-          body = { op, frame, bytes: frame.subarray(8), compressed: encoded };
+          body = { sentAs: 0, frame, bytes: frame.subarray(8), compressed: encoded };
         }
         receive(socket, op, page, body);
         bytes = bytes.subarray(8 + size);

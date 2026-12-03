@@ -82,6 +82,29 @@ test("directory upgrades a resident writer after revoking other readers and retu
   for (const e of participant) e.peer.end();
   await routing;
 });
+test("a dirty page forwarded to a reader keeps its header while an upstream recall is queued", async () => {
+  const [root, writer, reader] = Array.from({ length: 3 }, () => endpoint());
+  const participants = [root, writer, reader];
+  const routing = routePages(root.router, [writer.router, reader.router]);
+  await handshake(root, writer, reader);
+  const block = Buffer.from([0, 0, 0, 2, 13, 17]);
+  const dirty = Buffer.from([0, 0, 0, 2, 29, 42]);
+  const compressed = 0x80000000;
+  writer.send(2); await root.take(2);
+  root.send(compressed + 4, block); await writer.take(compressed + 4, block.length);
+  reader.send(1); await writer.take(7);
+  const queued = once(reader.peer, "readable");
+  writer.send(compressed + 10, dirty);
+  await queued;
+  root.send(7);
+  assert.deepEqual(await root.take(compressed + 10, dirty.length), dirty);
+  assert.deepEqual(await reader.take(compressed + 3, dirty.length), dirty);
+  for (const e of participants) e.send(13);
+  await Promise.all(participants.map(e => e.take(13)));
+  for (const e of participants) e.peer.end();
+  await routing;
+});
+
 test("an upstream recall takes precedence over a pending resident upgrade", async () => {
   const [root, a, b] = Array.from({ length: 3 }, endpoint);
   const routing = routePages(root.router, [a.router, b.router]);

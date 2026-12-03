@@ -1,0 +1,62 @@
+{
+  "host": "Apple M1 Ultra, macOS 27.2.1, Node 26.12.1",
+  "date": "2026-12-02",
+  "command": "node demos/cluster/directory-handoff.mjs 6d6dedc",
+  "method": "Three Unix socket endpoints use the production page directory. Two writers alternate exclusive ownership. In each of nine alternating-order paired trials, 1,024 batches carry a changing sentinel checked at every handoff. Each result is the median across the nine trials. The 2,048-byte envelope simulates compressed page sizes without running a codec. Other work ran on the Mac.",
+  "baseline": "6d6dedcb622bae228e15aa648d18e112b36cf2b2",
+  "rows": [
+    {
+      "payloadBytes": 65536,
+      "pagesPerBatch": 1,
+      "baseline": {
+        "meanUsPerPage": 165.13,
+        "p95BatchUs": 200.42
+      },
+      "reuseFirstFrame": {
+        "meanUsPerPage": 156.81,
+        "p95BatchUs": 180.08
+      },
+      "pairsFaster": 9
+    },
+    {
+      "payloadBytes": 65536,
+      "pagesPerBatch": 8,
+      "baseline": {
+        "meanUsPerPage": 147.74,
+        "p95BatchUs": 2807.75
+      },
+      "reuseFirstFrame": {
+        "meanUsPerPage": 142.0,
+        "p95BatchUs": 2694.67
+      },
+      "pairsFaster": 9
+    },
+    {
+      "payloadBytes": 2048,
+      "pagesPerBatch": 1,
+      "baseline": {
+        "meanUsPerPage": 14.87,
+        "p95BatchUs": 17.33
+      },
+      "reuseFirstFrame": {
+        "meanUsPerPage": 13.73,
+        "p95BatchUs": 15.5
+      },
+      "pairsFaster": 8
+    },
+    {
+      "payloadBytes": 2048,
+      "pagesPerBatch": 8,
+      "baseline": {
+        "meanUsPerPage": 7.14,
+        "p95BatchUs": 61.75
+      },
+      "reuseFirstFrame": {
+        "meanUsPerPage": 6.74,
+        "p95BatchUs": 57.46
+      },
+      "pairsFaster": 9
+    }
+  ],
+  "scope": "Wall time includes the endpoints, frame parsing, directory arbitration and Unix sockets. Guest page faults, inter-machine latency, RDMA throughput and workload speedup are outside this benchmark."
+}
