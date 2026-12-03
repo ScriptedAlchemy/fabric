@@ -2,7 +2,7 @@
 // machine never runs anything on a server; connect() names the service that
 // accepts work, authenticates with a bearer token and streams progress. The
 // same code runs in browsers and Node.
-import { learnedPlacement, placementCapacity } from "./policy.mjs";
+import { needsNumaPlacement, placementCapacity } from "./policy.mjs";
 import { FabricUnavailableError } from "./errors.mjs";
 
 // The provider client and its consuming pool can come from separate federation bundles.
@@ -115,7 +115,7 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
         headers: { "content-type": "application/json" }, body: JSON.stringify({ slot, provider }) })).json();
     },
     async run(command, args = [], { reserve, cpus, memoryMiB, hosts, peers, policy, input, env, cwd, user, signal, onEvent = () => {}, [submissionGuard]: guard } = {}) {
-      const learned = learnedPlacement(policy, { hosts: 1 + (peers?.length ?? 0), cpus, memoryMiB });
+      const numa = needsNumaPlacement(policy, { hosts: 1 + (peers?.length ?? 0), cpus, memoryMiB });
       if (reserve !== undefined && !peers?.length) throw new TypeError("Reserved slots require explicit peers");
       let selected;
       if (peers !== undefined) {
@@ -143,7 +143,7 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
         try { advert = await (await request("v1/advert", { signal: guard?.signal ?? signal })).json(); }
         finally { guard?.check(); }
         if (reserve !== undefined && advert.kernel?.cpuHotplug !== true) throw new FabricUnavailableError("cpuHotplug", "the primary cannot online reserved CPUs");
-        if (learned && count + (reserve?.length ?? 0) > placementCapacity(advert.kernel, memoryMiB ?? Math.min(2048, advert.maxGuestMemoryMiB))) {
+        if (numa && count + (reserve?.length ?? 0) > placementCapacity(advert.kernel, memoryMiB ?? Math.min(2048, advert.maxGuestMemoryMiB))) {
           throw new FabricUnavailableError("learnedPlacement", "the primary lacks the requested residency kernel width or NUMA sections");
         }
         if (advert.api !== 1 || !Array.isArray(advert.trustedPeers)) {

@@ -3,7 +3,7 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 
 import { authenticatePeer, createLease, leaseTtlMs, providerOrigin, requestLease, validLinks } from "./leases.mjs";
-import { learnedPlacement, normalizePolicy, placementCapacity, requiredCapabilities } from "./policy.mjs";
+import { needsNumaPlacement, normalizePolicy, placementCapacity, requiredCapabilities } from "./policy.mjs";
 import { minimumFabricMemoryMiB } from "./kernel-info.mjs";
 import { pairLinks } from "./links.mjs";
 
@@ -92,7 +92,7 @@ export function validateJob(body, limits) {
   if (input !== undefined && typeof input !== "string" && typeof input?.base64 !== "string") throw bad("input must be a string or { base64 }");
   if (cwd !== undefined && typeof cwd !== "string") throw bad("cwd must be a string");
   if (user !== undefined && typeof user !== "string" && !Number.isSafeInteger(user)) throw bad("user must be a name or uid");
-  try { learnedPlacement(policy, { hosts: hosts === "auto" ? (peers.length + 1) : hosts, cpus, memoryMiB }); }
+  try { needsNumaPlacement(policy, { hosts: hosts === "auto" ? (peers.length + 1) : hosts, cpus, memoryMiB }); }
   catch (error) { throw bad(error.message); }
   const selected = peers.map(peer => ({ provider: providerOrigin(peer.provider), ...(split && { cpus: peer.cpus ?? 1 }) }));
   return { command, args, cpus, memoryMiB, hosts, peers: selected, ...(reserve && { reserve: reserve.map(({ slot, cpus }) => ({ slot, cpus })) }), policy, input, env, cwd, user };
@@ -151,7 +151,7 @@ function leaseRequest(body) {
       !policy || typeof policy !== "object" || Array.isArray(policy)) throw bad("Invalid secondary lease request");
   try {
     if (placementMembers !== undefined && (!policy.placement || !Number.isSafeInteger(placementMembers))) throw bad("Invalid placement member count");
-    learnedPlacement(policy, { hosts: placementMembers, memoryMiB });
+    needsNumaPlacement(policy, { hosts: placementMembers, memoryMiB });
     if (lateAdmission !== undefined && lateAdmission !== true) throw bad("Invalid late admission request");
     return { cpus, memoryMiB, kernelDigest, placementMembers, lateAdmission, policy: normalizePolicy(policy), primary: providerOrigin(primary), ttlMs };
   } catch (error) { throw bad(error.message); }
