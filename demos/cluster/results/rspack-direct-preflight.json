@@ -1,0 +1,214 @@
+{
+  "runtimeCommit": "959544149a94fa4b860c7bf9f9bc75699b82900c",
+  "guestReadyUtc": "2026-12-03T06:13:15.741000+00:00",
+  "driver": "scripts/fabric-launch.mjs -> demos/fabric/host.mjs -> demos/cluster/rspack-learning.mjs",
+  "workload": "cargo build --message-format=json-render-diagnostics --locked --offline -p css-module-lexer",
+  "rspackRevision": "07c8868736de8abeb1706f99b1ad2f2ce4d893e7",
+  "hardware": "Two NVIDIA GB10 Sparks, AArch64 Linux, 64 KiB host pages, wired RoCE port independent of concurrent full Cargo guest",
+  "settings": {
+    "cpus": {
+      "primary": [
+        0,
+        1
+      ],
+      "secondary": [
+        2,
+        3
+      ]
+    },
+    "guestCpuOnline": "0-3",
+    "guestMemoryMiB": 2560,
+    "jitRequested": true,
+    "numaRequested": false,
+    "cargoJobs": "automatic",
+    "rspackPreflight": true,
+    "policy": {
+      "predictor": "off",
+      "window": 2,
+      "ownership": "off",
+      "compression": "lz4",
+      "measure": true
+    },
+    "dataTransport": {
+      "kind": "rdma",
+      "paging": "direct",
+      "reason": "requested"
+    }
+  },
+  "kernelSha256": "195e72844159df1d4db550bf89bcc584bd6d0f38ce2c175089388c71e731757b",
+  "rustc": "rustc 1.102.0-nightly (8eb778d04 2026-11-12)",
+  "cargo": "cargo 1.102.0-nightly (ede6cefea 2026-11-11)",
+  "guestBuild": {
+    "cargoTime": "6m 05s",
+    "freshTargets": [
+      "rustc_hash",
+      "bitflags",
+      "smallvec",
+      "memchr",
+      "css_module_lexer"
+    ],
+    "rlibPath": "/work/rspack/target/debug/build/css-module-lexer/b50f96fdb335977b/out/libcss_module_lexer-b50f96fdb335977b.rlib",
+    "rlibSha256": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+    "reference": "demos/cluster/results/rspack-irq-locality.json",
+    "schedulerSampleCount": 6,
+    "sampledLastCpuByProcess": {
+      "cargo": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "rustc": [
+        0,
+        1,
+        2,
+        3
+      ]
+    }
+  },
+  "phases": {
+    "boot": {
+      "wallMs": 3258.691,
+      "guestBusyJiffies": {
+        "primaryHost": 36,
+        "secondaryHost": 22,
+        "perCpu": [
+          23,
+          13,
+          15,
+          7
+        ]
+      },
+      "wireBytesSent": 285584134,
+      "sent": 76033,
+      "waited": 124898,
+      "waitNs": 3679565691,
+      "invalidations": 75941
+    },
+    "mount": {
+      "wallMs": 545.538,
+      "guestBusyJiffies": {
+        "primaryHost": 8,
+        "secondaryHost": 6,
+        "perCpu": [
+          5,
+          3,
+          4,
+          2
+        ]
+      },
+      "wireBytesSent": 65540012,
+      "sent": 12100,
+      "waited": 22142,
+      "waitNs": 638540850,
+      "invalidations": 12105
+    },
+    "clone": {
+      "wallMs": 79367.462,
+      "guestBusyJiffies": {
+        "primaryHost": 1884,
+        "secondaryHost": 2405,
+        "perCpu": [
+          660,
+          1224,
+          2220,
+          185
+        ]
+      },
+      "wireBytesSent": 8909488099,
+      "sent": 2083188,
+      "waited": 3257184,
+      "waitNs": 93956414423,
+      "invalidations": 2082176
+    },
+    "toolchain": {
+      "wallMs": 6881.149,
+      "guestBusyJiffies": {
+        "primaryHost": 14,
+        "secondaryHost": 33,
+        "perCpu": [
+          11,
+          3,
+          15,
+          18
+        ]
+      },
+      "wireBytesSent": 697442585,
+      "sent": 103079,
+      "waited": 169121,
+      "waitNs": 6060581777,
+      "invalidations": 102655
+    },
+    "cargo-css-module-lexer": {
+      "wallMs": 366643.915,
+      "guestBusyJiffies": {
+        "primaryHost": 11502,
+        "secondaryHost": 9930,
+        "perCpu": [
+          6305,
+          5197,
+          4723,
+          5207
+        ]
+      },
+      "wireBytesSent": 74663759792,
+      "sent": 7922681,
+      "waited": 12290155,
+      "waitNs": 537863228489,
+      "invalidations": 7920127
+    },
+    "verify-css-module-lexer": {
+      "wallMs": 662.224,
+      "guestBusyJiffies": {
+        "primaryHost": 12,
+        "secondaryHost": 4,
+        "perCpu": [
+          10,
+          2,
+          3,
+          1
+        ]
+      },
+      "wireBytesSent": 114285226,
+      "sent": 23352,
+      "waited": 39978,
+      "waitNs": 1210289300,
+      "invalidations": 23299
+    }
+  },
+  "fullSessionStreams": {
+    "primary": {
+      "control": {
+        "path": "rdma-link",
+        "sent": 690,
+        "received": 6743,
+        "exitCode": 0
+      },
+      "paging": {
+        "path": "direct-pager",
+        "sent": 46817781737,
+        "received": 38185490482,
+        "exitCode": 0
+      }
+    },
+    "secondary": {
+      "control": {
+        "path": "rdma-link",
+        "sent": 6743,
+        "received": 690,
+        "exitCode": 0
+      },
+      "paging": {
+        "path": "direct-pager",
+        "sent": 38185490482,
+        "received": 46817781737,
+        "exitCode": 0
+      }
+    }
+  },
+  "notes": [
+    "A new 8 GiB ext4 image held the offline crate archives, index, compiler and bare upstream Git repository. The guest recreated its own checkout and began with an empty Cargo target.",
+    "Phase wall times and page counters are reported by the host on each completed stage. wireBytesSent is the sum of compressed page-payload bytes sent by the two endpoints. Full-session stream receipts include additional protocol and control traffic.",
+    "Single run on concurrently used hardware. Only the CSS lexer package was selected by Cargo."
+  ]
+}
