@@ -4,6 +4,7 @@
 // local and the numbers say nothing about speed; the run checks the topology,
 // the owner table and the placement plumbing end to end.
 //   node demos/fabric/placement-local.mjs <kernel.wasm> [members=3] [seconds=30] [manifest]
+// Set PLACEMENT_MODEL to train across successive boots using one SQLite file.
 // Two members use a single peer; three or more use a member group.
 // PLACEMENT=fixed keeps the residency threshold instead of the prices.
 import assert from "node:assert/strict";
@@ -26,9 +27,11 @@ const machine = await federation.loadRemote("unkernel_remote/machine");
 const kernel = new Uint8Array(await readFile(kernelPath));
 const log = message => process.stderr.write(`${message}\n`);
 const memoryMiB = 768;
+const modelPath = process.env.PLACEMENT_MODEL;
+const policy = modelPath ? { ownership: "logistic", speculativeOwnership: false } : undefined;
 
 if (leaf) {
-  const result = await machine.join({ kernel, fabric: { transport: { kind: "unix", directory: rest[0] }, maxMemoryMiB: memoryMiB, log } });
+  const result = await machine.join({ kernel, fabric: { transport: { kind: "unix", directory: rest[0] }, maxMemoryMiB: memoryMiB, policy, log } });
   process.stdout.write(`${JSON.stringify({ leaf: rest[0], waited: result.stats?.waited })}\n`);
   process.exit(0);
 }
@@ -49,7 +52,7 @@ try {
   const transports = directories.map(directory => ({ kind: "unix", directory }));
   const vm = await machine.boot({ kernel, cpus: count * 2, memoryMiB, fabric: {
     ...(count === 2 ? { transport: transports[0] } : { members: transports.map(transport => ({ cpus: 2, transport })) }),
-    primaryCpus: 2, numa: true, residencyAffinity: true, ...(process.env.PLACEMENT !== "fixed" && { placement: "learned" }), jit: false, bootTimeoutMs: 600_000, log } });
+    primaryCpus: 2, policy, modelPath, numa: true, residencyAffinity: true, ...(process.env.PLACEMENT !== "fixed" && { placement: "learned" }), jit: false, bootTimeoutMs: 600_000, log } });
   try {
     const sh = async command => {
       const result = await vm.exec("sh", ["-ec", command], { timeout: 600_000 });

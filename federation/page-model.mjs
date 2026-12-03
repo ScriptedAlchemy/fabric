@@ -1,3 +1,4 @@
+import { decodePlacement } from "./fabric/placement.mjs";
 import { ownershipParameterCount } from "./ownership-model.mjs";
 import { unpackMemberModels } from "./member-model.mjs";
 import { statSync } from "node:fs";
@@ -38,7 +39,7 @@ function checksum(identity, primary, secondary) {
   return createHash("sha256").update(identity).update(primary).update(secondary).digest("hex");
 }
 
-export function openPageModel(path, { kernel, cpus, primaryCpus, memoryMiB, numa, members }) {
+export function openPageModel(path, { kernel, cpus, primaryCpus, memoryMiB, numa, members }, { resumePlacement = false } = {}) {
   if (typeof path !== "string" || !path || path === ":memory:") throw new Error("Expected a persistent model file path");
   const { DatabaseSync } = require("node:sqlite");
   const emptyFile = !statSync(path, { throwIfNoEntry: false })?.size;
@@ -62,12 +63,18 @@ export function openPageModel(path, { kernel, cpus, primaryCpus, memoryMiB, numa
     }
     const row = db.prepare("SELECT identity, p, s, digest, placement FROM model WHERE id=1").get();
     let seed;
+    const placement = row?.placement ? Buffer.from(row.placement) : undefined;
     if (row) {
-      if (identity !== row.identity) throw new Error("Page model belongs to a different kernel or machine shape");
       const primary = Buffer.from(row.p), secondary = Buffer.from(row.s);
-      if (checksum(identity, primary, secondary) !== row.digest) throw new Error("Page model checksum mismatch");
-      validate(primary, secondary, memoryMiB, members);
-      seed = { primary, secondary };
+      if (checksum(row.identity, primary, secondary) !== row.digest) throw new Error("Page model checksum mismatch");
+      const previous = JSON.parse(row.identity);
+      validate(primary, secondary, previous.memoryMiB, previous.members);
+      if (identity === row.identity) seed = { primary, secondary };
+      else if (!resumePlacement || previous.kernel !== kernel || !placement || !decodePlacement(placement).pairs) {
+        throw new Error("Page model belongs to a different kernel or machine shape");
+      }
+      // Only named placement pairs survive a topology change. Native page
+      // scores and member blobs belong to the old address space and slot order.
     }
     db.exec("COMMIT");
     // A session without a placement learner keeps the stored placement state.
@@ -77,7 +84,7 @@ export function openPageModel(path, { kernel, cpus, primaryCpus, memoryMiB, numa
     return {
       seed,
       // Opaque bytes of federation/fabric/placement.mjs, which carry their own version and checksum.
-      placement: row?.placement ? Buffer.from(row.placement) : undefined,
+      placement,
       save(primary, secondary, placement) {
         validate(primary, secondary, memoryMiB, members);
         put.run(identity, primary, secondary, checksum(identity, primary, secondary), placement ?? null);

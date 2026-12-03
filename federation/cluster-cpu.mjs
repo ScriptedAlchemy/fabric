@@ -174,7 +174,7 @@ export async function bootClusterKernel(kernel, {
     if (modelPath !== undefined) {
       if (policy && policy.ownership !== "logistic") throw new Error("modelPath requires logistic ownership on both hosts");
       if (hello.pageModel !== 1) throw new Error("Secondary lacks page model checkpoint support");
-      store = openPageModel(modelPath, { kernel: hello.digest, cpus, primaryCpus, memoryMiB, numa, members: hello.members });
+      store = openPageModel(modelPath, { kernel: hello.digest, cpus, primaryCpus, memoryMiB, numa, members: hello.members }, { resumePlacement: placement === "learned" });
       modelStatus.restored = Boolean(store.seed);
       log(`[fabric] Page model ${store.seed ? "restored" : "cold"}: ${modelPath}`);
     }

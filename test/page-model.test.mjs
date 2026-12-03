@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { crc32 } from "node:zlib";
+import { createPlacement, encodePlacement } from "../federation/fabric/placement.mjs";
 import { packMemberModels, unpackMemberModels } from "../federation/member-model.mjs";
 import { openPageModel } from "../federation/page-model.mjs";
 
@@ -115,4 +116,31 @@ test("a group restores all native learners from one row in physical member order
     assert.throws(() => resumed.save(primary, packMemberModels([weights(5)])), /count/);
   } finally { resumed.close(); }
   assert.throws(() => openPageModel(path, { ...group, members: [...group.members].reverse() }), /different kernel or machine shape/);
+});
+
+test("learned placement can reuse named outcomes after a layout change without applying old page addresses", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "group-placement-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "weights");
+  const placement = encodePlacement(createPlacement({ identities: ["spark-a", "mac"] }).state());
+  const two = openPageModel(path, shape);
+  try { two.save(weights(6), weights(7), placement); } finally { two.close(); }
+
+  const group = { ...shape, cpus: 6, members: [{ host: "mac", first: 0, count: 2 }, { host: "spark-b", first: 2, count: 2 }] };
+  const options = { resumePlacement: true };
+  const three = openPageModel(path, group, options);
+  try {
+    assert.equal(three.seed, undefined);
+    assert.deepEqual(three.placement, placement);
+    assert.throws(() => three.save(weights(6), weights(7)), /member/i);
+  } finally { three.close(); }
+  const original = openPageModel(path, shape);
+  try { assert.deepEqual(original.seed.primary, weights(6)); } finally { original.close(); }
+  assert.throws(() => openPageModel(path, { ...group, kernel: "b".repeat(64) }, options), /different kernel/);
+
+  const fresh = openPageModel(path, group, options);
+  try { fresh.save(weights(8), packMemberModels([weights(9), weights(10)]), placement); } finally { fresh.close(); }
+  const reopened = openPageModel(path, group);
+  try { assert.deepEqual(reopened.seed.primary, weights(8)); } finally { reopened.close(); }
+  assert.deepEqual(await readdir(dir), ["weights"]);
 });
