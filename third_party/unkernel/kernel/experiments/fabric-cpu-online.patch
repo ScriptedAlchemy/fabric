@@ -1,0 +1,79 @@
+diff --git a/arch/wasm/kernel/Makefile b/arch/wasm/kernel/Makefile
+index b772b6c..092fdb0 100644
+--- a/arch/wasm/kernel/Makefile
++++ b/arch/wasm/kernel/Makefile
+@@ -14,7 +14,7 @@ obj-y += ptrace.o
+ obj-y += random.o
+ obj-y += reboot.o
+ obj-y += setup.o
+-obj-$(CONFIG_SMP) += smp.o wait.o
++obj-$(CONFIG_SMP) += smp.o wait.o cpu_online.o
+ obj-y += signal.o
+ obj-y += sync.o
+ obj-y += sys.o
+diff --git a/arch/wasm/kernel/cpu_online.c b/arch/wasm/kernel/cpu_online.c
+new file mode 100644
+index 0000000..81fff0c
+--- /dev/null
++++ b/arch/wasm/kernel/cpu_online.c
+@@ -0,0 +1,60 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * /proc/kw_cpu_online: bring a present, offline CPU online after boot. A
++ * guest booted with maxcpus= below its present CPUs (each with its kwemu
++ * state reserved by kw_smp_init_cpus()) can add the rest while it runs.
++ * This tree has no CONFIG_HOTPLUG_CPU, where add_cpu() reaches no online
++ * callback, so the write calls cpu_device_up(), the CPU bus's own
++ * bring-up. A write of a CPU number returns once it is online, or with
++ * ENODEV (not present), EALREADY (already online), or ENOSYS or EIO (the
++ * host did not start it, smp.c __cpu_up()).
++ *
++ * Add only: a task's stack lives in its CPU's host thread
++ * (ARCH_TASKS_STAY_ON_CPU), so a CPU cannot be taken away from its tasks.
++ */
++
++#include <linux/cpu.h>
++#include <linux/init.h>
++#include <linux/kstrtox.h>
++#include <linux/proc_fs.h>
++#include <linux/workqueue.h>
++
++static long kw_cpu_online_up(void *arg)
++{
++	unsigned int cpu = (unsigned long)arg;
++	struct device *dev = get_cpu_device(cpu);
++	int ret;
++
++	if (!dev || !cpu_present(cpu))
++		return -ENODEV;
++	lock_device_hotplug();
++	ret = cpu_online(cpu) ? -EALREADY : cpu_device_up(dev);
++	unlock_device_hotplug();
++	return ret;
++}
++
++static ssize_t kw_cpu_online_write(struct file *file, const char __user *buf,
++				   size_t count, loff_t *ppos)
++{
++	unsigned int cpu;
++	long ret;
++
++	ret = kstrtouint_from_user(buf, count, 10, &cpu);
++	if (ret)
++		return ret;
++	if (cpu >= nr_cpu_ids)
++		return -ENODEV;
++	/* Only CPU 0's host starts CPUs (wasm_cpu_start()). */
++	ret = work_on_cpu(0, kw_cpu_online_up, (void *)(unsigned long)cpu);
++	return ret ? ret : count;
++}
++
++static const struct proc_ops kw_cpu_online_ops = {
++	.proc_write = kw_cpu_online_write,
++};
++
++static int __init kw_cpu_online_init(void)
++{
++	return proc_create("kw_cpu_online", 0200, NULL, &kw_cpu_online_ops) ? 0 : -ENOMEM;
++}
++late_initcall(kw_cpu_online_init);

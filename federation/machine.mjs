@@ -13,6 +13,7 @@ import { runCommand } from "./fabric/run.mjs";
 export const { FabricUnavailableError } = host;
 export { encodeSnapshot, decodeSnapshot } from "unkernel";
 export { ComputeError, connect };
+export { CpuOnlineError } from "./fabric/cpu-online.mjs";
 export { createComputePool } from "./compute-pool.mjs";
 export { runIndependent } from "./fabric/batch.mjs";
 
@@ -26,6 +27,10 @@ function isKernel(value) {
  * boot(options) or boot(kernel, options).
  *   options.fabric = { role: "primary", transport, policy, ... } boots one
  *   guest whose vCPUs and RAM span this host and a secondary that called join().
+ *   options.cpus / options.onlineCpus (one host only): `cpus` present, of which
+ *   `onlineCpus` start online; vm.onlineCpu(n) brings CPU n online later on a
+ *   kernel built with scripts/build-kernel.sh --cpu-online, else rejects with
+ *   CpuOnlineError (code "unsupported"). CPUs are never removed.
  */
 export async function boot(kernel, options) {
   if (!isKernel(kernel)) [kernel, options] = [kernel?.kernel, kernel];
@@ -39,6 +44,7 @@ export async function boot(kernel, options) {
   }
   if (options.userPageGrant) throw new FabricUnavailableError("user-page-grants", "choose a remote built with user-page grant checks");
   if (!options.fabric) return host.boot(kernel, options);
+  if (options.onlineCpus !== undefined) throw new FabricUnavailableError("late-cpu-online", "onlineCpus applies to a guest on one host");
   if ((options.fabric.role ?? "primary") !== "primary") throw new RangeError("boot() starts the primary; call join() on the secondary");
   return host.bootFabric(kernel, options);
 }

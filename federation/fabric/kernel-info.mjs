@@ -43,6 +43,13 @@ export function kernelCpuLimit(kernel) {
   return new DataView(section.buffer, section.byteOffset, 4).getUint32(0, true);
 }
 
+/** The kernel command line bundled with a kernel (its `unkernel.cmdline` section), if any. */
+export function bundledCmdline(kernel) {
+  const section = kernel instanceof WebAssembly.Module ? WebAssembly.Module.customSections(kernel, "unkernel.cmdline")[0] :
+    customSection(kernel, "unkernel.cmdline");
+  return section && new TextDecoder().decode(section);
+}
+
 /** Usable memory geometry recorded when the fabric NUMA kernel was bundled. */
 export function fabricMemoryShape(kernel) {
   const name = "unkernel.fabric-memory";
@@ -81,13 +88,18 @@ export function countCpuList(list) {
   }, 0);
 }
 
-export const guestProbe = ["sh", ["-c", "cat /sys/devices/system/cpu/online; grep MemTotal /proc/meminfo"]];
+export const guestProbe = ["sh", ["-c", "cat /sys/devices/system/cpu/online; grep MemTotal /proc/meminfo; cat /sys/devices/system/cpu/present"]];
 
-/** Parse guestProbe's output. */
+/**
+ * Parse guestProbe's output. Present CPUs beyond the online ones are reserved:
+ * declared at boot, offline, and able to come online later (cpu-online.mjs).
+ */
 export function parseGuestProbe(stdout) {
-  const [online = "", memory = ""] = stdout.trim().split("\n");
+  const [online = "", memory = "", present = ""] = stdout.trim().split("\n");
   const kib = Number(/MemTotal:\s+(\d+)/.exec(memory)?.[1]);
-  return { online: online.trim(), onlineCpus: countCpuList(online), linuxMemTotalMiB: Number.isFinite(kib) ? Math.round(kib / 1024) : undefined };
+  const onlineCpus = countCpuList(online), presentCpus = countCpuList(present);
+  return { online: online.trim(), onlineCpus, linuxMemTotalMiB: Number.isFinite(kib) ? Math.round(kib / 1024) : undefined,
+    ...(presentCpus && { present: present.trim(), presentCpus, reservedCpus: presentCpus - onlineCpus }) };
 }
 
 export function hasPlacementGlobals(globals) {

@@ -13,16 +13,19 @@ function abortReason(signal) {
 /**
  * Where a guest's vCPUs and pages live, for results and diagnostics. `guest`
  * is what Linux itself reports (online CPUs, MemTotal), which can be less than
- * was asked: a kernel brings up at most its built CPU limit, and every online
- * CPU keeps about 9 MiB of emulator state in guest RAM.
+ * was asked: a kernel brings up at most its built CPU limit, and every present
+ * CPU keeps about 9 MiB of emulator state in guest RAM. Present CPUs that are
+ * not online (a boot with `onlineCpus`) are reported as reserved.
  */
-export function placement(vm, { hostName, cpus, memoryMiB, kernelCpuLimit, guest }) {
+export function placement(vm, { hostName, cpus, onlineCpus, memoryMiB, kernelCpuLimit, guest }) {
   memoryMiB = vm.memoryMiB ?? memoryMiB;
   const online = guest?.onlineCpus;
-  const report = { requestedCpus: cpus ?? "available", online: guest?.online, onlineCpus: online, kernelCpuLimit,
-    memoryMiB, linuxMemTotalMiB: guest?.linuxMemTotalMiB,
+  const report = { requestedCpus: cpus ?? "available", ...(onlineCpus !== undefined && { requestedOnlineCpus: onlineCpus }),
+    online: guest?.online, onlineCpus: online,
+    ...(guest?.presentCpus !== undefined && { present: guest.present, presentCpus: guest.presentCpus, reservedCpus: guest.reservedCpus }),
+    kernelCpuLimit, memoryMiB, linuxMemTotalMiB: guest?.linuxMemTotalMiB,
     ...(guest?.linuxMemTotalMiB !== undefined && memoryMiB !== undefined && { reservedMiB: memoryMiB - guest.linuxMemTotalMiB }),
-    ...(cpus !== undefined && online !== undefined && online < cpus && {
+    ...(cpus !== undefined && online !== undefined && online < (onlineCpus ?? cpus) && {
       limitedBy: kernelCpuLimit !== undefined && kernelCpuLimit < cpus
         ? `this kernel brings up at most ${kernelCpuLimit} CPUs` : `Linux brought ${online} of ${cpus} CPUs online` }) };
   if (!vm.fabric) {
@@ -42,20 +45,20 @@ export function placement(vm, { hostName, cpus, memoryMiB, kernelCpuLimit, guest
 /**
  * Boot, run `command`, stop. `boot(options)` is the machine's own boot.
  * options: cpus (default every available core: this host's, or what both
- * fabric hosts offer), memoryMiB (the host's default), kernel, fabric, input, env,
+ * fabric hosts offer), onlineCpus (local guests: how many start online), memoryMiB (the host's default), kernel, fabric, input, env,
  * cwd, user, signal, onEvent({ type, ... }) for boot/booted/exec/stop.
  * Resolves to { exitCode, signal, stdout, stderr, placement, timing, fabric }.
  */
 export async function runCommand(boot, hostName, command, args = [], options = {}) {
   if (typeof command !== "string" || !command) throw new TypeError("run() needs a command");
   if (!Array.isArray(args) || !args.every(arg => typeof arg === "string")) throw new TypeError("run() arguments must be strings");
-  const { cpus, memoryMiB, kernel, fabric, input, env, cwd, user, signal, onEvent = () => {} } = options;
+  const { cpus, onlineCpus, memoryMiB, kernel, fabric, input, env, cwd, user, signal, onEvent = () => {} } = options;
   signal?.throwIfAborted();
   const emit = (type, value = {}) => { try { onEvent({ type, ...value }); } catch {} };
   const started = performance.now();
   const ms = from => Math.round(performance.now() - from);
   emit("boot", { cpus, memoryMiB, hosts: fabric ? 1 + (fabric.members?.length ?? 1) : 1 });
-  const vm = await boot({ kernel, cpus, memoryMiB, signal, ...(fabric && { fabric }) });
+  const vm = await boot({ kernel, cpus, memoryMiB, signal, ...(onlineCpus !== undefined && { onlineCpus }), ...(fabric && { fabric }) });
   const bootMs = ms(started);
   let stopping;
   const stop = () => stopping ??= (async () => {
@@ -74,7 +77,7 @@ export async function runCommand(boot, hostName, command, args = [], options = {
     };
     // Ask Linux what it brought up rather than trusting the request.
     const probe = await exec(...guestProbe);
-    const where = placement(vm, { hostName, cpus, memoryMiB, guest: parseGuestProbe(probe.stdout),
+    const where = placement(vm, { hostName, cpus, onlineCpus, memoryMiB, guest: parseGuestProbe(probe.stdout),
       kernelCpuLimit: kernel === undefined ? bundledCpuLimit : kernelCpuLimit(kernel) });
     emit("booted", { bootMs, placement: where });
     signal?.throwIfAborted();

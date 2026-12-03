@@ -10,6 +10,7 @@ export { FabricUnavailableError };
 export const hostName = "browser";
 
 export async function boot(kernel, { cpus, ...options } = {}) {
+  if (options.onlineCpus !== undefined) throw new FabricUnavailableError("late-cpu-online", "this slice adds CPUs on Node hosts only");
   if (options.restore === undefined) {
     cpus ??= globalThis.navigator?.hardwareConcurrency ?? 1;
     if (kernel === undefined && __UNKERNEL_BUNDLED_CPU_LIMIT__) cpus = Math.min(cpus, __UNKERNEL_BUNDLED_CPU_LIMIT__);
