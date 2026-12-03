@@ -312,7 +312,7 @@ The residency kernel moves a waking task toward the member that holds most of it
 
 #### Topology
 
-The guest has one memory node per member, up to 8 members: the primary and 7 leaves. Node `m` is member `m`, and node 0 is the primary. Guest memory is split into equal parts in member order. The primary passes `kw.numa_split_cpu=<first leaf CPU>` and, for a group, `kw.fabric_members=<first CPU of each leaf>`. A two-member guest gets the same command line as before. The host refuses a NUMA layout with more than 8 members.
+The guest gives each member a NUMA node, starting with the primary at node 0. Each member needs an admitted vCPU and a 16 MiB Linux memory section. The wasm32 address space has at most 256 such sections. The primary passes `kw.numa_split_cpu=<first leaf CPU>` and, for a group, `kw.fabric_members=<first CPU of each leaf>`. Older kernels with eight compiled nodes retain that limit. The runtime layout sizes policy tables and outcome rings for the members actually present.
 
 A kernel without `kw_fabric_members` ignores the member map and puts every leaf on node 1. Such a kernel still runs the fixed threshold for two members. It cannot run learned placement, and it cannot run residency affinity for a group.
 

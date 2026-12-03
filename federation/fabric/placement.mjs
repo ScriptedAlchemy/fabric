@@ -5,16 +5,17 @@
 // measures the page wait of each member and calibrates the decision per pair
 // of members and stratum from the log.
 import { crc32 } from "node:zlib";
-import { maxPlacementMembers as maxMembers } from "./policy.mjs";
 
-// KW_FABRIC_MEMBERS: the kernel's memory nodes, one per member, primary first.
-export { maxMembers };
-const ringRecords = 4096, ringBytes = 65536, headOffset = ringRecords * 8;
+// The original policy and decision ABI used an eight-member stride.
+export const legacyPolicyStride = 8;
+export const placementLayoutVersion = 2;
+const wasm32NumaSections = 2 ** 32 / (16 * 1048576);
+const ringRecords = 4096, ringBytes = 65536;
 const stratumMask = 0x3f, memberMask = 0xf, fromShift = 8, toShift = 12, redirectBit = 1 << 16, exploredBit = 1 << 17, outcomeBit = 1 << 18, lapShift = 20, lapMask = 0x7ff, publishedBit = 0x80000000;
 const costMax = 1 << 28, hysteresis = 1 << 30, maxWaitUs = 0xffffff;
 const gainSizes = [0, 64, 256, 1024, 4096, 16384];
 export const strataCount = gainSizes.length * 2 * 4;
-const headerWords = 7, overrideOffset = (headerWords + maxMembers * maxMembers) * 4, cellsPerStratum = 8, cellsPerPair = strataCount * cellsPerStratum;
+const headerWords = 7, cellsPerStratum = 8, cellsPerPair = strataCount * cellsPerStratum;
 const coefficientNames = ["migrateCost", "faultWeight", "rqWeight", "margin", "dwellJiffies"];
 const magic = 0x4c504b55, version = 3, legacyBytes = 12 + 8 + 16 * 8 + 4;
 const pooledBytes = 12 + 8 + coefficientNames.length * 4 + cellsPerPair * 8 + 4;
@@ -80,7 +81,7 @@ export function priceWake(policy, { score, chosen, idle, runnable = 0, sinceMove
   const migrate = Math.min(policy.migrateCost, costMax), margin = Math.min(policy.margin, costMax);
   const gain = stay - pages - migrate - margin;
   const stratum = stratumOf(gain, runnable > 0, recent);
-  const override = policy.override?.[(chosen * maxMembers + target) * strataCount + stratum] ?? 0;
+  const override = policy.override?.[(chosen * Math.sqrt(policy.override.length / strataCount) + target) * strataCount + stratum] ?? 0;
   return { stay, move: migrate + pages + (recent ? hysteresis : 0), target, stratum, held: !override && recent && gain > 0,
     action: (override ? override === 1 : gain > (recent ? hysteresis : 0)) ? "move" : "stay" };
 }
@@ -104,9 +105,9 @@ export function memberIdentities(hosts) {
 }
 
 function checkIdentities(identities) {
-  if (!Array.isArray(identities) || identities.length < 2 || identities.length > maxMembers ||
+  if (!Array.isArray(identities) || identities.length < 2 || identities.length > wasm32NumaSections ||
       !identities.every(id => typeof id === "string" && id.length > 0 && Buffer.byteLength(id) <= 0xffff) || new Set(identities).size !== identities.length) {
-    throw new RangeError(`Expected 2 to ${maxMembers} distinct member identities`);
+    throw new RangeError(`Expected 2 to ${wasm32NumaSections} distinct member identities`);
   }
 }
 
@@ -129,16 +130,16 @@ export function createPlacement({ identities = ["primary", "secondary"], coeffic
     return Float64Array.from(values);
   };
   const members = identities.length, index = new Map(identities.map((id, i) => [id, i]));
-  const tables = Array.from({ length: members * members }, (_, i) => Math.floor(i / members) === i % members ? undefined : new Float64Array(cellsPerPair));
+  const tables = new Map();
   const kept = [];
   for (const pair of pairs) {
     const from = index.get(pair.from), to = index.get(pair.to), cells = counts(pair.counts);
     if (from === undefined || to === undefined || from === to) kept.push({ from: pair.from, to: pair.to, counts: cells });
-    else tables[from * members + to] = cells;
+    else if (cells.some(Boolean)) tables.set(from * members + to, cells);
   }
   if (pooled !== undefined) {
     const cells = counts(pooled);
-    if (members === 2) { tables[1] = Float64Array.from(cells); tables[2] = Float64Array.from(cells); }
+    if (members === 2) { tables.set(1, Float64Array.from(cells)); tables.set(2, Float64Array.from(cells)); }
   }
   let displaced = 0;
   const cell = (stratum, action, explored) => stratum * cellsPerStratum + (action ? 4 : 0) + (explored ? 2 : 0);
@@ -157,15 +158,17 @@ export function createPlacement({ identities = ["primary", "secondary"], coeffic
     return move[0] > stay[1] ? 1 : stay[0] > move[1] ? 2 : 0;
   }
   const rounded = (cells, i) => ({ good: Math.round(cells[i] * 1000) / 1000, total: Math.round(cells[i + 1] * 1000) / 1000 });
-  const current = () => tables.flatMap((cells, i) => cells ? [{ from: Math.floor(i / members), to: i % members, cells }] : []);
+  const current = () => Array.from(tables, ([i, cells]) => ({ from: Math.floor(i / members), to: i % members, cells }));
   return {
     coefficients: { ...coefficients },
     // A task that no longer runs where the decision put it says nothing about
     // that decision.
     observe(records) {
       for (const { node, from, to, stratum, action, explored, y } of records) {
-        const cells = from < members && to < members ? tables[from * members + to] : undefined;
-        if (!cells || node !== (action ? to : from)) { displaced++; continue; }
+        if (from >= members || to >= members || from === to || node !== (action ? to : from)) { displaced++; continue; }
+        const key = from * members + to;
+        const cells = tables.get(key) ?? new Float64Array(cellsPerPair);
+        tables.set(key, cells);
         const i = cell(stratum, action, explored);
         cells[i] += y;
         cells[i + 1]++;
@@ -176,10 +179,10 @@ export function createPlacement({ identities = ["primary", "secondary"], coeffic
     // absent members do not fade.
     decay() { for (const { cells } of current()) for (let i = 0; i < cells.length; ++i) cells[i] *= decay; },
     // The kernel's override[from][to][stratum].
-    overrides() {
-      const table = new Uint8Array(maxMembers * maxMembers * strataCount);
+    overrides(stride = Math.max(members, legacyPolicyStride)) {
+      const table = new Uint8Array(stride * stride * strataCount);
       for (const { from, to, cells } of current()) {
-        for (let stratum = 0; stratum < strataCount; ++stratum) table[(from * maxMembers + to) * strataCount + stratum] = override(cells, stratum);
+        for (let stratum = 0; stratum < strataCount; ++stratum) table[(from * stride + to) * strataCount + stratum] = override(cells, stratum);
       }
       return table;
     },
@@ -261,12 +264,13 @@ export function decodePlacement(bytes) {
 // claimed slot is zero on the first lap, so the tag alone would not tell. A
 // reader more than one ring behind skips to the oldest record still there.
 // `node` is the member whose ring holds the record: where the task ran.
-export function readDecisions(memory, addresses, cursors) {
+export function readDecisions(memory, addresses, cursors, wide = false) {
+  const recordWords = wide ? 3 : 2;
   const records = [];
   let dropped = 0;
   addresses.forEach((address, node) => {
-    const words = new Uint32Array(memory.buffer, address, ringBytes / 4), scores = new Int32Array(memory.buffer, address, ringRecords * 2);
-    const head = Atomics.load(words, headOffset / 4);
+    const words = new Uint32Array(memory.buffer, address, ringBytes / 4), scores = new Int32Array(memory.buffer, address, ringRecords * recordWords);
+    const head = Atomics.load(words, ringRecords * recordWords);
     const behind = (head - cursors[node]) >>> 0;
     if (behind > ringRecords) {
       dropped += behind - ringRecords;
@@ -274,10 +278,11 @@ export function readDecisions(memory, addresses, cursors) {
     }
     for (; cursors[node] !== head; cursors[node] = (cursors[node] + 1) >>> 0) {
       const slot = cursors[node] % ringRecords;
-      const word = Atomics.load(words, slot * 2);
+      const word = Atomics.load(words, slot * recordWords);
       if (!(word & publishedBit) || (word >>> lapShift & lapMask) !== (Math.floor(cursors[node] / ringRecords) & lapMask)) break;
-      records.push({ node, from: word >>> fromShift & memberMask, to: word >>> toShift & memberMask, stratum: word & stratumMask,
-        action: word & redirectBit ? 1 : 0, explored: Boolean(word & exploredBit), y: word & outcomeBit ? 1 : 0, score: scores[slot * 2 + 1] });
+      const pair = wide ? Atomics.load(words, slot * recordWords + 2) : 0;
+      records.push({ node, from: wide ? pair >>> 16 : word >>> fromShift & memberMask, to: wide ? pair & 65535 : word >>> toShift & memberMask, stratum: word & stratumMask,
+        action: word & redirectBit ? 1 : 0, explored: Boolean(word & exploredBit), y: word & outcomeBit ? 1 : 0, score: scores[slot * recordWords + 1] });
     }
   });
   return { records, dropped };
@@ -288,15 +293,18 @@ export function readDecisions(memory, addresses, cursors) {
 // policy leaves other hosts' copies of the page valid. Returns whether
 // anything changed.
 export function writePolicy(memory, address, { enabled, exploreShift, migrateCost, faultWeight, rqWeight, margin, dwellJiffies, waitUs, override }) {
-  const words = new Uint32Array(memory.buffer, address, overrideOffset / 4), table = new Uint8Array(memory.buffer, address + overrideOffset, maxMembers * maxMembers * strataCount);
+  const stride = Math.sqrt(override.length / strataCount), offset = headerWords + stride * stride;
+  const words = new Uint32Array(memory.buffer, address, offset), table = new Uint8Array(memory.buffer, address + offset * 4, override.length);
   let changed = false;
   const put = (view, index, value) => {
     if (Atomics.load(view, index) === value) return;
     Atomics.store(view, index, value);
     changed = true;
   };
-  const waits = Array.from({ length: maxMembers * maxMembers }, (_, i) => waitUs[Math.floor(i / maxMembers)]?.[i % maxMembers] ?? 0);
-  [exploreShift, migrateCost, faultWeight, rqWeight, margin, dwellJiffies, ...waits].forEach((value, i) => put(words, i + 1, value));
+  [exploreShift, migrateCost, faultWeight, rqWeight, margin, dwellJiffies].forEach((value, i) => put(words, i + 1, value));
+  for (let from = 0; from < stride; ++from) for (let to = 0; to < stride; ++to) {
+    put(words, headerWords + from * stride + to, waitUs[from]?.[to] ?? 0);
+  }
   for (let i = 0; i < table.length; ++i) put(table, i, override[i]);
   put(words, 0, enabled ? 1 : 0);
   return changed;
@@ -304,7 +312,7 @@ export function writePolicy(memory, address, { enabled, exploreShift, migrateCos
 
 // The calibration loop the primary runs on its residency timer, for the
 // members named by `identities`, primary first.
-export function placementLoop({ memory, policy, decisions, seed, identities, exploreShift = 5 }) {
+export function placementLoop({ memory, policy, decisions, seed, identities, wide = false, exploreShift = 5 }) {
   const restored = seed ? decodePlacement(seed) : {};
   const calibration = createPlacement({ ...restored, identities });
   const members = identities.length;
@@ -328,7 +336,7 @@ export function placementLoop({ memory, policy, decisions, seed, identities, exp
       seen.set(member, { waitNs: stats.waitNs, waited: stats.waited });
     },
     tick() {
-      const batch = readDecisions(memory, addresses, cursors);
+      const batch = readDecisions(memory, addresses, cursors, wide);
       dropped += batch.dropped;
       calibration.decay();
       calibration.observe(batch.records);
@@ -336,7 +344,7 @@ export function placementLoop({ memory, policy, decisions, seed, identities, exp
         outcomeScores[node].samples++;
         outcomeScores[node].sum += score;
       }
-      writePolicy(memory, policy, { enabled: true, exploreShift, ...calibration.coefficients, waitUs, override: calibration.overrides() });
+      writePolicy(memory, policy, { enabled: true, exploreShift, ...calibration.coefficients, waitUs, override: calibration.overrides(wide ? members : legacyPolicyStride) });
     },
     bytes: () => encodePlacement(calibration.state()),
     // waitUs[f] is the mean wait of member f's faults, 0 before one is measured.
@@ -344,4 +352,20 @@ export function placementLoop({ memory, policy, decisions, seed, identities, exp
       coefficients: calibration.coefficients, exploreShift, restored: Boolean(restored.pairs?.length || restored.pooled) }),
     strata: () => calibration.strata(),
   };
+}
+
+export function placementLayout(memory, exports, members) {
+  const view = new DataView(memory.buffer);
+  const capacity = view.getUint32(Number(exports.kw_fabric_members.value), true);
+  if (members > capacity) throw new RangeError(`The guest kernel supports ${capacity} fabric members; this layout needs ${members}`);
+  if (!exports.kw_fabric_layout) {
+    if (capacity !== legacyPolicyStride) throw new Error("Unsupported fabric placement layout");
+    return { policy: Number(exports.kw_fabric_policy.value), decisions: Number(exports.kw_fabric_decisions.value), wide: false };
+  }
+  const offset = Number(exports.kw_fabric_layout.value);
+  const [version, stride, policy, decisions] = new Uint32Array(memory.buffer, offset, 4);
+  if (version !== placementLayoutVersion || stride !== members || !policy || !decisions || policy % 65536 || decisions % 65536 ||
+      policy + headerWords * 4 + stride * stride * (4 + strataCount) > memory.buffer.byteLength ||
+      decisions + stride * ringBytes > memory.buffer.byteLength) throw new Error("Invalid runtime fabric placement layout");
+  return { policy, decisions, wide: true };
 }
