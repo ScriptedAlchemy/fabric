@@ -43,6 +43,36 @@ export function kernelCpuLimit(kernel) {
   return new DataView(section.buffer, section.byteOffset, 4).getUint32(0, true);
 }
 
+/** Usable memory geometry recorded when the fabric NUMA kernel was bundled. */
+export function fabricMemoryShape(kernel) {
+  const name = "unkernel.fabric-memory";
+  const section = kernel instanceof WebAssembly.Module ? WebAssembly.Module.customSections(kernel, name)[0] :
+    kernel instanceof Uint8Array || kernel instanceof ArrayBuffer ? customSection(kernel, name) : undefined;
+  if (!section) return undefined;
+  const bytes = new Uint8Array(section);
+  if (bytes.length !== 20) throw new Error("Invalid fabric memory shape");
+  const words = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const [version, sectionBytes, lowReservedBytes, initrdReservedBytes, secondaryCpuBytes] =
+    Array.from({ length: 5 }, (_, i) => words.getUint32(4 * i, true));
+  if (version !== 1 || sectionBytes !== 16 * 1048576 || !lowReservedBytes || !secondaryCpuBytes)
+    throw new Error("Unsupported fabric memory shape");
+  return { sectionBytes, lowReservedBytes, initrdReservedBytes, secondaryCpuBytes };
+}
+
+export function minimumFabricMemoryMiB(shape, grants) {
+  const { sectionBytes, lowReservedBytes, initrdReservedBytes, secondaryCpuBytes } = shape;
+  if (![sectionBytes, lowReservedBytes, secondaryCpuBytes].every(n => Number.isSafeInteger(n) && n > 0) ||
+      !Number.isSafeInteger(initrdReservedBytes) || initrdReservedBytes < 0 ||
+      !grants.length || !grants.every(n => Number.isSafeInteger(n) && n > 0))
+    throw new RangeError("Invalid fabric memory reservations or CPU grants");
+  let sections = Math.ceil(lowReservedBytes / sectionBytes);
+  grants.forEach((n, member) => {
+    const cpus = n - (member === 0 ? 1 : 0);
+    sections += Math.ceil((cpus * secondaryCpuBytes + 1) / sectionBytes);
+  });
+  return Math.ceil((sections * sectionBytes + initrdReservedBytes) / 1048576);
+}
+
 /** Count the CPUs in a Linux CPU list such as "0-19" or "0,2-3". */
 export function countCpuList(list) {
   return String(list).trim().split(",").filter(Boolean).reduce((count, part) => {
