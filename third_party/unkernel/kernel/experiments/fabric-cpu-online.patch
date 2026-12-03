@@ -77,3 +77,18 @@ index 0000000..81fff0c
 +	return proc_create("kw_cpu_online", 0200, NULL, &kw_cpu_online_ops) ? 0 : -ENOMEM;
 +}
 +late_initcall(kw_cpu_online_init);
+diff --git a/arch/wasm/kernel/smp.c b/arch/wasm/kernel/smp.c
+--- a/arch/wasm/kernel/smp.c
++++ b/arch/wasm/kernel/smp.c
+@@ -150,6 +150,11 @@ asmlinkage void __noreturn kw_secondary_restart(void)
+ {
+ 	unsigned int cpu = smp_processor_id();
+ 
++	/* Hosts can keep using the resume entry after a restore. Only a CPU
++	 * that was already online has a parked idle task to restart. */
++	if (!cpu_online(cpu))
++		kw_secondary_start();
++
+ 	kw_irq_word_set(kw_irq_word_of(cpu));
+ 	kw_host_reset(wasm_kw_cpu);
+ 	kw_park_cpu_resume(cpu);
