@@ -10,6 +10,7 @@ import { createInterface } from "node:readline";
 import { openGroupPeer } from "../federation/fabric/group-peer.mjs";
 import { openPeer } from "../federation/fabric/transport.mjs";
 import { routePages } from "../federation/fabric/page-directory.mjs";
+import { packMemberModels, unpackMemberModels } from "../federation/member-model.mjs";
 
 const hello = 0x554b4603;
 function endpoint([peer, router] = duplexPair()) {
@@ -280,4 +281,157 @@ test("the directory releases its private socket path when its owner process disc
   assert.deepEqual(await exited, [0, null]);
   await assert.rejects(stat(directory), { code: "ENOENT" });
   for (const member of members) assert.ok((await stat(member.transport.directory)).isDirectory());
+});
+
+test("a running directory admits a cold leaf in its reserved range without losing a dirty page or a pending census", { timeout: 8000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "uk-late-leaf-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, "worker"));
+  const worker = new URL("../federation/fabric/group-worker.mjs", import.meta.url);
+  await writeFile(join(dir, "worker/group-worker.js"), 'import(' + JSON.stringify(worker.href) + ')');
+  async function transport(id) {
+    const directory = join(dir, id);
+    await mkdir(directory, { mode: 0o700 });
+    return { kind: "unix", directory };
+  }
+  const initial = await transport("initial");
+  const reserve = [{ slot: "b", cpus: 2 }, { slot: "c", cpus: 1 }];
+  const [group, leaf] = await Promise.all([
+    openGroupPeer([{ cpus: 1, transport: initial }], { base: pathToFileURL(dir + "/"), signal: t.signal, reserve }),
+    openPeer("secondary", initial, { signal: t.signal }),
+  ]);
+  let finished;
+  t.after(() => finished ?? group.close(new Error("test finished")).catch(() => {}));
+  t.after(() => leaf.close());
+  function control(sock) {
+    const it = createInterface({ input: sock })[Symbol.asyncIterator]();
+    return { send: m => sock.write(JSON.stringify(m) + "\n"),
+      async take(type) { const m = JSON.parse((await it.next()).value); assert.equal(m.type, type); return m; } };
+  }
+  const host = control(group.control), old = control(leaf.control), rootPage = endpoint([group.paging]), oldPage = endpoint([leaf.paging]);
+  const helloFields = { type: "ready", pageModel: 1, modelFormat: 3, host: "old", cores: 4, maxMemoryMiB: 64, cpuRanges: 1, lateAdmission: 1, digest: "kernel", policy: {} };
+  old.send(helloFields);
+  const roster = await host.take("ready");
+  assert.deepEqual(roster.reserved.map(r => [r.slot, r.member, r.first, r.count]), [["b", 2, 1, 2], ["c", 3, 3, 1]]);
+  host.send({ type: "clock" }); await old.take("clock"); old.send({ type: "clock", time: Date.now() }); await host.take("clock");
+  const start = { type: "start", cpu: 1, cpus: 5, primaryCpus: 1, memoryMiB: 64, epochMs: Date.now(), irqWordSlot: 108, consoleBytes: 32 };
+  const modelSlots = [...roster.members, ...roster.reserved];
+  const oldSeed = Buffer.alloc(36, 14), lateSeed = Buffer.alloc(36, 35);
+  host.send({ ...start, pageModel: 1, modelSeed: packMemberModels([oldSeed, null, lateSeed], modelSlots).toString("base64") });
+  assert.equal((await old.take("start")).modelSeed, oldSeed.toString("base64"));
+  function greet(pager, root = false, unit = 65536) {
+    const layout = Buffer.alloc(24);
+    layout.writeBigUInt64BE(BigInt(unit)); layout.writeBigUInt64BE(64n * 1048576n, 8); layout.writeBigUInt64BE(BigInt(root), 16);
+    pager.send(hello, layout);
+  }
+  greet(rootPage, true); greet(oldPage); await Promise.all([rootPage, oldPage].map(e => e.take(hello, 24)));
+  oldPage.send(2); await rootPage.take(2);
+  rootPage.send(4, Buffer.alloc(65536, 17)); await oldPage.take(4, 65536);
+
+  async function startJoin(name, slot, signal) {
+    const link = await transport(name);
+    const opening = group.addLeaf({ slot, transport: link, signal });
+    opening.catch(() => {});
+    const remote = await openPeer("secondary", link, { signal: t.signal });
+    t.after(() => remote.close());
+    return { opening, ctl: control(remote.control), page: endpoint([remote.paging]), remote };
+  }
+  async function prepare(candidate, name) {
+    candidate.ctl.send({ ...helloFields, host: name });
+    await candidate.ctl.take("clock"); candidate.ctl.send({ type: "clock", time: Date.now() });
+    return candidate.ctl.take("prepare-member");
+  }
+  const badKernel = await startJoin("wrong-kernel", "b");
+  badKernel.ctl.send({ ...helloFields, digest: "different" });
+  await assert.rejects(badKernel.opening, /incompatible/i);
+  const badPage = await startJoin("wrong-geometry", "b");
+  await prepare(badPage, "wrong");
+  greet(badPage.page, false, 4096); badPage.ctl.send({ type: "member-prepared" });
+  await assert.rejects(badPage.opening, /geometry/);
+
+  const cancel = new AbortController();
+  const stalled = await startJoin("cancelled", "b", cancel.signal);
+  await prepare(stalled, "cancelled");
+  const duplicate = await transport("duplicate");
+  await assert.rejects(group.addLeaf({ slot: "b", transport: duplicate }), /occupied|opening/);
+  cancel.abort();
+  await assert.rejects(stalled.opening);
+
+  const rolledBack = await startJoin("rollback", "b");
+  await prepare(rolledBack, "rollback");
+  greet(rolledBack.page); rolledBack.ctl.send({ type: "member-prepared" });
+  assert.deepEqual((await rolledBack.opening).cpus, [2, 3]);
+  await group.abortLeaf("b");
+
+  host.send({ type: "stats-request", id: 7 }); await old.take("stats-request");
+  host.send({ type: "page-model-request" }); await old.take("page-model-request");
+  rootPage.send(8); await oldPage.take(8); // outstanding recall belongs to the original writer
+  const live = await startJoin("live", "c");
+  const late = await prepare(live, "late");
+  assert.deepEqual([late.cpu, late.cpus, late.memberFirst, late.memberCount, late.irqWordSlot], [4, 5, 4, 1, 120]);
+  assert.equal(late.modelSeed, lateSeed.toString("base64"));
+  greet(live.page); live.ctl.send({ type: "member-prepared" });
+  const admitted = await live.opening;
+  assert.deepEqual([admitted.member, admitted.identity, admitted.cpus, admitted.link], [3, "late", [4, 4], "unix"]);
+  host.send({ ...start, cpu: 4 });
+  assert.equal((await live.ctl.take("start")).memberFirst, 4);
+  await live.page.take(hello, 24);
+  await assert.rejects(group.abortLeaf("c"), /running/);
+  old.send({ type: "stats", id: 7, stats: { tick: 1 } });
+  assert.deepEqual((await host.take("stats")).stats.members.map(m => m.host), ["old"]);
+  old.send({ type: "page-model", weights: oldSeed.toString("base64") });
+  const checkpoint = async () => unpackMemberModels(Buffer.from((await host.take("page-model")).weights, "base64"), modelSlots);
+  assert.deepEqual(await checkpoint(), [oldSeed, null, null]);
+  host.send({ type: "page-model-request" });
+  for (const [c, model] of [[old, oldSeed], [live.ctl, lateSeed]]) {
+    await c.take("page-model-request");
+    c.send({ type: "page-model", weights: model.toString("base64") });
+  }
+  assert.deepEqual(await checkpoint(), [oldSeed, null, lateSeed]);
+  live.page.send(2); const dirty = Buffer.alloc(65536, 91);
+  oldPage.send(11, dirty);
+  assert.deepEqual(await rootPage.take(11, 65536), dirty);
+  await rootPage.take(2);
+  rootPage.send(4, dirty);
+  assert.deepEqual(await live.page.take(4, 65536), dirty);
+  assert.equal((await group.regionOwners())[0], 4);
+  host.send({ type: "stats-request", id: 8 });
+  for (const c of [old, live.ctl]) { await c.take("stats-request"); c.send({ type: "stats", id: 8, stats: {} }); }
+  assert.deepEqual((await host.take("stats")).stats.members.map(m => [m.member, m.host]), [[1, "old"], [3, "late"]]);
+  host.send({ type: "stop" });
+  await Promise.all([old, live.ctl].map(c => c.take("stop")));
+  for (const p of [rootPage, oldPage, live.page]) p.send(13);
+  await Promise.all([rootPage, oldPage, live.page].map(p => p.take(13)));
+  leaf.control.end(); live.remote.control.end(); group.control.end();
+  finished = group.close();
+  assert.deepEqual((await finished).members.map(m => m.host), ["old", "late"]);
+});
+
+test("a committed leaf disconnect fails the directory even with an outstanding request on its page", async () => {
+  const [root, a, b, late] = Array.from({ length: 4 }, () => endpoint());
+  let prepare;
+  const routing = routePages(root.router, [a.router, b.router], undefined, undefined, fn => { prepare = fn; });
+  await handshake(root, a, b);
+  const layout = Buffer.alloc(24);
+  layout.writeBigUInt64BE(65536n); layout.writeBigUInt64BE(131072n, 8);
+  const prepared = prepare(late.router, 3);
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(hello);
+  for (const byte of Buffer.concat([header, layout])) {
+    const arrived = once(late.router, "readable");
+    late.peer.write(Buffer.of(byte));
+    await arrived;
+  }
+  const commit = await prepared;
+  commit();
+  await late.take(hello, 24);
+  late.send(2); await root.take(2);
+  root.send(4, Buffer.alloc(65536, 27)); await late.take(4, 65536);
+  a.send(1); await late.take(7);
+  late.peer.end();
+  await assert.rejects(routing, /participant disconnected/);
+  for (const endpoint of [root, a, b, late]) {
+    assert.ok(endpoint.router.destroyed);
+    endpoint.peer.destroy();
+  }
 });
