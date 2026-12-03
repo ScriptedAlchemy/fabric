@@ -1,0 +1,72 @@
+{
+  "dateLocal": "2026-12-02",
+  "runtimeSource": "7ed9a52f7ccf08834bac4e231f32e2ea4deb4634",
+  "kernelSha256": "8b07ec69109d2c7778ca9cf70520f223819dded28032d5a5006540defbec7b87",
+  "kernelInput": "The public machine.boot and machine.join APIs received identical wasm64 Linux SMP bytes in their kernel option.",
+  "probeSource": "demos/fabric/high-physical.c",
+  "probeSha256": "0bcbd93ba8ba32ee9109e8103e0fd31f4accf85b4611029ebc561d3d7f9ee622",
+  "build": "Linux arm64 node:26.13.1-bookworm, cc -std=c11 -O2 -static -s -Wall -Wextra -Werror",
+  "configuration": {
+    "memoryMiB": 16384,
+    "guestCpus": 2,
+    "vcpusPerProvider": 1,
+    "guestNumaCpuLists": [
+      "0",
+      "1"
+    ],
+    "jit": false,
+    "predictor": "off",
+    "ownershipLearning": "off",
+    "compression": "off"
+  },
+  "probe": "CPU 1 first-touched a private anonymous 64 KiB guest mapping. It wrote one distinct 64-bit word per 4 KiB Linux page. CPU 0 checked each word and inverted it, and CPU 1 verified the inversion. Each pinned phase read /proc/self/pagemap for all sixteen pages and required the same guest physical frame above the 32-bit address range.",
+  "uniqueApplicationBytesWritten": 128,
+  "mac": {
+    "transport": "Unix sockets, two independent Node processes on one Mac",
+    "node": "26.12.1",
+    "guestMemTotalKiB": 16486100,
+    "guestPageBytes": 4096,
+    "pagesVerified": 16,
+    "lowestGuestPhysicalPage": "0x3f7604000",
+    "highestGuestPhysicalPage": "0x3f76bd000",
+    "guestExitCode": 0,
+    "elapsedSec": 7.63,
+    "sampledMaxCombinedRssKiB": 757696,
+    "roleExitCodes": [
+      0,
+      0
+    ]
+  },
+  "sparks": {
+    "transport": "Two independent ASUS GX10 Spark-class systems (DMI product name GX10). Separate RDMA reliable-connected control and paging channels on roceP2p1s0f1, port 1, RoCE v2. SSH carried launch, queue coordinates and results.",
+    "node": "26.13.1",
+    "guestMemTotalKiB": 16486100,
+    "guestPageBytes": 4096,
+    "pagesVerified": 16,
+    "lowestGuestPhysicalPage": "0x3f74a7000",
+    "highestGuestPhysicalPage": "0x3f74b6000",
+    "guestExitCode": 0,
+    "memoryMaxMiBPerRole": 1536,
+    "nice": 15,
+    "roleExitCodes": [
+      0,
+      0
+    ],
+    "secondaryVerbsChannelReceipts": [
+      {
+        "channel": "control",
+        "sent": 1618,
+        "received": 312,
+        "exitCode": 0
+      },
+      {
+        "channel": "paging",
+        "sent": 3057945184,
+        "received": 1695124064,
+        "exitCode": 0
+      }
+    ],
+    "byteCountScope": "Channel bytes cover boot, guest commands and shutdown."
+  },
+  "coverage": "The two endpoints shared a 16 GiB guest address space and exchanged writes on sixteen identified high physical pages. Capacity in active use across the entire guest and throughput of the 64 KiB mapping were not measured."
+}
