@@ -135,6 +135,8 @@ export function residencyViews(buffer, exports, regions, abi) {
   }
   if (!["members32", "pair32"].includes(abi) || regions > 65536) throw new RangeError("Unsupported residency table");
   const Vector = abi === "members32" ? Uint16Array : Uint8Array;
-  return { table: new Vector(buffer, exports.kw_fabric_residency.value >>> 0, regions),
-    epoch: new Uint32Array(buffer, exports.kw_fabric_epoch.value >>> 0, 1) };
+  // Lowering the Wasm memory to 32 bits can leave its linker-exported addresses as i64.
+  const offset = ({ value }) => typeof value === "bigint" ? Number(value) : value >>> 0;
+  return { table: new Vector(buffer, offset(exports.kw_fabric_residency), regions),
+    epoch: new Uint32Array(buffer, offset(exports.kw_fabric_epoch), 1) };
 }

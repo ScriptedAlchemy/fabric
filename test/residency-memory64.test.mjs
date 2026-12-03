@@ -4,6 +4,17 @@ import { residencyAbi } from "../federation/fabric/kernel-info.mjs";
 import { needsNumaPlacement, placementCapacity } from "../federation/fabric/policy.mjs";
 import { combineOwners, memory64ResidencyLayout, regionPublisher, residencyViews } from "../federation/fabric/region-owners.mjs";
 
+test("wasm32 owner tables accept linker addresses exported as i64 and reject addresses outside the memory", () => {
+  const buffer = new SharedArrayBuffer(3 * 65536);
+  const exports = { kw_fabric_residency: { value: 65536n }, kw_fabric_epoch: { value: 131072n } };
+  for (const abi of ["pair32", "members32"]) {
+    const { table, epoch } = residencyViews(buffer, exports, 3, abi);
+    assert.equal(table.byteOffset, 65536);
+    assert.equal(epoch.byteOffset, 131072);
+    assert.throws(() => residencyViews(buffer, { ...exports, kw_fabric_epoch: { value: 2n ** 32n + 8n } }, 3, abi), RangeError);
+  }
+});
+
 test("memory64 requires its own residency export even when every wasm32 placement export exists", () => {
   const globals = new Set(["kw_fabric_residency", "kw_fabric_epoch"]);
   assert.equal(residencyAbi(globals, false), "pair32");
