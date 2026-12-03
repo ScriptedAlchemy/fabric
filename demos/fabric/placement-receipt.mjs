@@ -81,10 +81,12 @@ const strata = calibrated.strata.map(({ from, to, stratum, stay, move, override 
   return { from: selected[a], to: selected[b], stratum, stay, move, override };
 });
 const { regionsByOwner, ...ownerSampler } = calibrated.owners;
+const { updates, writtenBytes, consideredBytes } = calibrated.publication;
+assert.ok(updates > 0 && writtenBytes >= 0 && writtenBytes <= consideredBytes);
 
 console.log(JSON.stringify({ source: { runtime: source.commit, kernelSha256: source.kernel }, policy: "learned",
   workload: { writers: workers.length, writesPerWorker: 8, zeroBytesAfterHeader: 262144, verifiedSha256: hashes },
   guest: placement.guest, members, timingMs: run.timing, workloadCounterDelta: delta, finalKernelCounters: calibrated.kwmove,
   calibration: { examples, displaced, dropped, exploreShift, coefficients, strata },
-  regionOwners: { bytesPerRegion: 65536, noExclusiveOwner: regionsByOwner[0], sampler: ownerSampler },
+  regionOwners: { bytesPerRegion: 65536, publication: { updates, writtenBytes, consideredBytes }, noExclusiveOwner: regionsByOwner[0], sampler: ownerSampler },
   leasesReleased: selected }, null, 2));
