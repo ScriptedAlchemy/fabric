@@ -633,6 +633,19 @@ The learned configuration took 8.85 times as long to run the command and sent 2.
 
 A third run used the same three-node map and allowed Linux to place every wake-up without residency sampling. Its node memory totals matched the learned run exactly, all nine hashes matched, and all three leases released. The guest recorded zero residency samples and zero priced wake-ups. The command took 8.58 times as long as stock with 3.34 times its payload. At matched topology, learned placement took 3.1% longer and sent 11.6% fewer page bytes than Linux alone. The three-node layout reproduced most of the elapsed-time gap. The third run used fresh providers, and unrelated system load was uncontrolled. [NUMA-only receipt](./results/physical-numa-control.json)
 
+### Linux, shadow and active placement on the same two Sparks
+
+Six fresh 3,840 MiB guests used the same kernel, two NUMA nodes and 20 cores per Spark. Each mode ran twice in reverse order. The placement learner started cold each time. All workload hashes matched. [Per-run timings, kernel decisions and later CPU samples](results/placement-shadow-40-core-general.json)
+
+| Median seconds | Linux | Shadow | Active placement |
+| --- | ---: | ---: | ---: |
+| Cold Cargo, five libraries | 50.34 | 64.76 | 59.29 |
+| 40 SHA readers | 2.82 | 2.54 | 2.37 |
+| GNU sort | 1.93 | 1.85 | 2.26 |
+| 12 periodically waking writers | 2.07 | 2.64 | 2.38 |
+
+Active placement redirected 16 and 24 wake-ups and learned from 154 and 101 sampled outcomes. Readers finished faster in both orders. Cargo, sort and the periodically waking writers took longer in both orders. Shadow proposed 47 moves and applied zero. Of eight disagreements with a later CPU sample, six tasks ran on Linux’s choice and two ran elsewhere. Timing the alternative requires an active trial. Shadow still collects residency and prices decisions. Host load varied, so the timing difference alone cannot isolate its instrumentation cost.
+
 ## Adding vCPUs to a running guest
 
 `node demos/fabric/cpu-online.mjs build/unkernel-cpu-online.wasm build/unkernel.wasm` on an M1 Ultra Mac Studio with Node 26.12.1, one run. This is a functional check, not a benchmark. A 1024 MiB guest booted with 4 CPUs present and 2 online. Four workers each hashed 24 rounds of 4 MiB with `sha256sum`. CPUs 2 and 3 came online while they ran, in 60 ms and 46 ms. Linux then reported `0-3` online and `nproc` 4. In the 3 s after onlining, each of the 4 CPUs accumulated 284 to 298 busy jiffies in `/proc/stat`. The workload finished in 11.8 s, and its hashes matched a reference computed on the host. Measured in guest seconds, throughput was 4.45 rounds/s on 2 CPUs and 9.37 rounds/s on 4 CPUs. Each present CPU reduced MemTotal by 9280 KiB, whether it was online or not.
