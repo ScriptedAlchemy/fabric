@@ -314,6 +314,27 @@ On a 20-thread M1 Ultra with Node 26.12.1:
 
 Linux schedules all 128 CPUs in one address space. Beyond the host's 20 threads, the vCPUs take turns on the same cores and throughput falls. More vCPUs can't add parallelism unless the host has more cores.
 
+## Automatic placement across federated providers
+
+A running Federation host can register new compute remotes as capacity comes online. Obtain the pool from a machine remote and attach it to the host's existing runtime. The first placement reads registered manifests and checks current offers. Later placements see newly registered providers, released cores and withdrawn offers.
+
+```js
+const { createComputePool } = await federation.loadRemote("os/machine");
+const pool = createComputePool({ runtime: federation,
+  credentialFor(origin, name) {
+    if (origin !== trustedProviders[name]?.origin) throw new Error("Unexpected provider origin");
+    return trustedProviders[name].token;
+  } });
+
+federation.registerRemotes([{ name: "spark_b", entry: sparkManifest, type: "script" }]);
+const job = await pool.run("uname", ["-m"], { cpus: 32 });
+const group = await pool.plan({ hosts: 3 });
+```
+
+Supply a credential resolver that checks the provider origin against the trusted origin for that remote. The pool prefers a single host when it fits. When the guest needs several hosts, the planner checks available cores, guest memory limits, kernel compatibility, mutual peer admission and link offers. It favors RDMA among otherwise comparable layouts. Omit `cpus` to use the cores the selected layout offers within the kernel limit. Use `pool.remove(name)` to withdraw a provider from future placements. Each command is submitted once, and the providers recheck capacity when reserving it. An already-running guest keeps the vCPUs and memory negotiated at boot.
+
+`node demos/fabric/discover.mjs registry.json --auto 3` selects three providers for one coherent guest. `node scripts/compute-pool-smoke.mjs` exercises live registration from Node and Chromium using two local HTTP providers.
+
 ## Online page ownership learning
 
 During boot and application execution, the pager trains one ownership model from observed reads, writes and page-grant times. Its 1,307 parameters include 128 running estimates of fetch and upgrade latency. Predictions use page history, recent latency, outstanding demands, ownership contention, endpoint role and transport. The default threshold for requesting exclusive ownership on a read is 80%. With `latencyAware: true`, the pager can decline an exclusive request when the predicted saving on a later upgrade is smaller than the estimated cost of a peer fetching an unnecessarily revoked page. It uses observed grant times from the same context and keeps the 80% minimum. The cost of a future peer fetch is an estimate. It holds back one in four qualifying predictions to observe whether a write actually follows. The native pager, JavaScript CPU and WebGPU implementations use the same feature order and weights. [Guest benchmarks](demos/cluster/BENCHMARKS.md)

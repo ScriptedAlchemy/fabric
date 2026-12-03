@@ -13,6 +13,7 @@ import { runCommand } from "./fabric/run.mjs";
 export const { FabricUnavailableError } = host;
 export { encodeSnapshot, decodeSnapshot } from "unkernel";
 export { ComputeError, connect };
+export { createComputePool } from "./compute-pool.mjs";
 export { runIndependent } from "./fabric/batch.mjs";
 
 function isKernel(value) {
