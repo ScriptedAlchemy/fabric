@@ -516,3 +516,14 @@ Against the adjacent stock run, command time fell 38.0% and 55.9% across the two
 ### Automatic provider selection on the wired fleet
 
 With three hosts requested and CPU count omitted, the Federation pool selected Spark B as primary, Spark A over RDMA and the Mac over its 2.5 GbE connection. The guest booted in 72.25 seconds, reported CPUs 0–59 and released all three providers. Rebuilding the group kernel from the committed subtree reproduced the exact binary used. In a separate local coherence test, five independent provider-side processes on one Mac exposed one vCPU each. Five guest threads pinned to their respective CPUs incremented a shared heap counter to exactly 5,120. [Selected providers, transport receipts and kernel digest](results/automatic-provider-placement.json)
+
+### Wake-up placement across two Sparks and a Mac
+
+Two sequential jobs used the same kernel, three HTTP compute providers, 60 online vCPUs and 2 GiB of guest memory. Spark A ran CPUs 0–19, Spark B ran 20–39 over RDMA, and the Mac ran 40–59 over TCP. Nine unpinned writers replaced their tmpfs files eight times. Each run returned nine SHA-256 digests that matched the host's independently generated reference bytes, then released all three leases. [Physical receipt](./results/physical-numa-placement.json)
+
+| Run order | Public placement policy | Linux NUMA nodes | Boot (s) | Command (s) | Command pager payload (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Learned | 3 | 324.94 | 302.53 | 2815.7 |
+| 2 | Stock Linux | 1 | 93.59 | 34.20 | 952.8 |
+
+The learned configuration took 8.85 times as long to run the command and sent 2.96 times as much page payload. It priced 62 wake-ups during the workload and redirected 19 to each Spark. The Mac received zero redirects. The final published table attributed 4,837 exclusive regions to Spark A, 3,167 to Spark B and 3,154 to the Mac. Two later locality observations reached the calibration ring, both on Spark A. The workload produced too few labeled outcomes to establish per-member accuracy. The two arms also differed in guest NUMA topology and background residency work. This single pair on shared machines measures the public configurations together.
