@@ -50,7 +50,7 @@ export function validateJob(body, limits) {
   if (!body || typeof body !== "object") throw bad("Expected a JSON object");
   // cpus omitted: every core the chosen host(s) offer. memoryMiB omitted: the
   // SDK's Node default, which leaves room for each online CPU's emulator state.
-  const { command, args = [], hosts = "auto", peers = [], cpus, memoryMiB = Math.min(2048, limits.maxMemoryMiB), policy, input, env, cwd, user } = body;
+  const { command, args = [], hosts = "auto", peers = [], cpus, memoryMiB = Math.min(2048, limits.maxMemoryMiB), policy, input, env, cwd, user, reserve } = body;
   if (typeof command !== "string" || !command) throw bad("command must be a non-empty string");
   if (!Array.isArray(args) || !args.every(arg => typeof arg === "string")) throw bad("args must be strings");
   if (hosts !== "auto" && (!Number.isSafeInteger(hosts) || hosts < 1)) throw bad("hosts must be a positive integer or auto");
@@ -65,6 +65,17 @@ export function validateJob(body, limits) {
     }
     if (!Number.isSafeInteger(cpus) || cpus <= peers.reduce((sum, peer) => sum + (peer.cpus ?? 1), 0)) {
       throw bad("Peer CPU grants need an explicit total cpus with at least one CPU left for the primary");
+    }
+  }
+  if (reserve !== undefined) {
+    if (!Array.isArray(reserve) || !reserve.length || reserve.length >= limits.maxCpus ||
+        reserve.some(r => !r || typeof r.slot !== "string" || !r.slot.length || r.slot.length > 128 ||
+          !Number.isSafeInteger(r.cpus) || r.cpus < 1) || new Set(reserve.map(r => r.slot)).size !== reserve.length) {
+      throw bad("reserve must name distinct slots with positive CPU counts");
+    }
+    if (!split || peers.some(p => p.cpus === undefined) ||
+        cpus <= [...peers, ...reserve].reduce((sum, p) => sum + p.cpus, 0)) {
+      throw bad("Reservations require explicit initial peer CPU grants and a total including the primary and reserved CPUs");
     }
   }
   const least = hosts === "auto" ? 1 : hosts;
@@ -84,7 +95,7 @@ export function validateJob(body, limits) {
   try { needsNumaPlacement(policy, { hosts: hosts === "auto" ? (peers.length + 1) : hosts, cpus, memoryMiB }); }
   catch (error) { throw bad(error.message); }
   const selected = peers.map(peer => ({ provider: providerOrigin(peer.provider), ...(split && { cpus: peer.cpus ?? 1 }) }));
-  return { command, args, cpus, memoryMiB, hosts, peers: selected, policy, input, env, cwd, user };
+  return { command, args, cpus, memoryMiB, hosts, peers: selected, ...(reserve && { reserve: reserve.map(({ slot, cpus }) => ({ slot, cpus })) }), policy, input, env, cwd, user };
 }
 
 const crossHostCost = "Every guest page written on one host and then used on the other crosses the link, one 64 KiB page at a time. " +
@@ -133,7 +144,7 @@ export function planPlacement(job, limits) {
 }
 
 function leaseRequest(body) {
-  const { role, cpus, memoryMiB, kernelDigest, policy, primary, ttlMs, placementMembers } = body ?? {};
+  const { role, cpus, memoryMiB, kernelDigest, policy, primary, ttlMs, placementMembers, lateAdmission } = body ?? {};
   if (role !== "secondary" || (cpus !== "available" && (!Number.isSafeInteger(cpus) || cpus < 1)) ||
       !Number.isSafeInteger(memoryMiB) || memoryMiB < 64 || typeof kernelDigest !== "string" ||
       !providerOrigin(primary) || !Number.isSafeInteger(ttlMs) || ttlMs < 1 || !Number.isSafeInteger(Date.now() + ttlMs) ||
@@ -141,7 +152,8 @@ function leaseRequest(body) {
   try {
     if (placementMembers !== undefined && (!policy.placement || !Number.isSafeInteger(placementMembers))) throw bad("Invalid placement member count");
     needsNumaPlacement(policy, { hosts: placementMembers, memoryMiB });
-    return { cpus, memoryMiB, kernelDigest, placementMembers, policy: normalizePolicy(policy), primary: providerOrigin(primary), ttlMs };
+    if (lateAdmission !== undefined && lateAdmission !== true) throw bad("Invalid late admission request");
+    return { cpus, memoryMiB, kernelDigest, placementMembers, lateAdmission, policy: normalizePolicy(policy), primary: providerOrigin(primary), ttlMs };
   } catch (error) { throw bad(error.message); }
 }
 
@@ -230,6 +242,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     if (job.policy.placement && (job.placementMembers ?? 2) > width) {
       throw unavailable("learnedPlacement", `this peer supports ${width} placement members at ${job.memoryMiB} MiB`);
     }
+    if (job.lateAdmission && !kernel.cpuHotplug) throw unavailable("cpuHotplug", "this peer cannot join a running guest");
     requirePolicy(localCapabilities, job.policy);
     if (!endpoint) throw unavailable("peer", "the coordination listener is unavailable");
     if (job.kernelDigest !== kernel.digest) throw failure(412, "KernelMismatch", "The providers use different guest kernels");
@@ -244,7 +257,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const expiresAt = Date.now() + job.ttlMs;
     const grant = { cpus, memoryMiB: job.memoryMiB };
     const placement = { lease, expiresAt, grant, host: hostName, links: availableLinks, coordination: endpoint,
-      ...(job.policy.placement && { learnedPlacement: true, maxPlacementMembers: width }), ...(localCapabilities.lz4?.available && { lz4: true }) };
+      ...(job.lateAdmission && { lateAdmission: true }), ...(job.policy.placement && { learnedPlacement: true, maxPlacementMembers: width }), ...(localCapabilities.lz4?.available && { lz4: true }) };
     active.set(lease, { cpus, placement, policy: job.policy, lease: createLease({ expiresAt, onRelease: () => active.delete(lease) }) });
     reply(response, 201, placement);
   }
@@ -273,12 +286,22 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
         kernel, roles: (localCapabilities.coherentPaging ?? localCapabilities.userfaultfd)?.available ? ["primary", "secondary"] : ["primary"],
         links: availableLinks, trustedPeers, active: active.size });
     }
+    const runId = /^\/v1\/runs\/([\da-f-]{36})\/members$/i.exec(pathname)?.[1];
+    if (request.method === "POST" && runId) {
+      const body = parseJson(await readBody(request, 4096));
+      const run = active.get(runId);
+      if (!run?.controller) throw failure(404, "RunNotFound", "This run is not active on the provider");
+      if (!run.addMember) throw failure(409, "MembershipUnavailable", "This guest is not accepting members");
+      return reply(response, 200, await run.addMember(body));
+    }
     if (request.method !== "POST" || pathname !== "/v1/runs") {
       return reply(response, 404, { error: { name: "NotFound", message: `${request.method} ${pathname} is not an endpoint` } });
     }
 
     const job = validateJob(parseJson(await readBody(request)), { ...config, maxCpus: maxGuestCpus });
-    if (job.policy?.placement && job.peers.length + 1 > placementCapacity(kernel, job.memoryMiB)) {
+    if (job.reserve && !kernel.cpuHotplug) throw unavailable("cpuHotplug", "this kernel cannot online reserved guest CPUs");
+    const memberCount = job.peers.length + 1 + (job.reserve?.length ?? 0);
+    if (job.policy?.placement && memberCount > placementCapacity(kernel, job.memoryMiB)) {
       throw unavailable("learnedPlacement", `this provider supports ${placementCapacity(kernel, job.memoryMiB)} placement members at ${job.memoryMiB} MiB`);
     }
     const plan = planPlacement(job, { ...config, oneHostCpus: usableCores, hostName, trustedPeers });
@@ -292,17 +315,19 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     }
 
     const available = freeCores();
+    const reservedCpus = job.reserve?.reduce((sum, member) => sum + member.cpus, 0) ?? 0;
     let cpus = job.cpus ?? available;
     let primaryCpus = cpus;
     if (secondaries.length && job.cpus !== undefined) {
       primaryCpus = job.peers[0].cpus !== undefined
-        ? cpus - job.peers.reduce((sum, peer) => sum + peer.cpus, 0)
+        ? cpus - reservedCpus - job.peers.reduce((sum, peer) => sum + peer.cpus, 0)
         : Math.min(available, Math.ceil(cpus / plan.hosts));
     }
     function requireGuestMemory(grants) {
-      if (!job.policy?.placement || !kernel.memoryShape) return;
+      if ((!job.policy?.placement && !job.reserve) || !kernel.memoryShape) return;
+      if (job.reserve) grants = [...grants, ...job.reserve.map(r => r.cpus)];
       const minMiB = minimumFabricMemoryMiB(kernel.memoryShape, grants);
-      if (job.memoryMiB < minMiB) throw unavailable("learnedPlacement", `CPU grants ${grants.join(", ")} need at least ${minMiB} MiB for this kernel`);
+      if (job.memoryMiB < minMiB) throw unavailable(job.policy?.placement ? "learnedPlacement" : "cpuHotplug", `CPU grants ${grants.join(", ")} need at least ${minMiB} MiB for this kernel`);
     }
     if (primaryCpus < 1 || primaryCpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
     if (secondaries.length && job.peers[0].cpus !== undefined) requireGuestMemory([primaryCpus, ...job.peers.map(p => p.cpus)]);
@@ -315,18 +340,48 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const slot = { cpus: primaryCpus, controller };
     active.set(id, slot);
     let heartbeat, outcome;
+    const joins = new Set();
+    const release = async ({ provider, lease }) => {
+      try {
+        const released = await requestLease(provider, peerKey, "DELETE", `/v1/leases/${lease}`);
+        if (!released.ok) log(`lease ${lease} release returned HTTP ${released.status}`);
+        await released.body?.cancel();
+      } catch (error) { log(`lease ${lease} release failed: ${error.message}`); }
+    };
     const cleanup = async () => {
       clearTimeout(timer);
       clearInterval(heartbeat);
-      await Promise.all(leases.map(async ({ provider, lease }) => {
-        try {
-          const released = await requestLease(provider, peerKey, "DELETE", `/v1/leases/${lease}`);
-          if (!released.ok) log(`lease ${lease} release returned HTTP ${released.status}`);
-          await released.body?.cancel();
-        } catch (error) { log(`lease ${lease} release failed: ${error.message}`); }
-      }));
+      slot.addMember = undefined;
+      await Promise.allSettled([...joins]);
+      await Promise.all(leases.map(release));
       active.delete(id);
     };
+
+    async function admit(secondary, wanted, localLinks, leaseList, late) {
+      let admitted, body;
+      try {
+        admitted = await requestLease(secondary, peerKey, "POST", "/v1/leases", JSON.stringify({
+          role: "secondary", cpus: wanted, memoryMiB: job.memoryMiB, kernelDigest: kernel.digest,
+          ...(job.policy?.placement && { placementMembers: memberCount }), ...(late && { lateAdmission: true }),
+          policy: job.policy ?? {}, primary: provider, ttlMs: leaseTtlMs,
+        }));
+        body = await admitted.json();
+      } catch (error) { throw unavailable("peer", `admission at ${secondary} failed: ${error.message}`); }
+      if (admitted.status !== 201) {
+        const error = body?.error ?? unavailable("peer", "the peer refused admission").error;
+        const capacity = (admitted.status === 409 && error.name === "Busy") ||
+          (admitted.status === 422 && ["InsufficientCores", "InsufficientMemory"].includes(error.name));
+        throw new RequestError(admitted.status, error, capacity ? secondary : undefined);
+      }
+      if (isLeaseId(body?.lease)) leaseList.push({ provider: secondary, lease: body.lease });
+      const remote = leaseResponse(body, wanted, job.memoryMiB);
+      if (late && body.lateAdmission !== true) throw unavailable("cpuHotplug", "the peer does not support late membership");
+      if (job.policy?.placement && memberCount > placementCapacity({ ...kernel, learnedPlacement: body.learnedPlacement,
+        maxPlacementMembers: body.maxPlacementMembers ?? 8 }, job.memoryMiB)) {
+        throw unavailable("learnedPlacement", `peer ${secondary} did not confirm learned placement`);
+      }
+      return { ...remote, provider: secondary, cpus: remote.grant.cpus, pair: pairLinks(localLinks, remote.links) };
+    }
 
     const disconnect = () => {
       if (!response.writableFinished) controller.abort(new DOMException("The client disconnected", "AbortError"));
@@ -348,29 +403,9 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
           signal.throwIfAborted();
           const wanted = job.peers[index].cpus ??
             (job.cpus === undefined ? "available" : Math.ceil(remaining / (secondaries.length - index)));
-          let admitted, body;
-          try {
-            admitted = await requestLease(secondary, peerKey, "POST", "/v1/leases", JSON.stringify({
-              role: "secondary", cpus: wanted, memoryMiB: job.memoryMiB, kernelDigest: kernel.digest,
-              ...(job.policy?.placement && { placementMembers: plan.hosts }),
-              policy: job.policy ?? {}, primary: provider, ttlMs: leaseTtlMs,
-            }));
-            body = await admitted.json();
-          } catch (error) { throw unavailable("peer", `admission at ${secondary} failed: ${error.message}`); }
-          if (admitted.status !== 201) {
-            const error = body?.error ?? unavailable("peer", "the peer refused admission").error;
-            const capacity = (admitted.status === 409 && error.name === "Busy") ||
-              (admitted.status === 422 && ["InsufficientCores", "InsufficientMemory"].includes(error.name));
-            throw new RequestError(admitted.status, error, capacity ? secondary : undefined);
-          }
-          if (isLeaseId(body?.lease)) leases.push({ provider: secondary, lease: body.lease });
-          const remote = leaseResponse(body, wanted, job.memoryMiB);
-          if (job.policy?.placement && plan.hosts > placementCapacity({ ...kernel, learnedPlacement: body.learnedPlacement,
-            maxPlacementMembers: body.maxPlacementMembers ?? 8 }, job.memoryMiB)) {
-            throw unavailable("learnedPlacement", `peer ${secondary} did not confirm learned placement`);
-          }
-          admittedPeers.push({ ...remote, provider: secondary, cpus: remote.grant.cpus, pair: pairLinks(localLinks, remote.links) });
-          remaining -= remote.grant.cpus;
+          const peer = await admit(secondary, wanted, localLinks, leases, false);
+          admittedPeers.push(peer);
+          remaining -= peer.cpus;
         }
         if (job.policy?.compression === undefined && localCapabilities.lz4?.available && admittedPeers.every(p => p.lz4)) {
           job.policy = { ...job.policy, compression: "lz4" };
@@ -402,7 +437,52 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       send({ type: "accepted", id });
       send({ type: "plan", plan });
       heartbeat = setInterval(() => send({ type: "heartbeat" }), config.heartbeatMs ?? 15_000);
-      const result = await startJob({ ...job, hosts: plan.hosts, cpus, primaryCpus }, { id, signal, onEvent: send, peer: admittedPeers[0], peers: admittedPeers });
+      const occupied = new Map();
+      const registerMembership = control => {
+        if (!job.reserve || !control) { slot.addMember = undefined; return; }
+        slot.addMember = body => {
+          const name = body?.slot, secondary = providerOrigin(body?.provider);
+          const entry = job.reserve.find(r => r.slot === name);
+          if (!entry || !secondary) throw bad("Expected a reserved slot and peer origin");
+          if (!trustedPeers.includes(secondary) || secondary === provider) throw notTrusted(secondary);
+          const previous = occupied.get(name);
+          const retry = previous?.phase === "partial" && previous.provider === secondary;
+          if (!retry && (previous || secondaries.includes(secondary) ||
+              [...occupied.values()].some(member => member.provider === secondary))) {
+            throw failure(409, "MemberConflict", "The slot or provider is already in use");
+          }
+          const acquired = [];
+          occupied.set(name, { provider: secondary, phase: "joining" });
+          const join = (async () => {
+            try {
+              signal.throwIfAborted();
+              const peer = !retry && await admit(secondary, entry.cpus, await links(), acquired, true);
+              signal.throwIfAborted();
+              if (!slot.addMember) throw failure(409, "MembershipUnavailable", "Guest is stopping");
+              const member = await control(name, peer || undefined);
+              leases.push(...acquired);
+              occupied.set(name, { provider: secondary, phase: "online" });
+              plan.providers.push({ provider: secondary, role: "secondary", slot: name, cpus: entry.cpus, host: member.identity });
+              plan.hosts = plan.providers.length;
+              plan.reason = "A trusted provider joined a reserved CPU slot.";
+              return member;
+            } catch (error) {
+              if (error.memberActive || retry) {
+                leases.push(...acquired);
+                occupied.set(name, { provider: secondary, phase: "partial" });
+                throw new RequestError(409, { ...serialize(error), memberActive: true, member: error.member });
+              }
+              await Promise.all(acquired.map(release));
+              occupied.delete(name);
+              throw error;
+            }
+          })();
+          joins.add(join);
+          return join.finally(() => joins.delete(join));
+        };
+      };
+      const result = await startJob({ ...job, hosts: plan.hosts, cpus, primaryCpus }, { id, signal, onEvent: send,
+        peer: admittedPeers[0], peers: admittedPeers, ...(job.reserve && { registerMembership }) });
       if (result?.placement) {
         const { kind, paging, attempts } = result.placement.transport ?? {};
         result.placement.decision = { ...plan, ...(attempts && { transport: { selected: kind, paging, attempts } }) };
