@@ -115,7 +115,7 @@ export async function bootClusterKernel(kernel, {
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
   if (modelTransferFrom !== undefined && modelPath === undefined) throw new Error("modelTransferFrom needs an existing modelPath");
   if (typeof residencyAffinity !== "boolean") throw new TypeError("Expected a boolean residency affinity option");
-  if (placement !== undefined && (placement !== "learned" || !residencyAffinity)) throw new TypeError('Expected placement "learned" together with residencyAffinity');
+  if (placement !== undefined && (!["learned", "shadow"].includes(placement) || !residencyAffinity)) throw new TypeError('Expected placement "learned" or "shadow" together with residencyAffinity');
   if (requestedJit !== undefined && typeof requestedJit !== "boolean") throw new TypeError("Expected a boolean guest JIT option");
   if (typeof workerSource !== "string" || !workerSource) throw new TypeError("Missing cluster CPU worker source");
   if (primaryCpus > availableParallelism()) throw new RangeError("Primary host lacks the requested available cores");
@@ -221,6 +221,7 @@ export async function bootClusterKernel(kernel, {
     if (residencyAffinity && memory64 && (hello.members || placement))
       throw new Error("Memory64 residency requires a direct two-host guest with fixed placement");
     if (residencyAffinity && hello.members && !nway) throw new Error("Residency affinity across a member group needs a kernel that exports kw_fabric_members");
+    if (placement === "shadow" && (!globals.has("kw_fabric_shadow_abi") || !globals.has("kw_fabric_layout"))) throw new Error("The guest kernel lacks shadow placement support");
     if (placement && !hasPlacementGlobals(globals)) {
       throw new Error("Learned placement needs a residency kernel that exports kw_fabric_policy, kw_fabric_decisions and kw_fabric_members");
     }
@@ -298,7 +299,7 @@ export async function bootClusterKernel(kernel, {
               if (typeof pager.residency !== "function") throw new Error("The primary pager lacks residency sampling");
               const { table, epoch } = residencyViews(init.memory.buffer, vm.kernel.exports, memoryMiB * 16, abi);
               publisher = regionPublisher(table);
-              const layout = abi === "members32" ? placementLayout(init.memory, vm.kernel.exports, members) : undefined;
+              const layout = abi === "members32" ? placementLayout(init.memory, vm.kernel.exports, members, placement === "shadow") : undefined;
               if (restore) {
                 // The snapshot can contain owner hints and an enabled price model from its previous hosts.
                 Atomics.store(epoch, 0, 0);
@@ -306,14 +307,14 @@ export async function bootClusterKernel(kernel, {
               }
               if (nway && hello.members) owners = ownerSampler({ regionOwners: peer.regionOwners, leaves: layoutMembers.length, layout: JSON.stringify(layoutMembers) });
               if (placement) {
-                learner = placementLoop({ memory: init.memory, ...layout, seed: store?.placement,
+                learner = placementLoop({ memory: init.memory, ...layout, seed: store?.placement, shadowOnly: placement === "shadow",
                   identities: memberIdentities([hostname(), ...(layoutMembers?.map(m => m.reserved ? "slot:" + m.slot : m.host) ?? [hello.host])]) });
+                if (placement === "shadow") learner.tick();
               }
               residencyTimer = setInterval(() => {
                 try {
                   const native = pager.residency();
                   publisher.publish(abi === "pair32" ? native : owners ? owners.tick(native) : combineOwners(native));
-                  Atomics.add(epoch, 0, 1);
                   if (learner && !stopping) {
                     learner.wait(0, pager.stats());
                     learner.tick();
@@ -327,6 +328,7 @@ export async function bootClusterKernel(kernel, {
                       channel.send({ type: "stats-request", id: statsId, counters: true });
                     }
                   }
+                  Atomics.add(epoch, 0, 1);
                 } catch (error) {
                   clearInterval(residencyTimer);
                   Atomics.store(epoch, 0, 0);

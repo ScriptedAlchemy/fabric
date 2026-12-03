@@ -91,9 +91,9 @@ export async function runCommand(boot, hostName, command, args = [], options = {
     await closeMembership?.();
     const fabricInfo = vm.fabric && { policy: vm.fabric.policy, ...(beforeExec && { beforeExec }),
       stats: await vm.fabric.stats().catch(() => undefined) };
-    if (vm.fabric?.placement || vm.fabric?.policy?.placement === "residency") {
+    if (vm.fabric?.placement || ["residency", "shadow"].includes(vm.fabric?.policy?.placement)) {
       const counters = await exec("cat", ["/proc/kwmove"]);
-      const expected = vm.fabric.placement ? /\bpolicy_decisions \d+/ : /\bresidency_samples \d+/;
+      const expected = vm.fabric.policy?.placement === "shadow" ? /\bshadow_decisions \d+/ : vm.fabric.placement ? /\bpolicy_decisions \d+/ : /\bresidency_samples \d+/;
       if (counters.exitCode !== 0 || !expected.test(counters.stdout)) throw new Error("Guest wake-up placement counters unavailable");
       fabricInfo.placement = { ...(vm.fabric.placement && { ...vm.fabric.placement.stats(), strata: vm.fabric.placement.strata() }),
         kwmove: Object.fromEntries([...counters.stdout.matchAll(/(\w+) (\d+)/g)].map(([, key, value]) => [key, Number(value)])) };

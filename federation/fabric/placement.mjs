@@ -11,7 +11,7 @@ export const legacyPolicyStride = 8;
 export const placementLayoutVersion = 2;
 const wasm32NumaSections = 2 ** 32 / (16 * 1048576);
 const ringRecords = 4096, ringBytes = 65536;
-const stratumMask = 0x3f, memberMask = 0xf, fromShift = 8, toShift = 12, redirectBit = 1 << 16, exploredBit = 1 << 17, outcomeBit = 1 << 18, lapShift = 20, lapMask = 0x7ff, publishedBit = 0x80000000;
+const stratumMask = 0x3f, memberMask = 0xf, fromShift = 8, toShift = 12, redirectBit = 1 << 16, exploredBit = 1 << 17, outcomeBit = 1 << 18, shadowBit = 1 << 19, lapShift = 20, lapMask = 0x7ff, publishedBit = 0x80000000;
 const costMax = 1 << 28, hysteresis = 1 << 30, maxWaitUs = 0xffffff;
 const gainSizes = [0, 64, 256, 1024, 4096, 16384];
 export const strataCount = gainSizes.length * 2 * 4;
@@ -164,7 +164,8 @@ export function createPlacement({ identities = ["primary", "secondary"], coeffic
     // A task that no longer runs where the decision put it says nothing about
     // that decision.
     observe(records) {
-      for (const { node, from, to, stratum, action, explored, y } of records) {
+      for (const { node, from, to, stratum, action, explored, y, shadow } of records) {
+        if (shadow) continue;
         if (from >= members || to >= members || from === to || node !== (action ? to : from)) { displaced++; continue; }
         const key = from * members + to;
         const cells = tables.get(key) ?? new Float64Array(cellsPerPair);
@@ -286,6 +287,12 @@ export function readDecisions(memory, addresses, cursors, wide = false) {
       const word = Atomics.load(words, slot * recordWords);
       if (!(word & publishedBit) || (word >>> lapShift & lapMask) !== (Math.floor(cursors[node] / ringRecords) & lapMask)) break;
       const pair = wide ? Atomics.load(words, slot * recordWords + 2) : 0;
+      if (wide && (word & shadowBit)) {
+        const sample = Atomics.load(words, slot * recordWords + 1);
+        records.push({ shadow: true, linuxCpu: pair >>> 16, recommendedCpu: pair & 65535, sampledCpu: sample >>> 16,
+          node, source: word & (1 << 6) ? "held-stack" : "sched-class", score: sample << 16 >> 16, explored: Boolean(word & exploredBit), y: word & outcomeBit ? 1 : 0 });
+        continue;
+      }
       records.push({ node, from: wide ? pair >>> 16 : word >>> fromShift & memberMask, to: wide ? pair & 65535 : word >>> toShift & memberMask, stratum: word & stratumMask,
         action: word & redirectBit ? 1 : 0, explored: Boolean(word & exploredBit), y: word & outcomeBit ? 1 : 0, score: scores[slot * recordWords + 1] });
     }
@@ -297,7 +304,7 @@ export function readDecisions(memory, addresses, cursors, wide = false) {
 // the rest stay unknown. Writes only the words that differ, so an unchanged
 // policy leaves other hosts' copies of the page valid. Returns whether
 // anything changed.
-export function writePolicy(memory, address, { enabled, exploreShift, migrateCost, faultWeight, rqWeight, margin, dwellJiffies, waitUs, override }) {
+export function writePolicy(memory, address, { enabled, shadowOnly = false, exploreShift, migrateCost, faultWeight, rqWeight, margin, dwellJiffies, waitUs, override }) {
   const stride = Math.sqrt(override.length / strataCount), offset = headerWords + stride * stride;
   const words = new Uint32Array(memory.buffer, address, offset), table = new Uint8Array(memory.buffer, address + offset * 4, override.length);
   let changed = false;
@@ -311,17 +318,21 @@ export function writePolicy(memory, address, { enabled, exploreShift, migrateCos
     put(words, headerWords + from * stride + to, waitUs[from]?.[to] ?? 0);
   }
   for (let i = 0; i < table.length; ++i) put(table, i, override[i]);
-  put(words, 0, enabled ? 1 : 0);
+  put(words, 0, enabled ? (shadowOnly ? 2 : 1) : 0);
   return changed;
 }
 
 // The calibration loop the primary runs on its residency timer, for the
 // members named by `identities`, primary first.
-export function placementLoop({ memory, policy, decisions, seed, identities, wide = false, exploreShift = 5 }) {
+export function placementLoop({ memory, policy, decisions, seed, identities, wide = false, shadowOnly = false, exploreShift = 5 }) {
   const restored = seed ? decodePlacement(seed) : {};
   let calibration = createPlacement({ ...restored, identities });
   const members = identities.length;
-  const addresses = Array.from({ length: members }, (_, node) => decisions + node * ringBytes), cursors = addresses.map(() => 0), seen = new Map();
+  if (shadowOnly && !wide) throw new Error("Shadow placement requires wide decision records");
+  const addresses = Array.from({ length: members }, (_, node) => decisions + node * ringBytes);
+  // A restored ring can contain complete comparisons and unfinished slots from the old host.
+  const cursors = addresses.map(address => shadowOnly ? Atomics.load(new Uint32Array(memory.buffer, address + ringRecords * 3 * 4, 1), 0) : 0);
+  const seen = new Map();
   // [data member][faulting member], 0 unknown. A member's pager measures its
   // own faults, wherever the page was, so its mean prices data on every other
   // member when that member faults.
@@ -330,6 +341,7 @@ export function placementLoop({ memory, policy, decisions, seed, identities, wid
   const priceWords = new Uint32Array(memory.buffer, policy + headerWords * 4, stride * stride);
   const guestOverrides = new Uint8Array(memory.buffer, priceWords.byteOffset + priceWords.byteLength, stride * stride * strataCount);
   const shadow = new Uint8Array(guestOverrides.length), changedWaits = new Set();
+  const comparison = { sampled: 0, exploredSamples: 0, disagreements: 0, disagreementsRanOnLinuxCpu: 0, disagreementsRanOnRecommendedCpu: 0 };
   let published = false;
   const outcomeScores = identities.map(() => ({ samples: 0, sum: 0 }));
   let dropped = 0;
@@ -363,34 +375,50 @@ export function placementLoop({ memory, policy, decisions, seed, identities, wid
     tick() {
       const batch = readDecisions(memory, addresses, cursors, wide);
       dropped += batch.dropped;
-      calibration.decay();
-      calibration.observe(batch.records);
-      for (const { node, score } of batch.records) {
+      if (!shadowOnly) {
+        calibration.decay();
+        calibration.observe(batch.records);
+      }
+      for (const record of batch.records) {
+        if (Boolean(record.shadow) !== shadowOnly) continue;
+        const { node, score } = record;
+        if (record.shadow) {
+          comparison.sampled++;
+          if (record.explored) comparison.exploredSamples++;
+          if (record.linuxCpu !== record.recommendedCpu) {
+            comparison.disagreements++;
+            if (record.sampledCpu === record.linuxCpu) comparison.disagreementsRanOnLinuxCpu++;
+            if (record.sampledCpu === record.recommendedCpu) comparison.disagreementsRanOnRecommendedCpu++;
+            comparison.lastDisagreement = record;
+          }
+        }
         outcomeScores[node].samples++;
         outcomeScores[node].sum += score;
       }
       if (!published) {
         // A resumed guest can contain prices and overrides from another host.
-        writePolicy(memory, policy, { enabled: true, exploreShift, ...calibration.coefficients, waitUs, override: calibration.overrides(stride, shadow) });
+        writePolicy(memory, policy, { enabled: true, shadowOnly, exploreShift, ...calibration.coefficients, waitUs, override: calibration.overrides(stride, shadow) });
         published = true;
       } else {
         for (const to of changedWaits) for (let from = 0; from < members; ++from) {
           if (from !== to) Atomics.store(priceWords, from * stride + to, waitUs[from][to]);
         }
-        calibration.overrides(stride, shadow, (index, value) => Atomics.store(guestOverrides, index, value));
+        if (!shadowOnly) calibration.overrides(stride, shadow, (index, value) => Atomics.store(guestOverrides, index, value));
       }
       changedWaits.clear();
     },
-    bytes: () => encodePlacement(calibration.state()),
+    bytes: () => shadowOnly ? seed : encodePlacement(calibration.state()),
     // waitUs[f] is the mean wait of member f's faults, 0 before one is measured.
-    stats: () => ({ ...calibration.stats(), dropped, outcomeScores: outcomeScores.map(row => ({ ...row })), members: identities, waitUs: waitUs.map((_, f) => waitUs[(f + 1) % members][f]),
+    stats: () => ({ ...calibration.stats(), dropped, ...(shadowOnly && { shadow: { ...comparison } }), outcomeScores: outcomeScores.map(row => ({ ...row })), members: identities, waitUs: waitUs.map((_, f) => waitUs[(f + 1) % members][f]),
       coefficients: calibration.coefficients, exploreShift, restored: Boolean(restored.pairs?.length || restored.pooled) }),
     strata: () => calibration.strata(),
   };
 }
 
-export function placementLayout(memory, exports, members) {
+export function placementLayout(memory, exports, members, shadowOnly = false) {
   const view = new DataView(memory.buffer);
+  if (shadowOnly && (!exports.kw_fabric_layout || !exports.kw_fabric_shadow_abi ||
+      view.getUint32(Number(exports.kw_fabric_shadow_abi.value), true) !== 1)) throw new Error("Unsupported shadow placement ABI");
   const capacity = view.getUint32(Number(exports.kw_fabric_members.value), true);
   if (members > capacity) throw new RangeError(`The guest kernel supports ${capacity} fabric members; this layout needs ${members}`);
   if (!exports.kw_fabric_layout) {

@@ -6,7 +6,7 @@
 //   node demos/fabric/placement-local.mjs <kernel.wasm> [members=3] [seconds=30] [manifest]
 // Set PLACEMENT_MODEL to train across successive boots using one SQLite file.
 // Two members use a single peer; three or more use a member group.
-// PLACEMENT=fixed keeps the residency threshold instead of the prices.
+// PLACEMENT=fixed uses the residency threshold. PLACEMENT=shadow compares decisions while Linux chooses the CPU.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
@@ -28,7 +28,9 @@ const kernel = new Uint8Array(await readFile(kernelPath));
 const log = message => process.stderr.write(`${message}\n`);
 const memoryMiB = 768;
 const modelPath = process.env.PLACEMENT_MODEL;
-const policy = { placement: process.env.PLACEMENT === "fixed" ? "residency" : "learned",
+const mode = process.env.PLACEMENT ?? "learned";
+assert.ok(["fixed", "learned", "shadow"].includes(mode), "Expected fixed, learned or shadow placement");
+const policy = { placement: mode === "fixed" ? "residency" : mode,
   ...(modelPath && { ownership: "logistic", speculativeOwnership: false }) };
 
 if (leaf) {
@@ -79,6 +81,10 @@ try {
     await sh(`end=$(( $(date +%s) + ${Number(seconds)} ))
 for i in $(seq ${workers}); do (while [ $(date +%s) -lt $end ]; do dd if=/dev/zero of=/tmp/w$i bs=64k count=32 conv=notrunc 2>/dev/null; sleep 0.05; done) & done; wait`);
     const kwmove = Object.fromEntries([...(await sh("cat /proc/kwmove")).matchAll(/(\w+) (\d+)/g)].map(([, key, value]) => [key, Number(value)]));
+    if (mode === "shadow") {
+      assert.equal(kwmove.policy_redirects, 0);
+      assert.equal(kwmove.residency_redirects, 0);
+    }
     console.log("RESULT", JSON.stringify({ kwmove, ...(vm.fabric.placement && { placement: vm.fabric.placement.stats(), strata: vm.fabric.placement.strata().length }) }));
   } finally { await vm.stop(); }
   await Promise.all(leaves.map(child => new Promise(done => child.exitCode !== null ? done() : child.once("exit", done))));

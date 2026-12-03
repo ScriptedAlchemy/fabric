@@ -29,10 +29,11 @@ export function negotiatedPagePolicy(policy, defaults, peer) {
 const maxPlacementMembers = 256, sectionMiB = 16;
 
 export function placementCapability(mode) {
-  return mode === "residency" ? "residencyPlacement" : "learnedPlacement";
+  return mode === "shadow" ? "shadowPlacement" : mode === "residency" ? "residencyPlacement" : "learnedPlacement";
 }
 
 export function placementCapacity(kernel, memoryMiB = 4096, mode) {
+  if (mode === "shadow" && kernel?.shadowPlacement !== true) return 0;
   let width = kernel?.maxResidencyMembers;
   if (mode !== "residency") {
     if (kernel?.learnedPlacement !== true) return 0;
@@ -49,11 +50,11 @@ export function placementCapacity(kernel, memoryMiB = 4096, mode) {
 
 export function needsNumaPlacement(policy, { hosts, cpus, memoryMiB } = {}) {
   if (policy?.placement === undefined) return false;
-  if (!["numa", "residency", "learned"].includes(policy.placement)) throw new RangeError('placement must be "numa", "residency", "learned" or omitted');
+  if (!["numa", "residency", "learned", "shadow"].includes(policy.placement)) throw new RangeError('placement must be "numa", "residency", "learned", "shadow" or omitted');
   if ((hosts !== undefined && hosts !== "auto" && (hosts < 2 || hosts > maxPlacementMembers)) || cpus === 1) {
     throw new RangeError(`Fabric NUMA placement needs 2 to ${maxPlacementMembers} fabric members, each with a vCPU`);
   }
-  if (policy.placement === "learned" && policy.measure === false) throw new RangeError("Learned wake-up placement requires page wait measurements");
+  if ((policy.placement === "learned" || policy.placement === "shadow") && policy.measure === false) throw new RangeError("Learned wake-up placement requires page wait measurements");
   if (memoryMiB > 4096 && (policy.placement !== "residency" || (Number.isInteger(hosts) && hosts !== 2)))
     throw new RangeError("Above 4096 MiB, placement requires two hosts and a memory64 fixed-residency kernel");
   if (Number.isInteger(hosts) && memoryMiB !== undefined && hosts > Math.floor(memoryMiB / sectionMiB)) {

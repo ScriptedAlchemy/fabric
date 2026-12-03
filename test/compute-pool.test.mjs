@@ -431,6 +431,7 @@ test("NUMA, fixed residency and learned placement select N-way providers and sen
       advert.freeCores = 4;
       if (supported) {
         advert.kernel.learnedPlacement = name !== "old";
+        advert.kernel.shadowPlacement = name === "leader" || name === "b";
         if (fixed && name !== "old") advert.kernel.maxResidencyMembers = 4;
       }
       return Response.json(advert);
@@ -457,9 +458,14 @@ test("NUMA, fixed residency and learned placement select N-way providers and sen
   assert.deepEqual(posts[2].peers, posts[0].peers);
   fixed = false;
   await assert.rejects(pool.run("true", [], { cpus: 3, policy: residency }), { capability: "residencyPlacement" });
+  const shadow = { placement: "shadow" };
+  assert.equal((await pool.run("true", [], { hosts: 2, cpus: 3, policy: shadow })).exitCode, 0);
+  assert.deepEqual(posts.at(-1).policy, shadow);
+  assert.equal(posts.at(-1).peers.length, 1);
+  await assert.rejects(pool.run("true", [], { hosts: 3, cpus: 3, policy: shadow }), { capability: "shadowPlacement" });
   supported = false;
   await assert.rejects(pool.run("true", [], { cpus: 3, policy }), { capability: "learnedPlacement" });
-  assert.equal(posts.length, 3);
+  assert.equal(posts.length, 4);
 });
 
 test("reserved pool slots admit a newly registered remote after Linux boots", async () => {
