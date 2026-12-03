@@ -21,9 +21,13 @@ const log = line => console.error(line);
 const report = row => console.log("RESULT " + JSON.stringify({ trial: spec.trial, role, ...row }));
 
 function traffic(receipts) {
-  return receipts.map(({ channel, sent, received, exitCode }) => {
+  assert.deepEqual(receipts.map(r => r.channel).sort(), ["control", "paging"]);
+  return receipts.map(({ channel, sent, received, exitCode, log }) => {
     assert.equal(exitCode, 0);
-    return { channel, sent, received, exitCode };
+    assert.ok(sent > 0 && received > 0);
+    const direct = log.some(line => line.startsWith("RDMA direct connected "));
+    assert.equal(direct, channel === "paging" && spec.transport.paging === "direct");
+    return { channel, path: direct ? "pager-rdma" : "bridge-rdma", sent, received, exitCode };
   });
 }
 
@@ -86,3 +90,5 @@ if (role === "secondary") {
     disk.close();
   }
 }
+
+process.stdin.destroy();
