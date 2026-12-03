@@ -128,16 +128,40 @@ async function privateDirs(t, count) {
   }));
 }
 
-async function negotiatePair(t, { primary = {}, secondary = {}, options = [{}, {}] } = {}) {
+async function negotiatePair(t, { primary = {}, secondary = {}, options = [{}, {}], beforeConnect } = {}) {
   const [a, b] = await privateDirs(t, 2);
   const [toSecondary, toPrimary] = exchangePair();
-  const [p, s] = await Promise.all([
-    openPeer("primary", { kind: "auto", directory: a, exchange: toSecondary, ...primary }, options[0]),
-    openPeer("secondary", { kind: "auto", directory: b, exchange: toPrimary, ...secondary }, options[1]),
-  ]);
-  t.after(() => Promise.all([p.close(), s.close()]));
-  return [p, s];
+  const offered = Promise.withResolvers();
+  const controller = new AbortController();
+  const opening = [];
+  function open(role, directory, exchange, transport, overrides) {
+    // These source-level remotes ship no native RDMA bridge, even on a host with an active NIC.
+    const result = openPeer(role, { kind: "auto", directory, exchange, ...transport }, {
+      base: pathToFileURL(directory + "/"), signal: controller.signal, ...overrides,
+    });
+    opening.push(result);
+    return result;
+  }
+  t.after(async () => {
+    controller.abort();
+    const results = await Promise.allSettled(opening);
+    await Promise.all(results.filter(r => r.status === "fulfilled").map(r => r.value.close()));
+  });
+  const server = open("secondary", b, (channel, value) => {
+    if (channel === "negotiate") offered.resolve(JSON.parse(value));
+    return toPrimary(channel, value);
+  }, secondary, options[1]);
+  if (beforeConnect) await beforeConnect(await Promise.race([offered.promise, server]));
+  return Promise.all([open("primary", a, toSecondary, primary, options[0]), server]);
 }
+
+test("a failed transport probe rejects before a client waits for the endpoint", async t => {
+  const failure = new Error("probe failed before offering an endpoint");
+  await assert.rejects(negotiatePair(t, {
+    options: [{}, { probeRdma: async () => { throw failure; } }],
+    beforeConnect: () => assert.fail("No endpoint was offered"),
+  }), error => error === failure);
+});
 
 test("negotiation selects TLS with each host's reason when RDMA is unavailable, then lends a region", async t => {
   const [primary, secondary] = await negotiatePair(t);
@@ -242,21 +266,12 @@ test("the transport receipt distinguishes control and paging route outcomes", as
 
 test("the TLS fallback rejects a peer without the session key", async t => {
   const { connect: tlsConnect } = await import("node:tls");
-  const [a, b] = await privateDirs(t, 2);
-  const [toSecondary, toPrimary] = exchangePair();
-  let port;
-  const watched = (channel, value) => {
-    if (channel === "negotiate") port = JSON.parse(value).tls?.port;
-    return toPrimary(channel, value);
-  };
-  const secondary = openPeer("secondary", { kind: "auto", directory: b, exchange: watched });
-  while (!port) await new Promise(resolve => setTimeout(resolve, 5));
-  const rogue = tlsConnect({ host: "127.0.0.1", port, ciphers: "PSK-AES256-GCM-SHA384", maxVersion: "TLSv1.2",
-    pskCallback: () => ({ identity: "guess:control", psk: Buffer.alloc(32, 1) }), checkServerIdentity: () => undefined });
-  await assert.rejects(once(rogue, "secureConnect"));
-  const primary = await openPeer("primary", { kind: "auto", directory: a, exchange: toSecondary });
-  const peer = await secondary;
-  t.after(() => Promise.all([primary.close(), peer.close()]));
+  const [, peer] = await negotiatePair(t, { async beforeConnect({ tls }) {
+    const rogue = tlsConnect({ host: tls.host, port: tls.port, ciphers: "PSK-AES256-GCM-SHA384", maxVersion: "TLSv1.2",
+      pskCallback: () => ({ identity: "guess:control", psk: Buffer.alloc(32, 1) }), checkServerIdentity: () => undefined });
+    try { await assert.rejects(once(rogue, "secureConnect")); }
+    finally { rogue.destroy(); }
+  } });
   assert.equal(peer.kind, "tls");
 });
 
@@ -279,23 +294,19 @@ test("authenticated TCP only when both hosts declare a private link", async t =>
 
 test("the authenticated TCP server rejects a client without the session key", async t => {
   const { connect } = await import("node:net");
-  const [a, b] = await privateDirs(t, 2);
-  const [toSecondary, toPrimary] = exchangePair();
-  let tcp;
-  const watched = (channel, value) => {
-    if (channel === "negotiate") tcp = JSON.parse(value).tcp;
-    return toPrimary(channel, value);
-  };
-  const secondary = openPeer("secondary", { kind: "auto", directory: b, exchange: watched, encryption: "off" });
-  while (!tcp) await new Promise(resolve => setTimeout(resolve, 5));
-  const rogue = connect(tcp.port, tcp.host);
-  await once(rogue, "connect");
-  rogue.on("error", () => {}).resume();
-  rogue.write(Buffer.concat([Buffer.of(0), Buffer.alloc(32, 7)]));
-  await once(rogue, "close");
-  const primary = await openPeer("primary", { kind: "auto", directory: a, exchange: toSecondary, encryption: "off" });
-  const peer = await secondary;
-  t.after(() => Promise.all([primary.close(), peer.close()]));
+  const [, peer] = await negotiatePair(t, {
+    primary: { encryption: "off" }, secondary: { encryption: "off" },
+    async beforeConnect({ tcp }) {
+      const rogue = connect(tcp.port, tcp.host);
+      try {
+        await once(rogue, "connect");
+        rogue.resume();
+        const closed = once(rogue, "close");
+        rogue.write(Buffer.concat([Buffer.of(0), Buffer.alloc(32, 7)]));
+        await closed;
+      } finally { rogue.destroy(); }
+    },
+  });
   assert.equal(peer.kind, "tcp");
 });
 
