@@ -14,7 +14,7 @@ import { ConsoleRing, ConsoleRingReader } from "../third_party/unkernel/js/core/
 import { checkCpuRequest, negotiateCpus } from "./fabric/cpus.mjs";
 import { decodePageModel, openPageModel } from "./page-model.mjs";
 import { maxMembers, memberIdentities, placementLoop } from "./fabric/placement.mjs";
-import { combineOwners, ownerSampler } from "./fabric/region-owners.mjs";
+import { combineOwners, ownerSampler, regionPublisher } from "./fabric/region-owners.mjs";
 
 const platform = nodePlatform(bundledKernelUrl);
 const now = () => performance.timeOrigin + performance.now();
@@ -118,7 +118,7 @@ export async function bootClusterKernel(kernel, {
   const handlers = new Map();
   let vm, pager, stopWaking, closed, bootError;
   let stopping = false;
-  let store, modelTimer, residencyTimer, learner, owners, receiver, modelPending = false, bootReady = false;
+  let store, modelTimer, residencyTimer, learner, owners, publisher, receiver, modelPending = false, bootReady = false;
   const modelStatus = { restored: false, checkpoints: 0 };
   const statsWaiters = new Map();
   let statsId = 0, samplingWaits = false;
@@ -258,6 +258,7 @@ export async function bootClusterKernel(kernel, {
               if (typeof pager.residency !== "function") throw new Error("The primary pager lacks residency sampling");
               const address = Number(vm.kernel.exports.kw_fabric_residency.value);
               const table = nway ? new Uint16Array(init.memory.buffer, address, memoryMiB * 16) : new Uint8Array(init.memory.buffer, address, memoryMiB * 16);
+              publisher = regionPublisher(table);
               const epoch = new Uint32Array(init.memory.buffer, Number(vm.kernel.exports.kw_fabric_epoch.value), 1);
               if (nway && new DataView(init.memory.buffer).getUint32(Number(vm.kernel.exports.kw_fabric_members.value), true) !== maxMembers) {
                 throw new Error(`The kernel's member limit differs from this host's ${maxMembers}`);
@@ -271,7 +272,7 @@ export async function bootClusterKernel(kernel, {
               residencyTimer = setInterval(() => {
                 try {
                   const native = pager.residency();
-                  table.set(!nway ? native : owners ? owners.tick(native) : combineOwners(native));
+                  publisher.publish(!nway ? native : owners ? owners.tick(native) : combineOwners(native));
                   Atomics.add(epoch, 0, 1);
                   if (learner && !stopping) {
                     learner.wait(0, pager.stats());
@@ -379,7 +380,7 @@ export async function bootClusterKernel(kernel, {
       if (options.stop) await vm.stop();
       return captured;
     };
-    vm.cluster = { ...(store && { model: modelStatus }), ...(learner && { placement: { stats: () => ({ ...learner.stats(), ...(owners && { owners: owners.stats() }) }), strata: learner.strata } }), primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus,
+    vm.cluster = { ...(store && { model: modelStatus }), ...(learner && { placement: { stats: () => ({ ...learner.stats(), publication: publisher.stats(), ...(owners && { owners: owners.stats() }) }), strata: learner.strata } }), primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus,
       remoteCapabilities: hello.capabilities, members: hello.members?.map(m => ({ ...m, first: m.first + primaryCpus })), policy, pager, stats, closed };
     const stop = vm.stop.bind(vm);
     vm.stop = async (...args) => { const exit = await stop(...args); await closed; return exit; };

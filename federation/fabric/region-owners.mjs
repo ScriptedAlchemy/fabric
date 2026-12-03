@@ -3,6 +3,30 @@
 // 2 + i for leaf i. It is advisory. The scheduler reads it; no memory access
 // depends on it.
 
+// The primary alone publishes this table. Compare against a host-local copy
+// so an unchanged hint never asks the coherent pager for write ownership.
+export function regionPublisher(target) {
+  const previous = Buffer.alloc(target.byteLength);
+  const chunk = 4096;
+  let updates = 0, writtenBytes = 0;
+  return {
+    publish(values) {
+      const source = Buffer.from(values.buffer, values.byteOffset, values.byteLength);
+      if (source.length !== previous.length || values.BYTES_PER_ELEMENT !== target.BYTES_PER_ELEMENT) throw new RangeError("Region table geometry changed");
+      for (let start = 0; start < source.length; start += chunk) {
+        const end = Math.min(start + chunk, source.length);
+        if (updates && !source.compare(previous, start, end, start, end)) continue;
+        const first = start / target.BYTES_PER_ELEMENT;
+        target.set(values.subarray(first, end / target.BYTES_PER_ELEMENT), first);
+        source.copy(previous, start, start, end);
+        writtenBytes += end - start;
+      }
+      updates++;
+    },
+    stats: () => ({ updates, writtenBytes, consideredBytes: updates * target.byteLength }),
+  };
+}
+
 // The primary's native vote is -1 where the primary owns a region and 1 where
 // its peer does. Without a group the peer is the one leaf, 2. With a group
 // the directory's table names the leaf, or 0 for none.

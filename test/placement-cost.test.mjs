@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { crc32 } from "node:zlib";
 import { createPlacement, decodePlacement, defaultCoefficients, describeStratum, encodePlacement, maxMembers, memberIdentities, placementLoop, priceWake, readDecisions, strataCount, stratumOf, writePolicy } from "../federation/fabric/placement.mjs";
-import { checkGroupOwners, combineOwners, ownerSampler } from "../federation/fabric/region-owners.mjs";
+import { checkGroupOwners, combineOwners, ownerSampler, regionPublisher } from "../federation/fabric/region-owners.mjs";
 import { openPageModel } from "../federation/page-model.mjs";
 
 const policy = (waitUs, extra = {}) => ({ ...defaultCoefficients, waitUs, ...extra });
@@ -581,4 +581,21 @@ test("a model file from before placement gains the state and stays readable by t
     assert.deepEqual(after.seed, { primary: pageWeights(6), secondary: pageWeights(7) });
     assert.equal(after.placement, undefined);
   } finally { after.close(); }
+});
+
+test("publishing region ownership writes only changed blocks of the coherent guest", () => {
+  for (const Type of [Uint8Array, Uint16Array]) {
+    const target = new Type(new SharedArrayBuffer(8196));
+    target.fill(17);
+    const publisher = regionPublisher(target);
+    const source = new Type(target.length);
+    publisher.publish(source);
+    assert.deepEqual(target, source);
+    publisher.publish(source);
+    assert.equal(publisher.stats().writtenBytes, target.byteLength);
+    source[source.length - 1] = 3;
+    publisher.publish(source);
+    assert.deepEqual(target, source);
+    assert.deepEqual(publisher.stats(), { updates: 3, writtenBytes: target.byteLength + 4, consideredBytes: 3 * target.byteLength });
+  }
 });
