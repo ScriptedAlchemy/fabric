@@ -10,13 +10,36 @@ const compressed = 0x80000000;
 const payloadOps = new Set([GRANT_READ, GRANT_WRITE, RETURN_READ, RETURN_WRITE]);
 function check(value, reason) { if (!value) throw new Error(reason); }
 
-export async function routePages(upstream, members, signal) {
+export async function routePages(upstream, members, signal, onRegionOwners) {
   const sockets = [upstream, ...members], states = new Map(), ready = new Set(), stopped = new Set();
   const hello = new Map();
   let layout, codec, pageSize, pageCount, finished = false;
   const drained = new Map();
   const frameDrains = new Set();
   const barrier = Promise.withResolvers();
+  let ownerIds;
+  function regionOwners() {
+    check(layout && !finished && !stopped.size, "Page directory is unavailable for residency sampling");
+    const bytes = pageCount * pageSize, regionBytes = 65536;
+    check(bytes <= 2 ** 32 && members.length <= 65534, "Region ownership hints require a wasm32-sized guest and representable member IDs");
+    const owners = new Uint16Array(Math.ceil(bytes / regionBytes));
+    const pages = regionBytes / pageSize;
+    ownerIds ??= new Map(members.map((socket, i) => [socket, i + 2]));
+    function exclusive(p) {
+      if (p?.owner && !p.shared && !p.readers.size && !p.requests.length && !p.recall &&
+          !p.revoking && !p.pulling && !p.invalidating.size && !p.owner.writableLength) return p.owner;
+    }
+    for (const [page, p] of states) {
+      if (page % pages || page + pages > pageCount) continue;
+      const owner = exclusive(p);
+      if (!owner) continue;
+      let offset = 1;
+      while (offset < pages && exclusive(states.get(page + offset)) === owner) offset++;
+      if (offset === pages) owners[page / pages] = ownerIds.get(owner);
+    }
+    return owners;
+  }
+
   function send(socket, op, page, body) {
     let frame = body?.op === op ? body.frame : undefined;
     if (!frame) {
@@ -188,7 +211,8 @@ export async function routePages(upstream, members, signal) {
   const abort = () => { for (const socket of sockets) socket.destroy(); };
   signal?.throwIfAborted();
   signal?.addEventListener("abort", abort, { once: true });
+  onRegionOwners?.(regionOwners);
   try { await Promise.race([Promise.all(sockets.map(consume)), barrier.promise]); }
   catch (error) { abort(); throw error; }
-  finally { signal?.removeEventListener("abort", abort); }
+  finally { finished = true; signal?.removeEventListener("abort", abort); }
 }

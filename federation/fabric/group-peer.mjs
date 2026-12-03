@@ -21,14 +21,27 @@ export async function openGroupPeer(members, { base, signal }) {
   const controller = new AbortController();
   const stop = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   let worker, link, finished;
-  const abort = () => worker?.postMessage({ abort: true });
+  let sample, closed;
+  function stopSamples(error) {
+    closed ??= error ?? new Error("Fabric directory closed");
+    sample?.reject(closed);
+    sample = undefined;
+  }
+  const abort = () => { stopSamples(stop.reason); worker?.postMessage({ abort: true }); };
   try {
     worker = new Worker(source, { eval: true, name: "unkernel-page-directory",
       workerData: { members: data, directory, assetBase: remoteBase(base).href } });
     stop.addEventListener("abort", abort, { once: true });
+    stop.throwIfAborted();
     finished = new Promise((resolve, reject) => {
       let result;
       worker.on("message", async message => {
+        if (message.type === "regionOwners") {
+          if (message.error) sample?.reject(new Error(message.error));
+          else sample?.resolve(message.owners);
+          sample = undefined;
+          return;
+        }
         if (message.result) { result = message.result; return; }
         if (message.error) { reject(new Error(message.error)); return; }
         const { id, index, channel, coordinates } = message;
@@ -40,10 +53,19 @@ export async function openGroupPeer(members, { base, signal }) {
       worker.once("error", reject);
       worker.once("exit", code => code === 0 && result ? resolve(result) : reject(new Error(`Fabric directory exited with code ${code}`)));
     });
-    finished.catch(error => controller.abort(error));
+    finished.then(() => stopSamples(), error => { stopSamples(error); controller.abort(error); });
     link = await openPeer("primary", { kind: "unix", directory }, { signal: stop });
     return { ...link, kind: "group",
+      regionOwners() {
+        if (closed) return Promise.reject(closed);
+        if (!sample) {
+          sample = Promise.withResolvers();
+          worker.postMessage({ type: "regionOwners" });
+        }
+        return sample.promise;
+      },
       async close(error) {
+        stopSamples(error);
         try {
           if (error || stop.aborted) controller.abort(error);
           await link.close();

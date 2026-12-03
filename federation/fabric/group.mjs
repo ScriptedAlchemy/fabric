@@ -24,7 +24,7 @@ function channel(stream) {
 
 // Runs independently of the boot CPU. A native fault can park any guest thread,
 // including its Node event loop, while the directory is processing a recall.
-export async function joinGroup({ transport, members, assetBase: base }, signal) {
+export async function joinGroup({ transport, members, assetBase: base, onRegionOwners }, signal) {
   check(Array.isArray(members) && members.length >= 2 && members.every(m =>
     Number.isSafeInteger(m.cpus) && m.cpus > 0 && m.transport), "Each group member needs cores and a transport");
   const controller = new AbortController();
@@ -131,7 +131,7 @@ export async function joinGroup({ transport, members, assetBase: base }, signal)
         }
       }
     }
-    await Promise.all([routePages(upstream.paging, down.map(l => l.paging), stop),
+    await Promise.all([routePages(upstream.paging, down.map(l => l.paging), stop, onRegionOwners),
       upstreamControl(), ...children.map(downstreamControl)]);
     outcome = ranges;
   } finally {
