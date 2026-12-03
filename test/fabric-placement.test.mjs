@@ -39,6 +39,8 @@ test("explicit peers require primary admission and serialize only the selected p
   const posts = () => requests.filter(([path]) => path === "/v1/runs").length;
   await assert.rejects(api.run("true", [], { peers: ["https://other"] }), { name: "PeerNotTrusted" });
   await assert.rejects(api.run("true", [], { peers: [secondary, "https://third"] }), { capability: "topology" });
+  await assert.rejects(api.run("true", [], { cpus: 3, peers: [{ url: secondary.url, cpus: 2 }] }),
+    { capability: "peerCpuGrants" });
   assert.equal(posts(), 1);
   const old = connect("https://old", { token: "x", fetch: async url => {
     assert.equal(url.pathname, "/v1/advert");

@@ -55,6 +55,16 @@ export function validateJob(body, limits) {
   if (!Array.isArray(peers) || !peers.every(peer => providerOrigin(peer?.provider))) {
     throw bad("peers must be an array of { provider: HTTP(S) origin }");
   }
+  const split = peers.some(peer => peer.cpus !== undefined);
+  if (split) {
+    if (hosts !== peers.length + 1) throw bad("Explicit CPU grants require a host count spanning the primary and all selected peers");
+    if (peers.some(peer => peer.cpus !== undefined && (!Number.isSafeInteger(peer.cpus) || peer.cpus < 1))) {
+      throw bad("Each peer CPU grant must be a positive integer");
+    }
+    if (!Number.isSafeInteger(cpus) || cpus <= peers.reduce((sum, peer) => sum + (peer.cpus ?? 1), 0)) {
+      throw bad("Peer CPU grants need an explicit total cpus with at least one CPU left for the primary");
+    }
+  }
   const least = hosts === "auto" ? 1 : hosts;
   if (cpus !== undefined && (!Number.isSafeInteger(cpus) || cpus < least || cpus > limits.maxCpus)) {
     throw bad(`cpus must be ${least} to ${limits.maxCpus}, or omitted for every available core`);
@@ -69,7 +79,8 @@ export function validateJob(body, limits) {
   if (input !== undefined && typeof input !== "string" && typeof input?.base64 !== "string") throw bad("input must be a string or { base64 }");
   if (cwd !== undefined && typeof cwd !== "string") throw bad("cwd must be a string");
   if (user !== undefined && typeof user !== "string" && !Number.isSafeInteger(user)) throw bad("user must be a name or uid");
-  return { command, args, cpus, memoryMiB, hosts, peers: peers.map(peer => ({ provider: providerOrigin(peer.provider) })), policy, input, env, cwd, user };
+  const selected = peers.map(peer => ({ provider: providerOrigin(peer.provider), ...(split && { cpus: peer.cpus ?? 1 }) }));
+  return { command, args, cpus, memoryMiB, hosts, peers: selected, policy, input, env, cwd, user };
 }
 
 const crossHostCost = "Every guest page written on one host and then used on the other crosses the link, one 64 KiB page at a time. " +
@@ -159,9 +170,10 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
   if (origin !== undefined && !providerOrigin(origin)) throw new TypeError("Expected an HTTP(S) provider origin");
   const active = new Map();
   const config = { maxCpus: 4, maxMemoryMiB: 2048, concurrency: 1, maxSeconds: 3600, hosts: 1, ...limits };
-  const usableCores = config.oneHostCpus ?? config.maxCpus;
   const hostName = host.name ?? config.hostName ?? "this host";
   const kernel = host.kernel ?? { digest: null, cpuLimit: config.kernelCpuLimit ?? config.maxCpus };
+  const maxGuestCpus = Math.min(config.maxCpus, kernel.cpuLimit ?? config.maxCpus);
+  const usableCores = Math.min(config.oneHostCpus ?? maxGuestCpus, host.cores ?? maxGuestCpus, maxGuestCpus);
   const localCapabilities = host.capabilities ?? {};
   const links = host.links ?? (() => []);
   let closing = false;
@@ -243,7 +255,8 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     }
     if (request.method === "GET" && pathname === "/v1/advert") {
       const availableLinks = await links();
-      return reply(response, 200, { api: 1, memberGroups: true, host: hostName, platform: host.platform ?? process.platform,
+      return reply(response, 200, { api: 1, memberGroups: true, peerCpuGrants: true, maxGuestCpus,
+        lz4: Boolean(localCapabilities.lz4?.available), host: hostName, platform: host.platform ?? process.platform,
         cores: host.cores ?? config.hostCores ?? usableCores, freeCores: freeCores(), maxGuestMemoryMiB: config.maxMemoryMiB,
         kernel, roles: (localCapabilities.coherentPaging ?? localCapabilities.userfaultfd)?.available ? ["primary", "secondary"] : ["primary"],
         links: availableLinks, trustedPeers, active: active.size });
@@ -252,8 +265,8 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       return reply(response, 404, { error: { name: "NotFound", message: `${request.method} ${pathname} is not an endpoint` } });
     }
 
-    const job = validateJob(parseJson(await readBody(request)), config);
-    const plan = planPlacement(job, { ...config, hostName, trustedPeers });
+    const job = validateJob(parseJson(await readBody(request)), { ...config, maxCpus: maxGuestCpus });
+    const plan = planPlacement(job, { ...config, oneHostCpus: usableCores, hostName, trustedPeers });
     if (learn && plan.hosts > 1) job.policy = { ownership: "logistic", ...job.policy };
     const provider = ownOrigin();
     const secondaries = plan.hosts > 1 ? job.peers.map(p => p.provider) : [];
@@ -266,7 +279,11 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const available = freeCores();
     let cpus = job.cpus ?? available;
     let primaryCpus = cpus;
-    if (secondaries.length && job.cpus !== undefined) primaryCpus = Math.min(available, Math.ceil(cpus / plan.hosts));
+    if (secondaries.length && job.cpus !== undefined) {
+      primaryCpus = job.peers[0].cpus !== undefined
+        ? cpus - job.peers.reduce((sum, peer) => sum + peer.cpus, 0)
+        : Math.min(available, Math.ceil(cpus / plan.hosts));
+    }
     if (primaryCpus < 1 || primaryCpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
     const leases = [];
     const id = randomUUID();
@@ -302,14 +319,14 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     try {
       const admittedPeers = [];
       if (secondaries.length) {
-        const limit = Math.min(config.maxCpus, kernel.cpuLimit);
-        if (limit < plan.hosts) throw unavailable("hosts", "the guest CPU limit leaves a host without a vCPU");
+        if (maxGuestCpus < plan.hosts) throw unavailable("hosts", "the guest CPU limit leaves a host without a vCPU");
         requirePolicy(localCapabilities, job.policy ?? {});
         const localLinks = await links();
         let remaining = cpus - primaryCpus;
         for (const [index, secondary] of secondaries.entries()) {
           signal.throwIfAborted();
-          const wanted = job.cpus === undefined ? "available" : Math.ceil(remaining / (secondaries.length - index));
+          const wanted = job.peers[index].cpus ??
+            (job.cpus === undefined ? "available" : Math.ceil(remaining / (secondaries.length - index)));
           let admitted, body;
           try {
             admitted = await requestLease(secondary, peerKey, "POST", "/v1/leases", JSON.stringify({
@@ -329,7 +346,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
         }
         if (job.cpus === undefined) {
           const grants = [primaryCpus, ...admittedPeers.map(p => p.cpus)];
-          cpus = Math.min(limit, grants.reduce((n, grant) => n + grant, 0));
+          cpus = Math.min(maxGuestCpus, grants.reduce((n, grant) => n + grant, 0));
           const split = grants.map(() => 0);
           let allocated = 0;
           while (allocated < cpus) for (const [i, grant] of grants.entries()) {

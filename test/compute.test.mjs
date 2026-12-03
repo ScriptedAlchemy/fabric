@@ -297,7 +297,7 @@ test("providers authenticate leases and release their slot on expiry, DELETE and
   }
 
   assert.equal((await fetch(`${secondary.url}/v1/advert`)).status, 401);
-  assert.deepEqual(await advert(secondary.url), { api: 1, memberGroups: true, host: "secondary", platform: "test", cores: 4, freeCores: 4,
+  assert.deepEqual(await advert(secondary.url), { api: 1, memberGroups: true, peerCpuGrants: true, maxGuestCpus: 4, lz4: false, host: "secondary", platform: "test", cores: 4, freeCores: 4,
     maxGuestMemoryMiB: 2048, kernel, roles: ["primary", "secondary"], links: [], trustedPeers: [primary], active: 0 });
   await assertError(await lease(defaults, { key: Buffer.alloc(32) }), 401, "Unauthorized");
   await assertError(await lease(defaults, { time: String(Date.now() - 60_100) }), 401, "Unauthorized");
@@ -390,4 +390,44 @@ test("three provider admission releases an earlier grant when the last peer refu
   t.after(root.close);
   await assert.rejects(connect(primary, { token }).run("true", [], { cpus: 3, peers: [a.url, b.url] }), { status: 412 });
   for (const url of [primary, a.url, b.url]) assert.equal((await advert(url)).active, 0);
+});
+
+test("fixed peer CPU grants reach live leases on differently sized providers", async t => {
+  const port = await portForProvider();
+  const primary = `http://127.0.0.1:${port}`;
+  const host = { kernel, capabilities: { coherentPaging: { available: true }, lz4: { available: true } } };
+  const member = { peerKey, trustedPeers: [primary], coordination: () => ({ host: "127.0.0.1", port: 7000 }) };
+  const wide = await provider({ ...member, host: { ...host, cores: 3 } });
+  t.after(wide.close);
+  const narrow = await provider({ ...member, host: { ...host, cores: 1 } });
+  t.after(narrow.close);
+  const leader = await provider({ port, peerKey, trustedPeers: [wide.url, narrow.url], host: { ...host, cores: 2 },
+    limits: { maxCpus: 9 }, startJob: (job, { peers }) => ({
+      exitCode: 0, placement: {}, primary: job.primaryCpus, total: job.cpus, grants: peers.map(p => p.grant.cpus),
+    }) });
+  t.after(leader.close);
+  const api = connect(primary, { token });
+  const info = await api.advert();
+  assert.equal(info.maxGuestCpus, 6);
+  assert.equal(info.freeCores, 2);
+  assert.equal(info.peerCpuGrants, true);
+  assert.equal(info.lz4, true);
+  const peers = [{ url: wide.url, cpus: 3 }, narrow.url];
+  const result = await api.run("true", [], { cpus: 6, peers });
+  assert.deepEqual([result.primary, ...result.grants], [2, 3, 1]);
+  assert.equal(result.total, 6);
+  assert.deepEqual(result.placement.decision.providers.map(p => p.cpus), [2, 3, 1]);
+  await assert.rejects(api.run("true", [], { cpus: 6, peers: [narrow.url, { url: wide.url, cpus: 1 }] }), { status: 429 });
+  await assert.rejects(api.run("true", [], { cpus: 6, peers: [{ url: wide.url, cpus: 2 }, { url: narrow.url, cpus: 2 }] }),
+    { status: 422, name: "InsufficientCores" });
+  await assert.rejects(api.run("true", [], { peers }), /explicit total cpus/);
+  await assert.rejects(api.run("true", [], { cpus: 4, peers }), /at least one CPU left/);
+  await assert.rejects(api.run("true", [], { cpus: 6, peers: [{ url: wide.url, cpus: 0 }] }), /positive integer/);
+  const raw = [{ provider: wide.url, cpus: 3 }, { provider: narrow.url }];
+  for (const options of [
+    { hosts: 1, cpus: 6, peers: raw }, { cpus: 6, peers: raw }, { hosts: 3, peers: raw },
+    { hosts: 3, cpus: 4, peers: raw }, { hosts: 3, cpus: 7, peers: raw },
+    { hosts: 2, cpus: 3, peers: [{ provider: wide.url, cpus: 1.5 }] },
+  ]) await assertError(await postRun(primary, options), 400, "BadRequest");
+  for (const url of [primary, wide.url, narrow.url]) assert.equal((await advert(url)).active, 0);
 });

@@ -58,9 +58,9 @@ function iterate(stream) {
 
 /**
  * connect(url, { token, fetch }) → { url, capabilities(), run(command, args, options) }.
- * run options: cpus, memoryMiB, hosts (1, 2 or "auto", the default: one host
- * whenever the guest fits there), policy, input, env, cwd, user,
- * signal (cancels the job and releases its guest), onEvent.
+ * run options: cpus, memoryMiB, hosts (a count or "auto"), peers, policy, input, env, cwd, user,
+ * signal (cancels the job and releases its guest), onEvent. With an explicit total and any
+ * { url, cpus } peer, unsized peers get one CPU and the primary gets the remainder.
  */
 export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) {
   if (typeof token !== "string" || !token) throw new TypeError("connect() needs the provider's bearer token");
@@ -97,24 +97,35 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
         if (!Array.isArray(peers) || !peers.length) throw new TypeError("Select at least one peer provider");
         const count = peers.length + 1;
         if (hosts !== undefined && hosts !== count) throw new TypeError("Host count must include the primary and each selected peer");
-        const origins = peers.map(peer => {
+        selected = peers.map(peer => {
           const url = new URL(typeof peer === "string" ? peer : peer?.url);
           if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.origin === base.origin) {
             throw new TypeError("Select a distinct HTTP(S) provider");
           }
-          return url.origin;
+          const grant = peer?.cpus;
+          if (grant !== undefined && (!Number.isSafeInteger(grant) || grant < 1)) {
+            throw new TypeError("Each peer CPU grant must be a positive integer");
+          }
+          return { provider: url.origin, ...(grant !== undefined && { cpus: grant }) };
         });
+        const origins = selected.map(peer => peer.provider);
+        const split = selected.some(peer => peer.cpus !== undefined);
+        if (split && (!Number.isSafeInteger(cpus) || cpus <= selected.reduce((sum, peer) => sum + (peer.cpus ?? 1), 0))) {
+          throw new TypeError("Peer CPU grants need an explicit total cpus with at least one CPU left for the primary");
+        }
         if (new Set(origins).size !== origins.length) throw new TypeError("Select distinct peer providers");
         const advert = await (await request("v1/advert", { signal })).json();
         if (advert.api !== 1 || !Array.isArray(advert.trustedPeers)) {
           throw new FabricUnavailableError("peer-selection", "the primary does not advertise explicit peer admission");
         }
         if (count > 2 && advert.memberGroups !== true) throw new FabricUnavailableError("topology", "the primary lacks group admission");
+        if (split && advert.peerCpuGrants !== true) {
+          throw new FabricUnavailableError("peerCpuGrants", "the primary does not support explicit peer CPU grants");
+        }
         for (const origin of origins) if (!advert.trustedPeers.includes(origin)) {
           throw new ComputeError({ name: "PeerNotTrusted", message: "Primary does not trust " + origin }, 403);
         }
         hosts = count;
-        selected = origins.map(provider => ({ provider }));
       }
       const response = await request("v1/runs", { method: "POST", signal, headers: { "content-type": "application/json" },
         body: JSON.stringify({ command, args, cpus, memoryMiB, hosts, peers: selected, policy, input: encodeInput(input), env, cwd, user }) });
