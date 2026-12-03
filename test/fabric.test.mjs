@@ -367,9 +367,13 @@ test("only negotiated direct RDMA activates optional policy settings on the page
   const policy = normalizePolicy({ compression: "lz4" }), direct = { kind: "rdma", pagingPath: "direct" };
   assert.deepEqual(negotiatedPagePolicy(policy, "residency", direct), { ...policy, holdUs: 200, placement: "residency" });
   assert.deepEqual(negotiatedPagePolicy(policy, "hold", direct), { ...policy, holdUs: 200 });
+  assert.deepEqual(negotiatedPagePolicy(policy, "residency-raw", direct), { ...policy, compression: "off", holdUs: 200, placement: "residency" });
+  assert.deepEqual(negotiatedPagePolicy(policy, "hold-raw", direct), { ...policy, compression: "off", holdUs: 200 });
+  assert.equal(negotiatedPagePolicy(policy, "raw", direct), policy);
   assert.equal(negotiatedPagePolicy(policy, undefined, direct), policy);
   for (const fallback of [{ kind: "rdma", pagingPath: "bridge" }, { kind: "tcp" }, { kind: "group" }]) {
     assert.equal(negotiatedPagePolicy(policy, "residency", fallback), policy);
+    assert.equal(negotiatedPagePolicy(policy, "residency-raw", fallback), policy);
   }
 });
 

@@ -177,7 +177,7 @@ function leaseResponse(body, cpus, memoryMiB) {
     throw unavailable("peer", "the peer returned an invalid lease");
   }
   return { lease, grant, host, links, coordination, lz4: body.lz4 === true, poolDefaults: body.poolDefaults === true,
-    maxResidencyMembers: body.maxResidencyMembers };
+    rawDirectDefaults: body.rawDirectDefaults === true, maxResidencyMembers: body.maxResidencyMembers };
 }
 
 export function createComputeServer({ token, startJob, capabilities, limits, allowOrigins = [], tls, log = () => {},
@@ -260,7 +260,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const expiresAt = Date.now() + job.ttlMs;
     const grant = { cpus, memoryMiB: job.memoryMiB };
     const placement = { lease, expiresAt, grant, host: hostName, links: availableLinks, coordination: endpoint,
-      ...(job.poolDefaults && { poolDefaults: true, maxResidencyMembers: kernel.maxResidencyMembers }),
+      ...(job.poolDefaults && { poolDefaults: true, rawDirectDefaults: true, maxResidencyMembers: kernel.maxResidencyMembers }),
       ...(job.lateAdmission && { lateAdmission: true }), ...(job.policy.placement === "residency" ? { maxResidencyMembers: width, memory64Residency: kernel.memory64Residency } : job.policy.placement && { learnedPlacement: true, maxPlacementMembers: width }), ...(localCapabilities.lz4?.available && { lz4: true }) };
     active.set(lease, { cpus, placement, policy: job.policy, lease: createLease({ expiresAt, onRelease: () => active.delete(lease) }) });
     reply(response, 201, placement);
@@ -431,10 +431,12 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
         const peer = admittedPeers[0];
         if (job.poolDefaults && peer.poolDefaults && directRdmaPair(peer.pair)) {
           // NUMA is part of the persistent page model identity.
-          const fits = !learn && job.memoryMiB <= 4096 && placementCapacity(kernel, job.memoryMiB, "residency") >= 2 &&
+          // placementCapacity admits more than 4096 MiB only on a memory64 residency kernel.
+          const fits = !learn && placementCapacity(kernel, job.memoryMiB, "residency") >= 2 &&
             Number.isSafeInteger(peer.maxResidencyMembers) && peer.maxResidencyMembers >= 2 && kernel.memoryShape &&
             job.memoryMiB >= minimumFabricMemoryMiB(kernel.memoryShape, grants);
-          job.directRdmaDefaults = fits ? "residency" : "hold";
+          // An older peer keeps the pages compressed, so it gets the settings it knows.
+          job.directRdmaDefaults = (fits ? "residency" : "hold") + (peer.rawDirectDefaults ? "-raw" : "");
         }
         plan.providers = [{ provider, host: hostName, role: "primary", cpus: primaryCpus },
           ...admittedPeers.map(({ provider, host, cpus, lease }) => ({ provider, host, role: "secondary", cpus, lease }))];

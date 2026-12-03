@@ -14,6 +14,7 @@ import { rdma } from "./fabric/capabilities.mjs";
 import { FabricUnavailableError } from "./fabric/errors.mjs";
 import { discoverLinks } from "./fabric/links.mjs";
 import { legacyPolicyStride } from "./fabric/placement.mjs";
+import { directDefaults } from "./fabric/policy.mjs";
 import { moduleIsMemory64 } from "#unkernel-core";
 import { fabricMemoryShape, hasPlacementGlobals, kernelCpuLimit, kernelSupportsCpuOnline, residencyAbi } from "./fabric/kernel-info.mjs";
 import { createComputeServer, serialize } from "./fabric/provider-http.mjs";
@@ -416,7 +417,8 @@ async function startCoordination({ host, port, key, remote, entry, transport, se
           maxMemoryMiB: joined.grant.memoryMiB };
         try {
           const defaults = joined.poolDefaults && message.directRdmaDefaults;
-          const accepted = defaults === "hold" || (defaults === "residency" && joined.maxResidencyMembers >= 2);
+          const mode = directDefaults(defaults)?.mode;
+          const accepted = mode === "hold" || (mode === "residency" && joined.maxResidencyMembers >= 2);
           started = spawnSession(entry, remote, { type: "start", role: "secondary", job: {
             ...(accepted && { directRdmaDefaults: defaults }), policy: { ...joined.policy,
             ...(joined.lz4 && message.compression === "lz4" && { compression: "lz4" }) } }, config },
