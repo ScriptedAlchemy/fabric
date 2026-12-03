@@ -144,3 +144,59 @@ test("learned placement can reuse named outcomes after a layout change without a
   try { assert.deepEqual(reopened.seed.primary, weights(8)); } finally { reopened.close(); }
   assert.deepEqual(await readdir(dir), ["weights"]);
 });
+
+test("reserved leaf models keep their slot, survive absence and update after joining", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "reserved-model-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "weights");
+  const members = [{ host: "leaf", first: 0, count: 1 }, { slot: "west", first: 1, count: 1, reserved: true },
+    { slot: "east", first: 2, count: 2, reserved: true }];
+  const group = { ...shape, cpus: 6, members };
+  const pack = models => packMemberModels(models, members);
+  const west = weights(31, 2), east = weights(55, 3, true);
+  const empty = pack([weights(1, 2), null, undefined]);
+  const store = openPageModel(path, group);
+  try { store.save(weights(2, 2), empty); } finally { store.close(); }
+
+  const westSession = openPageModel(path, group);
+  try {
+    assert.deepEqual(unpackMemberModels(westSession.seed.secondary, members), [weights(1, 2), null, null]);
+    westSession.save(weights(3, 2), pack([weights(4, 2), west, null]));
+    westSession.save(weights(5, 2), pack([weights(6, 2), null, null]));
+  } finally { westSession.close(); }
+
+  const eastSession = openPageModel(path, { ...group, members: members.map(m => ({ ...m, member: "new endpoint" })) });
+  try {
+    assert.deepEqual(unpackMemberModels(eastSession.seed.secondary, members), [weights(6, 2), west, null]);
+    assert.throws(() => eastSession.save(weights(7, 2), pack([weights(8, 2), weights(99, 2), null]), {}));
+    eastSession.save(weights(9, 3, true), pack([weights(10, 3, true), null, east]));
+    const corrupt = Buffer.from(east);
+    corrupt[31] ^= 1;
+    assert.throws(() => eastSession.save(weights(11, 3, true), pack([weights(12, 3, true), null, corrupt])), /Invalid/);
+  } finally { eastSession.close(); }
+
+  const resumed = openPageModel(path, group);
+  try {
+    assert.deepEqual(resumed.seed.primary, weights(9, 3, true));
+    assert.deepEqual(unpackMemberModels(resumed.seed.secondary, members), [weights(10, 3, true), west, east]);
+  } finally { resumed.close(); }
+  for (const replacement of [{ ...members[1], slot: "north" }, { ...members[1], reserved: false }]) {
+    assert.throws(() => openPageModel(path, { ...group, members: [members[0], replacement, members[2]] }), /different kernel or machine shape/);
+  }
+  const db = new DatabaseSync(path);
+  try { assert.equal(db.prepare("SELECT count(*) AS n FROM model").get().n, 1); } finally { db.close(); }
+  assert.deepEqual(await readdir(dir), ["weights"]);
+});
+
+test("only a reserved range can carry an absent model in a group frame", () => {
+  const members = [{}, { reserved: true }];
+  const present = weights(1);
+  const partial = packMemberModels([present, null], members);
+  assert.deepEqual(unpackMemberModels(partial, members), [present, null]);
+  assert.throws(() => packMemberModels([present, null]), /size/);
+  assert.throws(() => packMemberModels([null, null], members), /size/);
+  assert.throws(() => packMemberModels([present, Buffer.alloc(0)], members), /size/);
+  assert.throws(() => unpackMemberModels(partial, 2), /size/);
+  assert.throws(() => unpackMemberModels(partial, [{ reserved: true }, {}]), /size/);
+  assert.throws(() => unpackMemberModels(Buffer.concat([partial, Buffer.alloc(1)]), members), /Trailing/);
+});
