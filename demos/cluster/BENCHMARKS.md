@@ -348,6 +348,17 @@ Seven fresh boots on the same 40-vCPU, 16 GiB kernel compared the persisted owne
 
 A follow-up used eight fresh guests in four randomized pairs, with each policy running first twice. The continuously trained ownership model cut median paired session time by 11.5% and cold Cargo time by 20.5%. All four Cargo pairs improved. Boot time changed by less than 1%. Forty parallel SHA readers took 19.5% longer by the same paired measure. Their audited write precision was 90.01% (40,416/44,904), higher than Cargo’s 83.08% (218,709/263,247). The reader runs still sent more page data and waited longer on the grants they needed. Prediction accuracy alone cannot choose the fastest action. These comparisons used the original 16 GiB NUMA kernel with residency and read-ahead disabled and the same unmodified software in both arms. [Randomized pairs, workload timings, model hashes and counters](results/ownership-40-core-balanced.json)
 
+The revised cost-aware ownership policy ran in a second preregistered comparison of eight fresh guests. The model kept learning across enabled runs. Every disabled run left its checksum and training counts unchanged. The primary outcome was whole-session elapsed time from starting the launcher to both hosts exiting. A ratio below one means enabling the model saved time. All build artifacts and command outputs matched. [Preregistered order, individual timings, host load, checksums and learning counters](results/ownership-cost-audit-40-core-balanced.json)
+
+| Outcome | Median paired time with model / without | Result across four pairs |
+| --- | ---: | --- |
+| Whole session | 0.873 | Faster in all four |
+| Cold Cargo, five libraries | 0.752 | Faster in all four |
+| Boot | 0.983 | Faster in three |
+| 40 SHA readers | 1.146 | Two within 2%, two slower by over 30% |
+| GNU sort | 1.267 | Slower in all four |
+
+Across the four trained runs the latency estimate vetoed 75,998 early requests. The pager sampled 376,116 of the remaining 1,504,464 qualifying reads. Of 374,304 resolved audits, 85.65% wrote. The 316,832 timed upgrades averaged 28.55 µs. Cargo’s median wait count fell from 3.19 million to 2.01 million even as its mean wait rose from 50.38 to 63.64 µs. The model helped Cargo by avoiding waits. This trial compared the complete revised policy with fully disabled ownership. It does not isolate the effect of changing the audit sampler or enabling the latency veto.
 
 A separate off/on/on/off trial measured residency-aware Linux scheduling with the ownership model disabled and one memory64 kernel held constant. Median cold build time fell from 56.88 to 34.32 s and payload from 83.20 to 26.49 GB. Median time for 40 concurrent hash readers fell from 3.14 to 2.46 s. Both workloads improved in both paired comparisons. [Residency placement trials](results/rspack-memory64-residency.json)
 
