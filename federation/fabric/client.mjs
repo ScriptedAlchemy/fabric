@@ -5,6 +5,7 @@
 import { FabricUnavailableError } from "./errors.mjs";
 
 // The provider client and its consuming pool can come from separate federation bundles.
+export const submissionGuard = Symbol.for("unkernel.fabric.submissionGuard");
 export const admissionCapacityRefusal = Symbol.for("unkernel.fabric.admissionCapacityRefusal");
 
 export class ComputeError extends Error {
@@ -71,7 +72,8 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
   if (!base.pathname.endsWith("/")) base.pathname += "/";
   const headers = { authorization: `Bearer ${token}` };
 
-  async function request(path, init = {}) {
+  async function request(path, init = {}, beforeSend) {
+    beforeSend?.();
     let response;
     try {
       response = await fetcher(new URL(path, base), { ...init, headers: { ...headers, ...init.headers } });
@@ -105,7 +107,7 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
     async advert({ signal } = {}) {
       return (await request("v1/advert", { signal })).json();
     },
-    async run(command, args = [], { cpus, memoryMiB, hosts, peers, policy, input, env, cwd, user, signal, onEvent = () => {} } = {}) {
+    async run(command, args = [], { cpus, memoryMiB, hosts, peers, policy, input, env, cwd, user, signal, onEvent = () => {}, [submissionGuard]: guard } = {}) {
       let selected;
       if (peers !== undefined) {
         if (!Array.isArray(peers) || !peers.length) throw new TypeError("Select at least one peer provider");
@@ -128,7 +130,9 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
           throw new TypeError("Peer CPU grants need an explicit total cpus with at least one CPU left for the primary");
         }
         if (new Set(origins).size !== origins.length) throw new TypeError("Select distinct peer providers");
-        const advert = await (await request("v1/advert", { signal })).json();
+        let advert;
+        try { advert = await (await request("v1/advert", { signal: guard?.signal ?? signal })).json(); }
+        finally { guard?.check(); }
         if (advert.api !== 1 || !Array.isArray(advert.trustedPeers)) {
           throw new FabricUnavailableError("peer-selection", "the primary does not advertise explicit peer admission");
         }
@@ -142,7 +146,7 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
         hosts = count;
       }
       const response = await request("v1/runs", { method: "POST", signal, headers: { "content-type": "application/json" },
-        body: JSON.stringify({ command, args, cpus, memoryMiB, hosts, peers: selected, policy, input: encodeInput(input), env, cwd, user }) });
+        body: JSON.stringify({ command, args, cpus, memoryMiB, hosts, peers: selected, policy, input: encodeInput(input), env, cwd, user }) }, guard?.check);
       let id;
       try {
         for await (const event of lines(iterate(response.body))) {

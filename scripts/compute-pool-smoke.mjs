@@ -72,7 +72,7 @@ async function main() {
       for (const [i, remote] of remotes.entries()) assert.equal(remote.runs(), ++expectedCounts[i]);
       const { failedJob, ...successful } = result;
       assert.deepEqual(successful, { first: expected[0], second: expected[1], removed: true,
-        afterRemoval: expected[0].plan, missing: "placement" });
+        afterRemoval: expected[0].plan, missing: "placement", rejoined: true, afterRejoin: expected[1].plan });
       console.log(label, JSON.stringify(result));
     }
     verify("Node HTTP", await exerciseComputePool(descriptors("node"), "script", [nodeRemotes()]));

@@ -32,7 +32,9 @@ export async function exerciseComputePool(remotes, type, plugins = []) {
   let missing;
   try { await plan(2); }
   catch (error) { missing = error.capability; }
-  return { first, second, failedJob, removed, afterRemoval, missing };
+  const rejoined = pool.add(large.name);
+  const afterRejoin = await plan(2);
+  return { first, second, failedJob, removed, afterRemoval, missing, rejoined, afterRejoin };
 }
 
 if (typeof window !== "undefined") window.exerciseComputePool = exerciseComputePool;

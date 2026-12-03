@@ -10,12 +10,12 @@ import { createComputePool } from "../federation/compute-pool.mjs";
 
 const testToken = "pool-test-auth-token";
 
-function setup() {
+function setup(resolveToken = () => testToken) {
   const entries = new Map(), calls = [], credentials = [];
   const pool = createComputePool({ credentialFor(origin, name) {
     assert.equal(origin, entries.get(name).url ?? "https://" + name);
     credentials.push(name);
-    return testToken;
+    return resolveToken(origin, name);
   } });
   function snapshot(name) {
     const { exposes, entry } = entries.get(name);
@@ -23,6 +23,7 @@ function setup() {
       remoteSnapshot: { modules: exposes.map(moduleName => ({ moduleName })) } });
   }
   const runtime = {
+    options: { remotes: [] },
     async preloadRemote([{ nameOrAlias }]) { snapshot(nameOrAlias); },
     async loadRemote(id) {
       const [name, expose] = id.split("/");
@@ -30,6 +31,7 @@ function setup() {
       const remote = entries.get(name);
       assert.ok(remote.exposes.includes(expose));
       snapshot(name);
+      if (remote.beforeLoad) await remote.beforeLoad();
       return { async open(credential) {
         if (remote.open) return remote.open(credential);
         const url = remote.url ?? "https://" + name;
@@ -49,7 +51,9 @@ function setup() {
       api: 1, kernel: { cpuLimit: 256 }, roles: ["primary"], freeCores, maxGuestMemoryMiB: 2048,
     }) };
     entries.set(name, data);
-    pool.plugin.registerRemote({ origin: runtime, remote: { name, entry: data.entry } });
+    const remote = { name, entry: data.entry };
+    runtime.options.remotes = [...runtime.options.remotes.filter(r => r.name !== name), remote];
+    pool.plugin.registerRemote({ origin: runtime, remote });
     return data;
   }
   return { pool, add, calls, credentials };
@@ -191,11 +195,7 @@ test("a structured capacity error in the accepted stream or an unauthorized run 
   }
 });
 
-test("a refusing group member is replaced while the primary and healthy peer are retained", async () => {
-  const { pool, add } = setup();
-  const posts = [];
-  let reportOrigin = true;
-  const names = ["leader", "a", "b", "c"];
+function wireGroup(add, names, fetcher) {
   for (const [i, name] of names.entries()) {
     const member = add(name, 1);
     member.url = "https://" + name;
@@ -205,18 +205,25 @@ test("a refusing group member is replaced while the primary and healthy peer are
       trustedPeers: (i === 0 ? names.slice(1) : ["leader"]).map(peer => "https://" + peer),
       links: [{ kind: "tcp", address: "10.0.1." + (i + 1), prefix: 24 }],
     });
-    member.fetch = async (url, init) => {
-      if (url.pathname === "/v1/advert") return Response.json(await member.advert());
-      assert.equal(name, "leader");
-      const { peers } = JSON.parse(init.body);
-      posts.push(peers.map(p => p.provider));
-      if (peers.some(p => p.provider === "https://b")) {
-        return Response.json({ ...(reportOrigin && { refusedProvider: "https://b" }),
-          error: { name: "InsufficientCores", refusedProvider: "https://a" } }, { status: 422 });
-      }
-      return new Response('{"type":"result","result":{"exitCode":0}}\n');
-    };
+    member.fetch = (url, init) => fetcher(name, member, url, init);
   }
+}
+
+test("a refusing group member is replaced while the primary and healthy peer are retained", async () => {
+  const { pool, add } = setup();
+  const posts = [];
+  let reportOrigin = true;
+  wireGroup(add, ["leader", "a", "b", "c"], async (name, member, url, init) => {
+    if (url.pathname === "/v1/advert") return Response.json(await member.advert());
+    assert.equal(name, "leader");
+    const { peers } = JSON.parse(init.body);
+    posts.push(peers.map(p => p.provider));
+    if (peers.some(p => p.provider === "https://b")) {
+      return Response.json({ ...(reportOrigin && { refusedProvider: "https://b" }),
+        error: { name: "InsufficientCores", refusedProvider: "https://a" } }, { status: 422 });
+    }
+    return new Response('{"type":"result","result":{"exitCode":0}}\n');
+  });
   const options = { hosts: 3, cpus: 3, memoryMiB: 128 };
   assert.equal((await pool.run("example", [], options)).exitCode, 0);
   assert.deepEqual(posts, [["https://a", "https://b"], ["https://a", "https://c"]]);
@@ -306,4 +313,87 @@ test("withdrawing the winning member as the other probes cancel reselects before
   };
   assert.equal(await pool.run("uname", [], { cpus: 2, hosts: 1 }), "fallback");
   assert.deepEqual(calls.map(call => call.name), ["fallback"]);
+});
+
+test("withdrawal during module loading prevents access to credentials and the provider", async () => {
+  const { add, pool, credentials } = setup();
+  const started = Promise.withResolvers(), release = Promise.withResolvers(), returned = Promise.withResolvers();
+  const remote = add("old", 1);
+  remote.beforeLoad = async () => { started.resolve(); await release.promise; returned.resolve(); };
+  let opened = false;
+  remote.open = () => { opened = true; };
+  const running = pool.run("uname");
+  await started.promise;
+  pool.remove("old");
+  await assert.rejects(running, { capability: "placement" });
+  release.resolve();
+  await returned.promise;
+  assert.deepEqual(credentials, []);
+  assert.equal(opened, false);
+});
+
+test("an old registration cannot receive a pending credential after it is replaced or withdrawn and rejoined", async () => {
+  for (const replace of [false, true]) {
+    const started = Promise.withResolvers(), release = Promise.withResolvers(), finished = Promise.withResolvers();
+    const { pool, add } = setup(() => { started.resolve(); return release.promise; });
+    const old = add("member", 1);
+    const delivered = [];
+    old.open = async credential => {
+      try {
+        delivered.push(await credential("https://member"));
+        return { url: "https://member", advert: () => delivered.push("advert") };
+      } finally { finished.resolve(); }
+    };
+    const planning = pool.plan();
+    await started.promise;
+    if (replace) add("member", 2);
+    else {
+      assert.equal(pool.remove("member"), true);
+      assert.equal(pool.add("member"), true);
+      assert.equal(pool.add("member"), false);
+      delete old.open;
+    }
+    await assert.rejects(planning, { capability: "placement" });
+    release.resolve(testToken);
+    await finished.promise;
+    assert.deepEqual(delivered, []);
+    assert.equal((await pool.plan())[0].cpus, replace ? 2 : 1);
+  }
+});
+
+test("withdrawal during group preflight replans before POST and withdrawal after acceptance leaves the guest running", async () => {
+  const { pool, add } = setup();
+  const checking = Promise.withResolvers(), release = Promise.withResolvers(), accepted = Promise.withResolvers();
+  const posts = [];
+  const caller = new AbortController();
+  let adverts = 0, stream, submittedSignal;
+  wireGroup(add, ["leader", "a", "b"], async (name, member, url, init) => {
+    if (url.pathname === "/v1/advert") {
+      if (name === "leader" && ++adverts === 2) {
+        checking.resolve(init.signal);
+        await release.promise;
+      }
+      return Response.json(await member.advert());
+    }
+    posts.push(JSON.parse(init.body).peers.map(p => p.provider));
+    submittedSignal = init.signal;
+    return new Response(new ReadableStream({ start(controller) {
+      stream = controller;
+      stream.enqueue(new TextEncoder().encode('{"type":"accepted","id":"job"}\n'));
+    } }));
+  });
+  const job = pool.run("uname", [], { hosts: 2, cpus: 2, memoryMiB: 128, signal: caller.signal,
+    onEvent: event => { if (event.type === "accepted") accepted.resolve(); } });
+  const signal = await checking.promise;
+  assert.equal(pool.remove("a"), true);
+  assert.equal(signal.aborted, true);
+  release.resolve();
+  await accepted.promise;
+  pool.remove("leader");
+  assert.equal(submittedSignal, caller.signal);
+  assert.equal(submittedSignal.aborted, false);
+  stream.enqueue(new TextEncoder().encode('{"type":"result","result":{"exitCode":0}}\n'));
+  stream.close();
+  assert.equal((await job).exitCode, 0);
+  assert.deepEqual(posts, [["https://b"]]);
 });
