@@ -1,0 +1,2741 @@
+{
+  "runtimeCommit": "1f7ad48484cf97bef7fe52b90ea6b7450f55751a",
+  "controlKernelSource": "f450c851da72c75d29bab60040dd8860c552bd0a",
+  "alignedKernelSource": "f8a313c1b3a556110d018725190d0f1b53109b13",
+  "scope": "Forty vCPUs split evenly across two physical Sparks, one coherent 16GiB two-node guest, direct RDMA raw paging fixed 200\u00b5s, window-two, fixed residency, JIT and no ownership model. Four independent boots with identical inputs and verified outputs in control/aligned/aligned/control order.",
+  "method": [
+    "The aligned kernel moves 25 linker symbols in .data..cacheline_aligned by 16KiB. The original range is [0x10c000,0x113884); the aligned range is [0x110000,0x117884). Compare the union of pages 16 and 17 plus individual 64KiB pages. The general page ranges can include other symbols. Exact faults within each range cannot be ascribed to an individual symbol.",
+    "Each phase resets the role-local fault histograms and records indexed reads and writes, including zeros. The per-role tracked entries are [64KiB physical page number, read faults, write faults]. Normalized share divides the two-page aggregate by all faults across all physical pages and both roles in that phase. Pages 161,163,313 are unchanged controls.",
+    "Same cold offline five-library CSS Cargo fixture on fresh tmpfs target over the read-only authority disk; forty unpinned SHA256 readers and GNU parallel sort with byte-equivalent output. Same kernel build flags and runtime on all arms."
+  ],
+  "runs": [
+    {
+      "id": "align-01-control",
+      "mode": "control",
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "readersStdoutSHA256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortStdoutSHA256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.492310402,
+          "allDemandFaults": 53899,
+          "faultsOn16And17": 3282,
+          "shareOfAllFaultsOn16And17": 0.060891667748937825,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                85,
+                788
+              ],
+              [
+                17,
+                126,
+                323
+              ],
+              [
+                161,
+                200,
+                211
+              ],
+              [
+                163,
+                35,
+                54
+              ],
+              [
+                313,
+                548,
+                338
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                1201,
+                119
+              ],
+              [
+                17,
+                528,
+                112
+              ],
+              [
+                161,
+                301,
+                217
+              ],
+              [
+                163,
+                100,
+                37
+              ],
+              [
+                313,
+                587,
+                326
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 2193,
+            "17": 1089,
+            "161": 929,
+            "163": 226,
+            "313": 1799
+          },
+          "allWaitedGrants": 47937,
+          "meanGrantUs": 39.020851805494715,
+          "payloadBytes": 1775632384,
+          "guestBusyJiffies": {
+            "primaryHost": 28,
+            "secondaryHost": 19,
+            "perCpu": [
+              19,
+              3,
+              1,
+              1,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              1,
+              1,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              3,
+              0,
+              0,
+              0,
+              4,
+              0,
+              0,
+              5,
+              3
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 3,
+            "residency_redirects": 5,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 5
+          }
+        },
+        "cargo": {
+          "seconds": 35.143249022,
+          "allDemandFaults": 910430,
+          "faultsOn16And17": 75522,
+          "shareOfAllFaultsOn16And17": 0.08295201168678537,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                288,
+                11174
+              ],
+              [
+                17,
+                5449,
+                3854
+              ],
+              [
+                161,
+                3218,
+                3604
+              ],
+              [
+                163,
+                8424,
+                1707
+              ],
+              [
+                313,
+                5396,
+                4118
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                42999,
+                715
+              ],
+              [
+                17,
+                5420,
+                5623
+              ],
+              [
+                161,
+                9004,
+                3440
+              ],
+              [
+                163,
+                3798,
+                7957
+              ],
+              [
+                313,
+                7157,
+                4993
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 55176,
+            "17": 20346,
+            "161": 19266,
+            "163": 21886,
+            "313": 21664
+          },
+          "allWaitedGrants": 782890,
+          "meanGrantUs": 50.69068034078862,
+          "payloadBytes": 27325628416,
+          "guestBusyJiffies": {
+            "primaryHost": 1221,
+            "secondaryHost": 6913,
+            "perCpu": [
+              217,
+              95,
+              47,
+              127,
+              176,
+              113,
+              58,
+              111,
+              64,
+              119,
+              0,
+              21,
+              24,
+              30,
+              19,
+              0,
+              0,
+              0,
+              0,
+              0,
+              545,
+              224,
+              244,
+              546,
+              463,
+              383,
+              374,
+              391,
+              442,
+              417,
+              403,
+              346,
+              165,
+              198,
+              266,
+              263,
+              124,
+              342,
+              286,
+              491
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 252,
+            "residency_redirects": 260,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 260
+          }
+        },
+        "shaReaders": {
+          "seconds": 2.445906457999998,
+          "allDemandFaults": 225147,
+          "faultsOn16And17": 5144,
+          "shareOfAllFaultsOn16And17": 0.022847295322611448,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                870,
+                536
+              ],
+              [
+                17,
+                239,
+                312
+              ],
+              [
+                161,
+                43,
+                43
+              ],
+              [
+                163,
+                359,
+                134
+              ],
+              [
+                313,
+                344,
+                218
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                2148,
+                157
+              ],
+              [
+                17,
+                723,
+                159
+              ],
+              [
+                161,
+                288,
+                44
+              ],
+              [
+                163,
+                348,
+                306
+              ],
+              [
+                313,
+                369,
+                185
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 3711,
+            "17": 1433,
+            "161": 418,
+            "163": 1147,
+            "313": 1116
+          },
+          "allWaitedGrants": 167751,
+          "meanGrantUs": 100.37720785569088,
+          "payloadBytes": 6501040128,
+          "guestBusyJiffies": {
+            "primaryHost": 2270,
+            "secondaryHost": 2581,
+            "perCpu": [
+              102,
+              188,
+              163,
+              111,
+              152,
+              146,
+              114,
+              45,
+              152,
+              79,
+              171,
+              86,
+              200,
+              147,
+              84,
+              45,
+              77,
+              43,
+              87,
+              78,
+              160,
+              61,
+              52,
+              55,
+              102,
+              171,
+              151,
+              59,
+              144,
+              161,
+              83,
+              85,
+              165,
+              213,
+              166,
+              199,
+              146,
+              120,
+              106,
+              182
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 302,
+            "residency_redirects": 302,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 302
+          }
+        },
+        "sort": {
+          "seconds": 1.1068879850000013,
+          "allDemandFaults": 10597,
+          "faultsOn16And17": 1032,
+          "shareOfAllFaultsOn16And17": 0.09738605265641219,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                1,
+                279
+              ],
+              [
+                17,
+                117,
+                24
+              ],
+              [
+                161,
+                10,
+                11
+              ],
+              [
+                163,
+                16,
+                22
+              ],
+              [
+                313,
+                61,
+                90
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                451,
+                13
+              ],
+              [
+                17,
+                26,
+                121
+              ],
+              [
+                161,
+                11,
+                10
+              ],
+              [
+                163,
+                38,
+                15
+              ],
+              [
+                313,
+                111,
+                74
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 744,
+            "17": 288,
+            "161": 42,
+            "163": 91,
+            "313": 336
+          },
+          "allWaitedGrants": 10167,
+          "meanGrantUs": 61.77511842234681,
+          "payloadBytes": 353501184,
+          "guestBusyJiffies": {
+            "primaryHost": 3,
+            "secondaryHost": 153,
+            "perCpu": [
+              3,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              74,
+              27,
+              26,
+              26,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 314,
+            "residency_redirects": 308,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 308
+          }
+        }
+      },
+      "sessionWallSeconds": 61.661444416,
+      "hostPressure": {
+        "elapsedNs": 61661444416,
+        "before": {
+          "primary": {
+            "load1m": 1.3,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.05,
+              "avg300": 0.13,
+              "total": 177522963.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3287398,
+              2603,
+              1405785,
+              92106707,
+              1924880,
+              0,
+              115285,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12842749767332,
+            "portReceivedBytes": 10090164984040
+          },
+          "secondary": {
+            "load1m": 0.6,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 99193871.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1929452,
+              2115,
+              1354485,
+              91569927,
+              440122,
+              0,
+              4632,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10090164984040,
+            "portReceivedBytes": 12842749767332
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 1.66,
+            "cpuSome": {
+              "avg10": 0.08,
+              "avg60": 0.04,
+              "avg300": 0.11,
+              "total": 177761278.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3292059,
+              2603,
+              1409052,
+              92220145,
+              1925705,
+              0,
+              115478,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12864400672956,
+            "portReceivedBytes": 10112402981644
+          },
+          "secondary": {
+            "load1m": 1.4,
+            "cpuSome": {
+              "avg10": 0.01,
+              "avg60": 0.02,
+              "avg300": 0.0,
+              "total": 99447772.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1939748,
+              2115,
+              1358080,
+              91678160,
+              440646,
+              0,
+              4644,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10112402981644,
+            "portReceivedBytes": 12864400672956
+          }
+        }
+      }
+    },
+    {
+      "id": "align-02-aligned",
+      "mode": "aligned",
+      "kernelSha256": "dcdfeea6db21de1f3d766097f9bb264ddc5f728faeeb41002622d26974ad8bad",
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "readersStdoutSHA256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortStdoutSHA256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.0157423449999996,
+          "allDemandFaults": 48858,
+          "faultsOn16And17": 2714,
+          "shareOfAllFaultsOn16And17": 0.05554873306316264,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                0,
+                634
+              ],
+              [
+                17,
+                171,
+                354
+              ],
+              [
+                161,
+                165,
+                178
+              ],
+              [
+                163,
+                73,
+                25
+              ],
+              [
+                313,
+                380,
+                278
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                908,
+                0
+              ],
+              [
+                17,
+                515,
+                132
+              ],
+              [
+                161,
+                223,
+                167
+              ],
+              [
+                163,
+                24,
+                19
+              ],
+              [
+                313,
+                453,
+                259
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 1542,
+            "17": 1172,
+            "161": 733,
+            "163": 141,
+            "313": 1370
+          },
+          "allWaitedGrants": 44990,
+          "meanGrantUs": 38.421369193154035,
+          "payloadBytes": 1676673024,
+          "guestBusyJiffies": {
+            "primaryHost": 26,
+            "secondaryHost": 20,
+            "perCpu": [
+              19,
+              0,
+              6,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              2,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              9,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              8
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 6,
+            "residency_redirects": 1,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 1
+          }
+        },
+        "cargo": {
+          "seconds": 30.733988941000003,
+          "allDemandFaults": 640326,
+          "faultsOn16And17": 62220,
+          "shareOfAllFaultsOn16And17": 0.09716925441103438,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                0,
+                8965
+              ],
+              [
+                17,
+                5165,
+                4702
+              ],
+              [
+                161,
+                2917,
+                3223
+              ],
+              [
+                163,
+                4978,
+                330
+              ],
+              [
+                313,
+                3943,
+                2942
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                31468,
+                0
+              ],
+              [
+                17,
+                6447,
+                5473
+              ],
+              [
+                161,
+                8962,
+                3083
+              ],
+              [
+                163,
+                958,
+                4923
+              ],
+              [
+                313,
+                5289,
+                3931
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 40433,
+            "17": 21787,
+            "161": 18185,
+            "163": 11189,
+            "313": 16105
+          },
+          "allWaitedGrants": 564034,
+          "meanGrantUs": 48.612721919246006,
+          "payloadBytes": 19673382912,
+          "guestBusyJiffies": {
+            "primaryHost": 499,
+            "secondaryHost": 6359,
+            "perCpu": [
+              174,
+              20,
+              82,
+              41,
+              92,
+              2,
+              34,
+              0,
+              0,
+              26,
+              0,
+              0,
+              28,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              422,
+              498,
+              577,
+              498,
+              362,
+              435,
+              555,
+              611,
+              522,
+              330,
+              289,
+              294,
+              103,
+              109,
+              103,
+              120,
+              164,
+              68,
+              204,
+              95
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 196,
+            "residency_redirects": 226,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 226
+          }
+        },
+        "shaReaders": {
+          "seconds": 2.783841539000001,
+          "allDemandFaults": 309242,
+          "faultsOn16And17": 3308,
+          "shareOfAllFaultsOn16And17": 0.010697123935299863,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                0,
+                314
+              ],
+              [
+                17,
+                964,
+                249
+              ],
+              [
+                161,
+                62,
+                67
+              ],
+              [
+                163,
+                534,
+                157
+              ],
+              [
+                313,
+                246,
+                262
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                794,
+                0
+              ],
+              [
+                17,
+                432,
+                555
+              ],
+              [
+                161,
+                357,
+                63
+              ],
+              [
+                163,
+                325,
+                324
+              ],
+              [
+                313,
+                509,
+                146
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 1108,
+            "17": 2200,
+            "161": 549,
+            "163": 1340,
+            "313": 1163
+          },
+          "allWaitedGrants": 210909,
+          "meanGrantUs": 117.90576754429635,
+          "payloadBytes": 8420196352,
+          "guestBusyJiffies": {
+            "primaryHost": 3330,
+            "secondaryHost": 3186,
+            "perCpu": [
+              177,
+              104,
+              131,
+              161,
+              148,
+              201,
+              165,
+              161,
+              185,
+              171,
+              172,
+              195,
+              192,
+              197,
+              122,
+              181,
+              168,
+              173,
+              157,
+              169,
+              168,
+              169,
+              97,
+              139,
+              171,
+              184,
+              188,
+              154,
+              166,
+              167,
+              160,
+              80,
+              168,
+              128,
+              185,
+              137,
+              176,
+              186,
+              183,
+              180
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 248,
+            "residency_redirects": 226,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 226
+          }
+        },
+        "sort": {
+          "seconds": 2.0954799570000033,
+          "allDemandFaults": 37755,
+          "faultsOn16And17": 1411,
+          "shareOfAllFaultsOn16And17": 0.037372533439279564,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                0,
+                380
+              ],
+              [
+                17,
+                141,
+                139
+              ],
+              [
+                161,
+                70,
+                74
+              ],
+              [
+                163,
+                6,
+                5
+              ],
+              [
+                313,
+                131,
+                189
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                459,
+                0
+              ],
+              [
+                17,
+                149,
+                143
+              ],
+              [
+                161,
+                73,
+                76
+              ],
+              [
+                163,
+                5,
+                5
+              ],
+              [
+                313,
+                202,
+                125
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 839,
+            "17": 572,
+            "161": 293,
+            "163": 21,
+            "313": 647
+          },
+          "allWaitedGrants": 36687,
+          "meanGrantUs": 36.22776343118816,
+          "payloadBytes": 1213136896,
+          "guestBusyJiffies": {
+            "primaryHost": 120,
+            "secondaryHost": 117,
+            "perCpu": [
+              74,
+              45,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              33,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              39,
+              45
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 264,
+            "residency_redirects": 226,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 226
+          }
+        }
+      },
+      "sessionWallSeconds": 55.0229075,
+      "hostPressure": {
+        "elapsedNs": 55022907500,
+        "before": {
+          "primary": {
+            "load1m": 1.66,
+            "cpuSome": {
+              "avg10": 0.08,
+              "avg60": 0.04,
+              "avg300": 0.11,
+              "total": 177761654.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3292060,
+              2603,
+              1409054,
+              92220440,
+              1925705,
+              0,
+              115478,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12864400672956,
+            "portReceivedBytes": 10112402981644
+          },
+          "secondary": {
+            "load1m": 1.4,
+            "cpuSome": {
+              "avg10": 0.01,
+              "avg60": 0.02,
+              "avg300": 0.0,
+              "total": 99447960.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1939748,
+              2115,
+              1358081,
+              91678454,
+              440646,
+              0,
+              4644,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10112402981644,
+            "portReceivedBytes": 12864400672956
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 1.1,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.01,
+              "avg300": 0.08,
+              "total": 178003221.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3296386,
+              2604,
+              1411983,
+              92321340,
+              1926525,
+              0,
+              115653,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12882576655804,
+            "portReceivedBytes": 10131002919872
+          },
+          "secondary": {
+            "load1m": 2.23,
+            "cpuSome": {
+              "avg10": 0.02,
+              "avg60": 0.02,
+              "avg300": 0.0,
+              "total": 99659884.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1949914,
+              2115,
+              1361310,
+              91774303,
+              441106,
+              0,
+              4654,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10131002919872,
+            "portReceivedBytes": 12882576655804
+          }
+        }
+      }
+    },
+    {
+      "id": "align-03-aligned",
+      "mode": "aligned",
+      "kernelSha256": "dcdfeea6db21de1f3d766097f9bb264ddc5f728faeeb41002622d26974ad8bad",
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "coldLibrarySHA256": {
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "readersStdoutSHA256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortStdoutSHA256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.928574455,
+          "allDemandFaults": 56959,
+          "faultsOn16And17": 2897,
+          "shareOfAllFaultsOn16And17": 0.05086114573640689,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                0,
+                677
+              ],
+              [
+                17,
+                214,
+                362
+              ],
+              [
+                161,
+                181,
+                190
+              ],
+              [
+                163,
+                68,
+                40
+              ],
+              [
+                313,
+                561,
+                310
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                984,
+                0
+              ],
+              [
+                17,
+                470,
+                190
+              ],
+              [
+                161,
+                262,
+                190
+              ],
+              [
+                163,
+                50,
+                44
+              ],
+              [
+                313,
+                440,
+                300
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 1661,
+            "17": 1236,
+            "161": 823,
+            "163": 202,
+            "313": 1611
+          },
+          "allWaitedGrants": 51780,
+          "meanGrantUs": 47.92895480880649,
+          "payloadBytes": 1914372096,
+          "guestBusyJiffies": {
+            "primaryHost": 27,
+            "secondaryHost": 44,
+            "perCpu": [
+              22,
+              5,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              5,
+              7,
+              2,
+              0,
+              1,
+              0,
+              1,
+              1,
+              1,
+              2,
+              1,
+              1,
+              0,
+              1,
+              1,
+              1,
+              3,
+              4,
+              1,
+              11
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 0,
+            "residency_redirects": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0
+          }
+        },
+        "cargo": {
+          "seconds": 36.262130301999996,
+          "allDemandFaults": 933475,
+          "faultsOn16And17": 64267,
+          "shareOfAllFaultsOn16And17": 0.06884705000133909,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                0,
+                9001
+              ],
+              [
+                17,
+                5003,
+                4612
+              ],
+              [
+                161,
+                3369,
+                3739
+              ],
+              [
+                163,
+                8523,
+                6817
+              ],
+              [
+                313,
+                3803,
+                3269
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                34421,
+                0
+              ],
+              [
+                17,
+                6132,
+                5098
+              ],
+              [
+                161,
+                11117,
+                3643
+              ],
+              [
+                163,
+                7393,
+                7179
+              ],
+              [
+                313,
+                5273,
+                3661
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 43422,
+            "17": 20845,
+            "161": 21868,
+            "163": 29912,
+            "313": 16006
+          },
+          "allWaitedGrants": 802528,
+          "meanGrantUs": 49.45952678785039,
+          "payloadBytes": 27739160576,
+          "guestBusyJiffies": {
+            "primaryHost": 5075,
+            "secondaryHost": 5936,
+            "perCpu": [
+              158,
+              645,
+              588,
+              567,
+              571,
+              273,
+              283,
+              131,
+              134,
+              541,
+              461,
+              164,
+              559,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              212,
+              373,
+              400,
+              444,
+              448,
+              418,
+              297,
+              475,
+              178,
+              146,
+              215,
+              130,
+              389,
+              709,
+              154,
+              182,
+              136,
+              124,
+              140,
+              366
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 209,
+            "residency_redirects": 221,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 15,
+            "moved_to_1": 206
+          }
+        },
+        "shaReaders": {
+          "seconds": 3.536535355,
+          "allDemandFaults": 434665,
+          "faultsOn16And17": 7932,
+          "shareOfAllFaultsOn16And17": 0.01824853622904996,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                0,
+                703
+              ],
+              [
+                17,
+                892,
+                639
+              ],
+              [
+                161,
+                52,
+                52
+              ],
+              [
+                163,
+                750,
+                364
+              ],
+              [
+                313,
+                328,
+                317
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                3788,
+                0
+              ],
+              [
+                17,
+                1440,
+                470
+              ],
+              [
+                161,
+                221,
+                53
+              ],
+              [
+                163,
+                718,
+                394
+              ],
+              [
+                313,
+                574,
+                203
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 4491,
+            "17": 3441,
+            "161": 378,
+            "163": 2226,
+            "313": 1422
+          },
+          "allWaitedGrants": 319439,
+          "meanGrantUs": 121.71154445136631,
+          "payloadBytes": 12282691584,
+          "guestBusyJiffies": {
+            "primaryHost": 4069,
+            "secondaryHost": 4228,
+            "perCpu": [
+              132,
+              241,
+              169,
+              223,
+              179,
+              302,
+              180,
+              198,
+              254,
+              221,
+              226,
+              212,
+              208,
+              163,
+              191,
+              208,
+              142,
+              191,
+              210,
+              219,
+              214,
+              149,
+              234,
+              219,
+              210,
+              233,
+              209,
+              188,
+              207,
+              146,
+              149,
+              247,
+              245,
+              233,
+              230,
+              247,
+              246,
+              229,
+              172,
+              221
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 254,
+            "residency_redirects": 222,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 15,
+            "moved_to_1": 207
+          }
+        },
+        "sort": {
+          "seconds": 1.9422728070000013,
+          "allDemandFaults": 31455,
+          "faultsOn16And17": 1277,
+          "shareOfAllFaultsOn16And17": 0.04059767922428867,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                0,
+                324
+              ],
+              [
+                17,
+                167,
+                110
+              ],
+              [
+                161,
+                81,
+                85
+              ],
+              [
+                163,
+                4,
+                5
+              ],
+              [
+                313,
+                120,
+                167
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                395,
+                0
+              ],
+              [
+                17,
+                119,
+                162
+              ],
+              [
+                161,
+                88,
+                89
+              ],
+              [
+                163,
+                6,
+                4
+              ],
+              [
+                313,
+                175,
+                117
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 719,
+            "17": 558,
+            "161": 343,
+            "163": 19,
+            "313": 579
+          },
+          "allWaitedGrants": 30959,
+          "meanGrantUs": 43.364696340321075,
+          "payloadBytes": 1064763392,
+          "guestBusyJiffies": {
+            "primaryHost": 128,
+            "secondaryHost": 89,
+            "perCpu": [
+              82,
+              46,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              47,
+              42,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 271,
+            "residency_redirects": 223,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 16,
+            "moved_to_1": 207
+          }
+        }
+      },
+      "sessionWallSeconds": 59.138539,
+      "hostPressure": {
+        "elapsedNs": 59138539000,
+        "before": {
+          "primary": {
+            "load1m": 1.1,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.01,
+              "avg300": 0.08,
+              "total": 178004637.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3296391,
+              2604,
+              1411986,
+              92321794,
+              1926525,
+              0,
+              115654,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12882576655804,
+            "portReceivedBytes": 10131002919872
+          },
+          "secondary": {
+            "load1m": 2.23,
+            "cpuSome": {
+              "avg10": 0.02,
+              "avg60": 0.02,
+              "avg300": 0.0,
+              "total": 99660508.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1949915,
+              2115,
+              1361317,
+              91774755,
+              441106,
+              0,
+              4655,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10131002919872,
+            "portReceivedBytes": 12882576655804
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 2.55,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.04,
+              "avg300": 0.07,
+              "total": 178268321.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3305456,
+              2607,
+              1415903,
+              92423373,
+              1928918,
+              0,
+              115847,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12906911276404,
+            "portReceivedBytes": 10153695100608
+          },
+          "secondary": {
+            "load1m": 1.81,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 99899657.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1958052,
+              2115,
+              1364953,
+              91880000,
+              441622,
+              0,
+              4668,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10153695100608,
+            "portReceivedBytes": 12906911276404
+          }
+        }
+      }
+    },
+    {
+      "id": "align-04-control",
+      "mode": "control",
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "coldLibrarySHA256": {
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "readersStdoutSHA256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortStdoutSHA256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 2.849597855,
+          "allDemandFaults": 38102,
+          "faultsOn16And17": 2486,
+          "shareOfAllFaultsOn16And17": 0.06524591884940423,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                59,
+                572
+              ],
+              [
+                17,
+                109,
+                258
+              ],
+              [
+                161,
+                172,
+                183
+              ],
+              [
+                163,
+                28,
+                27
+              ],
+              [
+                313,
+                354,
+                273
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                921,
+                44
+              ],
+              [
+                17,
+                441,
+                82
+              ],
+              [
+                161,
+                225,
+                184
+              ],
+              [
+                163,
+                31,
+                21
+              ],
+              [
+                313,
+                435,
+                257
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 1596,
+            "17": 890,
+            "161": 764,
+            "163": 107,
+            "313": 1319
+          },
+          "allWaitedGrants": 34338,
+          "meanGrantUs": 46.68065262973965,
+          "payloadBytes": 1282015232,
+          "guestBusyJiffies": {
+            "primaryHost": 24,
+            "secondaryHost": 16,
+            "perCpu": [
+              16,
+              2,
+              1,
+              0,
+              2,
+              0,
+              0,
+              0,
+              3,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              1,
+              1,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              1,
+              1,
+              0,
+              1,
+              1,
+              1,
+              6,
+              1
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 5,
+            "residency_redirects": 37,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 37,
+            "moved_to_1": 0
+          }
+        },
+        "cargo": {
+          "seconds": 12.087833051000002,
+          "allDemandFaults": 84879,
+          "faultsOn16And17": 3570,
+          "shareOfAllFaultsOn16And17": 0.04205987346693529,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                34,
+                892
+              ],
+              [
+                17,
+                210,
+                686
+              ],
+              [
+                161,
+                233,
+                238
+              ],
+              [
+                163,
+                366,
+                1542
+              ],
+              [
+                313,
+                496,
+                734
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                942,
+                16
+              ],
+              [
+                17,
+                694,
+                96
+              ],
+              [
+                161,
+                246,
+                231
+              ],
+              [
+                163,
+                1205,
+                99
+              ],
+              [
+                313,
+                738,
+                293
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 1884,
+            "17": 1686,
+            "161": 948,
+            "163": 3212,
+            "313": 2261
+          },
+          "allWaitedGrants": 75072,
+          "meanGrantUs": 61.69412473358909,
+          "payloadBytes": 2549940224,
+          "guestBusyJiffies": {
+            "primaryHost": 4249,
+            "secondaryHost": 100,
+            "perCpu": [
+              391,
+              326,
+              457,
+              281,
+              423,
+              265,
+              463,
+              371,
+              287,
+              208,
+              124,
+              155,
+              122,
+              84,
+              76,
+              42,
+              39,
+              57,
+              39,
+              39,
+              34,
+              51,
+              7,
+              6,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              2,
+              0
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 84,
+            "residency_redirects": 238,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 238,
+            "moved_to_1": 0
+          }
+        },
+        "shaReaders": {
+          "seconds": 1.7621186239999989,
+          "allDemandFaults": 138271,
+          "faultsOn16And17": 5458,
+          "shareOfAllFaultsOn16And17": 0.039473208409572504,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                60,
+                521
+              ],
+              [
+                17,
+                255,
+                256
+              ],
+              [
+                161,
+                43,
+                50
+              ],
+              [
+                163,
+                169,
+                185
+              ],
+              [
+                313,
+                298,
+                194
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                3697,
+                25
+              ],
+              [
+                17,
+                513,
+                131
+              ],
+              [
+                161,
+                270,
+                44
+              ],
+              [
+                163,
+                324,
+                118
+              ],
+              [
+                313,
+                485,
+                121
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 4303,
+            "17": 1155,
+            "161": 407,
+            "163": 796,
+            "313": 1098
+          },
+          "allWaitedGrants": 96629,
+          "meanGrantUs": 77.34298493205974,
+          "payloadBytes": 3459317760,
+          "guestBusyJiffies": {
+            "primaryHost": 1593,
+            "secondaryHost": 1454,
+            "perCpu": [
+              50,
+              9,
+              62,
+              118,
+              102,
+              129,
+              60,
+              60,
+              93,
+              60,
+              120,
+              60,
+              59,
+              60,
+              60,
+              72,
+              98,
+              67,
+              115,
+              139,
+              68,
+              74,
+              124,
+              120,
+              70,
+              55,
+              63,
+              47,
+              48,
+              58,
+              57,
+              61,
+              54,
+              54,
+              51,
+              68,
+              55,
+              60,
+              131,
+              136
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 118,
+            "residency_redirects": 283,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 283,
+            "moved_to_1": 0
+          }
+        },
+        "sort": {
+          "seconds": 0.7755793740000009,
+          "allDemandFaults": 1337,
+          "faultsOn16And17": 56,
+          "shareOfAllFaultsOn16And17": 0.041884816753926704,
+          "trackedFaultsByRole": {
+            "primary": [
+              [
+                16,
+                0,
+                17
+              ],
+              [
+                17,
+                0,
+                12
+              ],
+              [
+                161,
+                3,
+                3
+              ],
+              [
+                163,
+                0,
+                0
+              ],
+              [
+                313,
+                8,
+                8
+              ]
+            ],
+            "secondary": [
+              [
+                16,
+                17,
+                0
+              ],
+              [
+                17,
+                10,
+                0
+              ],
+              [
+                161,
+                3,
+                3
+              ],
+              [
+                163,
+                0,
+                0
+              ],
+              [
+                313,
+                7,
+                5
+              ]
+            ]
+          },
+          "sumFaultsByPage": {
+            "16": 34,
+            "17": 22,
+            "161": 12,
+            "163": 0,
+            "313": 28
+          },
+          "allWaitedGrants": 1307,
+          "meanGrantUs": 125.46386381025248,
+          "payloadBytes": 24772608,
+          "guestBusyJiffies": {
+            "primaryHost": 110,
+            "secondaryHost": 0,
+            "perCpu": [
+              55,
+              18,
+              20,
+              17,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "placementCounters": {
+            "residency_samples": 132,
+            "residency_redirects": 303,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 303,
+            "moved_to_1": 0
+          }
+        }
+      },
+      "sessionWallSeconds": 26.609605292,
+      "hostPressure": {
+        "elapsedNs": 26609605292,
+        "before": {
+          "primary": {
+            "load1m": 2.43,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.04,
+              "avg300": 0.07,
+              "total": 178268729.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3305457,
+              2607,
+              1415904,
+              92423661,
+              1928918,
+              0,
+              115847,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12906911276404,
+            "portReceivedBytes": 10153695100608
+          },
+          "secondary": {
+            "load1m": 1.81,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 99900340.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1958053,
+              2115,
+              1364954,
+              91880289,
+              441622,
+              0,
+              4668,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10153695100608,
+            "portReceivedBytes": 12906911276404
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 3.36,
+            "cpuSome": {
+              "avg10": 0.23,
+              "avg60": 0.13,
+              "avg300": 0.09,
+              "total": 178472860.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3315290,
+              2607,
+              1417256,
+              92465042,
+              1929065,
+              0,
+              115926,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12912031554784,
+            "portReceivedBytes": 10156687774340
+          },
+          "secondary": {
+            "load1m": 1.23,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.02,
+              "avg300": 0.0,
+              "total": 99981698.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1959487,
+              2115,
+              1365998,
+              91930616,
+              441859,
+              0,
+              4674,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10156687774340,
+            "portReceivedBytes": 12912031554784
+          }
+        }
+      }
+    }
+  ],
+  "medianSeconds": {
+    "control": {
+      "boot": 3.1709541285,
+      "cargo": 23.6155410365,
+      "shaReaders": 2.1040125409999986,
+      "sort": 0.9412336795000011
+    },
+    "aligned": {
+      "boot": 3.4721583999999996,
+      "cargo": 33.4980596215,
+      "shaReaders": 3.1601884470000003,
+      "sort": 2.0188763820000024
+    }
+  },
+  "pairedRatiosAlignedOverControl": [
+    {
+      "boot": {
+        "seconds": 0.8635378869166165,
+        "allDemandFaults": 0.906473218427058,
+        "faultsOn16And17": 0.8269347958561852,
+        "shareOfAllFaultsOn16And17": 0.9122550772003056,
+        "allWaitedGrants": 0.9385234787325031,
+        "payloadBytes": 0.9442681036391821
+      },
+      "cargo": {
+        "seconds": 0.8745346487958539,
+        "allDemandFaults": 0.7033226058016542,
+        "faultsOn16And17": 0.8238658933820608,
+        "shareOfAllFaultsOn16And17": 1.1713911746701362,
+        "allWaitedGrants": 0.7204511489481281,
+        "payloadBytes": 0.7199608591793858
+      },
+      "shaReaders": {
+        "seconds": 1.1381635343799412,
+        "allDemandFaults": 1.3735115280239132,
+        "faultsOn16And17": 0.6430793157076206,
+        "shareOfAllFaultsOn16And17": 0.46820088698696705,
+        "allWaitedGrants": 1.2572741742225084,
+        "payloadBytes": 1.2952075646686425
+      },
+      "sort": {
+        "seconds": 1.8931273854237392,
+        "allDemandFaults": 3.562800792677173,
+        "faultsOn16And17": 1.3672480620155039,
+        "shareOfAllFaultsOn16And17": 0.38375652796128445,
+        "allWaitedGrants": 3.608439067571555,
+        "payloadBytes": 3.431776047460141
+      }
+    },
+    {
+      "boot": {
+        "seconds": 1.3786417083753737,
+        "allDemandFaults": 1.494908403758333,
+        "faultsOn16And17": 1.16532582461786,
+        "shareOfAllFaultsOn16And17": 0.779529917477303,
+        "allWaitedGrants": 1.5079503756770924,
+        "payloadBytes": 1.4932522236990082
+      },
+      "cargo": {
+        "seconds": 2.999886757949565,
+        "allDemandFaults": 10.997714393430648,
+        "faultsOn16And17": 18.001960784313727,
+        "shareOfAllFaultsOn16And17": 1.6368820047797368,
+        "allWaitedGrants": 10.690110826939472,
+        "payloadBytes": 10.878357192423346
+      },
+      "shaReaders": {
+        "seconds": 2.006979159536993,
+        "allDemandFaults": 3.1435731281324357,
+        "faultsOn16And17": 1.4532795895932575,
+        "shareOfAllFaultsOn16And17": 0.4623018235483633,
+        "allWaitedGrants": 3.305829512879156,
+        "payloadBytes": 3.5506109690252914
+      },
+      "sort": {
+        "seconds": 2.504286307902767,
+        "allDemandFaults": 23.526551982049366,
+        "faultsOn16And17": 22.803571428571427,
+        "shareOfAllFaultsOn16And17": 0.9692695914798919,
+        "allWaitedGrants": 23.68706962509564,
+        "payloadBytes": 42.98148148148148
+      }
+    }
+  ]
+}
