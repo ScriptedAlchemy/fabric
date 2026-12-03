@@ -72,8 +72,9 @@ export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fab
   let vm;
   try {
     vm = await bootClusterKernel(bytes, {
-      cpus, primaryCpus, memoryMiB, restore, signal, numa: Boolean(fabric.reserve) || policy.placement === "learned" || numa,
-      residencyAffinity: policy.placement === "learned" || residencyAffinity, placement: policy.placement ?? placement,
+      cpus, primaryCpus, memoryMiB, restore, signal, numa: Boolean(fabric.reserve) || policy.placement !== undefined || numa,
+      residencyAffinity: policy.placement === undefined ? residencyAffinity : policy.placement === "learned",
+      placement: policy.placement === "numa" ? undefined : policy.placement ?? placement,
       disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress,
       bundledCpuLimit: kernel === undefined && base === undefined ? __UNKERNEL_BUNDLED_CPU_LIMIT__ : undefined,
       peer: { control: peer.control, paging: peer.paging, regionOwners: peer.regionOwners, addLeaf: peer.addLeaf, abortLeaf: peer.abortLeaf }, attach, workerSource, policy, capabilities,

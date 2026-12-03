@@ -2,7 +2,7 @@
 // machine never runs anything on a server; connect() names the service that
 // accepts work, authenticates with a bearer token and streams progress. The
 // same code runs in browsers and Node.
-import { learnedPlacement, placementCapacity } from "./policy.mjs";
+import { needsNumaPlacement, placementCapacity } from "./policy.mjs";
 import { FabricUnavailableError } from "./errors.mjs";
 
 // The provider client and its consuming pool can come from separate federation bundles.
@@ -109,7 +109,7 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
       return (await request("v1/advert", { signal })).json();
     },
     async run(command, args = [], { cpus, memoryMiB, hosts, peers, policy, input, env, cwd, user, signal, onEvent = () => {}, [submissionGuard]: guard } = {}) {
-      const learned = learnedPlacement(policy, { hosts: 1 + (peers?.length ?? 0), cpus, memoryMiB });
+      const numa = needsNumaPlacement(policy, { hosts: 1 + (peers?.length ?? 0), cpus, memoryMiB });
       let selected;
       if (peers !== undefined) {
         if (!Array.isArray(peers) || !peers.length) throw new TypeError("Select at least one peer provider");
@@ -135,7 +135,7 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
         let advert;
         try { advert = await (await request("v1/advert", { signal: guard?.signal ?? signal })).json(); }
         finally { guard?.check(); }
-        if (learned && count > placementCapacity(advert.kernel, memoryMiB ?? Math.min(2048, advert.maxGuestMemoryMiB))) {
+        if (numa && count > placementCapacity(advert.kernel, memoryMiB ?? Math.min(2048, advert.maxGuestMemoryMiB))) {
           throw new FabricUnavailableError("learnedPlacement", "the primary lacks the requested residency kernel width or NUMA sections");
         }
         if (advert.api !== 1 || !Array.isArray(advert.trustedPeers)) {
