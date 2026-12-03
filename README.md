@@ -258,6 +258,8 @@ console.log(result.stdout, result.fabric.placement.kwmove.residency_redirects);
 
 Use matching wasm32 residency kernels. Each provider advertises `kernel.maxResidencyMembers`. The original two-node kernel supports a direct pair. Groups and reserved slots require a group kernel wide enough for all members, and reserved slots also require CPU hot-add support.
 
+On two RDMA-connected Sparks, this policy reduced a 10+10-vCPU cold Cargo build from 54.1 to 23.1 seconds and from 67.3 to 40.4 seconds in reverse order. Those trials used raw pages and a fixed 200 µs ownership hold. [20-vCPU measurements and settings](demos/cluster/BENCHMARKS.md#ten-vcpus-from-each-spark)
+
 For learned placement through Federation, request the wake-up policy when selecting the guest. The primary and peers must serve the same wasm32 N-way residency kernel (build with `scripts/build-kernel.sh --fabric-group` and set `UNKERNEL_KERNEL_FILE=build/unkernel-fabric-group.wasm` when bundling each Node remote).
 
 ```js
