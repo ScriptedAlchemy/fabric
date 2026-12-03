@@ -407,6 +407,21 @@ Total user and system CPU time across both Node processes and their bridges, inc
 
 Run `scripts/fabric-launch.mjs` with two Linux stages and `--program demos/fabric/page-latency.mjs`. Select `transport.kind: "rdma"` and the interface and peer addresses in the spec. Set `payload` to `"compressible"` or `"random"`. [Benchmark program](../fabric/page-latency.mjs)
 
+### Two Sparks: no placement policy beat Linux alone
+
+An 8-vCPU guest (four vCPUs on each Spark, 2 GiB) ran three unpinned shell workloads on direct RDMA under four policies, three runs each in rotated order. Every arm used one residency kernel (`feed29df3467dc89…`, built without the group waiter buckets) and the same page policy, including a 200 µs page hold: without the hold one smoke run spent 530 s in 15 million page waits on eight processes that share no data, which would have hidden any placement effect. Another project's Ray worker and Rust build held Spark A at a load near 21 throughout. Output hashes matched in all twelve runs. Medians with ranges. [All rows](results/placement-arms.csv)
+
+| Workload | Linux alone | Fixed locality | Cost-based, cold | Cost-based, restored |
+| --- | ---: | ---: | ---: | ---: |
+| Independent pipelines (s) | 27.8 (24.3–28.6) | 28.7 (27.5–30.2) | 27.6 (24.9–28.9) | 24.6 (24.5–29.0) |
+| Shared writes (s) | 5.0 (4.7–5.1) | 3.6 (2.8–6.3) | 4.7 (4.6–4.9) | 4.9 (4.6–5.1) |
+| Independent CPU jobs (s) | 26.0 (22.2–30.3) | 18.7 (14.0–32.9) | 20.5 (19.2–22.2) | 28.7 (27.3–30.7) |
+| Placements changed per run | 0 | 115–210 | 13–14, all exploration | 15–17, 0–3 not exploration |
+
+No arm differs measurably from Linux alone. The two cost-based arms run the same policy and still differ by 8 s on the CPU jobs, which bounds the noise, and every other difference is inside it. The cost-based policy made 187–376 priced decisions per run and almost never moved a task by price: page waits were 45–133 µs, far below the default 1,200 µs migration price. The restored runs loaded the saved calibration and continued it (16, 30, then 39 logged outcomes). Each run logged only 9–16 outcomes, too few for any stratum to override the prices.
+
+Both residency policies therefore stay opt-in. The cost model's prices are untested where they matter: on links slow enough for a move to pay.
+
 ## Browser ownership model
 
 Chrome 159.0.8154.33 on the Apple Metal 3 hardware adapter ran the portable 91-weight predictor with both backends. Each cell is median wall time per batch over 13 samples of eight awaited calls after five warm-up samples. The order of the backends alternated. Both received the same synthetic page observations and returned probabilities to JavaScript. Timings include input packing and GPU readback. These calls used the in-memory model. The timing excludes IndexedDB persistence.
