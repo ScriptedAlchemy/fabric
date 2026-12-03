@@ -1,0 +1,583 @@
+{
+  "scope": "Cost of allowing the live trained ownership classifier to request early write ownership during a cold CSS-module-lexer Cargo build.",
+  "runtimeCommit": "f450c851da72c75d29bab60040dd8860c552bd0a",
+  "kernelSha256": "a8a32915900a23f674ef0c8a303c0c1a3bb0fbc6a239e712f76db9bb13171f39",
+  "instrumentedInputsSha256": {
+    "demos/fabric/host.mjs": "81c897ebfb9efc1a8ffa0ec690644499a2acb4d12f6ba0523981442c27ad05c2",
+    "demos/cluster/rspack-learning.mjs": "43fccb7e3adf51617ce1fcbaf7c9db788d5829435abcc68909f8280d332ce454",
+    "native/pager.cc": "b73b510fd7e04424ef854113c36dcb9c71ef655425b2d76bdf13d2204c53c7b7"
+  },
+  "nativePagerSha256": {
+    "primary": "729154f2244bf441335d1c789fd7cbc88e3c92b20474c581507ca22c59b632d7",
+    "secondary": "4214bc91ad046ba2cb90f63a2eb6d1a59f941f1504cdc85389a247ee9144b07d"
+  },
+  "settings": {
+    "cpuRanges": [
+      [
+        0,
+        19
+      ],
+      [
+        20,
+        39
+      ]
+    ],
+    "guestMemoryMiB": 16384,
+    "numa": true,
+    "residencyAffinity": false,
+    "JIT": true,
+    "cargoJobs": "automatic",
+    "transport": "direct RDMA",
+    "holdUs": 200,
+    "compression": "off",
+    "ownership": "logistic"
+  },
+  "method": [
+    "The order was observe, early, early, observe, disabled, early, disabled. Both enabled modes shared one authoritative model, updated during boot, workload and normal checkpoints. Observation-only arms suppressed early writes. Disabled arms neither loaded nor updated the model, and its record and coefficients were verified unchanged across each disabled arm. Source paths, kernel, linked programs, on-disk inputs, target path and output digests were identical.",
+    "Each Cargo build used a new tmpfs mounted at the usual target path, while the completed Rspack disk was opened read-only and mounted ro,noload. Five new libraries were hashed after each timed Cargo build.",
+    "The model weights changed over the run; no frozen-model paired test was performed. Audit precision describes held-out positive ownership recommendations for which a label arrived. The Brier score uses all evaluated outcomes in its own arm. Early writes change which outcomes can subsequently be labeled, so the scores are conditional on the policy.",
+    "Payload GB adds sent payload bytes across both hosts; pager wait duration sums concurrent waits. Linux CPU affinity was unrestricted."
+  ],
+  "modelAtStart": {
+    "shape": {
+      "kernel": "a8a32915900a23f674ef0c8a303c0c1a3bb0fbc6a239e712f76db9bb13171f39",
+      "cpus": 40,
+      "primaryCpus": 20,
+      "memoryMiB": 16384,
+      "numa": true
+    },
+    "primary": {
+      "trained": 148249380,
+      "addressScores": 51018,
+      "weightsSha256": "209d320d940b424f986f2b4175e433504e2ce8649272b65a6783c2e2f468f787"
+    },
+    "secondary": {
+      "trained": 189801239,
+      "addressScores": 54342,
+      "weightsSha256": "480f2f5a0629e85342c5d1fa06102469aba7420f10f24c2171c138a291025fb4"
+    }
+  },
+  "modelAtEnd": {
+    "shape": {
+      "kernel": "a8a32915900a23f674ef0c8a303c0c1a3bb0fbc6a239e712f76db9bb13171f39",
+      "cpus": 40,
+      "primaryCpus": 20,
+      "memoryMiB": 16384,
+      "numa": true
+    },
+    "primary": {
+      "trained": 150861707,
+      "addressScores": 56577,
+      "weightsSha256": "c134322a72d165058b3290a15f779129c997502ed687466ad489fb901499be44"
+    },
+    "secondary": {
+      "trained": 193231294,
+      "addressScores": 59759,
+      "weightsSha256": "25bf8374b899a37f0f4c3b14d18145415af9cd0774546d22b5406616f3c59f44"
+    }
+  },
+  "disabledArmsModelUnchanged": {
+    "5": {
+      "verified": true,
+      "sqliteSha256": "14973b678a4e1b5fc74d81df81270c18656de619c486f641d0b78abb6f21cf9b",
+      "primaryTrainingCount": 150462029,
+      "secondaryTrainingCount": 192735012
+    },
+    "7": {
+      "verified": true,
+      "sqliteSha256": "fc6b5bad496f7657443cfe9439fc4605c368ddd1226777fa2c573dcbd5985b41",
+      "primaryTrainingCount": 150861707,
+      "secondaryTrainingCount": 193231294
+    }
+  },
+  "runs": [
+    {
+      "id": "ownership-1-observe",
+      "mode": "observe",
+      "speculativeOwnership": false,
+      "bootUtc": "2026-12-03T21:29:59.770+00:00",
+      "coldLibrarySha256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "beforeCargoTrainingCount": {
+        "primary": 148273236,
+        "secondary": 189830986
+      },
+      "afterCargoTrainingCount": {
+        "primary": 149025443,
+        "secondary": 190736725
+      },
+      "loadAverage1mAtCargoEnd": {
+        "primary": 4.9,
+        "secondary": 1.37
+      },
+      "metrics": {
+        "seconds": 78.5936,
+        "payloadGB": 126.048993,
+        "meanWaitUs": 49.025,
+        "waitsPerSecond": 45319.89,
+        "waited": 3561851,
+        "waitNs": 174618121470,
+        "wireBytesSent": 126048993280,
+        "ownershipPredictions": 0,
+        "ownershipAudited": 478560,
+        "ownershipCorrect": 422446,
+        "ownershipMlObserved": 1660218,
+        "ownershipMlEvaluated": 1657946,
+        "ownershipMlBrierSum": 280868.2590972881,
+        "auditPrecision": 0.882744,
+        "brier": 0.16940736
+      },
+      "endpointMetrics": {
+        "primary": {
+          "waited": 1787052,
+          "waitNs": 82301114945,
+          "wireBytesSent": 68579164160,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 257113,
+          "ownershipCorrect": 227565,
+          "ownershipMlObserved": 752571,
+          "ownershipMlEvaluated": 752207,
+          "ownershipMlBrierSum": 127801.05669666917
+        },
+        "secondary": {
+          "waited": 1774799,
+          "waitNs": 92317006525,
+          "wireBytesSent": 57469829120,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 221447,
+          "ownershipCorrect": 194881,
+          "ownershipMlObserved": 907647,
+          "ownershipMlEvaluated": 905739,
+          "ownershipMlBrierSum": 153067.2024006189
+        }
+      }
+    },
+    {
+      "id": "ownership-2-early",
+      "mode": "early",
+      "speculativeOwnership": true,
+      "bootUtc": "2026-12-03T21:31:27.599+00:00",
+      "coldLibrarySha256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "beforeCargoTrainingCount": {
+        "primary": 149040446,
+        "secondary": 190760223
+      },
+      "afterCargoTrainingCount": {
+        "primary": 149469708,
+        "secondary": 191426957
+      },
+      "loadAverage1mAtCargoEnd": {
+        "primary": 4.45,
+        "secondary": 1.77
+      },
+      "metrics": {
+        "seconds": 66.5689,
+        "payloadGB": 108.176409,
+        "meanWaitUs": 57.785,
+        "waitsPerSecond": 41043.09,
+        "waited": 2732193,
+        "waitNs": 157879426621,
+        "wireBytesSent": 108176408576,
+        "ownershipPredictions": 325808,
+        "ownershipAudited": 105104,
+        "ownershipCorrect": 88057,
+        "ownershipMlObserved": 1424207,
+        "ownershipMlEvaluated": 1095996,
+        "ownershipMlBrierSum": 203949.9910996628,
+        "auditPrecision": 0.837808,
+        "brier": 0.18608644
+      },
+      "endpointMetrics": {
+        "primary": {
+          "waited": 1350452,
+          "waitNs": 71985988583,
+          "wireBytesSent": 61089251328,
+          "ownershipPredictions": 184596,
+          "ownershipAudited": 59887,
+          "ownershipCorrect": 50800,
+          "ownershipMlObserved": 614337,
+          "ownershipMlEvaluated": 429262,
+          "ownershipMlBrierSum": 82699.36611260977
+        },
+        "secondary": {
+          "waited": 1381741,
+          "waitNs": 85893438038,
+          "wireBytesSent": 47087157248,
+          "ownershipPredictions": 141212,
+          "ownershipAudited": 45217,
+          "ownershipCorrect": 37257,
+          "ownershipMlObserved": 809870,
+          "ownershipMlEvaluated": 666734,
+          "ownershipMlBrierSum": 121250.62498705302
+        }
+      }
+    },
+    {
+      "id": "ownership-3-early",
+      "mode": "early",
+      "speculativeOwnership": true,
+      "bootUtc": "2026-12-03T21:32:42.685+00:00",
+      "coldLibrarySha256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "beforeCargoTrainingCount": {
+        "primary": 149486203,
+        "secondary": 191453334
+      },
+      "afterCargoTrainingCount": {
+        "primary": 149906893,
+        "secondary": 192034861
+      },
+      "loadAverage1mAtCargoEnd": {
+        "primary": 2.98,
+        "secondary": 1.47
+      },
+      "metrics": {
+        "seconds": 63.0263,
+        "payloadGB": 100.476846,
+        "meanWaitUs": 60.106,
+        "waitsPerSecond": 39940.76,
+        "waited": 2517317,
+        "waitNs": 151305925257,
+        "wireBytesSent": 100476846080,
+        "ownershipPredictions": 300107,
+        "ownershipAudited": 96482,
+        "ownershipCorrect": 80904,
+        "ownershipMlObserved": 1305025,
+        "ownershipMlEvaluated": 1002217,
+        "ownershipMlBrierSum": 188885.54081948238,
+        "auditPrecision": 0.83854,
+        "brier": 0.18846771
+      },
+      "endpointMetrics": {
+        "primary": {
+          "waited": 1249576,
+          "waitNs": 70341007737,
+          "wireBytesSent": 55278501888,
+          "ownershipPredictions": 164739,
+          "ownershipAudited": 53369,
+          "ownershipCorrect": 45228,
+          "ownershipMlObserved": 585896,
+          "ownershipMlEvaluated": 420690,
+          "ownershipMlBrierSum": 81452.7274764261
+        },
+        "secondary": {
+          "waited": 1267741,
+          "waitNs": 80964917520,
+          "wireBytesSent": 45198344192,
+          "ownershipPredictions": 135368,
+          "ownershipAudited": 43113,
+          "ownershipCorrect": 35676,
+          "ownershipMlObserved": 719129,
+          "ownershipMlEvaluated": 581527,
+          "ownershipMlBrierSum": 107432.81334305629
+        }
+      }
+    },
+    {
+      "id": "ownership-4-observe",
+      "mode": "observe",
+      "speculativeOwnership": false,
+      "bootUtc": "2026-12-03T21:33:54.556+00:00",
+      "coldLibrarySha256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "beforeCargoTrainingCount": {
+        "primary": 149939801,
+        "secondary": 192076270
+      },
+      "afterCargoTrainingCount": {
+        "primary": 150459466,
+        "secondary": 192732006
+      },
+      "loadAverage1mAtCargoEnd": {
+        "primary": 2.87,
+        "secondary": 1.66
+      },
+      "metrics": {
+        "seconds": 50.0051,
+        "payloadGB": 91.061879,
+        "meanWaitUs": 55.049,
+        "waitsPerSecond": 50963.96,
+        "waited": 2548460,
+        "waitNs": 140289428185,
+        "wireBytesSent": 91061878784,
+        "ownershipPredictions": 0,
+        "ownershipAudited": 301192,
+        "ownershipCorrect": 263372,
+        "ownershipMlObserved": 1176979,
+        "ownershipMlEvaluated": 1175401,
+        "ownershipMlBrierSum": 204723.86661250563,
+        "auditPrecision": 0.874432,
+        "brier": 0.17417364
+      },
+      "endpointMetrics": {
+        "primary": {
+          "waited": 1281146,
+          "waitNs": 65900716338,
+          "wireBytesSent": 50563448832,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 169224,
+          "ownershipCorrect": 148619,
+          "ownershipMlObserved": 519958,
+          "ownershipMlEvaluated": 519665,
+          "ownershipMlBrierSum": 90993.02240380058
+        },
+        "secondary": {
+          "waited": 1267314,
+          "waitNs": 74388711847,
+          "wireBytesSent": 40498429952,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 131968,
+          "ownershipCorrect": 114753,
+          "ownershipMlObserved": 657021,
+          "ownershipMlEvaluated": 655736,
+          "ownershipMlBrierSum": 113730.84420870504
+        }
+      }
+    },
+    {
+      "id": "ownership-5-disabled",
+      "mode": "disabled",
+      "speculativeOwnership": false,
+      "bootUtc": "2026-12-03T21:34:59.288+00:00",
+      "coldLibrarySha256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "beforeCargoTrainingCount": {
+        "primary": 0,
+        "secondary": 0
+      },
+      "afterCargoTrainingCount": {
+        "primary": 0,
+        "secondary": 0
+      },
+      "loadAverage1mAtCargoEnd": {
+        "primary": 2.65,
+        "secondary": 1.57
+      },
+      "metrics": {
+        "seconds": 49.7615,
+        "payloadGB": 78.619738,
+        "meanWaitUs": 52.161,
+        "waitsPerSecond": 44411.27,
+        "waited": 2209970,
+        "waitNs": 115273495365,
+        "wireBytesSent": 78619738112,
+        "ownershipPredictions": 0,
+        "ownershipAudited": 0,
+        "ownershipCorrect": 0,
+        "ownershipMlObserved": 0,
+        "ownershipMlEvaluated": 0,
+        "ownershipMlBrierSum": 0,
+        "auditPrecision": null,
+        "brier": null
+      },
+      "endpointMetrics": {
+        "primary": {
+          "waited": 1108603,
+          "waitNs": 54968106828,
+          "wireBytesSent": 42471194624,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "secondary": {
+          "waited": 1101367,
+          "waitNs": 60305388537,
+          "wireBytesSent": 36148543488,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      }
+    },
+    {
+      "id": "ownership-6-early",
+      "mode": "early",
+      "speculativeOwnership": true,
+      "bootUtc": "2026-12-03T21:36:01.462+00:00",
+      "coldLibrarySha256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "beforeCargoTrainingCount": {
+        "primary": 150484573,
+        "secondary": 192765957
+      },
+      "afterCargoTrainingCount": {
+        "primary": 150860622,
+        "secondary": 193229012
+      },
+      "loadAverage1mAtCargoEnd": {
+        "primary": 2.82,
+        "secondary": 2.19
+      },
+      "metrics": {
+        "seconds": 46.4722,
+        "payloadGB": 81.326703,
+        "meanWaitUs": 61.365,
+        "waitsPerSecond": 44448.79,
+        "waited": 2065634,
+        "waitNs": 126757415026,
+        "wireBytesSent": 81326702592,
+        "ownershipPredictions": 229430,
+        "ownershipAudited": 73418,
+        "ownershipCorrect": 61219,
+        "ownershipMlObserved": 1070469,
+        "ownershipMlEvaluated": 839104,
+        "ownershipMlBrierSum": 155035.79311610654,
+        "auditPrecision": 0.833842,
+        "brier": 0.1847635
+      },
+      "endpointMetrics": {
+        "primary": {
+          "waited": 1031521,
+          "waitNs": 59811243694,
+          "wireBytesSent": 43542642688,
+          "ownershipPredictions": 119721,
+          "ownershipAudited": 38329,
+          "ownershipCorrect": 32125,
+          "ownershipMlObserved": 496272,
+          "ownershipMlEvaluated": 376049,
+          "ownershipMlBrierSum": 72143.2217989804
+        },
+        "secondary": {
+          "waited": 1034113,
+          "waitNs": 66946171332,
+          "wireBytesSent": 37784059904,
+          "ownershipPredictions": 109709,
+          "ownershipAudited": 35089,
+          "ownershipCorrect": 29094,
+          "ownershipMlObserved": 574197,
+          "ownershipMlEvaluated": 463055,
+          "ownershipMlBrierSum": 82892.57131712615
+        }
+      }
+    },
+    {
+      "id": "ownership-7-disabled",
+      "mode": "disabled",
+      "speculativeOwnership": false,
+      "bootUtc": "2026-12-03T21:37:00.101+00:00",
+      "coldLibrarySha256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "beforeCargoTrainingCount": {
+        "primary": 0,
+        "secondary": 0
+      },
+      "afterCargoTrainingCount": {
+        "primary": 0,
+        "secondary": 0
+      },
+      "loadAverage1mAtCargoEnd": {
+        "primary": 2.5,
+        "secondary": 2.97
+      },
+      "metrics": {
+        "seconds": 49.1881,
+        "payloadGB": 89.720488,
+        "meanWaitUs": 58.374,
+        "waitsPerSecond": 51364.48,
+        "waited": 2526520,
+        "waitNs": 147483817478,
+        "wireBytesSent": 89720487936,
+        "ownershipPredictions": 0,
+        "ownershipAudited": 0,
+        "ownershipCorrect": 0,
+        "ownershipMlObserved": 0,
+        "ownershipMlEvaluated": 0,
+        "ownershipMlBrierSum": 0,
+        "auditPrecision": null,
+        "brier": null
+      },
+      "endpointMetrics": {
+        "primary": {
+          "waited": 1267872,
+          "waitNs": 71145021320,
+          "wireBytesSent": 47455010816,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "secondary": {
+          "waited": 1258648,
+          "waitNs": 76338796158,
+          "wireBytesSent": 42265477120,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      }
+    }
+  ],
+  "median": {
+    "disabled": {
+      "seconds": 49.4748,
+      "payloadGB": 84.17011,
+      "waited": 2368245.0,
+      "meanWaitUs": 55.2675,
+      "waitsPerSecond": 47887.875,
+      "brier": null
+    },
+    "observe": {
+      "seconds": 64.29935,
+      "payloadGB": 108.55544,
+      "waited": 3055155.5,
+      "meanWaitUs": 52.037,
+      "waitsPerSecond": 48141.925,
+      "brier": 0.17179
+    },
+    "early": {
+      "seconds": 63.0263,
+      "payloadGB": 100.47685,
+      "waited": 2517317,
+      "meanWaitUs": 60.106,
+      "waitsPerSecond": 41043.09,
+      "brier": 0.18609
+    }
+  }
+}
