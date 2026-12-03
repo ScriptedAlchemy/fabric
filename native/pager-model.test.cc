@@ -125,10 +125,12 @@ int main() {
   assert(costs.writeThreshold(7) == .80f);
   costs.trainGrant(7, false, 120);
   costs.trainGrant(7, true, 900);
-  assert(costs.writeThreshold(7) == .65f);
+  assert(costs.writeThreshold(7) == .80f);
   costs.trainGrant(8, false, 900);
   costs.trainGrant(8, true, 100);
-  assert(costs.writeThreshold(8) == .95f);
+  assert(costs.writeThreshold(8) == .90f);
+  for (int i = 0; i < 160; ++i) costs.trainGrant(8, true, 900);
+  assert(costs.writeThreshold(8) == .80f);
   costs.weights[OwnershipLogistic::costBase] = -1;
   try { PagerModelFormat::save(65536, 64, score, costs); assert(false); }
   catch (const std::runtime_error&) {}

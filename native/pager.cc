@@ -748,9 +748,12 @@ class Pager {
       sample.score = p.upgradeScore;
       sample.context = context(p, nanos());
       sample.probability = logistic.predict(page, sample.score, sample.context);
-      bool eligible = sample.probability >= (useLatency ? logistic.writeThreshold(sample.context) : .80f);
+      bool eligible = sample.probability >= .80f;
+      if (eligible && useLatency && sample.probability < logistic.writeThreshold(sample.context)) {
+        eligible = false;
+        ++costChangedDecisions;
+      }
       ++ownershipMlObserved;
-      if (useLatency && eligible != (sample.probability >= .80f)) ++costChangedDecisions;
       p.auditUpgrade = eligible && (++p.upgradeVisits % 4 == 0);
       p.observingUpgrade = !eligible || p.auditUpgrade;
       if (!p.observingUpgrade) {

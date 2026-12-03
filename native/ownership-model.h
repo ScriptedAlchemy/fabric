@@ -22,7 +22,9 @@ class OwnershipLogistic {
   float writeThreshold(uint8_t context) const {
     const float fetch = weights[costBase + 2 * context], upgrade = weights[costBase + 2 * context + 1];
     if (!(fetch > 0 && upgrade > 0)) return .80f;
-    return std::clamp(4 * fetch / (4 * fetch + upgrade), .65f, .95f);
+    // A useful exclusive grant saves an upgrade. An unnecessary one can force
+    // a peer to fetch the page again. Only veto baseline speculation.
+    return std::max(.80f, fetch / (fetch + upgrade));
   }
   uint64_t trainingCount = 0;
 
