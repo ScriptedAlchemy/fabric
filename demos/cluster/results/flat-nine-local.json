@@ -1,0 +1,45 @@
+{
+  "runtime": "7322c75",
+  "kernelSha256": "b116e5c2b5c266dd511b190126b8c52573b7b1bee2c165d80304254cc4344f89",
+  "driver": "demos/fabric/coherent-group.mjs",
+  "counter": "demos/cluster/threads.c all",
+  "machine": "One Apple silicon Mac, nine separate Node guest endpoints and one directory process",
+  "cpusPerEndpoint": 1,
+  "guestMiB": 288,
+  "restore": false,
+  "placement": "flat",
+  "transport": "Unix sockets",
+  "predictor": "off",
+  "ownership": "off",
+  "compression": "off",
+  "guestCmdline": "console=hvc0 rdinit=/init",
+  "linuxBoot": [
+    {
+      "elapsedSec": 8.79,
+      "message": "smp: Brought up 1 node, 9 CPUs"
+    },
+    {
+      "elapsedSec": 157.43,
+      "message": "Memory: 140664K/294848K available (2K kernel code, 9060K rwdata, 884K rodata, 101K init, 60262K bss, 150584K reserved, 0K cma-reserved)"
+    },
+    {
+      "elapsedSec": 173.41,
+      "message": "devtmpfs: initialized"
+    },
+    {
+      "elapsedSec": 191.74,
+      "message": "NET: Registered PF_NETLINK/PF_ROUTE protocol family"
+    }
+  ],
+  "lastPrimaryPager": {
+    "elapsedSec": 235.5,
+    "sent": 44188,
+    "received": 10509,
+    "waited": 50431,
+    "waitNs": 18925296146
+  },
+  "cutoffSec": 240,
+  "elapsedSec": 240.2,
+  "guestUserspaceReady": false,
+  "sharedCounterVerified": false
+}
