@@ -121,7 +121,7 @@ export async function bootClusterKernel(kernel, {
   let store, modelTimer, residencyTimer, learner, owners, receiver, modelPending = false, bootReady = false;
   const modelStatus = { restored: false, checkpoints: 0 };
   const statsWaiters = new Map();
-  let statsId = 0;
+  let statsId = 0, samplingWaits = false;
 
   function saveModel(secondary) {
     store.save(pager.exportModel(), secondary, learner?.bytes());
@@ -276,12 +276,15 @@ export async function bootClusterKernel(kernel, {
                   if (learner && !stopping) {
                     learner.wait(0, pager.stats());
                     learner.tick();
-                    // The other members' counters arrive before the next tick.
-                    statsWaiters.set(++statsId, counters => {
-                      if (counters?.members) counters.members.forEach((m, i) => { if (m.stats) learner.wait(1 + i, m.stats); });
-                      else if (counters) learner.wait(1, counters);
-                    });
-                    channel.send({ type: "stats-request", id: statsId, counters: true });
+                    if (!samplingWaits) {
+                      samplingWaits = true;
+                      statsWaiters.set(++statsId, counters => {
+                        samplingWaits = false;
+                        if (counters?.members) counters.members.forEach((m, i) => { if (m.stats) learner.wait(1 + i, m.stats); });
+                        else if (counters) learner.wait(1, counters);
+                      });
+                      channel.send({ type: "stats-request", id: statsId, counters: true });
+                    }
                   }
                 } catch (error) {
                   clearInterval(residencyTimer);
@@ -415,7 +418,12 @@ export async function runClusterSecondary(kernel, {
       }
       if (start.type === "stats-request") {
         // A counters request leaves the per-phase fault profile unread.
-        channel.send({ type: "stats", id: start.id, stats: !pager ? null : start.counters ? pager.stats() : endpointStats(pager) });
+        let stats = null;
+        if (pager && start.counters) {
+          const { waitNs, waited } = pager.stats();
+          stats = { waitNs, waited };
+        } else if (pager) stats = endpointStats(pager);
+        channel.send({ type: "stats", id: start.id, stats });
         continue;
       }
       if (start.type === "page-model-request" && modelEnabled) {
