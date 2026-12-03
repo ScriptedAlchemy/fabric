@@ -1,0 +1,696 @@
+{
+  "runtimeCommit": "dfd0baa54bfed2c762bd955d29d68882631fc8e3",
+  "kernelSha256": "2decce45b68d21be6ce381580941bff038f76468db23caf6dc92e8f4dd89a954",
+  "kernelCpuLimit": 256,
+  "guestMemoryMiB": 2560,
+  "rspackRevision": "07c8868736de8abeb1706f99b1ad2f2ce4d893e7",
+  "hostTopology": "Two NVIDIA GB10 Sparks, direct RoCE, 64 KiB host pages. Both hosts also ran the existing independent full Cargo guest.",
+  "workload": "cargo build --message-format=json-render-diagnostics --locked --offline -p css-module-lexer",
+  "policy": {
+    "numa": false,
+    "JIT": true,
+    "holdUs": 200,
+    "hold": "fixed",
+    "cargoJobs": "automatic",
+    "predictor": "off",
+    "ownership": "off",
+    "codec": "raw"
+  },
+  "method": [
+    "New guest and cold target for each measurement. The same kernel, memory size, host order, disk template, codec and helper were used at both widths. Only requested CPU capacity and per-host vCPU ranges differed.",
+    "Sampling inspected guest rustc and Cargo task CPU fields every 10 seconds during Cargo. Observed CPUs distinguish the member running a worker; they do not imply all vCPUs were simultaneously busy. All five Rust libraries were freshly built and independently hashed.",
+    "After verifying Cargo, a separate setup command created a 16 MiB zero-filled file on tmpfs. The measured shell launched 20 unpinned sha256sum readers, waited for every exit, compared all hashes with the independent expected digest and emitted the 20 verified values. The launcher independently checked the output byte count and SHA-256."
+  ],
+  "medianByVcpuCount": {
+    "4": {
+      "cargoMedianMs": 57239.858,
+      "parallelHashMedianMs": 5790.142521000002,
+      "medianCompilePayloadBytes": 65448607744.0
+    },
+    "20": {
+      "cargoMedianMs": 60080.452,
+      "parallelHashMedianMs": 2559.0603854999936,
+      "medianCompilePayloadBytes": 111367847936.0
+    }
+  },
+  "runs": [
+    {
+      "trial": "css-scale-1-20",
+      "codec": "raw",
+      "guestReadyUtc": "2026-12-03T06:51:51.723000+00:00",
+      "guestCpuOnline": "0-19",
+      "guestNumaNodesOnline": "0",
+      "physicalCpuWorkerRanges": {
+        "primary": [
+          0,
+          9
+        ],
+        "secondary": [
+          10,
+          19
+        ]
+      },
+      "rustcSampleCount": 6,
+      "rustcObservedGuestCpus": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19
+      ],
+      "rustcObservedOnBothMembers": true,
+      "guestJitEnabled": true,
+      "freshTargets": [
+        "rustc_hash",
+        "bitflags",
+        "smallvec",
+        "memchr",
+        "css_module_lexer"
+      ],
+      "fiveLibrarySha256": {
+        "bitflags": "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+        "css_module_lexer": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+        "memchr": "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+        "rustc_hash": "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+        "smallvec": "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"
+      },
+      "bootMs": 1729.178,
+      "checkoutMs": 23841.357,
+      "cargoTime": "1m 06s",
+      "compile": {
+        "sent": 1932269,
+        "invalidations": 1928761,
+        "waited": 3531202,
+        "waitNs": 176919649759,
+        "wireBytesSent": 126633181184,
+        "holds": 568325,
+        "byEndpoint": {
+          "primary": {
+            "wireBytesSent": 66548531200,
+            "wireBytesReceived": 60084649984,
+            "rawSent": 1015450,
+            "rawReceived": 916819,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 1015450,
+            "received": 916819,
+            "waitNs": 84406434501,
+            "waited": 1767730,
+            "holds": 304573,
+            "loadAverage1m": 4,
+            "pollUs": 200
+          },
+          "secondary": {
+            "wireBytesSent": 60084649984,
+            "wireBytesReceived": 66548531200,
+            "rawSent": 916819,
+            "rawReceived": 1015450,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 916819,
+            "received": 1015450,
+            "waitNs": 92513215258,
+            "waited": 1763472,
+            "holds": 263752,
+            "loadAverage1m": 1.86,
+            "pollUs": 200
+          }
+        },
+        "wallMs": 66949.34,
+        "perCpuBusyJiffies": [
+          489,
+          820,
+          880,
+          617,
+          958,
+          460,
+          706,
+          1319,
+          435,
+          530,
+          411,
+          684,
+          787,
+          973,
+          532,
+          545,
+          298,
+          990,
+          307,
+          642
+        ]
+      },
+      "parallelHashControl": {
+        "sent": 71153,
+        "invalidations": 69014,
+        "waited": 124439,
+        "waitNs": 8627648627,
+        "wireBytesSent": 4663083008,
+        "holds": 31453,
+        "wallMs": 2585.675,
+        "perCpuBusyJiffies": [
+          180,
+          182,
+          196,
+          192,
+          147,
+          168,
+          195,
+          182,
+          183,
+          170,
+          209,
+          190,
+          155,
+          148,
+          143,
+          171,
+          176,
+          237,
+          139,
+          154
+        ],
+        "hostCommandMs": 2585.606350999995,
+        "readers": 20,
+        "inputMiB": 16,
+        "verifiedDigestInAllReaders": "080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e",
+        "joinedAllReaders": true,
+        "stdoutSha256": "c584ca0f9616ef8730f5a5969891ada2c5e838123ff9a054c8c7ca4c6f8ae650"
+      },
+      "streams": {
+        "primary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 2578,
+            "received": 9572,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 75957171848,
+            "received": 69701039752,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 9572,
+            "received": 2578,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 69701039752,
+            "received": 75957171848,
+            "exitCode": 0
+          }
+        }
+      }
+    },
+    {
+      "trial": "css-scale-2-4",
+      "codec": "raw",
+      "guestReadyUtc": "2026-12-03T06:53:32.571000+00:00",
+      "guestCpuOnline": "0-3",
+      "guestNumaNodesOnline": "0",
+      "physicalCpuWorkerRanges": {
+        "primary": [
+          0,
+          1
+        ],
+        "secondary": [
+          2,
+          3
+        ]
+      },
+      "rustcSampleCount": 6,
+      "rustcObservedGuestCpus": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "rustcObservedOnBothMembers": true,
+      "guestJitEnabled": true,
+      "freshTargets": [
+        "rustc_hash",
+        "smallvec",
+        "bitflags",
+        "memchr",
+        "css_module_lexer"
+      ],
+      "fiveLibrarySha256": {
+        "bitflags": "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+        "css_module_lexer": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+        "memchr": "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+        "rustc_hash": "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+        "smallvec": "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"
+      },
+      "bootMs": 969.336,
+      "checkoutMs": 4146.747,
+      "cargoTime": "1m 02s",
+      "compile": {
+        "sent": 1098604,
+        "invalidations": 1094617,
+        "waited": 2057097,
+        "waitNs": 87173103349,
+        "wireBytesSent": 71998111744,
+        "holds": 315012,
+        "byEndpoint": {
+          "primary": {
+            "wireBytesSent": 38724763648,
+            "wireBytesReceived": 33273348096,
+            "rawSent": 590893,
+            "rawReceived": 507711,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 590893,
+            "received": 507711,
+            "waitNs": 39465961959,
+            "waited": 1024601,
+            "holds": 181453,
+            "loadAverage1m": 3.95,
+            "pollUs": 200
+          },
+          "secondary": {
+            "wireBytesSent": 33273348096,
+            "wireBytesReceived": 38724763648,
+            "rawSent": 507711,
+            "rawReceived": 590893,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 507711,
+            "received": 590893,
+            "waitNs": 47707141390,
+            "waited": 1032496,
+            "holds": 133559,
+            "loadAverage1m": 2.57,
+            "pollUs": 200
+          }
+        },
+        "wallMs": 63154.705,
+        "perCpuBusyJiffies": [
+          3146,
+          2842,
+          2194,
+          2516
+        ]
+      },
+      "parallelHashControl": {
+        "sent": 89726,
+        "invalidations": 87701,
+        "waited": 153346,
+        "waitNs": 10022669194,
+        "wireBytesSent": 5880283136,
+        "holds": 45679,
+        "wallMs": 6333.277,
+        "perCpuBusyJiffies": [
+          587,
+          607,
+          605,
+          616
+        ],
+        "hostCommandMs": 6333.215234999996,
+        "readers": 20,
+        "inputMiB": 16,
+        "verifiedDigestInAllReaders": "080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e",
+        "joinedAllReaders": true,
+        "stdoutSha256": "c584ca0f9616ef8730f5a5969891ada2c5e838123ff9a054c8c7ca4c6f8ae650"
+      },
+      "streams": {
+        "primary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 756,
+            "received": 8568,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 42775590952,
+            "received": 37163874344,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 8568,
+            "received": 756,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 37163874344,
+            "received": 42775590952,
+            "exitCode": 0
+          }
+        }
+      }
+    },
+    {
+      "trial": "css-scale-3-4",
+      "codec": "raw",
+      "guestReadyUtc": "2026-12-03T06:54:51.426000+00:00",
+      "guestCpuOnline": "0-3",
+      "guestNumaNodesOnline": "0",
+      "physicalCpuWorkerRanges": {
+        "primary": [
+          0,
+          1
+        ],
+        "secondary": [
+          2,
+          3
+        ]
+      },
+      "rustcSampleCount": 5,
+      "rustcObservedGuestCpus": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "rustcObservedOnBothMembers": true,
+      "guestJitEnabled": true,
+      "freshTargets": [
+        "rustc_hash",
+        "smallvec",
+        "bitflags",
+        "memchr",
+        "css_module_lexer"
+      ],
+      "fiveLibrarySha256": {
+        "bitflags": "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+        "css_module_lexer": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+        "memchr": "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+        "rustc_hash": "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+        "smallvec": "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"
+      },
+      "bootMs": 1107.743,
+      "checkoutMs": 7927.6,
+      "cargoTime": "51.10s",
+      "compile": {
+        "sent": 898729,
+        "invalidations": 896708,
+        "waited": 1683688,
+        "waitNs": 73641354798,
+        "wireBytesSent": 58899103744,
+        "holds": 272113,
+        "byEndpoint": {
+          "primary": {
+            "wireBytesSent": 30820597760,
+            "wireBytesReceived": 28078505984,
+            "rawSent": 470285,
+            "rawReceived": 428444,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 470285,
+            "received": 428444,
+            "waitNs": 35100194510,
+            "waited": 838484,
+            "holds": 145929,
+            "loadAverage1m": 3.68,
+            "pollUs": 200
+          },
+          "secondary": {
+            "wireBytesSent": 28078505984,
+            "wireBytesReceived": 30820597760,
+            "rawSent": 428444,
+            "rawReceived": 470285,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 428444,
+            "received": 470285,
+            "waitNs": 38541160288,
+            "waited": 845204,
+            "holds": 126184,
+            "loadAverage1m": 2.07,
+            "pollUs": 200
+          }
+        },
+        "wallMs": 51325.011,
+        "perCpuBusyJiffies": [
+          2690,
+          2366,
+          2152,
+          2403
+        ]
+      },
+      "parallelHashControl": {
+        "sent": 77916,
+        "invalidations": 77983,
+        "waited": 137018,
+        "waitNs": 8491718859,
+        "wireBytesSent": 5106302976,
+        "holds": 38180,
+        "wallMs": 5247.144,
+        "perCpuBusyJiffies": [
+          482,
+          469,
+          516,
+          501
+        ],
+        "hostCommandMs": 5247.069807000007,
+        "readers": 20,
+        "inputMiB": 16,
+        "verifiedDigestInAllReaders": "080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e",
+        "joinedAllReaders": true,
+        "stdoutSha256": "c584ca0f9616ef8730f5a5969891ada2c5e838123ff9a054c8c7ca4c6f8ae650"
+      },
+      "streams": {
+        "primary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 756,
+            "received": 8897,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 35838264432,
+            "received": 33671644272,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 8897,
+            "received": 756,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 33671644272,
+            "received": 35838264432,
+            "exitCode": 0
+          }
+        }
+      }
+    },
+    {
+      "trial": "css-scale-4-20",
+      "codec": "raw",
+      "guestReadyUtc": "2026-12-03T06:56:04.963000+00:00",
+      "guestCpuOnline": "0-19",
+      "guestNumaNodesOnline": "0",
+      "physicalCpuWorkerRanges": {
+        "primary": [
+          0,
+          9
+        ],
+        "secondary": [
+          10,
+          19
+        ]
+      },
+      "rustcSampleCount": 5,
+      "rustcObservedGuestCpus": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19
+      ],
+      "rustcObservedOnBothMembers": true,
+      "guestJitEnabled": true,
+      "freshTargets": [
+        "rustc_hash",
+        "bitflags",
+        "smallvec",
+        "memchr",
+        "css_module_lexer"
+      ],
+      "fiveLibrarySha256": {
+        "bitflags": "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+        "css_module_lexer": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+        "memchr": "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+        "rustc_hash": "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+        "smallvec": "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"
+      },
+      "bootMs": 1795.99,
+      "checkoutMs": 19610.2,
+      "cargoTime": "53.01s",
+      "compile": {
+        "sent": 1466408,
+        "invalidations": 1463095,
+        "waited": 2681987,
+        "waitNs": 140866636927,
+        "wireBytesSent": 96102514688,
+        "holds": 453324,
+        "byEndpoint": {
+          "primary": {
+            "wireBytesSent": 48568532992,
+            "wireBytesReceived": 47533981696,
+            "rawSent": 741097,
+            "rawReceived": 725311,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 741097,
+            "received": 725311,
+            "waitNs": 68526069396,
+            "waited": 1340704,
+            "holds": 234230,
+            "loadAverage1m": 3.66,
+            "pollUs": 200
+          },
+          "secondary": {
+            "wireBytesSent": 47533981696,
+            "wireBytesReceived": 48568532992,
+            "rawSent": 725311,
+            "rawReceived": 741097,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 725311,
+            "received": 741097,
+            "waitNs": 72340567531,
+            "waited": 1341283,
+            "holds": 219094,
+            "loadAverage1m": 2.01,
+            "pollUs": 200
+          }
+        },
+        "wallMs": 53211.564,
+        "perCpuBusyJiffies": [
+          206,
+          539,
+          698,
+          441,
+          231,
+          315,
+          726,
+          736,
+          587,
+          687,
+          1017,
+          675,
+          830,
+          463,
+          875,
+          669,
+          700,
+          856,
+          776,
+          575
+        ]
+      },
+      "parallelHashControl": {
+        "sent": 75065,
+        "invalidations": 72990,
+        "waited": 131999,
+        "waitNs": 9333365450,
+        "wireBytesSent": 4919459840,
+        "holds": 34161,
+        "wallMs": 2532.577,
+        "perCpuBusyJiffies": [
+          139,
+          181,
+          156,
+          163,
+          221,
+          176,
+          145,
+          180,
+          153,
+          153,
+          198,
+          176,
+          226,
+          181,
+          177,
+          158,
+          163,
+          173,
+          166,
+          240
+        ],
+        "hostCommandMs": 2532.5144199999922,
+        "readers": 20,
+        "inputMiB": 16,
+        "verifiedDigestInAllReaders": "080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e",
+        "joinedAllReaders": true,
+        "stdoutSha256": "c584ca0f9616ef8730f5a5969891ada2c5e838123ff9a054c8c7ca4c6f8ae650"
+      },
+      "streams": {
+        "primary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 2578,
+            "received": 9375,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 57138425488,
+            "received": 55998951056,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 9375,
+            "received": 2578,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 55998951056,
+            "received": 57138425488,
+            "exitCode": 0
+          }
+        }
+      }
+    }
+  ]
+}
