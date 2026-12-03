@@ -21,6 +21,7 @@ export function normalizePolicy(policy = {}) {
     throw new RangeError('Ownership policy "heuristic" was retired. Use "logistic" to learn from writes or "off" for demand-only ownership.');
   if (p.ownership !== "off" && p.ownership !== "logistic") throw new RangeError(`Unknown ownership policy ${p.ownership}`);
   if (!["off", "lz4"].includes(p.compression)) throw new RangeError(`Unknown page codec ${p.compression}`);
+  if (p.speculativeOwnership !== undefined && typeof p.speculativeOwnership !== "boolean") throw new TypeError("speculativeOwnership must be a boolean");
   if (p.latencyAware !== undefined && typeof p.latencyAware !== "boolean") throw new TypeError("latencyAware must be a boolean");
   if (p.latencyAware && p.ownership !== "logistic") throw new RangeError("Latency-aware ownership requires online learning");
   if (typeof p.measure !== "boolean") throw new TypeError("measure must be a boolean");
@@ -45,7 +46,8 @@ export function pagerArguments(policy, modelSeed) {
   // The fourth and sixth slots after primary are reserved by the native ABI.
   const args = [p.predictor === "window", p.measure, p.compression === "lz4", false, p.window, false];
   if (modelSeed != null && p.ownership !== "logistic") throw new Error("Restoring weights requires logistic ownership");
-  const ownership = p.ownership === "logistic" ? [true, modelSeed ?? null, "logistic"] : [false, null, "off"];
+  const mode = p.speculativeOwnership === false ? "observe" : "logistic";
+  const ownership = p.ownership === "logistic" ? [true, modelSeed ?? null, mode] : [false, null, "off"];
   // The poll budget is the last slot, so setting it fills the ownership slots.
   if (p.latencyAware) return [...args, ...ownership, p.pollUs ?? null, p.holdUs ?? 0, p.hold === "adaptive", true];
   if (p.holdUs) return [...args, ...ownership, p.pollUs ?? null, p.holdUs, ...(p.hold === "adaptive" ? [true] : [])];

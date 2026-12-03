@@ -35,6 +35,7 @@ async function run(names) {
   if (peers.length && typeof primary.advert !== "function") throw new Error("Rebuild the primary remote with explicit peer selection support");
   const requested = process.env.FABRIC_TRIAL_CPUS ? { cpus: Number(process.env.FABRIC_TRIAL_CPUS) } : {};
   if (process.env.FABRIC_TRIAL_LATENCY_AWARE === "1") requested.policy = { ownership: "logistic", latencyAware: true };
+  if (process.env.FABRIC_TRIAL_OBSERVE_ONLY === "1") requested.policy = { ownership: "logistic", speculativeOwnership: false };
   const options = { ...requested, hosts: clients.length, ...(peers.length && { peers }) };
   const script = process.env.FABRIC_TRIAL_SCRIPT;
   const result = script

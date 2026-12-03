@@ -21,7 +21,8 @@ const entry = URL.canParse(source) ? source : pathToFileURL(resolve(source)).hre
 const federation = createInstance({ name: `ownership_${role}`, plugins: [nodeRemotes()],
   remotes: [{ name: "unkernel_remote", entry, type: "script" }] });
 const machine = await federation.loadRemote("unkernel_remote/machine");
-const policy = { ownership: "logistic", predictor: "off" };
+const observe = process.env.FABRIC_TRIAL_OBSERVE_ONLY === "1";
+const policy = { ownership: "logistic", predictor: "off", ...(observe && { speculativeOwnership: false }) };
 const log = message => process.stderr.write(`[${role}] ${message}\n`);
 
 if (role === "secondary") {
@@ -60,6 +61,10 @@ async function boot(run) {
     const atAttach = Float32Array.from(ownership.weights({ atBoot: true }));
     const { stdout } = await vm.exec("sh", ["-c", contend]);
     const stats = await vm.fabric.stats();
+    if (observe) {
+      assert.equal(stats.primary.ownershipPredictions + stats.secondary.ownershipPredictions, 0);
+      assert.ok(stats.primary.ownershipAudited + stats.secondary.ownershipAudited > 0, "no eligible reads observed");
+    }
     // The pager thread keeps training while the guest runs. open() snapshots
     // synchronously, so bracket it with two snapshots in the same tick and
     // retry until they agree.

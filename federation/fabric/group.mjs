@@ -53,6 +53,7 @@ export async function joinGroup({ transport, members, assetBase: base }, signal)
     parent.send({ ...hellos[0], cores, members: ranges, host: ranges.map(r => r.host).join(", "),
       maxMemoryMiB: Math.min(...hellos.map(h => h.maxMemoryMiB)), pageModel: Number(hellos.every(h => h.pageModel === 1)),
       modelFormat: Math.min(...hellos.map(h => h.modelFormat ?? 2)),
+      observeOwnership: Number(hellos.every(h => h.observeOwnership === 1)),
       resumeControl: Number(hellos.every(h => h.resumeControl === 1)),
       jitControl: Number(hellos.every(h => h.jitControl === 1)),
       capabilities: { lz4: hellos.every(h => h.capabilities?.lz4), members: hellos.map(h => h.capabilities) } });

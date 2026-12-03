@@ -146,6 +146,8 @@ export async function bootClusterKernel(kernel, {
   try {
     const hello = await channel.receive();
     expect(hello, "ready");
+    const observe = policy?.ownership === "logistic" && policy.speculativeOwnership === false;
+    if (observe && hello.observeOwnership !== 1) throw new Error("A fabric member lacks observation-only ownership");
     if (restore && hello.resumeControl !== 1) throw new Error("A fabric member lacks vCPU restore support");
     const jit = requestedJit ?? (hello.jitControl === 1);
     if (jit && hello.jitControl !== 1) throw new Error("Secondary lacks guest JIT control");
@@ -262,7 +264,7 @@ export async function bootClusterKernel(kernel, {
           }
           log(`[fabric] Starting CPU ${init.cpu} on ${hello.host}, RAM ${memoryMiB} MiB`);
           channel.send({
-            type: "start", cpus, primaryCpus, memoryMiB, resume: init.resume, jit: init.jit, cpu: init.cpu, idle: init.idle.toString(),
+            type: "start", cpus, primaryCpus, memoryMiB, ...(observe && { observeOwnership: 1 }), resume: init.resume, jit: init.jit, cpu: init.cpu, idle: init.idle.toString(),
             irqWord0: init.irqWord0, irqWordSlot, initFlag: init.initFlag,
             epochMs: init.epochMs + clockOffset, consoleBytes: init.console.byteLength,
             ...(init.cpu === primaryCpus && store && { pageModel: 1, modelSeed: store.seed?.secondary.toString("base64") }),
@@ -362,7 +364,7 @@ export async function runClusterSecondary(kernel, {
   try {
     const module = await loadKernelModule(kernel, { smp: true });
     const memory64 = moduleIsMemory64(module);
-    channel.send({ type: "ready", resumeControl: 1, cpuRanges: 1, digest: sha256(kernel), modelFormat: 3, pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB,
+    channel.send({ type: "ready", observeOwnership: 1, resumeControl: 1, cpuRanges: 1, digest: sha256(kernel), modelFormat: 3, pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB,
       policy, capabilities: capabilities && { coherentPaging: capabilities.coherentPaging?.backend, userfaultfd: capabilities.userfaultfd?.available === true, lz4: capabilities.lz4?.available === true,
         threadIds: capabilities.userfaultfd?.threadIds === true } });
     expect(await channel.receive(), "clock");
@@ -397,6 +399,9 @@ export async function runClusterSecondary(kernel, {
         memberCount = count;
         guestJit = jit;
         memory = Kernel.newMemory(start.memoryMiB * 16, memory64, true);
+        if (policy?.ownership === "logistic" && policy.speculativeOwnership === false && start.observeOwnership !== 1) {
+          throw new Error("The primary lacks observation-only ownership");
+        }
         modelEnabled = start.pageModel === 1;
         const seed = modelEnabled && start.modelSeed !== undefined ? decodePageModel(start.modelSeed) : undefined;
         pager = seed ? attach(memory, channel.fd, false, seed) : attach(memory, channel.fd, false);

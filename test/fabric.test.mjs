@@ -20,6 +20,8 @@ test("page policies map to the native pager's arguments", () => {
   assert.deepEqual(pagerArguments({ predictor: "off", measure: false }),
     [false, false, false, false, 2, false]);
   const seed = Buffer.from("UKPM");
+  assert.throws(() => pagerArguments({ speculativeOwnership: 0 }), /boolean/);
+  assert.deepEqual(pagerArguments({ ownership: "logistic", speculativeOwnership: false }, seed).slice(6), [true, seed, "observe"]);
   assert.throws(() => pagerArguments({ ownership: "off" }, seed), /Restoring weights requires logistic ownership/);
   const attach = pagerAttach({ attach: (...args) => args }, { window: 32, compression: "lz4", ownership: "logistic" });
   const memory = new WebAssembly.Memory({ initial: 1 });

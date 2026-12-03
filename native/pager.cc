@@ -90,6 +90,7 @@ enum Op : uint32_t {
   UPGRADE, SATISFIED, RECALL_READ, RECALL_WRITE, INVALIDATE, RETURN_READ,
   RETURN_WRITE, INVALIDATED, QUIESCED
 };
+enum class OwnershipMode { Off, Observe, Predict };
 enum Owner : uint8_t { PRIMARY, SECONDARY, SHARED };
 enum Access : uint8_t { NONE, READ, WRITE };
 struct State {
@@ -206,7 +207,7 @@ class Pager {
   std::atomic<uint64_t> grantSamples{0}, costChangedDecisions{0};
   std::vector<PageProfile> profile;
   Pager(std::shared_ptr<BackingStore> memory, std::shared_ptr<Wire> link, bool primary, bool ahead, bool measure,
-        bool compress, unsigned maxReadAhead, bool predictOwnership,
+        bool compress, unsigned maxReadAhead, OwnershipMode ownership,
         std::optional<std::span<const uint8_t>> seed, int pollUs, unsigned holdUs, bool adaptive, bool latencyAware)
       : backing(std::move(memory)), wire(std::move(link)),
 #ifndef __APPLE__
@@ -215,8 +216,9 @@ class Pager {
 #endif
         pageSize(fabricPageSize), length(backing->ByteLength()),
         base(static_cast<uint8_t*>(backing->Data())), primary(primary),
-        profile(measure || predictOwnership ? length / pageSize : 0), pages(length / pageSize), ownershipModel(predictOwnership),
-        ahead(ahead), observations(predictOwnership ? pages.size() : 0),
+        profile(measure || ownership != OwnershipMode::Off ? length / pageSize : 0), pages(length / pageSize),
+        ownershipModel(ownership != OwnershipMode::Off), speculate(ownership == OwnershipMode::Predict),
+        ahead(ahead), observations(ownershipModel ? pages.size() : 0),
         windowLimit(ahead ? maxReadAhead : 2), zero(pageSize),
         codec(compress ? std::make_unique<Lz4>() : nullptr), decoded(compress ? pageSize : 0) {
     require(!compress || (pageSize > sizeof(uint32_t) + 1 && pageSize <= INT_MAX), "unsupported LZ4 page size");
@@ -381,7 +383,7 @@ class Pager {
     ssize_t ignored = write(fd, &tick, sizeof(tick));
     (void)ignored;
   }
-  const bool ownershipModel, ahead;
+  const bool ownershipModel, speculate, ahead;
   OwnershipLogistic logistic;
   std::vector<OwnershipObservation> observations;
   const unsigned windowLimit;
@@ -749,12 +751,12 @@ class Pager {
       sample.context = context(p, nanos());
       sample.probability = logistic.predict(page, sample.score, sample.context);
       bool eligible = sample.probability >= .80f;
-      if (eligible && useLatency && sample.probability < logistic.writeThreshold(sample.context)) {
+      if (eligible && speculate && useLatency && sample.probability < logistic.writeThreshold(sample.context)) {
         eligible = false;
         ++costChangedDecisions;
       }
       ++ownershipMlObserved;
-      p.auditUpgrade = eligible && (++p.upgradeVisits % 4 == 0);
+      p.auditUpgrade = eligible && (!speculate || ++p.upgradeVisits % 4 == 0);
       p.observingUpgrade = !eligible || p.auditUpgrade;
       if (!p.observingUpgrade) {
         // Normal exclusive acquisition on an actual read fault. The owner must
@@ -1096,18 +1098,21 @@ void attach(const FunctionCallbackInfo<Value>& args) {
     require(!held || held->wire != nullptr, "RDMA wire is closed");
     int pollUs = args.Length() >= 13 && args[12]->IsUint32() ? int(args[12].As<Uint32>()->Value()) : -1;
     unsigned holdUs = args.Length() >= 14 ? args[13].As<Uint32>()->Value() : 0;
-    bool adaptive = args.Length() == 15 && args[14]->IsTrue();
+    bool adaptive = args.Length() >= 15 && args[14]->IsTrue();
     std::shared_ptr<Wire> wire = held ? held->wire : std::make_shared<SocketWire>(args[1].As<Int32>()->Value());
     require(!(args.Length() >= 7 && args[6]->IsTrue()) && !(args.Length() >= 9 && args[8]->IsTrue()),
             "Learned page successors were removed; use deterministic read-ahead or logistic ownership");
     bool ownership = args.Length() >= 10 && args[9]->IsTrue();
+    OwnershipMode mode = ownership ? OwnershipMode::Predict : OwnershipMode::Off;
     if (args.Length() >= 12) {
+      bool observe = args[11]->StrictEquals(String::NewFromUtf8Literal(isolate, "observe"));
       bool logistic = args[11]->StrictEquals(String::NewFromUtf8Literal(isolate, "logistic"));
       bool off = args[11]->StrictEquals(String::NewFromUtf8Literal(isolate, "off"));
       // Older policy wrappers sent "heuristic" even when ownership was disabled.
       bool legacyOff = args[11]->StrictEquals(String::NewFromUtf8Literal(isolate, "heuristic"));
-      require(ownership ? logistic : off || legacyOff,
-              "ownershipPolicy must match predictOwnership: logistic when enabled, off when disabled");
+      require(ownership ? (logistic || observe) : off || legacyOff,
+              "ownershipPolicy must match predictOwnership: logistic or observe when enabled, off when disabled");
+      if (observe) mode = OwnershipMode::Observe;
     }
     auto buf = args[0].As<WasmMemoryObject>()->Buffer();
     require(buf->IsSharedArrayBuffer(), "expected shared WebAssembly.Memory");
@@ -1124,7 +1129,7 @@ void attach(const FunctionCallbackInfo<Value>& args) {
                                          args.Length() >= 5 && args[4]->IsTrue(),
                                          args.Length() >= 6 && args[5]->IsTrue(),
                                          args.Length() >= 8 ? args[7].As<Uint32>()->Value() : 2,
-                                         ownership, seed, pollUs, holdUs, adaptive, args.Length() >= 16 && args[15]->IsTrue());
+                                         mode, seed, pollUs, holdUs, adaptive, args.Length() >= 16 && args[15]->IsTrue());
     auto stats = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
       auto i = a.GetIsolate();
       auto c = i->GetCurrentContext();
