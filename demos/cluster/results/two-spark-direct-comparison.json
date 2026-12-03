@@ -1,0 +1,362 @@
+{
+  "measuredOn": "2026-12-02 America/Los_Angeles",
+  "runtimeCommit": "546b8ab211e5e99a87dde5ac4ad598c57992d343",
+  "benchmarkCommit": "41c5ead2bb4f82cedfa0bf7e1fab9de567b6a30a",
+  "kernelSha256": "195e72844159df1d4db550bf89bcc584bd6d0f38ce2c175089388c71e731757b",
+  "workload": {
+    "repository": "https://github.com/web-infra-dev/rspack",
+    "commit": "07c8868736de8abeb1706f99b1ad2f2ce4d893e7",
+    "file": "crates/rspack_util/src/size.rs",
+    "sourceSha256": "1dd50357d19c639dd57f9513efe43fc2f2cdec5e99a7726c5adfd096c98b31f2",
+    "rustc": "rustc 1.102.0-nightly (8eb778d04 2026-11-12)",
+    "artifact": "librspack_size.rlib",
+    "nativeReferenceSha256": "7d1b900eff29a19ec1266637ac695074394d7fe699a3b29659888a8333b718db",
+    "rustcArgs": [
+      "--sysroot=/toolchain",
+      "--edition=2021",
+      "--crate-type=rlib",
+      "--crate-name=rspack_size",
+      "-Cdebuginfo=0",
+      "-Ccodegen-units=1",
+      "-Cmetadata=fabricbench",
+      "/work/size.rs",
+      "-o",
+      "/tmp/librspack_size.rlib"
+    ]
+  },
+  "configuration": {
+    "hosts": "Two NVIDIA GB10 Sparks, AArch64 Linux, 64 KiB host pages",
+    "cpuSplit": [
+      2,
+      2
+    ],
+    "guestCpuOnline": "0-3",
+    "guestNodeOnline": "0",
+    "guestMemoryMiB": 2560,
+    "jit": true,
+    "compression": "LZ4",
+    "ownership": "off",
+    "predictor": "off",
+    "transport": "Connected SEND/RECV on a separate wired RoCE port. Both control streams use rdma-link. Paging either uses rdma-link processes or runs directly in the native pager.",
+    "disk": "One immutable ext4 test image was mounted read-only in every guest, with read-only lower disk access and compiler output in fresh tmpfs.",
+    "pagerAddonSha256ByRole": {
+      "primary": "9d1f60c1f35332b8c0e736c712283df56cff483bb8fd1b72fdd3631efd31b1d7",
+      "secondary": "0fe8cb7b55a390c7dcc3118017c1af26974b51c84d7e6b65f347d1244076e9f0"
+    }
+  },
+  "method": [
+    "Four independent guest boots in bridge, direct, direct, bridge order. Identical compiler, source, flags and verified artifact SHA-256 in all runs and in a native AArch64 reference.",
+    "Boot wall time spans machine.boot(). Compile wall time spans the host vm.exec() call for rustc only. CPU/NUMA inspection, mount, compiler version, source checksum and output verification are outside compile timing.",
+    "Each compile samples counters on both physical endpoints. Compile page payload bytes sum their outgoing compressed byte counters. Mean wait uses summed waited nanoseconds divided by summed wait observations. Full-session stream receipts include boot, setup, compile, verification and stop.",
+    "One independent full Cargo guest remained active on another physical port. Two runs per path do not establish performance for other crates, the complete Rspack build, or idle systems.",
+    "An earlier bridge-only setup check completed before the four timed runs. Host file caches were not flushed. Each guest started fresh with an empty tmpfs."
+  ],
+  "medianByPath": {
+    "bridge": {
+      "bootMs": 14585.0,
+      "compileMs": 13965.5,
+      "compilePagePayloadBytes": 232033368.5,
+      "compileWaitObservations": 61512.5,
+      "compileMeanWaitUs": 311.02
+    },
+    "direct": {
+      "bootMs": 3238.0,
+      "compileMs": 8483.5,
+      "compilePagePayloadBytes": 852223892.0,
+      "compileWaitObservations": 236408.5,
+      "compileMeanWaitUs": 32.44
+    }
+  },
+  "adjacentPairs": [
+    {
+      "bridgeRun": 1,
+      "directRun": 2,
+      "compileSpeedup": 1.602,
+      "bootSpeedup": 4.848
+    },
+    {
+      "bridgeRun": 4,
+      "directRun": 3,
+      "compileSpeedup": 1.665,
+      "bootSpeedup": 4.185
+    }
+  ],
+  "runs": [
+    {
+      "run": 1,
+      "paging": "bridge",
+      "bootMs": 15122,
+      "compileMs": 7976,
+      "compilePagePayloadBytes": 150552967,
+      "compileWaitObservations": 35064,
+      "compileMeanWaitUs": 318.62,
+      "artifactSha256": "7d1b900eff29a19ec1266637ac695074394d7fe699a3b29659888a8333b718db",
+      "jit": {
+        "enabled": true,
+        "compiled": 33,
+        "failed": 0
+      },
+      "compileCounters": {
+        "primary": {
+          "sent": 10565,
+          "received": 10121,
+          "invalidations": 10179,
+          "waited": 17397,
+          "waitNs": 5437089020,
+          "wireBytesSent": 83158585,
+          "wireBytesReceived": 67394382
+        },
+        "secondary": {
+          "sent": 10121,
+          "received": 10563,
+          "invalidations": 10192,
+          "waited": 17667,
+          "waitNs": 5735125366,
+          "wireBytesSent": 67394382,
+          "wireBytesReceived": 83144806
+        }
+      },
+      "fullSessionStreams": {
+        "primary": [
+          {
+            "channel": "control",
+            "path": "bridge-rdma",
+            "sent": 562,
+            "received": 3038,
+            "exitCode": 0
+          },
+          {
+            "channel": "paging",
+            "path": "bridge-rdma",
+            "sent": 429719155,
+            "received": 318792686,
+            "exitCode": 0
+          }
+        ],
+        "secondary": [
+          {
+            "channel": "control",
+            "path": "bridge-rdma",
+            "sent": 3038,
+            "received": 562,
+            "exitCode": 0
+          },
+          {
+            "channel": "paging",
+            "path": "bridge-rdma",
+            "sent": 318792686,
+            "received": 429719155,
+            "exitCode": 0
+          }
+        ]
+      }
+    },
+    {
+      "run": 2,
+      "paging": "direct",
+      "bootMs": 3119,
+      "compileMs": 4980,
+      "compilePagePayloadBytes": 521067600,
+      "compileWaitObservations": 156336,
+      "compileMeanWaitUs": 31.57,
+      "artifactSha256": "7d1b900eff29a19ec1266637ac695074394d7fe699a3b29659888a8333b718db",
+      "jit": {
+        "enabled": true,
+        "compiled": 24,
+        "failed": 0
+      },
+      "compileCounters": {
+        "primary": {
+          "sent": 28666,
+          "received": 61422,
+          "invalidations": 61646,
+          "waited": 77634,
+          "waitNs": 2585638100,
+          "wireBytesSent": 175715997,
+          "wireBytesReceived": 345234932
+        },
+        "secondary": {
+          "sent": 61434,
+          "received": 28666,
+          "invalidations": 27793,
+          "waited": 78702,
+          "waitNs": 2350550186,
+          "wireBytesSent": 345351603,
+          "wireBytesReceived": 175715997
+        }
+      },
+      "fullSessionStreams": {
+        "primary": [
+          {
+            "channel": "control",
+            "path": "bridge-rdma",
+            "sent": 562,
+            "received": 2584,
+            "exitCode": 0
+          },
+          {
+            "channel": "paging",
+            "path": "pager-rdma",
+            "sent": 453955722,
+            "received": 498274790,
+            "exitCode": 0
+          }
+        ],
+        "secondary": [
+          {
+            "channel": "control",
+            "path": "bridge-rdma",
+            "sent": 2584,
+            "received": 562,
+            "exitCode": 0
+          },
+          {
+            "channel": "paging",
+            "path": "pager-rdma",
+            "sent": 498274790,
+            "received": 453955722,
+            "exitCode": 0
+          }
+        ]
+      }
+    },
+    {
+      "run": 3,
+      "paging": "direct",
+      "bootMs": 3357,
+      "compileMs": 11987,
+      "compilePagePayloadBytes": 1183380184,
+      "compileWaitObservations": 316481,
+      "compileMeanWaitUs": 33.31,
+      "artifactSha256": "7d1b900eff29a19ec1266637ac695074394d7fe699a3b29659888a8333b718db",
+      "jit": {
+        "enabled": true,
+        "compiled": 31,
+        "failed": 0
+      },
+      "compileCounters": {
+        "primary": {
+          "sent": 85585,
+          "received": 97405,
+          "invalidations": 97701,
+          "waited": 157434,
+          "waitNs": 5384737767,
+          "wireBytesSent": 559609418,
+          "wireBytesReceived": 623770766
+        },
+        "secondary": {
+          "sent": 97405,
+          "received": 85582,
+          "invalidations": 84165,
+          "waited": 159047,
+          "waitNs": 5157746085,
+          "wireBytesSent": 623770766,
+          "wireBytesReceived": 559591213
+        }
+      },
+      "fullSessionStreams": {
+        "primary": [
+          {
+            "channel": "control",
+            "path": "bridge-rdma",
+            "sent": 564,
+            "received": 3064,
+            "exitCode": 0
+          },
+          {
+            "channel": "paging",
+            "path": "pager-rdma",
+            "sent": 851968740,
+            "received": 822699522,
+            "exitCode": 0
+          }
+        ],
+        "secondary": [
+          {
+            "channel": "control",
+            "path": "bridge-rdma",
+            "sent": 3064,
+            "received": 564,
+            "exitCode": 0
+          },
+          {
+            "channel": "paging",
+            "path": "pager-rdma",
+            "sent": 822699522,
+            "received": 851968740,
+            "exitCode": 0
+          }
+        ]
+      }
+    },
+    {
+      "run": 4,
+      "paging": "bridge",
+      "bootMs": 14048,
+      "compileMs": 19955,
+      "compilePagePayloadBytes": 313513770,
+      "compileWaitObservations": 87961,
+      "compileMeanWaitUs": 303.42,
+      "artifactSha256": "7d1b900eff29a19ec1266637ac695074394d7fe699a3b29659888a8333b718db",
+      "jit": {
+        "enabled": true,
+        "compiled": 39,
+        "failed": 0
+      },
+      "compileCounters": {
+        "primary": {
+          "sent": 22481,
+          "received": 28195,
+          "invalidations": 28333,
+          "waited": 43602,
+          "waitNs": 13106742178,
+          "wireBytesSent": 151282043,
+          "wireBytesReceived": 162227559
+        },
+        "secondary": {
+          "sent": 28196,
+          "received": 22482,
+          "invalidations": 21722,
+          "waited": 44359,
+          "waitNs": 13582031476,
+          "wireBytesSent": 162231727,
+          "wireBytesReceived": 151273422
+        }
+      },
+      "fullSessionStreams": {
+        "primary": [
+          {
+            "channel": "control",
+            "path": "bridge-rdma",
+            "sent": 562,
+            "received": 2995,
+            "exitCode": 0
+          },
+          {
+            "channel": "paging",
+            "path": "bridge-rdma",
+            "sent": 348250597,
+            "received": 314429632,
+            "exitCode": 0
+          }
+        ],
+        "secondary": [
+          {
+            "channel": "control",
+            "path": "bridge-rdma",
+            "sent": 2995,
+            "received": 562,
+            "exitCode": 0
+          },
+          {
+            "channel": "paging",
+            "path": "bridge-rdma",
+            "sent": 314429632,
+            "received": 348250597,
+            "exitCode": 0
+          }
+        ]
+      }
+    }
+  ]
+}
