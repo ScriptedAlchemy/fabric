@@ -1,16 +1,18 @@
 import { remoteSnapshotInfo } from "./discovery.mjs";
 import { admissionCapacityRefusal } from "./fabric/client.mjs";
+import { FabricUnavailableError } from "./fabric/errors.mjs";
 import { selectProviders } from "./fabric/select-providers.mjs";
 
 // Federation module loading cannot be cancelled. Stop waiting for a late manifest
 // and check the signal again before opening credentials or contacting the provider.
-function untilAbort(operation, signal) {
+function untilAbort(start, signal) {
   signal.throwIfAborted();
+  let abort;
   return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
+    abort = () => reject(signal.reason);
     signal.addEventListener("abort", abort, { once: true });
-    operation.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-  });
+    Promise.resolve(start()).then(resolve, reject);
+  }).finally(() => signal.removeEventListener("abort", abort));
 }
 
 export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 5000 }) {
@@ -36,34 +38,48 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
     for (const remote of runtime.options.remotes) plugin.registerRemote({ remote, origin: runtime });
   }
 
-  async function plan(options = {}, excluded) {
+  const current = ({ member }) => members.get(member.name) === member && member.compute !== false;
+
+  async function plan(options = {}, excluded, firstFit = false) {
     const { signal } = options;
     signal?.throwIfAborted();
     const candidates = Array.from(members.values()).filter(member => member.compute !== false);
     const queue = candidates.values();
     const offers = [], failures = [];
+    const finished = firstFit ? new AbortController() : undefined;
+    const probeSignal = signal && finished ? AbortSignal.any([signal, finished.signal]) : signal ?? finished?.signal;
+    let winner;
     async function probe() {
       for (const member of queue) {
         signal?.throwIfAborted();
+        if (finished?.signal.aborted) return;
         const timeout = AbortSignal.timeout(probeTimeoutMs);
-        const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
+        const stop = probeSignal ? AbortSignal.any([probeSignal, timeout]) : timeout;
         try {
           if (member.compute === undefined) {
-            await untilAbort(member.runtime.preloadRemote([{ nameOrAlias: member.name,
+            await untilAbort(() => member.runtime.preloadRemote([{ nameOrAlias: member.name,
               filter: () => false, share: false, depsRemote: false }]), stop);
           }
           if (!member.compute || members.get(member.name) !== member) continue;
-          const compute = await untilAbort(member.runtime.loadRemote(member.name + "/compute"), stop);
-          const provider = await untilAbort(compute.open(origin => {
+          const compute = await untilAbort(() => member.runtime.loadRemote(member.name + "/compute"), stop);
+          const provider = await untilAbort(() => compute.open(origin => {
             stop.throwIfAborted();
             return credentialFor(origin, member.name);
           }), stop);
           const origin = new URL(provider.url).origin;
           if (excluded?.has(origin)) continue;
-          const advert = await untilAbort(provider.advert({ signal: stop }), stop);
-          offers.push({ member, name: member.name, provider, origin, advert });
+          const advert = await untilAbort(() => provider.advert({ signal: stop }), stop);
+          const offer = { member, name: member.name, provider, origin, advert };
+          if (!current(offer)) continue;
+          offers.push(offer);
+          if (finished && !winner && advert?.freeCores >= options.cpus) {
+            try { winner = selectProviders([offer], { ...options, hosts: 1 }); }
+            catch (error) { if (error.capability !== "placement") throw error; }
+            if (winner) finished.abort();
+          }
         } catch (error) {
           signal?.throwIfAborted();
+          if (finished?.signal.aborted) return;
           failures.push(new Error("Could not query compute remote " + member.name, { cause: error }));
         }
       }
@@ -71,9 +87,8 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
     await Promise.all(Array.from({ length: Math.min(candidates.length, 16) }, probe));
     signal?.throwIfAborted();
     // A manifest may be replaced or withdrawn while its advert is in flight.
-    const available = offers.filter(({ member }) => members.get(member.name) === member)
-      .map(({ member, ...offer }) => offer);
-    try { return selectProviders(available, options); }
+    if (winner) return winner;
+    try { return selectProviders(offers.filter(current), options); }
     catch (error) {
       if (failures.length) error.cause = new AggregateError(failures, "Some compute providers did not return an offer");
       throw error;
@@ -81,20 +96,28 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
   }
 
   return {
-    plugin, plan: options => plan(options),
+    plugin,
+    async plan(options) { return (await plan(options)).map(({ member, ...offer }) => offer); },
     remove(name) { return members.delete(name); },
     async run(command, args = [], options = {}) {
       if (options.peers !== undefined) throw new TypeError("Use provider.run to select peers explicitly");
       const excluded = new Set(), tried = new Set();
       const budget = Math.max(1, members.size);
+      const firstFit = Number.isSafeInteger(options.cpus) && options.cpus > 0 &&
+        (options.hosts === undefined || options.hosts === "auto" || options.hosts === 1);
       let refusal;
-      do {
+      for (let attempt = 0; attempt < budget; attempt++) {
         let layout;
-        try { layout = await plan(options, excluded); }
+        try { layout = await plan(options, excluded, firstFit); }
         catch (error) {
           options.signal?.throwIfAborted();
           if (refusal && error.capability === "placement") throw refusal;
           throw error;
+        }
+        options.signal?.throwIfAborted();
+        if (!layout.every(current)) {
+          refusal ??= new FabricUnavailableError("placement", "a selected provider was withdrawn before submission");
+          continue;
         }
         const key = JSON.stringify(layout.map(({ origin, cpus }) => [origin, cpus]));
         if (tried.has(key)) throw refusal;
@@ -114,7 +137,7 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
           } else throw error;
           refusal = error;
         }
-      } while (tried.size < budget);
+      }
       throw refusal;
     },
   };

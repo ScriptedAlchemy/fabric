@@ -11,9 +11,10 @@ import { createComputePool } from "../federation/compute-pool.mjs";
 const testToken = "pool-test-auth-token";
 
 function setup() {
-  const entries = new Map(), calls = [];
+  const entries = new Map(), calls = [], credentials = [];
   const pool = createComputePool({ credentialFor(origin, name) {
     assert.equal(origin, entries.get(name).url ?? "https://" + name);
+    credentials.push(name);
     return testToken;
   } });
   function snapshot(name) {
@@ -30,11 +31,12 @@ function setup() {
       assert.ok(remote.exposes.includes(expose));
       snapshot(name);
       return { async open(credential) {
+        if (remote.open) return remote.open(credential);
         const url = remote.url ?? "https://" + name;
         const token = await credential(url);
         if (remote.url) return connect(url, { token, fetch: remote.fetch });
         assert.equal(token, testToken);
-        return { url, advert: () => remote.advert(), async run(cmd, args, options) {
+        return { url, advert: options => remote.advert(options), async run(cmd, args, options) {
           calls.push({ name, cmd, args, options });
           if (cmd === "disconnect") throw new Error("Guest outcome unknown");
           return name;
@@ -50,7 +52,7 @@ function setup() {
     pool.plugin.registerRemote({ origin: runtime, remote: { name, entry: data.entry } });
     return data;
   }
-  return { pool, add, calls };
+  return { pool, add, calls, credentials };
 }
 
 test("automatic placement sees new manifests, refreshes capacity and submits a command once", async () => {
@@ -144,7 +146,10 @@ test("concurrent guests select the same offer, then one replans after admission 
     const remote = add(name, 1);
     remote.url = await listen(t, server);
     remote.fetch = async (url, init) => {
-      if (url.pathname !== "/v1/runs") return fetch(url, init);
+      if (url.pathname !== "/v1/runs") {
+        if (name === "two") await bothSelected.promise;
+        return fetch(url, init);
+      }
       selected.push(name);
       if (selected.length === 2) bothSelected.resolve();
       await bothSelected.promise;
@@ -234,4 +239,71 @@ test("a primary attributes a lease refusal to the server that answered", async t
     capabilities: async () => ({}), startJob: () => assert.fail("started a guest without its peer") }));
   await assert.rejects(connect(primary, { token: testToken }).run("example", [], { cpus: 2, peers: [peer] }),
     { name: "Busy", status: 409, refusedProvider: peer });
+});
+
+test("a fixed single-host fit dispatches while other adverts are pending and leaves queued providers untouched", async () => {
+  const { pool, add, calls, credentials } = setup();
+  const advertStarted = Promise.withResolvers(), openStarted = Promise.withResolvers(), release = Promise.withResolvers();
+  const lateFinished = Promise.withResolvers();
+  let lateCredentialError;
+  add("unreachable", 99).advert = ({ signal }) => { advertStarted.resolve(signal); return release.promise; };
+  add("late", 99).open = async credential => {
+    openStarted.resolve();
+    await release.promise;
+    try { await credential("https://late"); }
+    catch (error) { lateCredentialError = error; }
+    finally { lateFinished.resolve(); }
+  };
+  const fast = add("fast", 4);
+  const available = await fast.advert();
+  fast.advert = async () => { await Promise.all([advertStarted.promise, openStarted.promise]); return available; };
+  for (let n = 0; n < 13; n++) add("pending" + n, 9).advert = () => release.promise;
+  add("queued", 9);
+
+  const caller = new AbortController();
+  try {
+    assert.equal(await pool.run("uname", [], { cpus: 4, signal: caller.signal }), "fast");
+    assert.equal((await advertStarted.promise).aborted, true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.signal, caller.signal);
+    assert.equal(caller.signal.aborted, false);
+    assert.ok(!credentials.includes("queued"));
+  } finally { release.resolve(available); }
+  await lateFinished.promise;
+  assert.equal(lateCredentialError?.name, "AbortError");
+  assert.ok(!credentials.includes("late"));
+});
+
+test("deterministic planning and omitted CPU demand consider late offers", async () => {
+  const { pool, add } = setup();
+  const fast = add("z", 4), slow = add("a", 8);
+  const small = await fast.advert(), large = await slow.advert();
+  for (const operation of [() => pool.plan({ hosts: 1, cpus: 2 }), () => pool.run("uname")]) {
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    fast.advert = () => { started.resolve(); return small; };
+    slow.advert = () => release.promise;
+    const result = operation();
+    await started.promise;
+    release.resolve(large);
+    const value = await result;
+    assert.equal(typeof value === "string" ? value : value[0].name, "a");
+  }
+});
+
+test("withdrawing the winning member as the other probes cancel reselects before submission", async () => {
+  const { pool, add, calls } = setup();
+  const old = add("old", 2), fallback = add("fallback", 2);
+  const available = await old.advert(), listening = Promise.withResolvers();
+  old.advert = async () => { await listening.promise; return available; };
+  let first = true;
+  fallback.advert = ({ signal }) => {
+    if (!first) return available;
+    first = false;
+    return new Promise(resolve => {
+      signal.addEventListener("abort", () => { pool.remove("old"); resolve(available); }, { once: true });
+      listening.resolve();
+    });
+  };
+  assert.equal(await pool.run("uname", [], { cpus: 2, hosts: 1 }), "fallback");
+  assert.deepEqual(calls.map(call => call.name), ["fallback"]);
 });
