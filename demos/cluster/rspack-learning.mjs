@@ -4,7 +4,7 @@ import { Readable } from "node:stream";
 
 const revision = "07c8868736de8abeb1706f99b1ad2f2ce4d893e7";
 
-export async function measureRspack(vm, checkpoint) {
+export async function measureRspack(vm, checkpoint, { preflight = process.env.PAGER_RSPACK_PREFLIGHT === "1" } = {}) {
   async function command(label, args, onLine) {
     console.log("WORKLOAD", JSON.stringify({ phase: label, timeMs: Date.now() }));
     const child = await vm.spawn(args[0], args.slice(1), { pty: false, timeout: 240_000 });
@@ -39,7 +39,7 @@ export async function measureRspack(vm, checkpoint) {
       await child.stdin.close();
       const [end] = await Promise.all([child.ended, consumeOutput(), print(child.stderr)]);
       assert.ok(end.type === "exit" && end.code === 0, label + " " + JSON.stringify(end));
-      checkpoint(label);
+      await checkpoint(label);
     } finally {
       clearInterval(timer);
       monitor.abort();
@@ -80,7 +80,7 @@ test "$(git rev-parse HEAD)" = ${revision}
 git rev-parse HEAD
 sync`]);
   await command("toolchain", [...root, "rustc -Vv && cargo -V"]);
-  const packages = process.env.PAGER_RSPACK_PREFLIGHT === "1" ? ["css-module-lexer"] : ["css-module-lexer", "rspack"];
+  const packages = preflight ? ["css-module-lexer"] : ["css-module-lexer", "rspack"];
   for (const pkg of packages) {
     let library;
     await command("cargo-" + pkg, [...root, `cd /work/rspack

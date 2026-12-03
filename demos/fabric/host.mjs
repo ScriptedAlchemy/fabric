@@ -14,6 +14,8 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { nodeRemotes } from "../../federation/node.mjs";
+import { ClusterFileDisk } from "../../federation/cluster-disk.mjs";
+import { measureRspack } from "../cluster/rspack-learning.mjs";
 import { stdioExchange } from "./exchange.mjs";
 
 const [role, encoded] = process.argv.slice(2);
@@ -63,35 +65,8 @@ async function cpuTimes(vm) {
   return times;
 }
 
-const bootStart = performance.now();
-const vm = await machine.boot({ kernel, cpus: spec.cpus, memoryMiB: spec.memoryMiB, fabric: {
-  transport, policy: spec.policy, numa: spec.numa, residencyAffinity: spec.residencyAffinity, placement: spec.placement, modelPath: spec.modelPath, primaryCpus: spec.primaryCpus, jit: spec.jit ?? false,
-  bootTimeoutMs: spec.bootTimeoutMs ?? 900_000, log, onOutput: bytes => process.stderr.write(bytes) } });
-try {
-  const split = vm.fabric.cpus.secondary[0];
-  let previous = { primary: {}, secondary: {} }, cpuBefore = [], phaseStart = bootStart;
-  async function phase(name, extra = {}) {
-    const wallMs = performance.now() - phaseStart;
-    const stats = await vm.fabric.stats();
-    const cpu = await cpuTimes(vm);
-    const jiffies = cpu.map((v, i) => v - (cpuBefore[i] ?? 0));
-    const sum = (from, to) => jiffies.slice(from, to).reduce((s, v) => s + v, 0);
-    // Scheduler placement counters since boot, on kernels that report them.
-    const kwmove = spec.residencyAffinity ? Object.fromEntries([...(await vm.exec("cat", ["/proc/kwmove"])).stdout
-      .matchAll(/((?:residency|policy|moved)_\w+) (\d+)/g)].map(([, key, value]) => [key, Number(value)])) : undefined;
-    emit("RESULT", { phase: name, wallMs, ...extra, kwmove, placement: vm.fabric.placement && { ...vm.fabric.placement.stats(), strata: vm.fabric.placement.strata() },
-      guestBusyJiffies: { primaryHost: sum(0, split), secondaryHost: sum(split, jiffies.length), perCpu: jiffies },
-      primary: delta(stats.primary, previous.primary), secondary: delta(stats.secondary, previous.secondary) });
-    previous = stats;
-    cpuBefore = cpu;
-    phaseStart = performance.now();
-  }
-  await phase("boot", { hosts: vm.fabric.hosts, cpus: vm.fabric.cpus, policy: vm.fabric.policy, transport: vm.fabric.transport,
-    capabilities: summarize(vm.fabric.capabilities), remoteCapabilities: vm.fabric.remoteCapabilities,
-    kernelSha256: kernel ? createHash("sha256").update(kernel).digest("hex") : "remote unkernel.wasm" });
-
+async function runFixtures(vm, phases, phase) {
   // Setup: the proof binaries, TinyCC with its libraries, and one translation unit per vCPU.
-  const phases = spec.phases ?? ["unpinned", "pinned"];
   const names = phases.includes("unpinned") ? ["tcc", "ld-linux-aarch64.so.1", "libm.so.6", "libpthread.so.0", "libdl.so.2", "libc.so.6"] : [];
   const files = Object.fromEntries(await Promise.all(names.map(async name =>
     [name, new Uint8Array(await readFile(join(spec.compiler, name)))])));
@@ -150,7 +125,41 @@ try {
     assert.match(proof.stdout, new RegExp(`CPUs 0 and ${spec.cpus - 1} updated one heap counter to 2048`));
     await phase("pinned", { output: proof.stdout.trim() });
   }
+}
 
+const bootStart = performance.now();
+const phases = spec.phases ?? ["unpinned", "pinned"];
+if (phases.includes("rspack") && !spec.rspackDisk) throw new Error("The Rspack phase needs an idle Rspack build disk");
+const disk = phases.includes("rspack") ? new ClusterFileDisk(spec.rspackDisk) : undefined;
+let vm;
+try {
+  vm = await machine.boot({ kernel, cpus: spec.cpus, memoryMiB: spec.memoryMiB, fabric: {
+    ...(disk && { disks: [disk] }), transport, policy: spec.policy, numa: spec.numa, residencyAffinity: spec.residencyAffinity, placement: spec.placement, modelPath: spec.modelPath, primaryCpus: spec.primaryCpus, jit: spec.jit,
+    bootTimeoutMs: spec.bootTimeoutMs ?? 900_000, log, onOutput: bytes => process.stderr.write(bytes) } });
+  const split = vm.fabric.cpus.secondary[0];
+  let previous = { primary: {}, secondary: {} }, cpuBefore = [], phaseStart = bootStart;
+  async function phase(name, extra = {}) {
+    const wallMs = performance.now() - phaseStart;
+    const stats = await vm.fabric.stats();
+    const cpu = await cpuTimes(vm);
+    const jiffies = cpu.map((v, i) => v - (cpuBefore[i] ?? 0));
+    const sum = (from, to) => jiffies.slice(from, to).reduce((s, v) => s + v, 0);
+    // Scheduler placement counters since boot, on kernels that report them.
+    const kwmove = spec.residencyAffinity ? Object.fromEntries([...(await vm.exec("cat", ["/proc/kwmove"])).stdout
+      .matchAll(/((?:residency|policy|moved)_\w+) (\d+)/g)].map(([, key, value]) => [key, Number(value)])) : undefined;
+    emit("RESULT", { phase: name, wallMs, ...extra, kwmove, placement: vm.fabric.placement && { ...vm.fabric.placement.stats(), strata: vm.fabric.placement.strata() },
+      guestBusyJiffies: { primaryHost: sum(0, split), secondaryHost: sum(split, jiffies.length), perCpu: jiffies },
+      primary: delta(stats.primary, previous.primary), secondary: delta(stats.secondary, previous.secondary) });
+    previous = stats;
+    cpuBefore = cpu;
+    phaseStart = performance.now();
+  }
+  await phase("boot", { hosts: vm.fabric.hosts, cpus: vm.fabric.cpus, jit: vm.stats().jit.enabled, policy: vm.fabric.policy, transport: vm.fabric.transport,
+    capabilities: summarize(vm.fabric.capabilities), remoteCapabilities: vm.fabric.remoteCapabilities,
+    kernelSha256: kernel ? createHash("sha256").update(kernel).digest("hex") : "remote unkernel.wasm" });
+
+  if (phases.some(name => name !== "rspack") || spec.threads) await runFixtures(vm, phases, phase);
+  if (phases.includes("rspack")) await measureRspack(vm, phase, { preflight: spec.rspackPreflight });
   for (const [index, command] of (spec.commands ?? []).entries()) {
     const started = performance.now();
     const run = await vm.exec("sh", ["-ec", command], { timeout: spec.commandTimeoutMs ?? 3_600_000 });
@@ -160,7 +169,7 @@ try {
       stdoutSha256: createHash("sha256").update(run.stdout).digest("hex") });
   }
 } finally {
-  await vm.stop();
+  try { await vm?.stop(); } finally { disk?.close(); }
 }
 emit("RESULT", { phase: "final", receipts: vm.fabric.receipts });
 process.exit(0);
