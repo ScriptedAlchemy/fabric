@@ -1,0 +1,116 @@
+{
+  "measuredUtc": "2026-12-03T03:49:27+00:00",
+  "host": {
+    "platform": "darwin/arm64",
+    "node": "v26.12.1",
+    "physicalHosts": 1
+  },
+  "kernel": {
+    "source": "7322c75",
+    "sourceGuard": "3306853",
+    "markerSource": "457fbe9",
+    "cpuOnlineVersion": 2,
+    "variant": "--fabric-group --cpu-online",
+    "sha256": "de4ae2767184dc65e076b7b1819faf41d52a30da508adc5124bcdd3311520972"
+  },
+  "remote": {
+    "runtime": "457fbe9",
+    "type": "Node Module Federation remote loaded from disk"
+  },
+  "guest": {
+    "memoryMiB": 256,
+    "presentCpus": 3,
+    "initiallyOnlineCpus": 2
+  },
+  "workload": {
+    "source": "demos/cluster/threads.c",
+    "binary": "static Linux aarch64",
+    "sha256": "5ea8d996865f161e18fc0aaf96312c9d5dd91b660cab1bfff8eeb65359b5cc8f",
+    "probe": "One thread pinned per online CPU, 1024 atomics per thread into one process heap allocation. Each invocation creates a fresh counter."
+  },
+  "procedure": "demos/fabric/restore-cpu-online.mjs <node/mf-manifest.json> <threads executable> [--fabric]",
+  "checks": [
+    "Both runs restored the two-CPU checkpoint, added CPU 2, checkpointed all three online CPUs, then restored all three on one host and repeated the same probe. The shell answered over a FIFO with its original in-memory random token at every step; its PID and the Linux boot ID were checked.",
+    "The fabric run used a primary and separate secondary Node processes connected through private Unix sockets with LZ4. Every secondary exited with status zero."
+  ],
+  "runs": [
+    {
+      "mode": "local",
+      "offlineSnapshot": {
+        "snapshotSha256": "bf3d1ff95ee99f9a412b5cf4a6b11fd16c94003dd7233e7d789b0c17761e5bd4",
+        "snapshotBytes": 32049528
+      },
+      "allOnlineSnapshot": {
+        "snapshotSha256": "545f521d7fa2a3146f0526aa354dadad8c2c1c0d6d0b7929c32c22b633a1d27b",
+        "snapshotBytes": 34998828
+      },
+      "guestPid": 88,
+      "bootId": "0885c8b9-0807-4110-b1f3-1037e9d3c0f5",
+      "retainedInMemoryValue": "58d081d0-7b7a-4c0b-99f8-627527c7b9c7",
+      "present": "0-2",
+      "before": [
+        "0-1",
+        "2 CPUs updated one heap counter to 2048"
+      ],
+      "restored": [
+        "0-1",
+        "2 CPUs updated one heap counter to 2048"
+      ],
+      "after": [
+        "0-2",
+        "3 CPUs updated one heap counter to 3072"
+      ]
+    },
+    {
+      "mode": "fabric",
+      "workers": [
+        {
+          "member": 1,
+          "cpus": [
+            1
+          ]
+        },
+        {
+          "member": 2,
+          "cpus": [
+            2
+          ]
+        }
+      ],
+      "offlineSnapshot": {
+        "snapshotSha256": "e6baae7f85ff3c44a8fde662c37c25a5b1dc664f3f775fe9db2dec994c454f91",
+        "snapshotBytes": 31656290
+      },
+      "allOnlineSnapshot": {
+        "snapshotSha256": "aa085ca45782a621f11cb4be05c900a1ea0013de4758f31d8d005f6ef8f6f923",
+        "snapshotBytes": 35064370
+      },
+      "guestPid": 94,
+      "bootId": "82015b6c-5ac7-4e40-b187-466e860a1b0f",
+      "retainedInMemoryValue": "9125a685-3227-4c26-9a51-40f79c48e769",
+      "present": "0-2",
+      "before": [
+        "0-1",
+        "2 CPUs updated one heap counter to 2048"
+      ],
+      "restored": [
+        "0-1",
+        "2 CPUs updated one heap counter to 2048"
+      ],
+      "after": [
+        "0-2",
+        "3 CPUs updated one heap counter to 3072"
+      ]
+    }
+  ],
+  "compatibility": {
+    "legacyKernelSha256": "6511d8478ec1a002dcaed550499fca98b1a1990aae62ece977a4d114c614486c",
+    "legacySingleHost": {
+      "fresh": "0-1",
+      "oldRestoredColdStart": "unsupported",
+      "online": "0-1"
+    },
+    "legacyFabric": "Verified 0-1 after restore, then 0-2 after admitting the reserved leaf.",
+    "baseKernel": "A separate distributed run of the base CPU-online image returned EBUSY while parking cpuhp/1. The group image uses a 60-second parking deadline; the base uses 2 seconds."
+  }
+}
