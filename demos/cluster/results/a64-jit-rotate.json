@@ -1,0 +1,59 @@
+{
+  "host": "Apple M1 Ultra, macOS arm64, Node 26.12.1 (V8 14.6.202.34-node.40)",
+  "sourceBase": "f450c851da72c75d29bab60040dd8860c552bd0a",
+  "variant": "AArch64 JIT emits i32.rotr or i64.rotr for EXTR with equal input registers",
+  "kernelBuild": "scripts/build-kernel.sh --numa-residency-memory64",
+  "kernelSha256": {
+    "baseline": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+    "rotate": "e59459c9532d8d4cbaef55cac5ca3090a9a16952c669c8c7173d5801a43bfa67"
+  },
+  "guest": {
+    "hosts": 1,
+    "cpus": 1,
+    "memoryMiB": 256,
+    "jit": true,
+    "worker": false
+  },
+  "method": "Eight paired rounds, baseline first on odd rounds, variant first on even rounds. One freshly booted Linux guest per arm. Prepare /tmp/payload once by concatenating 32 copies of /bin/busybox, then time each command once in the order below using host performance.now() around vm.exec. Validate stdout separately for every command. Timings exclude boot and payload setup.",
+  "busyboxBytes": 1116408,
+  "busyboxSha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+  "rotateCheck": "Before timing, each guest also executed a static AArch64 program applying ROR and ADD with every nonzero immediate at both widths for 2048 passes. The two final little-endian registers matched the independent reference SHA-256 66b625364260bde3303d825f0e2d9db993f6a26c5148292ccbe3cb2416437699.",
+  "workloads": [
+    {
+      "guestCommand": "md5sum /tmp/payload",
+      "stdout": "ba1a8b9bc50e424ed80793da0a4cd982  /tmp/payload",
+      "baselineMs": [269.061, 264.933, 264.06, 263.192, 265.026, 262.327, 267.093, 264.957],
+      "rotateMs": [246.35, 244.026, 236.881, 243.201, 236.202, 244.011, 240.708, 244.316]
+    },
+    {
+      "guestCommand": "sha1sum /tmp/payload",
+      "stdout": "38bd72f3f0f6871fe451f7c2e951cdf3866e93a3  /tmp/payload",
+      "baselineMs": [263.031, 260.305, 260.987, 274.121, 262.631, 260.172, 268.214, 266.887],
+      "rotateMs": [262.955, 243.589, 249.032, 247.993, 267.595, 249.096, 253.808, 248.507]
+    },
+    {
+      "guestCommand": "sha256sum /tmp/payload",
+      "stdout": "921765cbd31a0b0b41a9673105558435e4f9c4f6e2d77c9bff2ade2e6a9a1f10  /tmp/payload",
+      "baselineMs": [758.553, 751.373, 752.527, 755.771, 747.06, 758.269, 752.865, 744.12],
+      "rotateMs": [739.293, 736.481, 733.684, 736.069, 769.38, 731.238, 756.596, 740.979]
+    },
+    {
+      "guestCommand": "sha512sum /tmp/payload",
+      "stdout": "d8f10fa4a1e99c478bc611b562230f5f172e3020f2ff0f2562e3d77846b8f5fd8e09d96a8b0b0c3c93957e7cb3e09965941e1dae12bf58e72c405fdd292a76dc  /tmp/payload",
+      "baselineMs": [403.923, 408.222, 403.951, 407.631, 398.346, 402.811, 398.59, 399.433],
+      "rotateMs": [405.284, 407.691, 403.986, 403.817, 402.475, 396.356, 409.632, 402.517]
+    },
+    {
+      "guestCommand": "sh demos/fabric/gzip-trial.sh 65536 (script run inside the guest)",
+      "stdout": "8 gzip round trips verified, SHA-256 7e5a09d62794bf035ec4b3d03bd1d39c563e984b3f249e330a0b528cf914a221",
+      "baselineMs": [465.816, 483.051, 468.405, 470.56, 459.432, 468.864, 458.631, 463.178],
+      "rotateMs": [473.241, 469.652, 468.161, 474.095, 467.871, 463.307, 461.007, 468.546]
+    },
+    {
+      "guestCommand": "awk 'BEGIN {for(i=0;i<200000;i++) s+=i%13; print s}'",
+      "stdout": "1199980",
+      "baselineMs": [1887.937, 1943.656, 1940.384, 1942.435, 1880.985, 1925.333, 1877.434, 1928.164],
+      "rotateMs": [1948.45, 1918.055, 1938.452, 1971.423, 1920.454, 1876.105, 1881.303, 1932.828]
+    }
+  ]
+}

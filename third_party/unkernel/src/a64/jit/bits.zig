@@ -177,7 +177,18 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
         },
         .extr => { // EXTR(b:c, d) at 64 (e = 0) or 32 bits, d in 1..63
             const lsb: u64 = o.d;
-            if (o.e == 0) {
+            if (o.b == o.c) {
+                if (o.e == 0) {
+                    cm.get(e, o.b);
+                    e.k64(lsb);
+                    e.op(W.i64_rotr);
+                } else {
+                    lo32(e, o.b);
+                    e.k32(o.d);
+                    e.op(W.i32_rotr);
+                    e.op(W.i64_ext_u);
+                }
+            } else if (o.e == 0) {
                 cm.get(e, o.c);
                 shift(e, W.i64_shr_u, lsb);
                 cm.get(e, o.b);
@@ -418,6 +429,9 @@ fn wExtr(r: std.Random, n: u32, m: u32) u32 { // EXTR, ROR (immediate) when n ==
     const sf = kt.sf(r);
     return 0x1380_0000 | sf | (sf >> 9) | (m << 16) | (bf(r, sf) << 10) | (n << 5) | kt.dst(r);
 }
+fn wRorImm(r: std.Random, n: u32, _: u32) u32 {
+    return wExtr(r, n, n);
+}
 /// LSLV (0), LSRV (1), ASRV (2), RORV (3).
 fn shiftv(r: std.Random, n: u32, m: u32, op: u32) u32 {
     return 0x1ac0_2000 | kt.sf(r) | (m << 16) | (op << 10) | (n << 5) | kt.dst(r);
@@ -470,6 +484,7 @@ test "a64 jit bits: bfm" {
 }
 test "a64 jit bits: extr" {
     try kt.kind(.extr, Rel(wExtr), .{});
+    try kt.kind(.extr, Rel(wRorImm), .{});
 }
 test "a64 jit bits: lslv" {
     try kt.kind(.lslv, Rel(wLslv), .{});
