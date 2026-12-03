@@ -5,10 +5,9 @@
 // measures the page wait of each member and calibrates the decision per pair
 // of members and stratum from the log.
 import { crc32 } from "node:zlib";
-import { maxPlacementMembers as maxMembers } from "./policy.mjs";
 
 // KW_FABRIC_MEMBERS: the kernel's memory nodes, one per member, primary first.
-export { maxMembers };
+export const maxMembers = 8;
 const ringRecords = 4096, ringBytes = 65536, headOffset = ringRecords * 8;
 const stratumMask = 0x3f, memberMask = 0xf, fromShift = 8, toShift = 12, redirectBit = 1 << 16, exploredBit = 1 << 17, outcomeBit = 1 << 18, lapShift = 20, lapMask = 0x7ff, publishedBit = 0x80000000;
 const costMax = 1 << 28, hysteresis = 1 << 30, maxWaitUs = 0xffffff;

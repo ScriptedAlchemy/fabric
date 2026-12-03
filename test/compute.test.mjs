@@ -456,3 +456,18 @@ test("run returns wake-up counters, measured waits and pair calibration before s
     kwmove: { policy_decisions: 7, policy_redirects: 1, moved_to_0: 1, moved_to_1: 0 } });
   assert.deepEqual(calls.slice(-2), [["exec", "cat", "/proc/kwmove"], ["stop"]]);
 });
+
+test("a legacy kernel refuses nine-member placement before contacting peers", async t => {
+  const peers = Array.from({ length: 8 }, (_, i) => ({ provider: "http://peer" + i + ".invalid" }));
+  const host = { name: "legacy", cores: 2, kernel: { ...kernel, cpuLimit: 128, learnedPlacement: true },
+    capabilities: { coherentPaging: { available: true } } };
+  const root = await provider({ host, peerKey, trustedPeers: peers.map(p => p.provider), limits: { maxCpus: 128 },
+    startJob: () => assert.fail("unsupported width reached execution") });
+  t.after(root.close);
+  const response = await postRun(root.url, { hosts: 9, cpus: 9, memoryMiB: 192, peers, policy: { placement: "learned" } });
+  const failure = (await response.json()).error;
+  assert.equal(response.status, 503);
+  assert.equal(failure.capability, "learnedPlacement");
+  assert.match(failure.reason, /supports 8 placement members/);
+  assert.equal((await advert(root.url)).active, 0);
+});

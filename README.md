@@ -254,7 +254,7 @@ const result = await pool.run("sh", ["-ec", "cat /sys/devices/system/node/node*/
 console.log(result.fabric.placement.kwmove, result.fabric.placement.members);
 ```
 
-This policy requests one NUMA node per member and requires 2–8 members and at most 4096 MiB of guest RAM. With `hosts: "auto"` the pool chooses an eligible group. `result.fabric.placement` includes the kernel's wake-up decision and redirect counts, sampled page waits by member, calibration outcomes by member pair in `strata`, and owner-table sampling counts for groups. Short commands can finish before a sample. Omit the policy to use normal scheduling.
+This policy requests one NUMA node per member and requires at least two members. The provider advertises the supported ABI width in `kernel.maxPlacementMembers`. Eight-member kernels retain that limit. The expanded ABI supports up to 256 members within the kernel CPU limit, with at least one 16 MiB NUMA section per member and at most 4096 MiB of wasm32 guest RAM. The guest also needs RAM for Linux, emulator state and the workload. With `hosts: "auto"` the pool chooses an eligible group. `result.fabric.placement` includes the kernel's wake-up decision and redirect counts, sampled page waits by member, calibration outcomes by member pair in `strata`, and owner-table sampling counts for groups. Short commands can finish before a sample. Omit the policy to use normal scheduling.
 
 
 `transport` selects how the two fabric streams, guest control and guest paging, travel:
