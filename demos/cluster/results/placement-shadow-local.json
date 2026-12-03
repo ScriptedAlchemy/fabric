@@ -1,0 +1,145 @@
+{
+  "runtimeCommit": "7005707",
+  "kernelSha256": "a1d3c73c47b3b72955ba2253e1e9a4c67c0f98d66e1fa102b5d03330dc2dd873",
+  "build": "scripts/build-kernel.sh --fabric-group",
+  "compiledNrCpus": 256,
+  "host": "Apple Silicon, one physical machine",
+  "differential": {
+    "command": "node demos/fabric/placement-capacity.mjs <kernel.wasm> 3 shadow --restore; repeat with 3 learned",
+    "memoryMiB": 192,
+    "ownerTable": "Every region assigned to the last guest NUMA member. Every member wait set to 400 microseconds.",
+    "stoppingCondition": "Repeat the same wake workload until an observed disagreement ran on the Linux-selected CPU in shadow, or a move to the last member and an outcome occurred in active placement.",
+    "shadow": {
+      "mode": "shadow, synthetic exclusive owner and 400 us waits",
+      "members": 3,
+      "online": "0-2",
+      "cpuByNode": [
+        "0",
+        "1",
+        "2"
+      ],
+      "proposed": 72,
+      "priced": 116,
+      "redirects": 0,
+      "residencyRedirects": 0,
+      "observed": {
+        "sampled": 7,
+        "exploredSamples": 0,
+        "disagreements": 6,
+        "disagreementsRanOnLinuxCpu": 1,
+        "disagreementsRanOnRecommendedCpu": 2,
+        "lastDisagreement": {
+          "shadow": true,
+          "linuxCpu": 1,
+          "recommendedCpu": 2,
+          "sampledCpu": 0,
+          "node": 0,
+          "source": "held-stack",
+          "score": -8,
+          "explored": false,
+          "y": 0
+        }
+      },
+      "trained": 0
+    },
+    "resumedShadow": {
+      "mode": "restored shadow, synthetic exclusive owner and 400 us waits",
+      "sameBoot": true,
+      "online": "0-2",
+      "comparisonsBeforeNewPrices": 0,
+      "redirects": 0,
+      "residencyRedirects": 0,
+      "observed": {
+        "sampled": 9,
+        "exploredSamples": 0,
+        "disagreements": 4,
+        "disagreementsRanOnLinuxCpu": 1,
+        "disagreementsRanOnRecommendedCpu": 1,
+        "lastDisagreement": {
+          "shadow": true,
+          "linuxCpu": 1,
+          "recommendedCpu": 2,
+          "sampledCpu": 1,
+          "node": 1,
+          "source": "sched-class",
+          "score": -4,
+          "explored": false,
+          "y": 0
+        }
+      },
+      "trained": 0
+    },
+    "active": {
+      "mode": "local guest with synthetic exclusive owner and 400 us waits",
+      "members": 3,
+      "memoryMiB": 192,
+      "online": "0-2",
+      "cpuByNode": [
+        "0",
+        "1",
+        "2"
+      ],
+      "residencySamples": 76,
+      "pricedDecisions": 48,
+      "redirects": 14,
+      "targetMember": 2,
+      "movesToTarget": 14,
+      "learnedExamples": 1,
+      "learnedTargetMembers": [
+        "2"
+      ]
+    }
+  },
+  "publicProvider": {
+    "call": "provider.run('sh', ['-ec', script], {cpus:4,peers:[{url:peer.url,cpus:2}],memoryMiB:256,policy:{placement:'shadow'}})",
+    "script": "set -eu; for i in 1 2 3 4; do (for j in $(seq 24); do dd if=/dev/zero of=/tmp/w$i bs=32k count=8 conv=notrunc 2>/dev/null; sleep 0.05; done) & done; wait; sha256sum /tmp/w*",
+    "filesVerified": 4,
+    "ownerTable": "Reported by the actual primary and secondary pagers.",
+    "result": {
+      "mode": "shadow",
+      "source": "public provider.run via HTTP remote, TLS page link",
+      "advertisedShadow": true,
+      "online": "0-3",
+      "cores": [
+        [
+          0,
+          1
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "workSha256": "8a39d2abd3999ab73c34db2476849cddf303ce389b35826850f9a700589b4a90",
+      "kwmove": {
+        "released": 253,
+        "resumed": 128,
+        "moved": 125,
+        "restarted": 43,
+        "dropped": 168,
+        "lost": 0,
+        "hinted": 204,
+        "followed": 57,
+        "residency_samples": 99,
+        "residency_redirects": 0,
+        "shadow_decisions": 93,
+        "shadow_proposed_moves": 10,
+        "policy_decisions": 0,
+        "policy_redirects": 0,
+        "policy_explored": 0,
+        "policy_hysteresis": 0,
+        "moved_to_0": 0,
+        "moved_to_1": 0
+      },
+      "shadow": {
+        "sampled": 4,
+        "exploredSamples": 0,
+        "disagreements": 0,
+        "disagreementsRanOnLinuxCpu": 0,
+        "disagreementsRanOnRecommendedCpu": 0
+      },
+      "examples": 0
+    }
+  },
+  "interpretation": "A proposed move counts each eligible wake where the recommendation differed. A later CPU is available only when the task retained the decision until an unambiguous residency sample in a subsequent epoch. Linux may independently migrate between wake and sample. These are correctness trials."
+}
