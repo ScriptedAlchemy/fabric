@@ -337,6 +337,18 @@ On two Sparks with two vCPUs each, a fixed 200 µs hold reduced the median cold 
 
 Keeping that hold, raw pages gave the fastest build on this RDMA link. Fabric's managed providers accept `policy.compression: "off"` to request raw paging explicitly. Median Cargo times across two cold runs per encoder were 57.8 s for raw, 117.0 s for Linux LZ4 at acceleration 8, and 157.2 s for stock LZ4. Median payloads were 60.03, 19.80 and 23.52 GB respectively. These totals include changes in how many pages the workload handed off. Stock LZ4 ran first, followed by raw, acceleration 8, acceleration 8 and raw. All five libraries matched in every run. The acceleration-8 trial changed the encoder only and used the stock decoder and frame format. [Codec trials](results/rspack-direct-compression.json) · [Trial encoder](https://github.com/ScriptedAlchemy/unkernel-runner-lab/commit/f5f94dc019041a0577bd8533c4fd8fe579b99999)
 
+#### Ten vCPUs from each Spark
+
+One Linux guest ran on both Sparks with CPUs 0–9 supplied by the primary and 10–19 by its peer. Two pairs of fresh guests ran in opposite orders, using the same kernel, 2,560 MiB of flat memory, direct RDMA, raw pages and a 200 µs hold. Linux scheduled all work freely. [Guest CPU samples, all checksums and transport receipts](results/rspack-two-spark-cpu-scaling.json)
+
+| Median across both boots | 2+2 vCPUs | 10+10 vCPUs |
+| --- | ---: | ---: |
+| Cold Cargo build, five libraries | 57.24 s | 60.08 s |
+| Cargo page payload across hosts | 65.45 GB | 111.37 GB |
+| 20 concurrent SHA-256 readers of one 16 MiB file | 5.79 s | 2.56 s |
+
+The wider guest finished the parallel hash workload 2.26× faster. The compiler appeared on 19 distinct vCPUs in each 20-vCPU run, but this small dependency graph took about 5% longer and transferred 70% more data. All four builds and all 80 reader outputs matched their references.
+
 In a sample 4 h 20 min into the separate distributed full-crate compilation, the two roles together sent 19,638,652 pages, or 1.287 TB at 64 KiB per page. CPU LZ4 and the raw-page fallback reduced that to 213.818 GB of page payload, a ratio of 6.02 to one. This counts sent bytes in each direction once and excludes framing. The native pagers recorded 34,679,253 completed demand-to-grant intervals averaging 1.146 ms. Waits on different pages and hosts overlap. A page can move repeatedly, so logical volume is distinct from the application's working-set size.
 
 The public two-host `machine.run` also booted the rebuilt NUMA/locality kernel with both `cpus` and `primaryCpus` omitted. Each Spark offered 20 cores. Linux reported `0-39` online and `nproc` returned 40. Fabric reported 0–19 on the primary and 20–39 on the secondary, with distinct RDMA control and paging receipts. On this single 2,048 MiB run with guest JIT and CPU LZ4, boot took 43.645 s and the topology command took 2.037 s. The separate four-vCPU Rspack build was still running during this measurement. [Guest output, placement and RDMA receipts](results/automatic-core-placement.jsonl)
