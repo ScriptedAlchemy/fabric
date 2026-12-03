@@ -1,0 +1,75 @@
+{
+  "scope": "Warm resumption and completion of cargo build --locked --offline -p rspack after the 3840 MiB guest killed rustc in rspack_core.",
+  "sourceRevision": "07c8868736de8abeb1706f99b1ad2f2ce4d893e7",
+  "cpuOnline": "0-39",
+  "cpuRanges": {
+    "primary": [
+      0,
+      19
+    ],
+    "secondary": [
+      20,
+      39
+    ]
+  },
+  "guestMemoryMiB": 16384,
+  "linuxMemTotalKiB": 16131156,
+  "guestNuma": true,
+  "residencyAffinity": false,
+  "jit": true,
+  "policy": {
+    "predictor": "off",
+    "window": 2,
+    "ownership": "logistic",
+    "compression": "off",
+    "measure": true,
+    "holdUs": 200,
+    "hold": "fixed"
+  },
+  "transport": {
+    "kind": "rdma",
+    "paging": "direct",
+    "reason": "requested"
+  },
+  "kernelSha256": "a8a32915900a23f674ef0c8a303c0c1a3bb0fbc6a239e712f76db9bb13171f39",
+  "cargoJobs": "automatic",
+  "bootWallMs": 4035.401,
+  "cargoStartedUtc": "2026-12-03T20:54:39.186Z",
+  "cargoPhaseEndedUtc": "2026-12-03T21:24:57.727Z",
+  "cargoPhaseWallMs": 1818429.736,
+  "primaryFinalEventUtc": "2026-12-03T21:24:58.201Z",
+  "fullPhaseArtifacts": {
+    "cacheHit": 539,
+    "newlyBuilt": 26
+  },
+  "primaryAndSecondaryFinalEvents": true,
+  "artifact": {
+    "package": "rspack",
+    "packageId": "path+file:///work/rspack/crates/rspack#0.103.5",
+    "fresh": false,
+    "path": "/work/rspack/target/debug/build/rspack/b280613f6eae8239/out/librspack-b280613f6eae8239.rlib",
+    "bytes": 3189890,
+    "sha256": "2e14888565019478c55e69f9c96a87adc07c86af97e04d940b50d066bcbd4bc9",
+    "verified": "In guest after sync, then independently streamed from released ext4 using debugfs after journal replay and e2fsck -fn."
+  },
+  "pagerDuringFullCargo": {
+    "primary": {
+      "waited": 42383255,
+      "waitNs": 2900671100248,
+      "wireBytesSent": 1822600003584,
+      "wireBytesReceived": 1584396632064
+    },
+    "secondary": {
+      "waited": 42469720,
+      "waitNs": 3167547167857,
+      "wireBytesSent": 1584396632064,
+      "wireBytesReceived": 1822600069120
+    },
+    "total": {
+      "wireBytesSent": 3406996635648,
+      "waited": 84852975,
+      "waitNs": 6068218268105,
+      "meanWaitUs": 71.51
+    }
+  }
+}
