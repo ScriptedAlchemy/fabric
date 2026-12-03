@@ -7,15 +7,15 @@ const revision = "07c8868736de8abeb1706f99b1ad2f2ce4d893e7";
 export const prepareSparseCheckout = String.raw`
 revision=$1
 set -- .cargo crates scripts xtask
-head=$(git rev-parse --verify HEAD 2>/dev/null || true)
-if test "$head" = "$revision" && ! git symbolic-ref --quiet HEAD >/dev/null &&
+prepared() {
+   test "$(git rev-parse --verify HEAD 2>/dev/null)" = "$revision" && ! git symbolic-ref --quiet HEAD >/dev/null &&
    test -s Cargo.toml && test "$(git config --bool core.sparseCheckoutCone)" = true &&
    test "$(git sparse-checkout list)" = "$(printf '%s\n' "$@")" &&
    git diff-index --cached --quiet HEAD -- &&
    perl -e '
      # Git lists present index entries as H and skipped entries as S. Deleted entries also emit R.
      my %cone = map { $_ => 1 } @ARGV;
-     open(my $files, "-|", "git", "ls-files", "--sparse", "--cached", "--deleted", "-t", "-z") or exit 1;
+     open(my $files, "-|", "git", "ls-files", "--sparse", "--cached", "--deleted", "-v", "-z") or exit 1;
      local $/ = "\0";
      while (<$files>) {
        chomp;
@@ -26,18 +26,21 @@ if test "$head" = "$revision" && ! git symbolic-ref --quiet HEAD >/dev/null &&
      }
      close($files) or exit 1;
    ' "$@"
-then
-  echo "$head"
-  exit 0
+}
+repaired=false
+if ! prepared "$@"; then
+  git sparse-checkout set "$@"
+  git checkout --detach "$revision"
+  prepared "$@" || { echo "Incomplete or modified Rspack checkout" >&2; exit 1; }
+  repaired=true
 fi
-git sparse-checkout set "$@"
-git checkout --detach "$revision"
-test "$(git rev-parse HEAD)" = "$revision"
-git rev-parse HEAD
-sync`;
+git --no-optional-locks diff --no-ext-diff --quiet "$revision" -- ||
+  { echo "Tracked Rspack files differ from $revision" >&2; exit 1; }
+if "$repaired"; then sync; fi
+git rev-parse HEAD`;
 
 export async function measureRspack(vm, checkpoint, { preflight = process.env.PAGER_RSPACK_PREFLIGHT === "1" } = {}) {
-  async function command(label, args, onLine) {
+  async function command(label, args, onLine, receipt) {
     console.log("WORKLOAD", JSON.stringify({ phase: label, timeMs: Date.now() }));
     const child = await vm.spawn(args[0], args.slice(1), { pty: false, timeout: 240_000 });
     async function print(stream) {
@@ -46,7 +49,7 @@ export async function measureRspack(vm, checkpoint, { preflight = process.env.PA
     async function consumeOutput() {
       if (!onLine) return print(child.stdout);
       for await (const line of createInterface({ input: Readable.fromWeb(child.stdout), crlfDelay: Infinity })) {
-        if (line) onLine(JSON.parse(line));
+        if (line) onLine(line);
       }
     }
     const monitor = new AbortController();
@@ -71,7 +74,9 @@ export async function measureRspack(vm, checkpoint, { preflight = process.env.PA
       await child.stdin.close();
       const [end] = await Promise.all([child.ended, consumeOutput(), print(child.stderr)]);
       assert.ok(end.type === "exit" && end.code === 0, label + " " + JSON.stringify(end));
-      await checkpoint(label);
+      const verified = receipt?.();
+      if (verified) console.log("VERIFIED_ARTIFACT", JSON.stringify({ phase: label, ...verified }));
+      await checkpoint(label, verified);
     } finally {
       clearInterval(timer);
       monitor.abort();
@@ -114,14 +119,34 @@ ${prepareSparseCheckout}`, "sh", revision]);
   await command("toolchain", [...root, "rustc -Vv && cargo -V"]);
   const packages = preflight ? ["css-module-lexer"] : ["css-module-lexer", "rspack"];
   for (const pkg of packages) {
-    let library;
+    let packageId, library, sha256;
     await command("cargo-" + pkg, [...root, `cd /work/rspack
-cargo build --message-format=json-render-diagnostics --locked --offline -p ${pkg}`], event => {
+cargo pkgid --locked --offline -p "$1"
+exec cargo build --message-format=json-render-diagnostics --locked --offline -p "$1"`, "sh", pkg], line => {
+      if (!packageId) {
+        assert.match(line, /^path\+file:\/\/\/work\/rspack\/[^#\s]+#[^\s]+$/, "Expected a workspace package ID for " + pkg);
+        packageId = line;
+        return;
+      }
+      const event = JSON.parse(line);
       if (event.reason !== "compiler-artifact") return;
       console.log("CARGO_ARTIFACT", JSON.stringify({ timeMs: Date.now(), target: event.target.name, fresh: event.fresh }));
-      if (event.target.name === pkg.replaceAll("-", "_")) library = event.filenames.find(path => path.endsWith(".rlib"));
+      if (event.package_id !== packageId || event.target.name !== pkg.replaceAll("-", "_") ||
+          !event.target.kind.some(kind => kind === "lib" || kind === "rlib")) return;
+      const files = event.filenames.filter(path => path.endsWith(".rlib"));
+      assert.ok(files.length === 1 && files[0].startsWith("/"), "Expected one absolute rlib path for " + pkg);
+      assert.ok(!library || library.path === files[0], "Cargo reported conflicting libraries for " + pkg);
+      library = { path: files[0], fresh: event.fresh };
     });
-    assert.ok(library?.startsWith("/"), "Cargo did not report the library path for " + pkg);
-    await command("verify-" + pkg, ["chroot", "/buildroot", "/bin/sh", "-ec", 'sync; sha256sum "$1"', "sh", library]);
+    assert.ok(library, "Cargo did not report the selected package library for " + pkg);
+    await command("verify-" + pkg, ["chroot", "/buildroot", "/bin/sh", "-ec",
+      'test -f "$1" && test -s "$1" || exit 1; sync; sha256sum "$1"', "sh", library.path], line => {
+      process.stderr.write(line + "\n");
+      assert.ok(!sha256 && /^[a-f0-9]{64}  /.test(line) && line.slice(66) === library.path, "Invalid artifact checksum for " + pkg);
+      sha256 = line.slice(0, 64);
+    }, () => {
+      assert.ok(sha256, "Missing artifact checksum for " + pkg);
+      return { package: pkg, packageId, revision, ...library, sha256 };
+    });
   }
 }

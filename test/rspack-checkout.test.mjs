@@ -60,9 +60,16 @@ test("prepared Rspack checkout is read-only and repairs stale sparse membership"
   run(true);
   assert.equal(readFileSync(path.join(cwd, "crates/pkg/file"), "utf8"), "tracked");
   rmSync(path.join(cwd, "scripts", "file"));
-  run(true);
+  run(true, 1);
   assert.equal(existsSync(path.join(cwd, "scripts", "file")), false);
   git("restore", "scripts/file");
+  writeFileSync(manifest, "local edit\n");
+  run(false, 1);
+  assert.equal(readFileSync(manifest, "utf8"), "local edit\n");
+  git("update-index", "--assume-unchanged", "Cargo.toml");
+  run(false, 1);
+  git("update-index", "--no-assume-unchanged", "Cargo.toml");
+  git("restore", "Cargo.toml");
   run(false);
   git("switch", "-q", "main");
   writeFileSync(manifest, "second\n");
