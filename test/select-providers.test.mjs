@@ -77,6 +77,15 @@ test("prefers usable RDMA, admits a necessary larger TCP peer, and keeps the usa
   assert.deepEqual(shape(selectProviders(offers, { cpus: 5 })), [["a", 1], ["tcp", 4]]);
 });
 
+test("mixed links fill the RDMA side before assigning spare CPUs over TCP", () => {
+  const a = offer("a", 20, 1), b = offer("b", 20, 2), mac = offer("mac", 20, 3);
+  mac.advert.links.shift();
+  const offers = star(a, b, mac);
+  assert.deepEqual(shape(selectProviders(offers, { hosts: 3, cpus: 40 })), [["a", 20], ["b", 19], ["mac", 1]]);
+  assert.deepEqual(shape(selectProviders(offers, { hosts: 3, cpus: 48 })), [["a", 20], ["b", 20], ["mac", 8]]);
+  assert.deepEqual(shape(selectProviders(offers, { hosts: 3 })), [["a", 20], ["b", 20], ["mac", 20]]);
+});
+
 test("reproduces legacy implicit grants and tries another primary if that split cannot fit", () => {
   const a = offer("a", 10, 1, { peerCpuGrants: false }), b = offer("b", 2, 2, { peerCpuGrants: false });
   assert.deepEqual(shape(selectProviders(star(a, b), { hosts: 2, cpus: 12 })), [["b", 2], ["a", 10]]);
