@@ -444,6 +444,26 @@ test("the loop prices each member's faults by that member's waits and resumes fr
   assert.deepEqual([resumed.stats().examples, resumed.stats().restored, resumed.stats().waitUs], [60, true, [0, 0]]);
 });
 
+test("the first publication clears restored prices and later removes an override when its evidence fades", () => {
+  const memory = new WebAssembly.Memory({ initial: 5, maximum: 5, shared: true });
+  const policy = 65536, decisions = 131072, stride = 2;
+  const prices = new Uint32Array(memory.buffer, policy + 28, stride * stride);
+  const overrides = new Uint8Array(memory.buffer, policy + 28 + prices.byteLength, stride * stride * strataCount);
+  prices.fill(417);
+  overrides.fill(2);
+  const calibration = createPlacement({ identities: ["a", "b"] });
+  for (let i = 0; i < 21; ++i) calibration.observe([
+    { node: 1, from: 0, to: 1, stratum: 3, action: 1, explored: true, y: 1 },
+    { node: 0, from: 0, to: 1, stratum: 3, action: 0, explored: false, y: 0 },
+  ]);
+  const loop = placementLoop({ memory, policy, decisions, identities: ["a", "b"], wide: true, seed: encodePlacement(calibration.state()) });
+  loop.tick();
+  assert.deepEqual([...prices], [0, 0, 0, 0]);
+  assert.deepEqual([...overrides].filter(Boolean), [1]);
+  for (let i = 0; i < 50; ++i) loop.tick();
+  assert.deepEqual([...overrides].filter(Boolean), []);
+});
+
 test("with three members each member's pager prices data elsewhere when it faults", () => {
   const memory = new WebAssembly.Memory({ initial: 6, maximum: 6, shared: true });
   const view = new DataView(memory.buffer);
@@ -459,6 +479,21 @@ test("with three members each member's pager prices data elsewhere when it fault
   ring(memory, 131072 + 2 * 65536).push({ stratum: 1, action: 1, explored: 0, y: 1, from: 0, to: 2, score: 4 });
   loop.tick();
   assert.equal(loop.stats().examples, 1);
+});
+
+test("live CPU slot calibration follows its provider across boots", () => {
+  const memory = new WebAssembly.Memory({ initial: 6, maximum: 6, shared: true });
+  const options = { memory, policy: 65536, decisions: 131072, identities: ["primary", "initial", "slot:spare"] };
+  const previous = placementLoop(options);
+  const a = JSON.stringify(["spare", "spark"]), b = JSON.stringify(["spare", "mac"]);
+  previous.bind(2, a);
+  ring(memory, 131072 + 2 * 65536).push({ stratum: 5, action: 1, explored: 0, y: 1, from: 0, to: 2, score: 4 });
+  previous.tick();
+  const restored = placementLoop({ ...options, seed: previous.bytes() });
+  restored.bind(2, b);
+  assert.deepEqual(restored.strata(), []);
+  restored.bind(2, a);
+  assert.deepEqual(restored.strata().map(({ from, to, stratum }) => [from, to, stratum]), [["primary", a, 5]]);
 });
 
 test("the owner table combines the primary's vote with the group's leaf", () => {

@@ -325,7 +325,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     }
     function requireGuestMemory(grants) {
       if ((!job.policy?.placement && !job.reserve) || !kernel.memoryShape) return;
-      if (job.reserve) grants = [...grants, ...job.reserve.map(r => r.cpus)];
+      if (job.reserve) grants = job.policy?.placement ? [...grants, ...job.reserve.map(r => r.cpus)] : [cpus];
       const minMiB = minimumFabricMemoryMiB(kernel.memoryShape, grants);
       if (job.memoryMiB < minMiB) throw unavailable(job.policy?.placement ? "learnedPlacement" : "cpuHotplug", `CPU grants ${grants.join(", ")} need at least ${minMiB} MiB for this kernel`);
     }

@@ -1,6 +1,7 @@
 import { remoteSnapshotInfo } from "./discovery.mjs";
 import { admissionCapacityRefusal, submissionGuard } from "./fabric/client.mjs";
 import { FabricUnavailableError } from "./fabric/errors.mjs";
+import { followReservedSlots } from "./fabric/pool-membership.mjs";
 import { selectProviders } from "./fabric/select-providers.mjs";
 
 // Federation module loading cannot be cancelled. Stop waiting for a late manifest
@@ -18,7 +19,7 @@ function untilAbort(start, signal) {
 export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 5000 }) {
   if (typeof credentialFor !== "function") throw new TypeError("A compute pool needs a credential resolver");
   if (!Number.isSafeInteger(probeTimeoutMs) || probeTimeoutMs < 1) throw new RangeError("probeTimeoutMs must be a positive integer");
-  const members = new Map(), withdrawnFrom = new Map();
+  const members = new Map(), withdrawnFrom = new Map(), listeners = new Set();
   const plugin = {
     name: "unkernel_compute_pool",
     registerRemote({ remote, origin }) {
@@ -26,6 +27,7 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
       withdrawnFrom.delete(remote.name);
       members.set(remote.name, { name: remote.name, entry: remote.entry, runtime: origin, lifetime: new AbortController() });
       previous?.lifetime.abort();
+      for (const refresh of listeners) refresh();
     },
     afterLoadSnapshot(args) {
       const { name, entry, exposes } = remoteSnapshotInfo(args);
@@ -43,7 +45,7 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
 
   const current = ({ member }) => members.get(member.name) === member && member.compute !== false;
 
-  async function plan(options = {}, excluded, firstFit = false) {
+  async function discover(options = {}, excluded, firstFit = false) {
     const { signal } = options;
     signal?.throwIfAborted();
     const candidates = Array.from(members.values()).filter(member => member.compute !== false);
@@ -98,8 +100,12 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
     await Promise.all(Array.from({ length: Math.min(candidates.length, 16) }, probe));
     signal?.throwIfAborted();
     // A manifest may be replaced or withdrawn while its advert is in flight.
+    return { offers: offers.filter(current), winner, failures };
+  }
+  async function plan(options = {}, excluded, firstFit = false) {
+    const { offers, winner, failures } = await discover(options, excluded, firstFit);
     if (winner) return winner;
-    try { return selectProviders(offers.filter(current), options); }
+    try { return selectProviders(offers, options); }
     catch (error) {
       if (failures.length) error.cause = new AggregateError(failures, "Some compute providers did not return an offer");
       throw error;
@@ -127,7 +133,7 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
       if (options.peers !== undefined) throw new TypeError("Use provider.run to select peers explicitly");
       const excluded = new Set(), tried = new Set();
       const budget = Math.max(1, members.size);
-      const firstFit = options.policy?.placement === undefined && Number.isSafeInteger(options.cpus) && options.cpus > 0 &&
+      const firstFit = options.reserve === undefined && options.policy?.placement === undefined && Number.isSafeInteger(options.cpus) && options.cpus > 0 &&
         (options.hosts === undefined || options.hosts === "auto" || options.hosts === 1);
       let refusal;
       for (let attempt = 0; attempt < budget; attempt++) {
@@ -153,10 +159,12 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
             if (!layout.every(current)) throw withdrawn;
           },
         };
+        const membership = options.reserve && followReservedSlots({ layout, ...options, listeners, current,
+          discover: async (signal, used) => (await discover({ signal }, used)).offers });
         try {
           guard.check();
           return await primary.provider.run(command, args, { ...options, hosts: layout.length,
-            ...(peers.length && { peers }), [submissionGuard]: guard });
+            ...(peers.length && { peers }), ...(membership && { onEvent: membership.event }), [submissionGuard]: guard });
         } catch (error) {
           options.signal?.throwIfAborted();
           if (error === withdrawn) {
@@ -171,7 +179,7 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
             if (peer) excluded.add(peer.origin);
           } else throw error;
           refusal = error;
-        }
+        } finally { membership?.close(); }
       }
       throw refusal;
     },
