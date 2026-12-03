@@ -302,6 +302,20 @@ To use single-host placement, build a Node remote with a kernel supporting the h
 node demos/cluster/rspack-local.mjs dist/node/mf-manifest.json /path/to/rspack-build.img
 ```
 
+To build across two providers, use the [two-host launcher](#running-a-two-host-comparison) with a working wired link spec and add the following fields. The build disk belongs to the primary and must be idle. An existing checkout of the pinned revision can be reused when its host UID differs from guest root.
+
+```json
+{
+  "phases": ["rspack"],
+  "rspackPreflight": true,
+  "memoryMiB": 2560,
+  "policy": { "compression": "lz4" },
+  "primary": { "rspackDisk": "/path/to/rspack-build.img" }
+}
+```
+
+The preflight builds the CSS lexer and its dependencies and hashes the library named by Cargo. Omit `rspackPreflight` for the full `rspack` crate and set the launcher's `--timeout` to cover the build. Cargo chooses its own parallelism. The boot receipt records the negotiated paging transport and JIT state. In a separate four-vCPU trial, direct RDMA compiled one Rspack source file 1.60× and 1.66× faster than bridged RDMA in alternating pairs. [Identical artifacts, timings and page waits](results/two-spark-direct-comparison.json)
+
 In a sample 4 h 20 min into the separate distributed full-crate compilation, the two roles together sent 19,638,652 pages, or 1.287 TB at 64 KiB per page. CPU LZ4 and the raw-page fallback reduced that to 213.818 GB of page payload, a ratio of 6.02 to one. This counts sent bytes in each direction once and excludes framing. The native pagers recorded 34,679,253 completed demand-to-grant intervals averaging 1.146 ms. Waits on different pages and hosts overlap. A page can move repeatedly, so logical volume is distinct from the application's working-set size.
 
 The public two-host `machine.run` also booted the rebuilt NUMA/locality kernel with both `cpus` and `primaryCpus` omitted. Each Spark offered 20 cores. Linux reported `0-39` online and `nproc` returned 40. Fabric reported 0–19 on the primary and 20–39 on the secondary, with distinct RDMA control and paging receipts. On this single 2,048 MiB run with guest JIT and CPU LZ4, boot took 43.645 s and the topology command took 2.037 s. The separate four-vCPU Rspack build was still running during this measurement. [Guest output, placement and RDMA receipts](results/automatic-core-placement.jsonl)
