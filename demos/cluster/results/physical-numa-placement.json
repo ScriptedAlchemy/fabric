@@ -1,0 +1,421 @@
+{
+  "source": {
+    "runtime": "217c12049193ff3e084a3e21369b0fb33a238dfd",
+    "kernelSha256": "b116e5c2b5c266dd511b190126b8c52573b7b1bee2c165d80304254cc4344f89",
+    "kernelSource": "fde4ad3273d00690e74f5895d5008c2cac62cc1b",
+    "workloadAndVerifier": "eb9bff301fecb70dd571661c3949ee93d015719f",
+    "workloadSha256": "f200b5c3a9886af057809cef6d0be2d40c1c22a47f72a6970c5ca46de57932d5"
+  },
+  "method": {
+    "date": "2026-12-02 America/Los_Angeles",
+    "fleet": "Two NVIDIA GB10 systems and an Apple silicon Mac. Spark A hosted the primary CPUs and the group directory. Spark B used a ConnectX reliable-connected RDMA paging bridge. The Mac used TCP over 2.5 GbE. Data-plane encryption was off for both arms.",
+    "submission": "Two sequential jobs on the same three named HTTP compute providers and build. All offered cores were requested using explicit peers. Each of the nine unpinned guest processes rewrote its own tmpfs file eight times with a worker/epoch header and 262144 zero bytes. A separate guest process read each completed file. The host recomputed every expected digest independently.",
+    "counterWindow": "workloadCounterDelta subtracts /proc/kwmove before the writers from the snapshot after the reads. Members’ pagerDelta subtracts per-endpoint native counters before/after guest exec; wireBytesSent is compressed or raw page payload and excludes control frames and directory forwards. Traffic counts on each link include the whole session. Wait times on different vCPUs can overlap.",
+    "placementEvidence": "The learned arm sampled exclusive owners in 64 KiB regions. A zero owner denotes no exclusive owner in that advice table. outcomeScore is the sum and count of subsequent ring observations on the actual execution member: its sampled locality minus the largest other member’s. The kernel does not export the full per-wake candidate price vector. moved_to_N counts accepted redirects, not all task executions.",
+    "comparison": "One learned run followed by one stock public-default run. Learned placement configured three NUMA nodes and enabled residency sampling, region publication and priced wake-up placement. Stock Linux exposed one NUMA node. Unrelated machine load was uncontrolled; the timings measure the two configurations together."
+  },
+  "workload": {
+    "writers": 9,
+    "writesPerWorker": 8,
+    "zeroBytesAfterHeader": 262144,
+    "verifiedSha256": [
+      "2bb1cb8289276b7f6ddb7dfda4d3d06207a2bc13838c8e93003dc301fe3d9150",
+      "d14d4bc6e1a7b52ff8c948bc1e3507c921381c19daa7749ec0946b287dd5bc17",
+      "b960a37e72030a5ee49ba65b0a6149612b6ab641632d1812fc396ac1fa7a0c63",
+      "29699da03be83d183cd9c790d3d09716d38a933fdd0707166dac9550bd40d70d",
+      "7c3ef2706cdf39a55d1c8d7eb5067fbda2088640035ffd01a572cb995a063c1c",
+      "349c2286d94f502f5bc0d49a83de71ae1775f34210f230d1287c3d079844713a",
+      "4c6f4cd0e30390b838f98fe3ef14e4047d7c4f3932a809ec94bbe629d4dcf337",
+      "83ab13f9dcc6847c7b6868bce6e434e00c6dbe89f81441d0c9c04d2f98b83753",
+      "0bf892ec51d28daf538806a03c5137a950144290f6f42dde017ffb7357d8aa67"
+    ]
+  },
+  "runs": [
+    {
+      "policy": "learned",
+      "guest": {
+        "requestedCpus": 60,
+        "online": "0-59",
+        "onlineCpus": 60,
+        "kernelCpuLimit": 256,
+        "memoryMiB": 2048,
+        "linuxMemTotalMiB": 1410,
+        "reservedMiB": 638,
+        "nodes": [
+          {
+            "id": 0,
+            "list": "0-19",
+            "memoryKiB": 480348
+          },
+          {
+            "id": 1,
+            "list": "20-39",
+            "memoryKiB": 476904
+          },
+          {
+            "id": 2,
+            "list": "40-59",
+            "memoryKiB": 486688
+          }
+        ]
+      },
+      "members": [
+        {
+          "member": "spark_a",
+          "role": "primary",
+          "cpus": [
+            0,
+            19
+          ],
+          "pagerDelta": {
+            "wireBytesSent": 1148564797,
+            "waitNs": 527530933442,
+            "waited": 692725
+          },
+          "traffic": [],
+          "faultWaitUs": 815,
+          "exclusiveRegions": 4837,
+          "outcomeScore": {
+            "samples": 2,
+            "sum": 6
+          }
+        },
+        {
+          "member": "spark_b",
+          "role": "secondary",
+          "cpus": [
+            20,
+            39
+          ],
+          "pagerDelta": {
+            "wireBytesSent": 1191663047,
+            "waitNs": 532301557187,
+            "waited": 481313
+          },
+          "link": "rdma",
+          "paging": "bridge",
+          "traffic": [
+            {
+              "channel": "control",
+              "sent": 9363,
+              "received": 9422,
+              "exitCode": 0
+            },
+            {
+              "channel": "paging",
+              "sent": 2003917465,
+              "received": 1867009230,
+              "exitCode": 0
+            }
+          ],
+          "faultWaitUs": 992,
+          "exclusiveRegions": 3167,
+          "outcomeScore": {
+            "samples": 0,
+            "sum": 0
+          }
+        },
+        {
+          "member": "mac",
+          "role": "secondary",
+          "cpus": [
+            40,
+            59
+          ],
+          "pagerDelta": {
+            "wireBytesSent": 612224083,
+            "waitNs": 499546485230,
+            "waited": 416869
+          },
+          "link": "tcp",
+          "traffic": [
+            {
+              "channel": "control",
+              "sent": 9400,
+              "received": 9493
+            },
+            {
+              "channel": "paging",
+              "sent": 2329239599,
+              "received": 925875185
+            }
+          ],
+          "faultWaitUs": 984,
+          "exclusiveRegions": 3154,
+          "outcomeScore": {
+            "samples": 0,
+            "sum": 0
+          }
+        }
+      ],
+      "timingMs": {
+        "bootMs": 324944,
+        "execMs": 302525,
+        "stopMs": 27,
+        "totalMs": 655604
+      },
+      "workloadCounterDelta": {
+        "released": 148,
+        "resumed": 73,
+        "moved": 75,
+        "restarted": 63,
+        "dropped": 134,
+        "lost": 0,
+        "hinted": 147,
+        "followed": 45,
+        "residency_samples": 19,
+        "residency_redirects": 0,
+        "policy_decisions": 62,
+        "policy_redirects": 38,
+        "policy_explored": 0,
+        "policy_hysteresis": 0,
+        "moved_to_0": 19,
+        "moved_to_1": 19,
+        "moved_to_2": 0
+      },
+      "finalKernelCounters": {
+        "released": 202,
+        "resumed": 98,
+        "moved": 104,
+        "restarted": 437,
+        "dropped": 536,
+        "lost": 0,
+        "hinted": 189,
+        "followed": 59,
+        "residency_samples": 40,
+        "residency_redirects": 0,
+        "policy_decisions": 85,
+        "policy_redirects": 48,
+        "policy_explored": 0,
+        "policy_hysteresis": 0,
+        "moved_to_0": 29,
+        "moved_to_1": 19,
+        "moved_to_2": 0
+      },
+      "leasesReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "calibration": {
+        "examples": 2,
+        "displaced": 0,
+        "dropped": 0,
+        "exploreShift": 5,
+        "coefficients": {
+          "migrateCost": 1200,
+          "faultWeight": 256,
+          "rqWeight": 700,
+          "margin": 300,
+          "dwellJiffies": 200
+        },
+        "strata": [
+          {
+            "from": "mac",
+            "to": "spark_a",
+            "stratum": 36,
+            "stay": {
+              "greedy": {
+                "good": 0,
+                "total": 0
+              },
+              "explored": {
+                "good": 0,
+                "total": 0
+              }
+            },
+            "move": {
+              "greedy": {
+                "good": 1,
+                "total": 1
+              },
+              "explored": {
+                "good": 0,
+                "total": 0
+              }
+            },
+            "override": "prices"
+          },
+          {
+            "from": "mac",
+            "to": "spark_a",
+            "stratum": 40,
+            "stay": {
+              "greedy": {
+                "good": 0,
+                "total": 0
+              },
+              "explored": {
+                "good": 0,
+                "total": 0
+              }
+            },
+            "move": {
+              "greedy": {
+                "good": 0.978,
+                "total": 0.978
+              },
+              "explored": {
+                "good": 0,
+                "total": 0
+              }
+            },
+            "override": "prices"
+          }
+        ]
+      },
+      "regionOwners": {
+        "bytesPerRegion": 65536,
+        "publication": {
+          "updates": 83,
+          "writtenBytes": 1961984,
+          "consideredBytes": 5439488
+        },
+        "noExclusiveOwner": 21610,
+        "sampler": {
+          "tables": 82,
+          "stale": 0,
+          "discarded": 0,
+          "skipped": 1,
+          "rejected": 0,
+          "failed": 0
+        }
+      }
+    },
+    {
+      "policy": "linux",
+      "guest": {
+        "requestedCpus": 60,
+        "online": "0-59",
+        "onlineCpus": 60,
+        "kernelCpuLimit": 256,
+        "memoryMiB": 2048,
+        "linuxMemTotalMiB": 1407,
+        "reservedMiB": 641,
+        "nodes": [
+          {
+            "id": 0,
+            "list": "0-59",
+            "memoryKiB": 1441044
+          }
+        ]
+      },
+      "members": [
+        {
+          "member": "spark_a",
+          "role": "primary",
+          "cpus": [
+            0,
+            19
+          ],
+          "pagerDelta": {
+            "wireBytesSent": 593991707,
+            "waitNs": 134924551871,
+            "waited": 150719
+          },
+          "traffic": []
+        },
+        {
+          "member": "spark_b",
+          "role": "secondary",
+          "cpus": [
+            20,
+            39
+          ],
+          "pagerDelta": {
+            "wireBytesSent": 405068809,
+            "waitNs": 137635289564,
+            "waited": 147922
+          },
+          "link": "rdma",
+          "paging": "bridge",
+          "traffic": [
+            {
+              "channel": "control",
+              "sent": 5352,
+              "received": 3411,
+              "exitCode": 0
+            },
+            {
+              "channel": "paging",
+              "sent": 972839073,
+              "received": 615969484,
+              "exitCode": 0
+            }
+          ]
+        },
+        {
+          "member": "mac",
+          "role": "secondary",
+          "cpus": [
+            40,
+            59
+          ],
+          "pagerDelta": {
+            "wireBytesSent": 71086,
+            "waitNs": 40277209,
+            "waited": 61
+          },
+          "link": "tcp",
+          "traffic": [
+            {
+              "channel": "control",
+              "sent": 5369,
+              "received": 3460
+            },
+            {
+              "channel": "paging",
+              "sent": 310787476,
+              "received": 149995627
+            }
+          ]
+        }
+      ],
+      "timingMs": {
+        "bootMs": 93586,
+        "execMs": 34198,
+        "stopMs": 25,
+        "totalMs": 127867
+      },
+      "workloadCounterDelta": {
+        "released": 53,
+        "resumed": 27,
+        "moved": 26,
+        "restarted": 0,
+        "dropped": 26,
+        "lost": 0,
+        "hinted": 48,
+        "followed": 17,
+        "residency_samples": 0,
+        "residency_redirects": 0,
+        "policy_decisions": 0,
+        "policy_redirects": 0,
+        "policy_explored": 0,
+        "policy_hysteresis": 0,
+        "moved_to_0": 0
+      },
+      "finalKernelCounters": {
+        "released": 60,
+        "resumed": 30,
+        "moved": 30,
+        "restarted": 338,
+        "dropped": 368,
+        "lost": 0,
+        "hinted": 53,
+        "followed": 21,
+        "residency_samples": 0,
+        "residency_redirects": 0,
+        "policy_decisions": 0,
+        "policy_redirects": 0,
+        "policy_explored": 0,
+        "policy_hysteresis": 0,
+        "moved_to_0": 0
+      },
+      "leasesReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ]
+    }
+  ]
+}
