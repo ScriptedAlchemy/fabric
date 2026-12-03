@@ -66,6 +66,8 @@ A running service can admit a new compute provider into a named slot declared at
 
 Six independent unmodified guest commands each hashed 64 MiB. Alternating one Spark, all three providers twice, and one Spark again gave 14.39 seconds mean on Spark A and 5.08 seconds across both Sparks and the wired Mac. Each physical host finished two jobs in each three-provider run. Inputs were generated inside each guest; this measures compute placement for independent jobs with small inputs and outputs. [Trial results](../cluster/results/physical-batch.csv).
 
+A provider started with `--concurrency 4` can run four independent one-vCPU jobs at once when it has four free cores. Set `options.cpus` on each batch job, or run the discovery example with `FABRIC_TRIAL_CPUS=1`. A job that omits its CPU count takes the provider’s available core budget. On one Mac, eight fresh guests each hashed 64 MiB. Using the available slots reduced median batch time from 23.37 to 5.92 seconds across five paired runs. [Measurements](../cluster/results/provider-batch-slots.json)
+
 The [subtree software-pager experiment](../fabric/user-page-grants.md) exercises a different case: a single guest on the Mac pauses at a user-page access and obtains the bytes from a Spark.
 
 

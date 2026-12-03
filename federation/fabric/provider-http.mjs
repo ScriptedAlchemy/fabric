@@ -276,7 +276,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       return reply(response, 401, { error: { name: "Unauthorized", message: "A valid bearer token is required" } });
     }
     if (request.method === "GET" && pathname === "/v1/capabilities") {
-      return reply(response, 200, { ...await capabilities(), limits: config, active: active.size });
+      return reply(response, 200, { ...await capabilities(), limits: config, active: active.size, freeCores: freeCores() });
     }
     if (request.method === "GET" && pathname === "/v1/advert") {
       const availableLinks = await links();

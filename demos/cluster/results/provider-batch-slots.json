@@ -1,0 +1,84 @@
+{
+  "dateLocal": "2026-12-02",
+  "host": "macOS, Apple M1 Ultra, Node 26.12.1",
+  "baseline": "546b8ab211e5e99a87dde5ac4ad598c57992d343",
+  "batch": {
+    "workload": "Eight independent unmodified Linux guest commands per arm. Each boots one 1-vCPU, 128 MiB guest, hashes 64 MiB of zero bytes and returns its index plus the digest. The client verifies every result in submission order. One localhost HTTP provider offered four cores, four execution slots and 256 MiB per guest.",
+    "method": "Five pairs in alternating order, old batch scheduler and new Module Federation machine export against the same provider. Time includes client discovery, provider admission, process/guest boot, hash, output and release. The provider reported zero active guests and four free cores after every arm. Other work was active on the Mac.",
+    "digest": "3b6a07d0d404fab4e23b6d34bc6696a6a312dd92821332385e5af7c01c421351",
+    "verifiedCommands": 80,
+    "wallMs": [
+      {
+        "rep": 0,
+        "arm": "old",
+        "wallMs": 23977.02
+      },
+      {
+        "rep": 0,
+        "arm": "slots",
+        "wallMs": 5921.44
+      },
+      {
+        "rep": 1,
+        "arm": "slots",
+        "wallMs": 5898.13
+      },
+      {
+        "rep": 1,
+        "arm": "old",
+        "wallMs": 23368.78
+      },
+      {
+        "rep": 2,
+        "arm": "old",
+        "wallMs": 23596.14
+      },
+      {
+        "rep": 2,
+        "arm": "slots",
+        "wallMs": 6032.97
+      },
+      {
+        "rep": 3,
+        "arm": "slots",
+        "wallMs": 5790.76
+      },
+      {
+        "rep": 3,
+        "arm": "old",
+        "wallMs": 23348.49
+      },
+      {
+        "rep": 4,
+        "arm": "old",
+        "wallMs": 23233.88
+      },
+      {
+        "rep": 4,
+        "arm": "slots",
+        "wallMs": 5957.36
+      }
+    ],
+    "medianBeforeMs": 23368.78,
+    "medianAfterMs": 5921.44
+  },
+  "placementProbe": {
+    "comparison": "Three external cat/grep invocations versus shell builtin reads. The sampler checked byte-identical actual Linux CPU mask, MemTotal and present CPUs on every call. Trials alternate execution order within the same live guest. Samples time only the placement probe.",
+    "layouts": [
+      {
+        "layout": "2 vCPUs on one host in a single VM process",
+        "pairs": 50,
+        "medianBeforeMs": 4.978,
+        "medianAfterMs": 2.766,
+        "pairsFaster": 50
+      },
+      {
+        "layout": "one guest across two provider processes on the same Mac, one vCPU per process over Unix sockets",
+        "pairs": 24,
+        "medianBeforeMs": 199.3,
+        "medianAfterMs": 99.715,
+        "pairsFaster": 24
+      }
+    ]
+  }
+}

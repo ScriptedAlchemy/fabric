@@ -29,6 +29,7 @@ for (const { name } of automatic ? [] : remotes) {
   console.log(JSON.stringify({ name, host: status.host, hostCores: status.limits.hostCores,
     hostMemoryMiB: status.capabilities.memoryMiB, pager: status.capabilities.coherentPaging ?? status.capabilities.userfaultfd, rdma: status.capabilities.rdma }));
 }
+const cpuRequest = process.env.FABRIC_TRIAL_CPUS ? { cpus: Number(process.env.FABRIC_TRIAL_CPUS) } : {};
 async function run(names, hosts = names.length) {
   const clients = names.map(name => {
     if (!machines.has(name)) throw new Error("Unknown machine " + name);
@@ -36,7 +37,7 @@ async function run(names, hosts = names.length) {
   });
   const [primary, ...peers] = clients;
   if (peers.length && typeof primary.advert !== "function") throw new Error("Rebuild the primary remote with explicit peer selection support");
-  const requested = process.env.FABRIC_TRIAL_CPUS ? { cpus: Number(process.env.FABRIC_TRIAL_CPUS) } : {};
+  const requested = { ...cpuRequest };
   if (process.env.FABRIC_TRIAL_LATENCY_AWARE === "1") requested.policy = { ownership: "logistic", latencyAware: true };
   if (process.env.FABRIC_TRIAL_OBSERVE_ONLY === "1") requested.policy = { ownership: "logistic", speculativeOwnership: false };
   if (process.env.FABRIC_TRIAL_PLACEMENT) requested.policy = { ...requested.policy, placement: process.env.FABRIC_TRIAL_PLACEMENT };
@@ -59,6 +60,7 @@ if (automatic) {
   const { runIndependent } = await federation.loadRemote(remotes[0].name + "/machine");
   const count = 6;
   const jobs = Array.from({ length: count }, (_, i) => ({
+    options: cpuRequest,
     command: "sh", args: ["-ec", 'printf %s "$1"; head -c 67108864 /dev/zero | sha256sum', "sh", i + " "],
   }));
   const chosen = selection.length > 1 ? selection.slice(1) : [...machines.keys()];

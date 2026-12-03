@@ -182,7 +182,7 @@ test("an execution provider authenticates, streams results and reports unavailab
     { name: "PeerRequired", status: 400 });
   await assert.rejects(connect(url, { token }).run("hello", [], { cpus: 99 }), { name: "BadRequest", status: 400 });
   assert.deepEqual(await connect(url, { token }).capabilities(), { host: "test", limits: { maxCpus: 4, maxMemoryMiB: 2048,
-    concurrency: 1, maxSeconds: 3600, hosts: 1, heartbeatMs: 20 }, active: 0 });
+    concurrency: 1, maxSeconds: 3600, hosts: 1, heartbeatMs: 20 }, active: 0, freeCores: 4 });
   await assert.rejects(connect("http://127.0.0.1:9", { token }).run("x"), { name: "ProviderUnreachable" });
 });
 
@@ -211,6 +211,7 @@ test("cancelling a provider job aborts it and frees the slot; job errors keep th
   const running = client.run("sleep", [], { signal: controller.signal });
   await new Promise(resolve => setTimeout(resolve, 100));
   await assert.rejects(client.run("second"), { name: "Busy", status: 429 });
+  assert.equal((await client.capabilities()).freeCores, 0);
   controller.abort();
   await assert.rejects(running, { name: "AbortError" });
   for (let i = 0; i < 50 && server.active.size; i++) await new Promise(resolve => setTimeout(resolve, 10));

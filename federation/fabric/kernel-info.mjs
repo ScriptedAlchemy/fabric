@@ -112,7 +112,10 @@ export function countCpuList(list) {
   }, 0);
 }
 
-export const guestProbe = ["sh", ["-c", "cat /sys/devices/system/cpu/online; grep MemTotal /proc/meminfo; cat /sys/devices/system/cpu/present"]];
+export const guestProbe = ["sh", ["-c", `IFS= read -r online </sys/devices/system/cpu/online
+while IFS= read -r memory; do case "$memory" in MemTotal:*) break;; esac; done </proc/meminfo
+IFS= read -r present </sys/devices/system/cpu/present
+printf '%s\\n' "$online" "$memory" "$present"`]];
 
 /**
  * Parse guestProbe's output. Present CPUs beyond the online ones are reserved:
