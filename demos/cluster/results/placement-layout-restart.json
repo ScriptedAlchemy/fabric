@@ -1,0 +1,37 @@
+{
+  "kernelSha256": "81cda39a796c763d731c8a8767a4f56ff449fa8e35af6e3c36f26095ba45df32",
+  "transport": "unix",
+  "physicalHosts": 1,
+  "guestMemoryMiB": 768,
+  "workloadSeconds": 12,
+  "sqliteFiles": 1,
+  "boots": [
+    {
+      "members": 3,
+      "vcpus": 6,
+      "nativeModelRestored": false,
+      "placementRestored": false,
+      "cumulativePlacementExamples": 6,
+      "guestPricedWakeups": 48,
+      "guestRedirects": 12
+    },
+    {
+      "members": 2,
+      "vcpus": 4,
+      "nativeModelRestored": false,
+      "placementRestored": true,
+      "cumulativePlacementExamples": 7,
+      "guestPricedWakeups": 13,
+      "guestRedirects": 3
+    },
+    {
+      "members": 2,
+      "vcpus": 4,
+      "nativeModelRestored": true,
+      "placementRestored": true,
+      "cumulativePlacementExamples": 7,
+      "guestPricedWakeups": 21,
+      "guestRedirects": 2
+    }
+  ]
+}

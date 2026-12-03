@@ -318,6 +318,8 @@ A kernel without `kw_fabric_members` ignores the member map and puts every leaf 
 
 Members are fixed at boot. The guest cannot gain vCPUs or RAM while it runs. A provider that joins the pool becomes a candidate only for the next guest.
 
+Three successive local Unix-domain guest boots shared one SQLite model file. Boot one had three members and recorded six placement outcomes. Boot two used two members, restored the pair calibration, discarded the old native page histories, and recorded a seventh outcome. Boot three kept the two-member layout and restored both models. To repeat, set `PLACEMENT_MODEL` to the same file for three invocations of `demos/fabric/placement-local.mjs` with member counts 3, 2 and 2. [Guest counters and checkpoint restores](results/placement-layout-restart.json)
+
 #### Owner table
 
 Every two seconds the primary writes one 16-bit owner per 64 KiB guest region. 0 means no exclusive owner, 1 means the primary, and `2 + i` means leaf `i`. The guest must be 4 GiB or less. The primary's pager says whether the primary or its peer owns a region exclusively. With two members the peer is owner 2. With a group the primary asks the group directory which leaf owns each region (`peer.regionOwners()`). A region that the pager gives to the peer and that the directory gives to no single leaf is written as 0.
