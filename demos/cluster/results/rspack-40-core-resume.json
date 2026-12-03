@@ -1,0 +1,110 @@
+{
+  "scope": "Physical boot, ownership-model transfer and full Cargo build resumption; observation ends at an in-guest compiler sample.",
+  "startedUtc": "2026-12-03T19:29:44Z",
+  "source": {
+    "baseCommit": "e314acd0e79752b07b21847fcb81840b33299d62",
+    "stagedRuntimeFileSha256": {
+      "demos/fabric/host.mjs": "d04e55cbb25a3251e0f929ef250f09b59abc8b0435db352e627bd55cfa622eb8",
+      "demos/fabric/spark-cpus.mjs": "43cbcd472111fafe45f6870d0da7c3916990418aab29f4121f319d2c053cf90d",
+      "demos/fabric/trial-host.mjs": "d0fd09d1b2ccd2ee488a9b91900dab7bcf26dfbcfdc1a423944443a23888a9f3",
+      "federation/fabric/capabilities.mjs": "4d62523e4a5acb99d84cd682a6a9372ddf1fc790b8e72930544459fbe4feb9c3",
+      "federation/fabric/hardware-model.mjs": "1aa556eec78b95fe55f90e5b6abe7c0663c71c636b9442446fe82fb6c90b4414",
+      "federation/fabric/provider-http.mjs": "14189333c77662cd04dd3661a8c86e7fef2feea4b7e0cab0fa3a2927d55b3888"
+    },
+    "cargoDriverSha256": "fca9d710c3e35f0aea9aa7ba4de168f4e7fa99ffc989040d0a3181d94d638a00",
+    "kernelSha256": "770f94eafd52fd043120968b1b63855646f4ff654a7ca3a394b2f3e743089bfd"
+  },
+  "hardware": {
+    "hosts": 2,
+    "model": "ASUS GX10 (NVIDIA GB10)",
+    "physicalCpusPerHost": 20,
+    "pageBytes": 65536
+  },
+  "boot": {
+    "readyUtc": "2026-12-03T19:29:49.792Z",
+    "wallMs": 4917.73,
+    "online": "0-39",
+    "hostCpuRanges": {
+      "primary": [
+        0,
+        19
+      ],
+      "secondary": [
+        20,
+        39
+      ]
+    },
+    "memoryMiB": 3840,
+    "linuxMemTotalKiB": 3486172,
+    "numaNodes": 2,
+    "residency": {
+      "residency_samples": 4,
+      "residency_redirects": 2
+    },
+    "jit": true,
+    "transport": {
+      "kind": "rdma",
+      "paging": "direct",
+      "reason": "requested"
+    },
+    "policy": {
+      "predictor": "off",
+      "window": 2,
+      "ownership": "logistic",
+      "compression": "off",
+      "measure": true,
+      "holdUs": 200,
+      "hold": "fixed"
+    }
+  },
+  "transfer": {
+    "sourceCpus": 4,
+    "sourceMemoryMiB": 2560,
+    "sourceKernelSha256": "195e72844159df1d4db550bf89bcc584bd6d0f38ce2c175089388c71e731757b",
+    "sourceNativeCrcAndPairDigestVerified": true,
+    "sourceObservations": {
+      "primary": 60861471,
+      "secondary": 63228309
+    },
+    "bootObservations": {
+      "primary": 60866460,
+      "secondary": 63236399
+    },
+    "importedAddressBoundScores": {
+      "primary": 0,
+      "secondary": 0
+    }
+  },
+  "disk": {
+    "reuse": "Exclusive primary file lock on the same 48 GiB ext4 image. Stopped previous guest, replayed its journal, then e2fsck -fn passed all five checks.",
+    "filesAtFence": 38872,
+    "fivePreflightCacheHits": 5,
+    "verifiedPreflightArtifact": {
+      "package": "css-module-lexer",
+      "revision": "07c8868736de8abeb1706f99b1ad2f2ce4d893e7",
+      "path": "/work/rspack/target/debug/build/css-module-lexer/b50f96fdb335977b/out/libcss_module_lexer-b50f96fdb335977b.rlib",
+      "fresh": true,
+      "sha256": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174"
+    }
+  },
+  "fullCargo": {
+    "command": "cargo build --message-format=json-render-diagnostics --locked --offline -p rspack",
+    "jobs": "Cargo automatic, no jobs override",
+    "startedUtc": "2026-12-03T19:30:08.583Z",
+    "observationUtc": "2026-12-03T19:31:17.791Z",
+    "artifactEvents": 294,
+    "freshArtifactEvents": 274,
+    "newArtifactEvents": 20,
+    "compilerSampleByHost": {
+      "primary": {
+        "cargo": 7,
+        "rustc": 76
+      },
+      "secondary": {
+        "cargo": 31,
+        "rustc": 256
+      }
+    },
+    "sampleMeaning": "Guest task counts by most recently scheduled CPU in /proc/<pid>/task/<tid>/stat. The counts do not measure simultaneous execution or elapsed speedup."
+  }
+}
