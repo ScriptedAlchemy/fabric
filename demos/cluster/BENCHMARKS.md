@@ -451,6 +451,21 @@ No arm differs measurably from Linux alone. The two cost-based arms run the same
 
 Both residency policies therefore stay opt-in. The cost model's prices are untested where they matter: on links slow enough for a move to pay.
 
+### Two Sparks over TLS: the cost-based policy acts, the comparison is inconclusive
+
+The same guest, kernel, workloads and page policy ran with RDMA switched off, so pages crossed the TLS fallback on the same cable. Nine runs, three per arm, in the order recorded in the results file. Output hashes matched in all nine. [All rows](results/placement-arms-tls.csv)
+
+| Workload | Linux alone | Fixed locality | Cost-based, cold |
+| --- | ---: | ---: | ---: |
+| Independent pipelines (s) | 167.8 (76.4–185.1) | 100.7 (87.5–163.5) | 161.0 (96.0–185.9) |
+| Shared writes (s) | 77.4 (36.1–117.5) | 50.6 (48.4–73.2) | 58.1 (53.7–86.1) |
+| Independent CPU jobs (s) | 87.3 (30.3–92.6) | 43.2 (33.6–68.2) | 39.3 (22.9–98.0) |
+| Placements changed per run | 0 | 174–285 | 140–207, 125–192 by price |
+
+No arm can be separated. Every range overlaps, and conditions drifted through the series: the cost-based arm's measured mean page wait was 294 µs in its first run, 633 µs in its second and 973 µs in its third, and each arm's first run was its fastest. Run order explains more of the spread than the policy does. The medians of both moving policies are lower than Linux alone on shared writes and CPU jobs, which three runs under drifting load cannot establish.
+
+What the series does show is that the prices act where a page is slow: the cost-based policy moved 125–192 tasks per run by price and held 34–55 recent movers with the dwell, against 0–3 priced moves on direct RDMA. A conclusive comparison needs runs paired in time (one of each arm back to back, repeated) on hosts without other work.
+
 ## Browser ownership model
 
 Chrome 159.0.8154.33 on the Apple Metal 3 hardware adapter ran the portable 91-weight predictor with both backends. Each cell is median wall time per batch over 13 samples of eight awaited calls after five warm-up samples. The order of the backends alternated. Both received the same synthetic page observations and returned probabilities to JavaScript. Timings include input packing and GPU readback. These calls used the in-memory model. The timing excludes IndexedDB persistence.
