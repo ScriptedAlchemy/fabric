@@ -163,8 +163,13 @@ export async function bootClusterKernel(kernel, {
     if (policy?.compression === "lz4" && !(hello.capabilities?.lz4 && capabilities?.lz4?.available)) {
       throw new Error("LZ4 page compression needs liblz4.so.1 on both hosts");
     }
-    ({ cpus, primaryCpus } = negotiateCpus(cpus, primaryCpus, availableParallelism(), hello.cores));
-    if (hello.members && cpus - primaryCpus !== hello.cores) throw new RangeError("Requested vCPUs differ from the admitted member layout");
+    const reserved = hello.reserved ?? [];
+    const layoutMembers = hello.members && [...hello.members, ...reserved];
+    const capacity = hello.cores + reserved.reduce((sum, m) => sum + m.count, 0);
+    ({ cpus, primaryCpus } = negotiateCpus(cpus, primaryCpus ?? (hello.members && cpus !== undefined ? cpus - capacity : undefined), availableParallelism(), capacity));
+    const bootCpus = primaryCpus + (hello.members ? hello.cores : cpus - primaryCpus);
+    if (reserved.length && (restore || !numa)) throw new Error("Reserved CPU slots require a fresh NUMA boot");
+    if (hello.members && cpus - primaryCpus !== capacity) throw new RangeError("Requested vCPUs differ from the admitted member layout");
     if (bundledCpuLimit && cpus > bundledCpuLimit) {
       throw new RangeError(`The bundled kernel supports ${bundledCpuLimit} CPUs; this guest needs ${cpus}. Build the remote with a larger SMP kernel.`);
     }
@@ -175,7 +180,7 @@ export async function bootClusterKernel(kernel, {
     if (modelPath !== undefined) {
       if (policy && policy.ownership !== "logistic") throw new Error("modelPath requires logistic ownership on both hosts");
       if (hello.pageModel !== 1) throw new Error("Secondary lacks page model checkpoint support");
-      store = openPageModel(modelPath, { kernel: hello.digest, cpus, primaryCpus, memoryMiB, numa, members: hello.members }, { resumePlacement: placement === "learned" });
+      store = openPageModel(modelPath, { kernel: hello.digest, cpus, primaryCpus, memoryMiB, numa, members: layoutMembers }, { resumePlacement: placement === "learned" });
       modelStatus.restored = Boolean(store.seed);
       log(`[fabric] Page model ${store.seed ? "restored" : "cold"}: ${modelPath}`);
     }
@@ -188,12 +193,12 @@ export async function bootClusterKernel(kernel, {
     const globals = new Set(WebAssembly.Module.exports(module).filter(e => e.kind === "global").map(e => e.name));
     // One memory node per member. Without kw_fabric_members the kernel's owner
     // table has two signed nodes and every leaf shares node 1.
-    const nway = globals.has("kw_fabric_members"), members = 1 + (hello.members?.length ?? 1);
+    const nway = globals.has("kw_fabric_members"), members = 1 + (layoutMembers?.length ?? 1);
     if (numa && nway && !globals.has("kw_fabric_layout") && members > legacyPolicyStride) throw new RangeError(`This kernel supports at most ${legacyPolicyStride} NUMA members`);
     if (numa) {
       const shape = fabricMemoryShape(module);
       if (shape) {
-        const grants = [primaryCpus, ...(hello.members?.map(m => m.count) ?? [cpus - primaryCpus])];
+        const grants = [primaryCpus, ...(layoutMembers?.map(m => m.count) ?? [cpus - primaryCpus])];
         const minimum = minimumFabricMemoryMiB(shape, grants);
         if (memoryMiB < minimum) throw new RangeError(`Fabric NUMA needs at least ${minimum} MiB for this kernel and CPU layout`);
       }
@@ -211,11 +216,11 @@ export async function bootClusterKernel(kernel, {
     async function receiveCpuEvents() {
       for (;;) {
         const m = await channel.receive();
-        if (m.type === "page-model-final" && stopping && store) return decodePageModel(m.weights, hello.members?.length);
+        if (m.type === "page-model-final" && stopping && store) return decodePageModel(m.weights, layoutMembers?.length);
         if (m.type === "page-model" && modelPending) {
           modelPending = false;
           if (!stopping) {
-            const weights = decodePageModel(m.weights, hello.members?.length);
+            const weights = decodePageModel(m.weights, layoutMembers?.length);
             try { saveModel(weights); }
             catch (error) { log(`[fabric] Could not save page model: ${error.message}`); }
           }
@@ -269,10 +274,10 @@ export async function bootClusterKernel(kernel, {
               publisher = regionPublisher(table);
               const epoch = new Uint32Array(init.memory.buffer, Number(vm.kernel.exports.kw_fabric_epoch.value), 1);
               const layout = nway ? placementLayout(init.memory, vm.kernel.exports, members) : undefined;
-              if (nway && hello.members) owners = ownerSampler({ regionOwners: peer.regionOwners, leaves: hello.members.length, layout: JSON.stringify(hello.members) });
+              if (nway && hello.members) owners = ownerSampler({ regionOwners: peer.regionOwners, leaves: layoutMembers.length, layout: JSON.stringify(layoutMembers) });
               if (placement) {
                 learner = placementLoop({ memory: init.memory, ...layout, seed: store?.placement,
-                  identities: memberIdentities([hostname(), ...(hello.members?.map(m => m.host) ?? [hello.host])]) });
+                  identities: memberIdentities([hostname(), ...(layoutMembers?.map(m => m.reserved ? "slot:" + m.slot : m.host) ?? [hello.host])]) });
               }
               residencyTimer = setInterval(() => {
                 try {
@@ -286,7 +291,7 @@ export async function bootClusterKernel(kernel, {
                       samplingWaits = true;
                       statsWaiters.set(++statsId, counters => {
                         samplingWaits = false;
-                        if (counters?.members) counters.members.forEach((m, i) => { if (m.stats) learner.wait(1 + i, m.stats); });
+                        if (counters?.members) counters.members.forEach((m, i) => { if (m.stats) learner.wait(m.member ?? 1 + i, m.stats); });
                         else if (counters) learner.wait(1, counters);
                       });
                       channel.send({ type: "stats-request", id: statsId, counters: true });
@@ -312,7 +317,7 @@ export async function bootClusterKernel(kernel, {
             epochMs: init.epochMs + clockOffset, consoleBytes: init.console.byteLength,
             ...(init.cpu === primaryCpus && store && { pageModel: 1, modelSeed: store.seed?.secondary.toString("base64") }),
           });
-          if (init.cpu === (hello.members ? cpus - 1 : primaryCpus) && store) {
+          if (init.cpu === (hello.members ? bootCpus - 1 : primaryCpus) && store) {
             if (typeof pager.exportModel !== "function") throw new Error("Primary pager lacks model export");
             modelTimer = setInterval(() => {
               if (modelPending || stopping) return;
@@ -331,7 +336,7 @@ export async function bootClusterKernel(kernel, {
         }
       },
     }, { kernel: module, restore, worker: false, jit, cpus, memoryMiB, memoryFallbackMiB: [], disks, signal, onOutput, onProgress, log,
-      ...(numa && { cmdline: `${bundledBoot(module).cmdline ?? ""} kw.numa_split_cpu=${primaryCpus}${hello.members ? ` kw.fabric_members=${hello.members.map(m => primaryCpus + m.first)}` : ""}`.trim() }),
+      ...(numa && { cmdline: `${bundledBoot(module).cmdline ?? ""} kw.numa_split_cpu=${primaryCpus}${hello.members ? ` kw.fabric_members=${layoutMembers.map(m => primaryCpus + m.first)}` : ""}${reserved.length ? ` maxcpus=${bootCpus}` : ""}`.trim() }),
     });
     closed = vm.exited.then(shutdown);
     closed.catch(() => {});
@@ -347,20 +352,23 @@ export async function bootClusterKernel(kernel, {
       ]);
       if (bootError) throw bootError;
       if (numa) {
-        const membership = await vm.exec("sh", ["-ec", "i=0; while [ -r /sys/devices/system/node/node$i/cpulist ]; do cat /sys/devices/system/node/node$i/cpulist; i=$((i+1)); done"],
+        const membership = await vm.exec("sh", ["-ec", 'i=0; while [ -r /sys/devices/system/node/node$i/cpulist ]; do echo "$i:$(cat /sys/devices/system/node/node$i/cpulist)"; i=$((i+1)); done'],
           { signal, timeout: bootTimeoutMs });
         const range = (first, last) => first === last ? String(first) : `${first}-${last}`;
-        // A group gets one node per member; a kernel without kw_fabric_members
-        // ignores the map and puts every leaf on node 1.
-        const twoNodes = `${range(0, primaryCpus - 1)}\n${range(primaryCpus, cpus - 1)}`;
-        const perMember = [range(0, primaryCpus - 1), ...(hello.members ?? []).map(m => range(primaryCpus + m.first, primaryCpus + m.first + m.count - 1))].join("\n");
-        const nodes = membership.stdout.trim();
-        if (membership.exitCode !== 0 || !(hello.members ? nodes === perMember || (!nway && nodes === twoNodes) : nodes === twoNodes)) {
-          throw new Error("Requested NUMA topology requires the fabric NUMA guest kernel");
+        const root = `0:${range(0, primaryCpus - 1)}`;
+        const spec = nway && layoutMembers ? layoutMembers : [{ first: 0, count: cpus - primaryCpus }];
+        const nodes = membership.stdout.trim().split("\n");
+        if (membership.exitCode || nodes.length !== spec.length + 1 || nodes[0] !== root || spec.some((m, i) => {
+          const prefix = `${i + 1}:`;
+          return nodes[i + 1] !== prefix + range(primaryCpus + m.first, primaryCpus + m.first + m.count - 1) && !(m.reserved && nodes[i + 1] === prefix);
+        })) throw new Error("Requested NUMA topology requires the fabric NUMA guest kernel");
+        if (reserved.length) {
+          const capable = await vm.exec("sh", ["-ec", 'test -w /proc/kw_cpu_online && cat /sys/devices/system/cpu/present'], { signal, timeout: bootTimeoutMs });
+          if (capable.exitCode || capable.stdout.trim() !== `0-${cpus - 1}`) throw new Error("Guest lacks reserved CPU bring-up");
         }
       }
-      if (online.exitCode !== 0 || online.stdout.trim() !== `0-${cpus - 1}` ||
-          handlers.size !== cpus - primaryCpus || vm.memoryMiB !== memoryMiB) {
+      if (online.exitCode !== 0 || online.stdout.trim() !== `0-${bootCpus - 1}` ||
+          handlers.size !== bootCpus - primaryCpus || vm.memoryMiB !== memoryMiB) {
         throw new Error(`Guest reported CPUs '${online.stdout.trim()}' and ${vm.memoryMiB} MiB`);
       }
     } catch (error) {
