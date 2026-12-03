@@ -1,0 +1,2439 @@
+{
+  "date": "2026-12-02",
+  "hardware": {
+    "single": "One 20-core Spark, 2048 MiB guest",
+    "direct2": "One 40-vCPU, 2048 MiB Linux guest on two Sparks using direct RDMA, 20 guest vCPUs per host",
+    "group": "One 60-vCPU, 2048 MiB Linux guest using all 20 CPUs of each Spark and Mac. RDMA bridge between Sparks and wired 2.5 GbE to the Mac. The long Rspack build remained active. The first gzip-off trial overlapped the start of the separate placement trial."
+  },
+  "kernels": {
+    "standard": "415b2852365fb60378c0ca15eb72f227dc1d21edddc6ec3573fcdd0dfd0a945d",
+    "locks": "cd7b67c7aba8e81c170c69ff803e0d954f2426c8b040d744b5aceae5ec6d96aa",
+    "clocks": "2a8eec933365f52d8e4e01c9070e756ba89b161415b9b0f1f31c967884af5caf",
+    "placementBranchStandard": "8d27d0daba348ee3a3ff24cb894d042f2157bf7ebd129b80ab903ee147135f50",
+    "placementBranchLocks": "51cebba269f8270a2db68cc7dc29c38d6c5dcefde0eba0b6871d7849d6b669c6"
+  },
+  "workload": {
+    "source": "demos/fabric/gzip-trial.sh",
+    "inputBytesPerWorker": 1116408,
+    "workers": 8,
+    "method": "Eight ordinary guest shell pipelines compress and decompress the BusyBox executable, then compare every output hash with the input. No taskset or guest affinity restrictions.",
+    "sha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22"
+  },
+  "series": {
+    "boot": "Boot diagnostic only: original, fixed1, veto1, veto2, fixed2. Original predates the resident-write optimization; the exact build SHA was not printed by these older trials. Each run starts with a fresh model.",
+    "gzip": "single, fixed, veto, off, then off-repeat, veto-repeat, fixed-repeat. Off disables ownership learning. Fixed uses the 80% gate. Veto can only suppress that gate. Observe keeps the same learner on with speculation disabled. Gzip runs include frame reuse and timer cancellation.",
+    "physicalKernel": "Guest kernel source 1a1fadc, built with --fabric-group. Stock1-replacement, locks1, locks2, stock2 are fresh observation-only runs of the same workload with Linux scheduling unrestricted. The locks image changes the guest spin-waiter counters; the two kernel hashes are recorded per run. The original stock1 used a changing working tree and is exploratory. Its staged federation/discovery.mjs and fabric/links.mjs differed from the logged checkout; federation/machine.mjs also differed across staged hosts. The replacement and both variants were built from an immutable runtime archive at efe1994.",
+    "timing": "execMs excludes boot and stop. totalMs also includes probing and diagnostics. Endpoint wireBytesSent and waitNs are cumulative until the final sample. These are native pager payload counters summed across endpoints. They exclude headers and omit extra forwards within the group directory. Waits on different vCPUs can overlap. With requested phase samples, commandDelta subtracts the snapshot taken immediately before exec. Measurements unavailable for a run are omitted. The single-host run uses no fabric pager. Demand fault counts and hottest pages cover the interval since the previous sample; on phase-sampled runs this is the command interval.",
+    "provenance": "Source entries are the full runtime commit and kernel digest printed before building the named remotes. Earlier logs lacking those fields omit them. Runtime efe1994 added per-link page backpressure between the reverse policy series and observation/kernel trials. Early policy runs and kernel runs are separate comparisons."
+  },
+  "physicalRuns": [
+    {
+      "trial": "original",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 101758,
+      "execMs": 50,
+      "stopMs": 10063,
+      "totalMs": 111961,
+      "wireBytesSent": 904024071,
+      "waitNs": 468049542928,
+      "waited": 479195,
+      "ownershipMlBrierSum": 20392.09104048175,
+      "ownershipMlEvaluated": 240677,
+      "ownershipPredictions": 11002,
+      "ownershipAudited": 3455,
+      "ownershipCorrect": 2733,
+      "latencyChangedDecisions": 0,
+      "readFaults": 844881,
+      "writeFaults": 381561,
+      "page1078FaultsInTopFive": 315090,
+      "page673FaultsInTopFive": 135724,
+      "endSampleEpochMs": 1796257235752.6157,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true
+      },
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "fixed1",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 107322,
+      "execMs": 5,
+      "stopMs": 10031,
+      "totalMs": 117385,
+      "wireBytesSent": 777437301,
+      "waitNs": 425583227117,
+      "waited": 459073,
+      "ownershipMlBrierSum": 17102.090525926178,
+      "ownershipMlEvaluated": 247636,
+      "ownershipPredictions": 9627,
+      "ownershipAudited": 2939,
+      "ownershipCorrect": 2287,
+      "latencyChangedDecisions": 0,
+      "readFaults": 878762,
+      "writeFaults": 316650,
+      "page1078FaultsInTopFive": 339388,
+      "page673FaultsInTopFive": 144113,
+      "endSampleEpochMs": 1796257409284.3206,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true
+      },
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "veto1",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 98270,
+      "execMs": 165,
+      "stopMs": 10040,
+      "totalMs": 108721,
+      "wireBytesSent": 777120351,
+      "waitNs": 431878891548,
+      "waited": 481766,
+      "ownershipMlBrierSum": 18350.71100006673,
+      "ownershipMlEvaluated": 257472,
+      "ownershipPredictions": 8555,
+      "ownershipAudited": 2660,
+      "ownershipCorrect": 2066,
+      "latencyChangedDecisions": 1,
+      "readFaults": 939366,
+      "writeFaults": 333729,
+      "page1078FaultsInTopFive": 420098,
+      "page673FaultsInTopFive": 167098,
+      "endSampleEpochMs": 1796257533816.9363,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true,
+        "latencyAware": true
+      },
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "veto2",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 88111,
+      "execMs": 30,
+      "stopMs": 10046,
+      "totalMs": 98268,
+      "wireBytesSent": 713248560,
+      "waitNs": 364296170888,
+      "waited": 425842,
+      "ownershipMlBrierSum": 16183.600374103376,
+      "ownershipMlEvaluated": 226741,
+      "ownershipPredictions": 8475,
+      "ownershipAudited": 2626,
+      "ownershipCorrect": 2014,
+      "latencyChangedDecisions": 8,
+      "readFaults": 827607,
+      "writeFaults": 299220,
+      "page1078FaultsInTopFive": 262068,
+      "page673FaultsInTopFive": 132062,
+      "endSampleEpochMs": 1796257646736.259,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true,
+        "latencyAware": true
+      },
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "fixed2",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 91508,
+      "execMs": 38,
+      "stopMs": 10024,
+      "totalMs": 101631,
+      "wireBytesSent": 720686286,
+      "waitNs": 366091402674,
+      "waited": 431095,
+      "ownershipMlBrierSum": 16188.658220080053,
+      "ownershipMlEvaluated": 234845,
+      "ownershipPredictions": 7733,
+      "ownershipAudited": 2372,
+      "ownershipCorrect": 1816,
+      "latencyChangedDecisions": 0,
+      "readFaults": 865961,
+      "writeFaults": 271051,
+      "page1078FaultsInTopFive": 303222,
+      "page673FaultsInTopFive": 111087,
+      "endSampleEpochMs": 1796257763299.0925,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true
+      },
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "gzip-single",
+      "hosts": [
+        "spark_a"
+      ],
+      "online": "0-19",
+      "bootMs": 67,
+      "execMs": 596,
+      "stopMs": 6,
+      "totalMs": 1273,
+      "verifiedGzipWorkers": 8,
+      "sha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": []
+    },
+    {
+      "trial": "gzip-fixed",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 105948,
+      "execMs": 49669,
+      "stopMs": 49,
+      "totalMs": 155777,
+      "wireBytesSent": 2085316066,
+      "waitNs": 897006660726,
+      "waited": 1094638,
+      "ownershipMlBrierSum": 42725.93344669529,
+      "ownershipMlEvaluated": 614032,
+      "ownershipPredictions": 17641,
+      "ownershipAudited": 5521,
+      "ownershipCorrect": 4154,
+      "latencyChangedDecisions": 0,
+      "readFaults": 2148632,
+      "writeFaults": 670478,
+      "page1078FaultsInTopFive": 926425,
+      "page673FaultsInTopFive": 306267,
+      "endSampleEpochMs": 1796257959063.5532,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true
+      },
+      "verifiedGzipWorkers": 8,
+      "sha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "gzip-veto",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 103487,
+      "execMs": 38514,
+      "stopMs": 29,
+      "totalMs": 142176,
+      "wireBytesSent": 1710408117,
+      "waitNs": 691921582645,
+      "waited": 912347,
+      "ownershipMlBrierSum": 34702.32102678207,
+      "ownershipMlEvaluated": 507391,
+      "ownershipPredictions": 15507,
+      "ownershipAudited": 4784,
+      "ownershipCorrect": 3646,
+      "latencyChangedDecisions": 4,
+      "readFaults": 1981767,
+      "writeFaults": 552117,
+      "page1078FaultsInTopFive": 975514,
+      "page673FaultsInTopFive": 244241,
+      "endSampleEpochMs": 1796258116143.9304,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true,
+        "latencyAware": true
+      },
+      "verifiedGzipWorkers": 8,
+      "sha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "gzip-off",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 84441,
+      "execMs": 39934,
+      "stopMs": 24,
+      "totalMs": 128310,
+      "wireBytesSent": 1678975377,
+      "waitNs": 688371162904,
+      "waited": 882829,
+      "ownershipMlBrierSum": 0,
+      "ownershipMlEvaluated": 0,
+      "ownershipPredictions": 0,
+      "ownershipAudited": 0,
+      "ownershipCorrect": 0,
+      "latencyChangedDecisions": 0,
+      "readFaults": 1892774,
+      "writeFaults": 553140,
+      "page1078FaultsInTopFive": 539745,
+      "page673FaultsInTopFive": 220558,
+      "endSampleEpochMs": 1796258259188.6382,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "lz4",
+        "measure": true
+      },
+      "verifiedGzipWorkers": 8,
+      "sha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "gzip-off-repeat",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 86264,
+      "execMs": 57600,
+      "stopMs": 34,
+      "totalMs": 143948,
+      "wireBytesSent": 1802676151,
+      "waitNs": 675485601178,
+      "waited": 980653,
+      "ownershipMlBrierSum": 0,
+      "ownershipMlEvaluated": 0,
+      "ownershipPredictions": 0,
+      "ownershipAudited": 0,
+      "ownershipCorrect": 0,
+      "latencyChangedDecisions": 0,
+      "readFaults": 2237744,
+      "writeFaults": 570363,
+      "page1078FaultsInTopFive": 1175387,
+      "page673FaultsInTopFive": 214751,
+      "endSampleEpochMs": 1796260631563.997,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "lz4",
+        "measure": true
+      },
+      "verifiedGzipWorkers": 8,
+      "sha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "gzip-veto-repeat",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 114522,
+      "execMs": 35519,
+      "stopMs": 38,
+      "totalMs": 150199,
+      "wireBytesSent": 1485509409,
+      "waitNs": 590544399109,
+      "waited": 770785,
+      "ownershipMlBrierSum": 26077.99687361141,
+      "ownershipMlEvaluated": 424450,
+      "ownershipPredictions": 15680,
+      "ownershipAudited": 4809,
+      "ownershipCorrect": 3760,
+      "latencyChangedDecisions": 5,
+      "readFaults": 568577,
+      "writeFaults": 161227,
+      "page1078FaultsInTopFive": 205048,
+      "page673FaultsInTopFive": 43295,
+      "source": {
+        "commit": "87752adf9b7ab37357c5063583110a00c09e68c8",
+        "kernel": "415b2852365fb60378c0ca15eb72f227dc1d21edddc6ec3573fcdd0dfd0a945d"
+      },
+      "endSampleEpochMs": 1796260798855.476,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true,
+        "latencyAware": true,
+        "measurePhases": true
+      },
+      "commandDelta": {
+        "wireBytesSent": 758559114,
+        "waitNs": 199233875304,
+        "ownershipMlEvaluated": 160288,
+        "ownershipPredictions": 7917,
+        "latencyChangedDecisions": 0,
+        "waited": 298721
+      },
+      "commandHotPages": [
+        [
+          [
+            16,
+            132638,
+            5284
+          ],
+          [
+            1078,
+            115483,
+            11035
+          ],
+          [
+            673,
+            9600,
+            15597
+          ],
+          [
+            153,
+            9328,
+            5049
+          ],
+          [
+            23743,
+            7403,
+            1573
+          ]
+        ],
+        [
+          [
+            1078,
+            34302,
+            10830
+          ],
+          [
+            16,
+            8962,
+            7699
+          ],
+          [
+            673,
+            4922,
+            9540
+          ],
+          [
+            153,
+            10669,
+            2784
+          ],
+          [
+            1076,
+            7218,
+            1337
+          ]
+        ],
+        [
+          [
+            1078,
+            32930,
+            468
+          ],
+          [
+            16,
+            22732,
+            408
+          ],
+          [
+            153,
+            7459,
+            822
+          ],
+          [
+            1076,
+            3951,
+            265
+          ],
+          [
+            673,
+            2868,
+            768
+          ]
+        ]
+      ],
+      "verifiedGzipWorkers": 8,
+      "sha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "gzip-fixed-repeat",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 109903,
+      "execMs": 134053,
+      "stopMs": 38,
+      "totalMs": 244035,
+      "wireBytesSent": 2409089628,
+      "waitNs": 1056486891796,
+      "waited": 1456358,
+      "ownershipMlBrierSum": 43291.89080052174,
+      "ownershipMlEvaluated": 874214,
+      "ownershipPredictions": 18062,
+      "ownershipAudited": 5624,
+      "ownershipCorrect": 4262,
+      "latencyChangedDecisions": 0,
+      "readFaults": 2344245,
+      "writeFaults": 346289,
+      "page1078FaultsInTopFive": 1681619,
+      "page673FaultsInTopFive": 106405,
+      "source": {
+        "commit": "87752adf9b7ab37357c5063583110a00c09e68c8",
+        "kernel": "415b2852365fb60378c0ca15eb72f227dc1d21edddc6ec3573fcdd0dfd0a945d"
+      },
+      "endSampleEpochMs": 1796261059851.7686,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true,
+        "measurePhases": true
+      },
+      "commandDelta": {
+        "wireBytesSent": 1417642708,
+        "waitNs": 571835894845,
+        "ownershipMlEvaluated": 501090,
+        "ownershipPredictions": 8464,
+        "latencyChangedDecisions": 0,
+        "waited": 793293
+      },
+      "commandHotPages": [
+        [
+          [
+            1078,
+            1136915,
+            15361
+          ],
+          [
+            16,
+            256941,
+            9925
+          ],
+          [
+            673,
+            21121,
+            28421
+          ],
+          [
+            153,
+            18483,
+            6812
+          ],
+          [
+            1076,
+            12741,
+            3744
+          ]
+        ],
+        [
+          [
+            1078,
+            60886,
+            89564
+          ],
+          [
+            16,
+            24656,
+            28434
+          ],
+          [
+            673,
+            11403,
+            25637
+          ],
+          [
+            153,
+            19775,
+            6259
+          ],
+          [
+            1076,
+            10143,
+            3498
+          ]
+        ],
+        [
+          [
+            1078,
+            377360,
+            1533
+          ],
+          [
+            16,
+            71434,
+            1493
+          ],
+          [
+            153,
+            20261,
+            1318
+          ],
+          [
+            673,
+            14802,
+            5021
+          ],
+          [
+            1076,
+            11772,
+            488
+          ]
+        ]
+      ],
+      "verifiedGzipWorkers": 8,
+      "sha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "gzip-observe",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 99520,
+      "execMs": 37504,
+      "stopMs": 41,
+      "totalMs": 137137,
+      "wireBytesSent": 1661018745,
+      "waitNs": 684267879610,
+      "waited": 884880,
+      "ownershipMlBrierSum": 35201.605328284626,
+      "ownershipMlEvaluated": 491703,
+      "ownershipPredictions": 0,
+      "ownershipAudited": 16353,
+      "ownershipCorrect": 13818,
+      "latencyChangedDecisions": 0,
+      "readFaults": 763516,
+      "writeFaults": 191422,
+      "page1078FaultsInTopFive": 330044,
+      "page673FaultsInTopFive": 59133,
+      "source": {
+        "commit": "efe1994dd97d44271d7e1f32cdfbc2b39bf51033",
+        "kernel": "415b2852365fb60378c0ca15eb72f227dc1d21edddc6ec3573fcdd0dfd0a945d"
+      },
+      "endSampleEpochMs": 1796261219321.647,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true,
+        "speculativeOwnership": false,
+        "measurePhases": true
+      },
+      "commandDelta": {
+        "wireBytesSent": 800288663,
+        "waitNs": 233963910694,
+        "ownershipMlEvaluated": 196440,
+        "ownershipPredictions": 0,
+        "latencyChangedDecisions": 0,
+        "waited": 346118
+      },
+      "commandHotPages": [
+        [
+          [
+            1078,
+            204814,
+            9000
+          ],
+          [
+            16,
+            89333,
+            5637
+          ],
+          [
+            673,
+            10865,
+            16251
+          ],
+          [
+            153,
+            16341,
+            4985
+          ],
+          [
+            1076,
+            6722,
+            2160
+          ]
+        ],
+        [
+          [
+            1078,
+            43901,
+            16202
+          ],
+          [
+            673,
+            10317,
+            15744
+          ],
+          [
+            16,
+            19295,
+            6356
+          ],
+          [
+            153,
+            18102,
+            3647
+          ],
+          [
+            1076,
+            7128,
+            1100
+          ]
+        ],
+        [
+          [
+            1078,
+            53673,
+            2454
+          ],
+          [
+            16,
+            19512,
+            1123
+          ],
+          [
+            153,
+            9871,
+            1201
+          ],
+          [
+            673,
+            4602,
+            1354
+          ],
+          [
+            1076,
+            4307,
+            296
+          ]
+        ]
+      ],
+      "verifiedGzipWorkers": 8,
+      "sha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "kernel-stock1",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 77685,
+      "execMs": 62203,
+      "stopMs": 41,
+      "totalMs": 140032,
+      "wireBytesSent": 1859192302,
+      "waitNs": 672418067081,
+      "waited": 997181,
+      "ownershipMlBrierSum": 39352.66294865633,
+      "ownershipMlEvaluated": 570398,
+      "ownershipPredictions": 0,
+      "ownershipAudited": 17454,
+      "ownershipCorrect": 14618,
+      "latencyChangedDecisions": 0,
+      "readFaults": 1223615,
+      "writeFaults": 262726,
+      "page1078FaultsInTopFive": 0,
+      "page673FaultsInTopFive": 88035,
+      "source": {
+        "commit": "9e875bb4f4a5f90a6bc1561c7b71e02ba433c7c7",
+        "kernel": "8d27d0daba348ee3a3ff24cb894d042f2157bf7ebd129b80ab903ee147135f50"
+      },
+      "endSampleEpochMs": 1796261377533.6008,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true,
+        "speculativeOwnership": false,
+        "measurePhases": true
+      },
+      "commandDelta": {
+        "wireBytesSent": 1092225940,
+        "waitNs": 362775069744,
+        "ownershipMlEvaluated": 297047,
+        "ownershipPredictions": 0,
+        "latencyChangedDecisions": 0,
+        "waited": 505504
+      },
+      "commandHotPages": [
+        [
+          [
+            1081,
+            556965,
+            14598
+          ],
+          [
+            16,
+            61779,
+            6531
+          ],
+          [
+            673,
+            18662,
+            32129
+          ],
+          [
+            153,
+            19626,
+            6661
+          ],
+          [
+            1079,
+            9518,
+            4085
+          ]
+        ],
+        [
+          [
+            1081,
+            53298,
+            35325
+          ],
+          [
+            673,
+            10062,
+            14675
+          ],
+          [
+            153,
+            18315,
+            5026
+          ],
+          [
+            16,
+            12263,
+            6603
+          ],
+          [
+            1079,
+            9298,
+            2079
+          ]
+        ],
+        [
+          [
+            1081,
+            142476,
+            1520
+          ],
+          [
+            153,
+            15658,
+            1115
+          ],
+          [
+            16,
+            15847,
+            888
+          ],
+          [
+            673,
+            8939,
+            3568
+          ],
+          [
+            1079,
+            8759,
+            312
+          ]
+        ]
+      ],
+      "verifiedGzipWorkers": 8,
+      "sha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "kernel-stock1-replacement",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 97032,
+      "execMs": 56981,
+      "stopMs": 30,
+      "totalMs": 155206,
+      "wireBytesSent": 1721524385,
+      "waitNs": 650059133686,
+      "waited": 887952,
+      "ownershipMlBrierSum": 34848.073025553764,
+      "ownershipMlEvaluated": 509601,
+      "ownershipPredictions": 0,
+      "ownershipAudited": 15691,
+      "ownershipCorrect": 13218,
+      "latencyChangedDecisions": 0,
+      "readFaults": 674747,
+      "writeFaults": 193270,
+      "page1078FaultsInTopFive": 0,
+      "page673FaultsInTopFive": 39888,
+      "source": {
+        "commit": "efe1994dd97d44271d7e1f32cdfbc2b39bf51033",
+        "kernel": "8d27d0daba348ee3a3ff24cb894d042f2157bf7ebd129b80ab903ee147135f50",
+        "sourceMode": "git archive"
+      },
+      "endSampleEpochMs": 1796261550275.1575,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true,
+        "speculativeOwnership": false,
+        "measurePhases": true
+      },
+      "commandDelta": {
+        "wireBytesSent": 935994014,
+        "waitNs": 286344564466,
+        "ownershipMlEvaluated": 210347,
+        "ownershipPredictions": 0,
+        "latencyChangedDecisions": 0,
+        "waited": 370513
+      },
+      "commandHotPages": [
+        [
+          [
+            1081,
+            229681,
+            13802
+          ],
+          [
+            16,
+            51123,
+            8330
+          ],
+          [
+            673,
+            9095,
+            12619
+          ],
+          [
+            153,
+            14540,
+            6370
+          ],
+          [
+            1079,
+            7378,
+            3438
+          ]
+        ],
+        [
+          [
+            1081,
+            49074,
+            18259
+          ],
+          [
+            16,
+            13870,
+            8312
+          ],
+          [
+            153,
+            18207,
+            3556
+          ],
+          [
+            673,
+            7464,
+            7377
+          ],
+          [
+            1079,
+            7988,
+            1971
+          ]
+        ],
+        [
+          [
+            1081,
+            44396,
+            743
+          ],
+          [
+            153,
+            7586,
+            1176
+          ],
+          [
+            16,
+            8172,
+            402
+          ],
+          [
+            1079,
+            4592,
+            185
+          ],
+          [
+            673,
+            2504,
+            829
+          ]
+        ]
+      ],
+      "verifiedGzipWorkers": 8,
+      "sha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "kernel-locks1",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 99258,
+      "execMs": 35325,
+      "stopMs": 30,
+      "totalMs": 134698,
+      "wireBytesSent": 1503166165,
+      "waitNs": 601639584203,
+      "waited": 764918,
+      "ownershipMlBrierSum": 31589.735762406654,
+      "ownershipMlEvaluated": 411660,
+      "ownershipPredictions": 0,
+      "ownershipAudited": 15923,
+      "ownershipCorrect": 13487,
+      "latencyChangedDecisions": 0,
+      "readFaults": 487599,
+      "writeFaults": 149843,
+      "page1078FaultsInTopFive": 0,
+      "page673FaultsInTopFive": 0,
+      "source": {
+        "commit": "efe1994dd97d44271d7e1f32cdfbc2b39bf51033",
+        "kernel": "51cebba269f8270a2db68cc7dc29c38d6c5dcefde0eba0b6871d7849d6b669c6",
+        "sourceMode": "git archive"
+      },
+      "endSampleEpochMs": 1796261701766.0393,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true,
+        "speculativeOwnership": false,
+        "measurePhases": true
+      },
+      "commandDelta": {
+        "wireBytesSent": 698297529,
+        "waitNs": 190939372246,
+        "ownershipMlEvaluated": 139991,
+        "ownershipPredictions": 0,
+        "latencyChangedDecisions": 0,
+        "waited": 258629
+      },
+      "commandHotPages": [
+        [
+          [
+            1097,
+            198161,
+            7005
+          ],
+          [
+            16,
+            67357,
+            6178
+          ],
+          [
+            153,
+            9379,
+            4218
+          ],
+          [
+            682,
+            3229,
+            4990
+          ],
+          [
+            1095,
+            3078,
+            1714
+          ]
+        ],
+        [
+          [
+            1097,
+            23574,
+            14358
+          ],
+          [
+            16,
+            16537,
+            8429
+          ],
+          [
+            153,
+            10429,
+            3475
+          ],
+          [
+            682,
+            1591,
+            6124
+          ],
+          [
+            1095,
+            3867,
+            862
+          ]
+        ],
+        [
+          [
+            1097,
+            29720,
+            891
+          ],
+          [
+            16,
+            10213,
+            440
+          ],
+          [
+            153,
+            3777,
+            1063
+          ],
+          [
+            2718,
+            822,
+            1015
+          ],
+          [
+            1095,
+            1519,
+            120
+          ]
+        ]
+      ],
+      "verifiedGzipWorkers": 8,
+      "sha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "kernel-locks2",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 78753,
+      "execMs": 26118,
+      "stopMs": 32,
+      "totalMs": 104941,
+      "wireBytesSent": 1695828255,
+      "waitNs": 552027023274,
+      "waited": 855617,
+      "ownershipMlBrierSum": 39269.83128903721,
+      "ownershipMlEvaluated": 460998,
+      "ownershipPredictions": 0,
+      "ownershipAudited": 16986,
+      "ownershipCorrect": 14272,
+      "latencyChangedDecisions": 0,
+      "readFaults": 517963,
+      "writeFaults": 184028,
+      "page1078FaultsInTopFive": 0,
+      "page673FaultsInTopFive": 0,
+      "source": {
+        "commit": "efe1994dd97d44271d7e1f32cdfbc2b39bf51033",
+        "kernel": "51cebba269f8270a2db68cc7dc29c38d6c5dcefde0eba0b6871d7849d6b669c6",
+        "sourceMode": "git archive"
+      },
+      "endSampleEpochMs": 1796261821506.9011,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true,
+        "speculativeOwnership": false,
+        "measurePhases": true
+      },
+      "commandDelta": {
+        "wireBytesSent": 836900763,
+        "waitNs": 180159961766,
+        "ownershipMlEvaluated": 164935,
+        "ownershipPredictions": 0,
+        "latencyChangedDecisions": 0,
+        "waited": 312664
+      },
+      "commandHotPages": [
+        [
+          [
+            1097,
+            207199,
+            12397
+          ],
+          [
+            16,
+            17620,
+            6727
+          ],
+          [
+            153,
+            9884,
+            6477
+          ],
+          [
+            1095,
+            4502,
+            2203
+          ],
+          [
+            682,
+            1811,
+            3635
+          ]
+        ],
+        [
+          [
+            1097,
+            50655,
+            15526
+          ],
+          [
+            16,
+            20282,
+            2939
+          ],
+          [
+            153,
+            12506,
+            4777
+          ],
+          [
+            1095,
+            4900,
+            1212
+          ],
+          [
+            682,
+            963,
+            2753
+          ]
+        ],
+        [
+          [
+            1097,
+            38371,
+            1211
+          ],
+          [
+            153,
+            6128,
+            876
+          ],
+          [
+            16,
+            4533,
+            839
+          ],
+          [
+            1095,
+            2435,
+            238
+          ],
+          [
+            23724,
+            165,
+            1171
+          ]
+        ]
+      ],
+      "verifiedGzipWorkers": 8,
+      "sha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "kernel-stock2",
+      "hosts": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "online": "0-59",
+      "bootMs": 72699,
+      "execMs": 59160,
+      "stopMs": 76,
+      "totalMs": 136908,
+      "wireBytesSent": 1887335123,
+      "waitNs": 614527806531,
+      "waited": 965569,
+      "ownershipMlBrierSum": 37658.43378754664,
+      "ownershipMlEvaluated": 545270,
+      "ownershipPredictions": 0,
+      "ownershipAudited": 17149,
+      "ownershipCorrect": 14386,
+      "latencyChangedDecisions": 0,
+      "readFaults": 895475,
+      "writeFaults": 288089,
+      "page1078FaultsInTopFive": 0,
+      "page673FaultsInTopFive": 86450,
+      "source": {
+        "commit": "efe1994dd97d44271d7e1f32cdfbc2b39bf51033",
+        "kernel": "8d27d0daba348ee3a3ff24cb894d042f2157bf7ebd129b80ab903ee147135f50",
+        "sourceMode": "git archive"
+      },
+      "endSampleEpochMs": 1796261973697.0068,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true,
+        "speculativeOwnership": false,
+        "measurePhases": true
+      },
+      "commandDelta": {
+        "wireBytesSent": 1186892917,
+        "waitNs": 326889451315,
+        "ownershipMlEvaluated": 307645,
+        "ownershipPredictions": 0,
+        "latencyChangedDecisions": 0,
+        "waited": 537164
+      },
+      "commandHotPages": [
+        [
+          [
+            1081,
+            166222,
+            21146
+          ],
+          [
+            16,
+            111514,
+            11167
+          ],
+          [
+            673,
+            11322,
+            21215
+          ],
+          [
+            153,
+            16524,
+            7555
+          ],
+          [
+            1079,
+            8165,
+            3194
+          ]
+        ],
+        [
+          [
+            1081,
+            92215,
+            27404
+          ],
+          [
+            16,
+            28831,
+            16539
+          ],
+          [
+            673,
+            15937,
+            24952
+          ],
+          [
+            153,
+            20598,
+            6649
+          ],
+          [
+            1079,
+            8329,
+            2402
+          ]
+        ],
+        [
+          [
+            1081,
+            107527,
+            1720
+          ],
+          [
+            16,
+            33446,
+            1263
+          ],
+          [
+            153,
+            19427,
+            1968
+          ],
+          [
+            673,
+            10237,
+            2787
+          ],
+          [
+            1079,
+            8875,
+            640
+          ]
+        ]
+      ],
+      "verifiedGzipWorkers": 8,
+      "sha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "bridge"
+        },
+        {
+          "link": "tcp"
+        }
+      ],
+      "rdmaBridgeExitCodes": {
+        "control": 0,
+        "paging": 0
+      }
+    },
+    {
+      "trial": "gzip-direct2",
+      "hosts": [
+        "spark_a",
+        "spark_b"
+      ],
+      "online": "0-39",
+      "bootMs": 4400,
+      "execMs": 2968,
+      "stopMs": 36,
+      "totalMs": 7447,
+      "wireBytesSent": 695968933,
+      "waitNs": 16168444608,
+      "waited": 175129,
+      "ownershipMlBrierSum": 8090.4305429271135,
+      "ownershipMlEvaluated": 76419,
+      "ownershipPredictions": 0,
+      "ownershipAudited": 5635,
+      "ownershipCorrect": 4839,
+      "latencyChangedDecisions": 0,
+      "readFaults": 72958,
+      "writeFaults": 68369,
+      "page1078FaultsInTopFive": 9190,
+      "page673FaultsInTopFive": 0,
+      "source": {
+        "commit": "efe1994dd97d44271d7e1f32cdfbc2b39bf51033",
+        "kernel": "415b2852365fb60378c0ca15eb72f227dc1d21edddc6ec3573fcdd0dfd0a945d",
+        "sourceMode": "git archive"
+      },
+      "endSampleEpochMs": 1796262002712.9363,
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "lz4",
+        "measure": true,
+        "speculativeOwnership": false,
+        "measurePhases": true
+      },
+      "commandDelta": {
+        "wireBytesSent": 565806896,
+        "waitNs": 12590595153,
+        "ownershipMlEvaluated": 46878,
+        "ownershipPredictions": 0,
+        "latencyChangedDecisions": 0,
+        "waited": 109857
+      },
+      "commandHotPages": [
+        [
+          [
+            2229,
+            12,
+            14871
+          ],
+          [
+            1078,
+            3222,
+            1188
+          ],
+          [
+            1697,
+            592,
+            2984
+          ],
+          [
+            1743,
+            599,
+            2613
+          ],
+          [
+            153,
+            1819,
+            1118
+          ]
+        ],
+        [
+          [
+            2229,
+            15504,
+            225
+          ],
+          [
+            1078,
+            3727,
+            1053
+          ],
+          [
+            16,
+            3959,
+            728
+          ],
+          [
+            1666,
+            315,
+            3187
+          ],
+          [
+            1743,
+            411,
+            2877
+          ]
+        ]
+      ],
+      "verifiedGzipWorkers": 8,
+      "sha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+      "providersReleased": [
+        "spark_a",
+        "spark_b",
+        "mac"
+      ],
+      "links": [
+        {
+          "link": "rdma",
+          "paging": "direct"
+        }
+      ]
+    }
+  ],
+  "unixKernelTrials": {
+    "layout": "6 vCPUs, 384 MiB. Three independent Darwin pager processes on one Mac, two vCPUs each, Unix sockets. Command deltas exclude boot. Same application and hash as physical trials.",
+    "order": [
+      "standard1",
+      "locks1",
+      "clocks1",
+      "standard2",
+      "locks2",
+      "clocks2",
+      "standard3"
+    ],
+    "load": "Exploratory runs on a shared host. The first standard and lock runs overlapped local kernel builds; other local checks also ran.",
+    "variants": {
+      "locks": "16 coherence-page-sized spin-waiter counter buckets keyed by lock address.",
+      "clocks": "Isolate tk_data and tk_fast types on 64 KiB boundaries."
+    },
+    "runs": [
+      {
+        "trial": "clocks1",
+        "bootMs": 35967.527582999996,
+        "execMs": 114000.041042,
+        "wireBytes": 8099373552,
+        "pageWaitNs": 411851966413,
+        "waits": 1416988,
+        "hot": [
+          [
+            [
+              1288,
+              48287,
+              138666
+            ],
+            [
+              5326,
+              14832,
+              90651
+            ],
+            [
+              675,
+              50473,
+              36038
+            ]
+          ],
+          [
+            [
+              1288,
+              38073,
+              104605
+            ],
+            [
+              675,
+              35418,
+              29847
+            ],
+            [
+              5326,
+              13372,
+              50206
+            ]
+          ],
+          [
+            [
+              1288,
+              40695,
+              109759
+            ],
+            [
+              5326,
+              12797,
+              51989
+            ],
+            [
+              675,
+              35478,
+              28457
+            ]
+          ]
+        ]
+      },
+      {
+        "trial": "clocks2",
+        "bootMs": 54545.323334,
+        "execMs": 106612.939583,
+        "wireBytes": 8984768347,
+        "pageWaitNs": 388094492468,
+        "waits": 1188583,
+        "hot": [
+          [
+            [
+              5326,
+              14837,
+              130232
+            ],
+            [
+              1296,
+              30148,
+              69960
+            ],
+            [
+              675,
+              32532,
+              27379
+            ]
+          ],
+          [
+            [
+              5326,
+              19350,
+              71421
+            ],
+            [
+              1296,
+              16961,
+              59789
+            ],
+            [
+              675,
+              25782,
+              17704
+            ]
+          ],
+          [
+            [
+              5326,
+              18637,
+              75108
+            ],
+            [
+              1296,
+              23286,
+              54672
+            ],
+            [
+              675,
+              25666,
+              18595
+            ]
+          ]
+        ]
+      },
+      {
+        "trial": "locks1",
+        "bootMs": 54025.228624999996,
+        "execMs": 73127.043917,
+        "wireBytes": 3468652019,
+        "pageWaitNs": 282608793629,
+        "waits": 694052,
+        "hot": [
+          [
+            [
+              1353,
+              21751,
+              50680
+            ],
+            [
+              1345,
+              10332,
+              22126
+            ],
+            [
+              5307,
+              3573,
+              21866
+            ]
+          ],
+          [
+            [
+              1353,
+              17855,
+              37843
+            ],
+            [
+              1345,
+              7917,
+              17546
+            ],
+            [
+              5307,
+              8891,
+              7770
+            ]
+          ],
+          [
+            [
+              1353,
+              14989,
+              40122
+            ],
+            [
+              1345,
+              7520,
+              16216
+            ],
+            [
+              5307,
+              7342,
+              10099
+            ]
+          ]
+        ]
+      },
+      {
+        "trial": "locks2",
+        "bootMs": 45208.372584,
+        "execMs": 106042.01125000001,
+        "wireBytes": 6343924713,
+        "pageWaitNs": 391795628307,
+        "waits": 1229055,
+        "hot": [
+          [
+            [
+              1366,
+              66282,
+              192017
+            ],
+            [
+              5389,
+              5783,
+              46065
+            ],
+            [
+              1174,
+              7337,
+              34503
+            ]
+          ],
+          [
+            [
+              1366,
+              42413,
+              138347
+            ],
+            [
+              1174,
+              3363,
+              41288
+            ],
+            [
+              5389,
+              7447,
+              24036
+            ]
+          ],
+          [
+            [
+              1366,
+              43990,
+              122596
+            ],
+            [
+              5389,
+              7473,
+              23831
+            ],
+            [
+              5307,
+              11575,
+              14851
+            ]
+          ]
+        ]
+      },
+      {
+        "trial": "standard1",
+        "bootMs": 45620.097958,
+        "execMs": 113214.002417,
+        "wireBytes": 6411490696,
+        "pageWaitNs": 396075045091,
+        "waits": 1120082,
+        "hot": [
+          [
+            [
+              1297,
+              60725,
+              195826
+            ],
+            [
+              5326,
+              12642,
+              62429
+            ],
+            [
+              673,
+              23303,
+              23792
+            ]
+          ],
+          [
+            [
+              1297,
+              59623,
+              134143
+            ],
+            [
+              5326,
+              12306,
+              31848
+            ],
+            [
+              673,
+              19156,
+              16468
+            ]
+          ],
+          [
+            [
+              1297,
+              44902,
+              139304
+            ],
+            [
+              5326,
+              10465,
+              36607
+            ],
+            [
+              673,
+              20911,
+              15737
+            ]
+          ]
+        ]
+      },
+      {
+        "trial": "standard2",
+        "bootMs": 47028.024,
+        "execMs": 97629.346459,
+        "wireBytes": 6723121561,
+        "pageWaitNs": 365521018394,
+        "waits": 1207942,
+        "hot": [
+          [
+            [
+              5326,
+              13920,
+              89882
+            ],
+            [
+              1292,
+              13472,
+              60431
+            ],
+            [
+              673,
+              28272,
+              25048
+            ]
+          ],
+          [
+            [
+              5326,
+              16403,
+              49100
+            ],
+            [
+              1292,
+              19237,
+              42120
+            ],
+            [
+              673,
+              23945,
+              19351
+            ]
+          ],
+          [
+            [
+              5326,
+              14907,
+              51090
+            ],
+            [
+              1292,
+              13092,
+              44397
+            ],
+            [
+              673,
+              24527,
+              17365
+            ]
+          ]
+        ]
+      },
+      {
+        "trial": "standard3",
+        "bootMs": 55928.596666,
+        "execMs": 153336.429167,
+        "wireBytes": 12309241071,
+        "pageWaitNs": 515774208290,
+        "waits": 1617367,
+        "hot": [
+          [
+            [
+              1299,
+              110923,
+              316817
+            ],
+            [
+              5326,
+              11944,
+              132970
+            ],
+            [
+              673,
+              47048,
+              32873
+            ]
+          ],
+          [
+            [
+              1299,
+              80839,
+              224286
+            ],
+            [
+              5326,
+              17337,
+              67585
+            ],
+            [
+              673,
+              28520,
+              22477
+            ]
+          ],
+          [
+            [
+              1299,
+              76639,
+              245945
+            ],
+            [
+              5326,
+              16313,
+              70666
+            ],
+            [
+              673,
+              31439,
+              29966
+            ]
+          ]
+        ]
+      }
+    ]
+  },
+  "slowMemberReplay": {
+    "method": "Three in-process duplex endpoints. One reader leaves a 64 KiB grant undrained for 100 ms. A second reader requests its already resident page 64 times; elapsed milliseconds cover those 64 responses. Each delivered buffer is checked. Eight trials per version.",
+    "milliseconds": {
+      "base": [
+        109.26350000000002,
+        106.129209,
+        139.240166,
+        108.10374999999999,
+        103.98162500000001,
+        108.38895900000011,
+        108.83587499999999,
+        102.9470829999999
+      ],
+      "new": [
+        12.532417000000002,
+        2.279416999999995,
+        1.3314589999999953,
+        1.2040420000000154,
+        2.087333000000001,
+        1.3289589999999407,
+        0.3019170000000031,
+        0.8005000000000564
+      ]
+    }
+  },
+  "routerReplay": {
+    "pages": 8192,
+    "method": "One logical page read by two endpoints, then invalidated by the root; each payload checked at both readers. Four rotated in-process trials per arm. Milliseconds on the Mac.",
+    "milliseconds": {
+      "4096-current": [
+        143.135,
+        134.556,
+        168.034,
+        172.707
+      ],
+      "65536-current": [
+        209.281,
+        203.537,
+        228.372,
+        266.306
+      ],
+      "4096-candidate": [
+        127.462,
+        123.6,
+        129.739,
+        193.952
+      ],
+      "65536-candidate": [
+        143.032,
+        140.538,
+        162.073,
+        150.409
+      ]
+    }
+  },
+  "darwinReplyPipeTrial": {
+    "method": "Fault, wait for the private acknowledgement, install, write and revoke once per thread per round. Correct values and descriptor count verified. Time in ms. Original vs a bounded 16-pipe pool.",
+    "rounds": {
+      "1": 12000,
+      "8": 1400,
+      "24": 500
+    },
+    "milliseconds": {
+      "old-1": [
+        1019.693,
+        1107.597
+      ],
+      "old-8": [
+        459.722,
+        463.882
+      ],
+      "old-24": [
+        494.97,
+        481.39
+      ],
+      "pool-1": [
+        917.513,
+        1070.199
+      ],
+      "pool-8": [
+        582.476,
+        482.023
+      ],
+      "pool-24": [
+        498.82,
+        499.451
+      ]
+    }
+  },
+  "nativeModelArithmetic": {
+    "method": "Mac CPU, five million chronologically generated samples per trial, populated weights, clang -O3. Excludes page faults, synchronization and storage. Nanoseconds per sample.",
+    "nsPerSample": {
+      "input": [
+        1.011,
+        0.963,
+        1.014
+      ],
+      "predict": [
+        5.062,
+        4.766,
+        4.911
+      ],
+      "predictTrainGrant": [
+        29.501,
+        30.026,
+        30.331
+      ]
+    }
+  },
+  "observationOnlyRestart": {
+    "parameters": 1307,
+    "zeroSpeculativeRequestsVerifiedOnBothEndpoints": true,
+    "savedTrainingCount": 116516,
+    "savedWeightsChangedSinceSnapshot": 0,
+    "savedMaxDriftFromSnapshot": 0,
+    "restoredWeightsExact": true,
+    "restoredTrainingCountExact": true
+  },
+  "kernelComparison": {
+    "method": "Locks divided by stock in adjacent pairs, using execution time and endpoint pager payload during execution only. Lower is better for both metrics.",
+    "paired": [
+      {
+        "stock": "kernel-stock1-replacement",
+        "locks": "kernel-locks1",
+        "commandWallRatio": 0.6199434899352416,
+        "commandPagerPayloadRatio": 0.7460491397971697
+      },
+      {
+        "stock": "kernel-stock2",
+        "locks": "kernel-locks2",
+        "commandWallRatio": 0.44148073022312373,
+        "commandPagerPayloadRatio": 0.7051190136978465
+      }
+    ],
+    "bothMetricsLowerInBothPairs": true
+  }
+}

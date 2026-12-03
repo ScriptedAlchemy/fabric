@@ -357,3 +357,30 @@ JavaScript was faster at every tested batch size on this adapter. Native Spark p
 Spark A ran CPU 0, Spark B ran CPU 1 over a reliable-connected RDMA bridge, and the Mac ran CPU 2 over authenticated TCP on its 2.5 Gb/s Ethernet interface. The kernel's online CPU list was `0-2`. Each thread checked its assigned CPU before adding 1,024 to one shared C atomic. All five runs returned 3,072. Each run used 128 MiB of guest memory and LZ4. The payload column adds the three native pagers' transmitted payload bytes through the counter test. It includes compressed and raw pages, and measures a different quantity from NIC bytes.
 
 Allowing read-only replicas reduced observed boot time from 290.2 s to 116.2 s. Those trials overlapped other work on the hosts. The opt-in `--fabric-group` kernel isolates each vCPU's interrupt and WASI clock slots on 64 KiB pages. Its cold and restored trials booted in 135.1 s and 114.7 s. The restored run continued training every member. Workload and host scheduling variability preclude attributing the timing difference to the learner or to per-vCPU isolation alone. [Per-run counters and boot IDs](results/mixed-guest.csv)
+
+## Gzip across physical hosts
+
+Eight unpinned guest pipelines compressed and decompressed the 1,116,408-byte BusyBox executable and verified all eight SHA-256 digests. One 2,048 MiB guest used 20 vCPUs per selected host. The mixed setup connected the two Sparks through an RDMA paging bridge and the Mac over wired 2.5 GbE. On the two-Spark setup the pager used direct RDMA. The hosts shared load with other jobs. All providers reported zero active leases after each recorded run. [Workload](../fabric/gzip-trial.sh) · [Measurements, kernel hashes and transport receipts](results/fabric-critical-path.json)
+
+| Placement and ownership policy | Boot (s) | Gzip (s) | Gzip pager payload (MiB) |
+| --- | ---: | ---: | ---: |
+| One Spark | 0.07 | 0.60 | — |
+| Two Sparks, observe only | 4.40 | 2.97 | 539.6 |
+| Two Sparks and Mac, observe only | 99.52 | 37.50 | 763.2 |
+
+The pager payload sums transmitted page data at the native endpoints between the pre-command and post-command samples. It excludes headers and intermediate forwards inside the group directory. The execution timer covers the guest shell command, including reading the online CPU list and checking all hashes. Boot has a separate timer. Cumulative page waits can overlap across vCPUs.
+
+On three hosts, in forward then reverse policy order, gzip took 49.67/134.05 s with the fixed ownership threshold, 38.51/35.52 s with the latency veto, and 39.93/57.60 s with ownership learning disabled. The reverse veto changed zero decisions during gzip. The later observe-only run trained on 196,440 command outcomes and issued zero speculative ownership requests. It included the per-link backpressure change in `efe1994`. Load, run order and runtime differences limit causal comparisons across this series. A separate replay held one reader for 100 ms. Isolating each link’s send queue reduced the median time for another reader’s 64 verified responses from 108.25 to 1.33 ms over eight trials per build.
+
+### Guest kernel comparison
+
+The two guest kernels came from `1a1fadc` with `--fabric-group`. The experimental kernel spread a shared spin-waiter count across sixteen separately aligned 64 KiB buckets chosen by lock address. Four runs used the same immutable fabric runtime (`efe1994`), fresh observation-only models and the same three physical hosts. The original stock trial picked up concurrent worktree edits during packaging and was replaced before the four-run comparison.
+
+| Order | Kernel | Boot (s) | Gzip (s) | Gzip pager payload (MiB) |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Stock | 97.03 | 56.98 | 892.6 |
+| 2 | Buckets | 99.26 | 35.33 | 665.9 |
+| 3 | Buckets | 78.75 | 26.12 | 798.1 |
+| 4 | Stock | 72.70 | 59.16 | 1131.9 |
+
+Against the adjacent stock run, command time fell 38.0% and 55.9% across the two pairs. Command payload fell 25.4% and 29.5%, respectively. Boot took longer with buckets in both pairs. The timekeeping alignment experiment placed the guest’s timekeeping structures on 64 KiB boundaries. Its measurements in the receipt are from three processes on one Mac using Unix sockets.
