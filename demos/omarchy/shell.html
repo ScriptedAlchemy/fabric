@@ -8,9 +8,12 @@
   body { max-width: 56rem; margin: 3rem auto; padding: 0 1rem; }
   input, pre { font: 1rem/1.5 ui-monospace, monospace; }
   form { display: flex; gap: .5rem; } input { flex: 1; min-width: 0; }
+  canvas { max-width: 100%; height: auto; touch-action: none; }
+  [hidden] { display: none; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
 <h1>Omarchy installer shell</h1>
 <form><input aria-label="Bash command" value="cat /etc/os-release; uname -m" required><button disabled>Run</button></form>
+<canvas hidden width="800" height="600" tabindex="0" aria-label="Omarchy desktop"></canvas>
 <pre role="status">Opening read-only installation media…</pre>
 </html>

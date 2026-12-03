@@ -30,3 +30,6 @@ export async function launch({ iso = isoUrl, signal } = {}) {
 export function shell(vm, args, options) {
   return vm.exec("chroot", [root, "/usr/bin/bash", "--noprofile", "--norc", ...args], { ...options, user: "root" });
 }
+
+export { launchDesktop } from "./desktop.mjs";
+export { domButtonToLinux, domCodeToLinux } from "unkernel";

@@ -52,6 +52,8 @@ The remote ships only a kernel built from the [`third_party/unkernel`](third_par
 
 A publisher can also expose a startup module, a saved machine, or a compute provider. The independent Python and Node remotes demonstrate all three service lifecycles on Node and in a browser. The layout example registers each physical machine separately and runs independent jobs across the available providers. [Build and run the examples](demos/services/README.md).
 
+The Omarchy remote runs the 4.5.0 ARM64 installer shell in Node or Chromium and the installed Hyprland desktop in Chromium. [Run Omarchy and view the captured display](demos/omarchy/README.md).
+
 
 ### Import and compute
 
