@@ -2,7 +2,7 @@
 // machine never runs anything on a server; connect() names the service that
 // accepts work, authenticates with a bearer token and streams progress. The
 // same code runs in browsers and Node.
-import { learnedPlacement } from "./policy.mjs";
+import { learnedPlacement, placementCapacity } from "./policy.mjs";
 import { FabricUnavailableError } from "./errors.mjs";
 
 // The provider client and its consuming pool can come from separate federation bundles.
@@ -135,7 +135,9 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
         let advert;
         try { advert = await (await request("v1/advert", { signal: guard?.signal ?? signal })).json(); }
         finally { guard?.check(); }
-        if (learned && advert.kernel?.learnedPlacement !== true) throw new FabricUnavailableError("learnedPlacement", "the primary does not offer the wasm32 N-way residency kernel");
+        if (learned && count > placementCapacity(advert.kernel, memoryMiB ?? Math.min(2048, advert.maxGuestMemoryMiB))) {
+          throw new FabricUnavailableError("learnedPlacement", "the primary lacks the requested residency kernel width or NUMA sections");
+        }
         if (advert.api !== 1 || !Array.isArray(advert.trustedPeers)) {
           throw new FabricUnavailableError("peer-selection", "the primary does not advertise explicit peer admission");
         }

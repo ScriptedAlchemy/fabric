@@ -1,5 +1,5 @@
 import { FabricUnavailableError } from "./errors.mjs";
-import { learnedPlacement, maxPlacementMembers } from "./policy.mjs";
+import { learnedPlacement, placementCapacity } from "./policy.mjs";
 import { pairLinks } from "./pair-links.mjs";
 
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -119,6 +119,9 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
 
   for (const primary of online.values()) {
     const a = primary.offer.advert, limit = primary.limit;
+    const guestMiB = memoryMiB ?? Math.min(2048, a.maxGuestMemoryMiB);
+    const width = learned ? placementCapacity(a.kernel, guestMiB) : Infinity;
+    if (width < (hosts === "auto" ? 2 : hosts)) continue;
     if (hosts === 1 || !a.roles.includes("primary") || !positive(limit) || (cpus !== undefined && cpus > limit) ||
         !a.kernel.digest || !Array.isArray(a.links) || !a.roles.includes("secondary") ||
         (policy?.compression === "lz4" && a.lz4 === false)) continue;
@@ -128,28 +131,32 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
       if (!secondary || secondary === primary || !trusted(secondary).has(primary.origin)) continue;
       const b = secondary.offer.advert;
       if (!b.roles.includes("secondary") || a.kernel.digest !== b.kernel?.digest ||
-          b.maxGuestMemoryMiB < (memoryMiB ?? Math.min(2048, a.maxGuestMemoryMiB)) ||
+          b.maxGuestMemoryMiB < guestMiB ||
           (policy?.compression === "lz4" && b.lz4 === false) || !Array.isArray(b.links)) continue;
       const pair = pairLinks(a.links, b.links);
-      if (pair) edges.push({ ...secondary, rank: pair.local.kind === "tcp" ? 1 : pair.local.direct && pair.peer.direct ? 3 : 2 });
+      if (pair) edges.push({ ...secondary, width: learned ? placementCapacity(b.kernel, guestMiB) : Infinity, rank: pair.local.kind === "tcp" ? 1 : pair.local.direct && pair.peer.direct ? 3 : 2 });
     }
     edges.sort(byLink);
     const capacities = edges.map(p => p.capacity).sort((a, b) => b - a);
-    const maxPeers = Math.min(edges.length, (cpus ?? limit) - 1, learned ? maxPlacementMembers - 1 : Infinity, a.memberGroups === true ? Infinity : 1);
+    const maxPeers = Math.min(edges.length, (cpus ?? limit) - 1, width - 1, a.memberGroups === true ? Infinity : 1);
     let available = primary.capacity;
     for (let count = 1; count <= maxPeers; count++) {
       available += capacities[count - 1];
       if (hosts !== "auto" && count + 1 !== hosts) continue;
       if (best && count + 1 > best.score[0]) break;
-      const total = cpus ?? Math.min(limit, available);
-      if (total > available) continue;
+      const eligible = learned ? edges.filter(edge => edge.width >= count + 1) : edges;
+      if (eligible.length < count) continue;
+      const eligibleCapacity = eligible.length === edges.length ? available : primary.capacity +
+        eligible.map(p => p.capacity).sort((a, b) => b - a).slice(0, count).reduce((n, c) => n + c, 0);
+      const total = cpus ?? Math.min(limit, eligibleCapacity);
+      if (total > eligibleCapacity) continue;
       let peers, grants;
       if (cpus !== undefined && a.peerCpuGrants !== true) {
-        const group = legacyGroup(primary, edges, count, total);
+        const group = legacyGroup(primary, eligible, count, total);
         if (!group) continue;
         ({ peers, grants } = group);
       } else {
-        peers = choosePeers(edges, count, total - primary.capacity);
+        peers = choosePeers(eligible, count, total - primary.capacity);
         if (!peers) continue;
         grants = split([primary.capacity, ...peers.map(p => p.capacity)], total);
       }

@@ -10,7 +10,15 @@ export const defaultPolicy = Object.freeze({
   predictor: "window", window: 2, ownership: "off", compression: "off", measure: true,
 });
 
-export const maxPlacementMembers = 8;
+const maxPlacementMembers = 256, sectionMiB = 16;
+
+export function placementCapacity(kernel, memoryMiB = 4096) {
+  if (kernel?.learnedPlacement !== true) return 0;
+  const width = kernel.maxPlacementMembers ?? 8;
+  if (!Number.isSafeInteger(width) || width < 2 || !Number.isSafeInteger(kernel.cpuLimit) ||
+      !Number.isSafeInteger(memoryMiB) || memoryMiB < 1) return 0;
+  return Math.min(width, kernel.cpuLimit, maxPlacementMembers, Math.floor(memoryMiB / sectionMiB));
+}
 
 export function learnedPlacement(policy, { hosts, cpus, memoryMiB } = {}) {
   if (policy?.placement === undefined) return false;
@@ -20,6 +28,9 @@ export function learnedPlacement(policy, { hosts, cpus, memoryMiB } = {}) {
   }
   if (policy.measure === false) throw new RangeError("Learned wake-up placement requires page wait measurements");
   if (memoryMiB > 4096) throw new RangeError("Learned wake-up placement needs a wasm32 guest with at most 4096 MiB");
+  if (Number.isInteger(hosts) && memoryMiB !== undefined && hosts > Math.floor(memoryMiB / sectionMiB)) {
+    throw new RangeError(`Learned wake-up placement needs at least ${sectionMiB} MiB per NUMA member`);
+  }
   return true;
 }
 

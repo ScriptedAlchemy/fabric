@@ -418,7 +418,7 @@ test("learned guest wake-up placement selects only N-way residency providers and
   assert.equal((await pool.run("true", [], { hosts: 3, cpus: 3, policy })).exitCode, 0);
   assert.deepEqual(posts[0].policy, policy);
   assert.deepEqual(posts[0].peers.map(p => p.provider), ["https://b", "https://c"]);
-  for (const options of [{ hosts: 1 }, { cpus: 1 }, { hosts: 9 }, { memoryMiB: 4097 }]) {
+  for (const options of [{ hosts: 1 }, { cpus: 1 }, { hosts: 257 }, { hosts: 9, memoryMiB: 128 }, { memoryMiB: 4097 }]) {
     await assert.rejects(pool.run("true", [], { ...options, policy }), RangeError);
   }
   supported = false;

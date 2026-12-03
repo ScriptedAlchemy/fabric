@@ -97,3 +97,21 @@ test("placing a guest on one of many providers does not traverse any peer graph"
   });
   assert.deepEqual(shape(selectProviders(providers, { cpus: 12 })), [["node-991", 12]]);
 });
+
+test("learned placement respects each member's ABI width and the guest NUMA section count", () => {
+  const hosts = Array.from({ length: 10 }, (_, i) => offer("host" + i, 2, i + 1));
+  const offers = star(hosts[0], ...hosts.slice(1));
+  const config = { hosts: 9, cpus: 9, memoryMiB: 192, policy: { placement: "learned" } };
+  for (const item of offers) item.advert.kernel.learnedPlacement = true;
+  assert.throws(() => selectProviders(offers, config), { capability: "learnedPlacement" });
+  for (const item of offers) item.advert.kernel.maxPlacementMembers = 128;
+  delete offers[1].advert.kernel.maxPlacementMembers;
+  const selected = selectProviders(offers, config);
+  assert.equal(selected.length, 9);
+  offers[1].advert.freeCores = 128;
+  assert.equal(selectProviders(offers, { ...config, cpus: undefined }).reduce((sum, p) => sum + p.cpus, 0), 18);
+  assert.ok(selected.every(p => p.name !== offers[1].name));
+  assert.throws(() => selectProviders(offers, { ...config, memoryMiB: 128 }), /16 MiB per NUMA member/);
+  offers[0].advert.kernel.maxPlacementMembers = 8;
+  assert.throws(() => selectProviders(offers, config), { capability: "learnedPlacement" });
+});
