@@ -1,0 +1,130 @@
+{
+  "runtimeCommit": "23b3fd84cd70477e824e7f5d3b0c625ce67d869e",
+  "kernelSha256": "b116e5c2b5c266dd511b190126b8c52573b7b1bee2c165d80304254cc4344f89",
+  "completedUtc": "2026-12-03T18:55:37.596218+00:00",
+  "entryPoint": "createComputePool().run",
+  "manifestTransport": "HTTP script remotes served from each physical provider host",
+  "request": {
+    "hosts": 2,
+    "cpus": 2,
+    "memoryMiB": 256,
+    "policySpecified": false,
+    "providerModelConfigured": false
+  },
+  "hardware": "Two AArch64 NVIDIA GB10 hosts on a dedicated RoCE link. A separate Cargo guest continued on a different physical RoCE port.",
+  "providers": {
+    "node-beta": {
+      "kernelMaxResidencyMembers": 256,
+      "advertisedDirectRdma": true,
+      "activeLeasesBefore": 0,
+      "activeLeasesAfter": 0
+    },
+    "node-alpha": {
+      "kernelMaxResidencyMembers": 256,
+      "advertisedDirectRdma": true,
+      "activeLeasesBefore": 0,
+      "activeLeasesAfter": 0
+    }
+  },
+  "placement": [
+    {
+      "name": "node-alpha",
+      "role": "primary",
+      "cpus": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "node-beta",
+      "role": "secondary",
+      "cpus": [
+        1,
+        1
+      ]
+    }
+  ],
+  "transport": {
+    "kind": "rdma",
+    "paging": "direct"
+  },
+  "effectivePolicy": {
+    "predictor": "window",
+    "window": 2,
+    "ownership": "off",
+    "compression": "lz4",
+    "measure": true,
+    "holdUs": 200,
+    "placement": "residency"
+  },
+  "proof": {
+    "source": "demos/cluster/threads.c",
+    "executableSha256": "7693faea984041254491b6efe983174854bd863087013d6471334ba350c1d093",
+    "guestCpuOnline": "0-1",
+    "guestNumaNodesOnline": "0-1",
+    "output": "CPUs 0 and 1 updated one heap counter to 2048",
+    "exitCode": 0
+  },
+  "timingMs": {
+    "bootMs": 1209,
+    "execMs": 281,
+    "stopMs": 8,
+    "totalMs": 1619
+  },
+  "pager": {
+    "primary": {
+      "transport": "rdma-direct",
+      "sent": 5415,
+      "received": 4545,
+      "waited": 9230,
+      "holds": 801,
+      "wireBytesSent": 42995595,
+      "compressionNegotiated": true
+    },
+    "secondary": {
+      "transport": "rdma-direct",
+      "sent": 4545,
+      "received": 5415,
+      "waited": 9630,
+      "holds": 542,
+      "wireBytesSent": 33238141,
+      "compressionNegotiated": true
+    }
+  },
+  "guestPlacementCounters": {
+    "released": 73,
+    "resumed": 68,
+    "moved": 5,
+    "restarted": 10,
+    "dropped": 15,
+    "lost": 0,
+    "hinted": 9,
+    "followed": 3,
+    "residency_samples": 0,
+    "residency_redirects": 0,
+    "policy_decisions": 0,
+    "policy_redirects": 0,
+    "policy_explored": 0,
+    "policy_hysteresis": 0,
+    "moved_to_0": 0,
+    "moved_to_1": 0
+  },
+  "primaryStreams": [
+    {
+      "channel": "control",
+      "sent": 324,
+      "received": 1804,
+      "exitCode": 0
+    },
+    {
+      "channel": "paging",
+      "sent": 44129793,
+      "received": 34424001,
+      "exitCode": 0
+    }
+  ],
+  "notes": [
+    "The unconfigured client requested two hosts and submitted a static ELF program over standard input. It pinned one thread on each guest CPU and checked 2,048 atomic increments in a single shared heap allocation.",
+    "The route and policy are negotiated results. A short counter run can complete without a residency-based wakeup redirect."
+  ]
+}
