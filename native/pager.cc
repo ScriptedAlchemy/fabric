@@ -40,6 +40,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -100,7 +101,6 @@ struct State {
   bool waiting = false, speculative = false;
   uint8_t writeCooldown = 0;
   int8_t upgradeScore = 0;
-  uint8_t upgradeVisits = 0;
   bool observingUpgrade = false, auditUpgrade = false;
   // When this host last took exclusive ownership from its peer, and whether a
   // request to give it up is waiting out the hold.
@@ -199,7 +199,7 @@ class Pager {
   std::atomic<unsigned> windowPeak{0}, windowInFlightPeak{0};
   std::atomic<uint64_t> windowIssued{0}, windowResets{0};
   std::atomic<unsigned> inFlight{0};
-  std::atomic<uint64_t> ownershipPredictions{0}, ownershipAudited{0}, ownershipCorrect{0};
+  std::atomic<uint64_t> ownershipPredictions{0}, ownershipAuditsSelected{0}, ownershipAudited{0}, ownershipCorrect{0};
   std::atomic<uint64_t> ownershipMlObserved{0}, ownershipMlEvaluated{0};
   std::atomic<double> ownershipMlBrierSum{0};
   std::atomic<uint64_t> auditedUpgrades{0}, auditedUpgradeNs{0}, earlyReadRecalls{0}, earlyWriteRecalls{0};
@@ -229,6 +229,7 @@ class Pager {
                 pages.size() <= UINT32_MAX, "unaligned or oversized Wasm memory");
     require(backing->IsShared() && backing->MaxByteLength() == length,
             "pager requires fixed-size shared Wasm memory");
+    if (speculate) auditRandom.seed(std::random_device{}());
     if (seed) modelRestored = PagerModelFormat::restore(*seed, ownershipModel,
         pageSize, pages.size(), [this](uint32_t page, int8_t score) { pages[page].upgradeScore = score; },
         ownershipModel ? &logistic : nullptr, nullptr);
@@ -393,6 +394,15 @@ class Pager {
     (void)ignored;
   }
   const bool ownershipModel, speculate, ahead;
+  std::minstd_rand auditRandom;
+  unsigned auditPosition = 0, auditSlot = 0;
+  bool selectAudit() {
+    if (auditPosition == 0) auditSlot = std::uniform_int_distribution<unsigned>(0, 3)(auditRandom);
+    bool selected = auditPosition == auditSlot;
+    auditPosition = (auditPosition + 1) % 4;
+    return selected;
+  }
+
   OwnershipLogistic logistic;
   std::vector<OwnershipObservation> observations;
   const unsigned windowLimit;
@@ -778,7 +788,8 @@ class Pager {
         ++costChangedDecisions;
       }
       ++ownershipMlObserved;
-      p.auditUpgrade = eligible && (!speculate || ++p.upgradeVisits % 4 == 0);
+      p.auditUpgrade = eligible && (!speculate || selectAudit());
+      if (p.auditUpgrade) ownershipAuditsSelected.fetch_add(1, std::memory_order_relaxed);
       p.observingUpgrade = !eligible || p.auditUpgrade;
       if (!p.observingUpgrade) {
         // Normal exclusive acquisition on an actual read fault. The owner must
@@ -1176,6 +1187,7 @@ void attach(const FunctionCallbackInfo<Value>& args) {
       result->Set(c, String::NewFromUtf8Literal(i, "latencyChangedDecisions"), Number::New(i, p->costChangedDecisions.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "ownershipPredictions"), Number::New(i, p->ownershipPredictions.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "modelRestored"), Number::New(i, p->modelRestored)).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "ownershipAuditsSelected"), Number::New(i, p->ownershipAuditsSelected.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "ownershipAudited"), Number::New(i, p->ownershipAudited.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "ownershipCorrect"), Number::New(i, p->ownershipCorrect.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "ownershipAuditedUpgrades"), Number::New(i, p->auditedUpgrades.load())).Check();
