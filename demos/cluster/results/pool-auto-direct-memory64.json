@@ -1,0 +1,152 @@
+{
+  "runtimeCommit": "67f61813961bfb29daa430b10d2aa7e897b5567e",
+  "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+  "completedUtc": "2026-12-03T21:43:19+00:00",
+  "entryPoint": "createComputePool().run on two HTTPS Module Federation script remotes with the discovery runtime plugin",
+  "requestOptions": {
+    "hosts": 2,
+    "cpus": 40,
+    "memoryMiB": 16384
+  },
+  "providerModelConfigured": false,
+  "hardware": "Two ASUS GX10 systems with NVIDIA GB10 processors and a direct wired RoCE link. Providers served their remote manifests and chunks over HTTPS.",
+  "providers": {
+    "spark_a": {
+      "freePhysicalCores": 20,
+      "guestCpuLimit": 40,
+      "advertisedMemory64Residency": true,
+      "advertisedMaxResidencyMembers": 2,
+      "advertisedDirectRdma": true,
+      "leasesBefore": 0,
+      "leasesAfter": 0
+    },
+    "spark_b": {
+      "freePhysicalCores": 20,
+      "guestCpuLimit": 40,
+      "advertisedMemory64Residency": true,
+      "advertisedMaxResidencyMembers": 2,
+      "advertisedDirectRdma": true,
+      "leasesBefore": 0,
+      "leasesAfter": 0
+    }
+  },
+  "topology": {
+    "online": "0-39",
+    "hosts": [
+      {
+        "registeredName": "spark_b",
+        "role": "primary",
+        "guestCpuRange": [
+          0,
+          19
+        ]
+      },
+      {
+        "registeredName": "spark_a",
+        "role": "secondary",
+        "guestCpuRange": [
+          20,
+          39
+        ]
+      }
+    ],
+    "numaNodes": "0-1",
+    "numaCpuLists": [
+      "0-19",
+      "20-39"
+    ],
+    "linuxMemTotalKiB": 16129816
+  },
+  "effectivePolicy": {
+    "predictor": "window",
+    "window": 2,
+    "ownership": "off",
+    "compression": "off",
+    "measure": true,
+    "holdUs": 200,
+    "placement": "residency"
+  },
+  "transport": {
+    "kind": "rdma",
+    "paging": "direct"
+  },
+  "endpointStats": {
+    "primary": {
+      "transport": "rdma-direct",
+      "compressionNegotiated": false,
+      "compressedSent": 0,
+      "compressedReceived": 0,
+      "rawSent": 17000,
+      "rawReceived": 10941,
+      "waited": 22364,
+      "holds": 1465,
+      "wireBytesSent": 1114112000,
+      "wireBytesReceived": 717029376
+    },
+    "secondary": {
+      "transport": "rdma-direct",
+      "compressionNegotiated": false,
+      "compressedSent": 0,
+      "compressedReceived": 0,
+      "rawSent": 10941,
+      "rawReceived": 17000,
+      "waited": 26819,
+      "holds": 1001,
+      "wireBytesSent": 717029376,
+      "wireBytesReceived": 1114112000
+    }
+  },
+  "residencyTable": {
+    "abi": "pair64",
+    "regions": 262144,
+    "updates": 1,
+    "writtenBytes": 524288,
+    "consideredBytes": 524288
+  },
+  "guestPlacementCounters": {
+    "released": 19,
+    "resumed": 11,
+    "moved": 8,
+    "restarted": 208,
+    "dropped": 216,
+    "lost": 0,
+    "hinted": 18,
+    "followed": 8,
+    "residency_samples": 3,
+    "residency_redirects": 5,
+    "policy_decisions": 0,
+    "policy_redirects": 0,
+    "policy_explored": 0,
+    "policy_hysteresis": 0,
+    "moved_to_0": 0,
+    "moved_to_1": 5
+  },
+  "workload": {
+    "command": "dd if=/dev/zero bs=1048576 count=64 | sha256sum",
+    "bytes": 67108864,
+    "sha256": "3b6a07d0d404fab4e23b6d34bc6696a6a312dd92821332385e5af7c01c421351",
+    "exitCode": 0,
+    "taskAllowedCpus": "0-39"
+  },
+  "timingMs": {
+    "bootMs": 2897,
+    "execMs": 1360,
+    "stopMs": 15,
+    "totalMs": 4348
+  },
+  "channelReceipts": [
+    {
+      "channel": "control",
+      "sent": 4720,
+      "received": 2850,
+      "exitCode": 0
+    },
+    {
+      "channel": "paging",
+      "sent": 1125061936,
+      "received": 726930736,
+      "exitCode": 0
+    }
+  ],
+  "measurement": "The pool caller supplied only host count, CPU count and guest RAM. The primary returned the negotiated policy, including the 200-microsecond hold. Both endpoint counters confirm hold events, direct RDMA and raw frames; endpoints do not separately report the configured hold duration."
+}
