@@ -8,6 +8,7 @@
 #   scripts/build-kernel.sh --numa-residency # also accepts soft scheduling hints from the pager
 #   scripts/build-kernel.sh --numa-memory64  # NUMA SMP kernel on a 64-bit Wasm memory (> 4 GiB guests)
 # Both NUMA images take kw.numa_split_cpu=<first remote CPU>.
+# KERNEL_OUT=<directory> writes there instead of build/.
 #
 # The Linux tree needs a case-sensitive file system, so sources and the
 # toolchain cache live on the Docker volume unkernel-build. The first run
@@ -24,11 +25,12 @@ case "${1:-}" in
   *) echo "usage: $0 [--fabric-group|--user-page-grants|--numa|--numa-locality|--numa-residency|--numa-memory64]" >&2; exit 2 ;;
 esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
-mkdir -p "$root/build"
-node "$root/scripts/extract-userland.mjs" "$root/node_modules/unkernel/dist/unkernel.wasm" "$root/build/userland"
+out="${KERNEL_OUT:-$root/build}"
+mkdir -p "$out"
+node "$root/scripts/extract-userland.mjs" "$root/node_modules/unkernel/dist/unkernel.wasm" "$out/userland"
 
 docker run --rm --platform linux/arm64 -e JOBS="${JOBS:-10}" -e OUTPUT="$output" \
-  -v unkernel-build:/work -v "$root:/lab:ro" -v "$root/build:/out" \
+  -v unkernel-build:/work -v "$root:/lab:ro" -v "$out:/out" \
   debian:trixie bash -euxo pipefail -c '
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
@@ -110,4 +112,4 @@ node kernel/tools/bundle.mjs vendor/build/kernel/vmlinux32.wasm /out/userland/in
   -o /out/unkernel.wasm --smp-cpus "$(sed -n "s/^CONFIG_NR_CPUS=//p" vendor/build/kernel-smp/.config)" --cmdline "$(cat /out/userland/cmdline.txt)" \
   --datadisk /out/userland/kwdata.kwsparse.gz --smp vendor/build/kernel-smp/vmlinux32.wasm
 '
-echo "Built $root/build/$output"
+echo "Built $out/$output"
