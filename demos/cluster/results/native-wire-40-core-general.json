@@ -1,0 +1,5805 @@
+{
+  "scope": "Native wire receive coalescing versus skipping an intermediate copy for protected raw sends on two physical GX10 machines. Nine independent fresh 40-vCPU/16GiB Linux boots in three Latin-square orders: stock/receive/send, receive/send/stock, send/stock/receive. Each variant occupies every position once. CPUs 0\u201319 on the primary and 20\u201339 on the secondary. Both hosts used the same native variant per arm.",
+  "runtimeCommit": "1f7ad48484cf97bef7fe52b90ea6b7450f55751a",
+  "receiveNativeCommit": "dd3861e236f9970b7ebd8b04971e36c4d31307a7",
+  "sendNativeCommit": "53143ae0b78df03db68dae6c230c03495dbac4e0",
+  "method": [
+    "Cold offline Rspack CSS module lexer and its four dependencies built onto a new tmpfs target. The existing disk was opened read-only. Each Cargo-reported library was independently hashed.",
+    "Forty unpinned SHA256 processes share a 16MiB file. GNU sort --parallel=40 processes 262144 scrambled 56-byte records, with output checked against a locally generated digest.",
+    "Per-host demand histograms reset after each phase snapshot. Top-five entries are [physical 64-KiB page index, read faults, write faults]. They measure faults, excluding resident accesses. Common settings are fixed two-node residency on the dynamic memory64 kernel, 16GiB/40 vCPUs, direct RDMA, raw pages, 200\u00b5s hold, window-two read ahead and no ownership model. The JS and Wasm files remained identical; the native compile flags remained identical.",
+    "A separately launched userspace diagnostic after each timed guest attached two pagers directly to native RDMA. A seeded permutation read 1024 random-content 64KiB pages, upgraded those shared copies on the secondary, then recalled the modified values on the primary. It separately tested exclusive ownership of missing pages after invalidation; full initial SHA and per-page values were checked. The diagnostic specifically disables prefetch to measure actual demand grants, and verifies 1024 waits per case.",
+    "Three paired blocks cannot establish statistical significance. Other host traffic was uncontrolled. Host pressure and cumulative RoCE port byte deltas cover the whole session, including non-pager traffic."
+  ],
+  "perHostSHA256": {
+    "primary": {
+      "stock": {
+        "source": "b73b510fd7e04424ef854113c36dcb9c71ef655425b2d76bdf13d2204c53c7b7",
+        "header": "e7f517644caed55b417b0aef7e6f980e9d9460111476ebd23e2e9fee97a554d6",
+        "pager": "8c9debd884fb1bbe34d22ce4609e89e06325c0c4bfe3c572cdd29634f1cc8a0c"
+      },
+      "receive": {
+        "source": "a6eedf9360d713a92742b415bf4493313076b1da1ba25899dc3d9312ccffede0",
+        "header": "51665e91014fb44bc7a27e2d1aef6c89aa76a07f05d925a11dddc54b6da8f672",
+        "pager": "1899d1a6d8e15ac1d9dec25d793a664272dab7df0a273ff6388773b7fab91956"
+      },
+      "send": {
+        "source": "b779b214fec88c8a80bb8fe64c8c2a291e4cefbc62d01bb48f56cab94dadd1fd",
+        "header": "bc4190d4404f60f9d0653b1ecd62302fac739f3da6e91b063fee621ab7cc30c5",
+        "pager": "c20d3f611cbf40645f661b956fe42d2d0a4750a970ab0e711de52017476ec3da"
+      }
+    },
+    "secondary": {
+      "stock": {
+        "source": "b73b510fd7e04424ef854113c36dcb9c71ef655425b2d76bdf13d2204c53c7b7",
+        "header": "e7f517644caed55b417b0aef7e6f980e9d9460111476ebd23e2e9fee97a554d6",
+        "pager": "753e983b5c55ed806c89f4a9db12ec28fbcfd88480d45e439fa2479fb3a99343"
+      },
+      "receive": {
+        "source": "a6eedf9360d713a92742b415bf4493313076b1da1ba25899dc3d9312ccffede0",
+        "header": "51665e91014fb44bc7a27e2d1aef6c89aa76a07f05d925a11dddc54b6da8f672",
+        "pager": "efbdcf8220f20189c3f13fa755f24b50f6f744f0eb201d065a600d42fbea04ee"
+      },
+      "send": {
+        "source": "b779b214fec88c8a80bb8fe64c8c2a291e4cefbc62d01bb48f56cab94dadd1fd",
+        "header": "bc4190d4404f60f9d0653b1ecd62302fac739f3da6e91b063fee621ab7cc30c5",
+        "pager": "e07dcb1c91d703f782c270e0b98b72e6363e248bba67f82fab85cbbd07c86a48"
+      }
+    }
+  },
+  "runs": [
+    {
+      "id": "mem64-11-stock",
+      "mode": "stock",
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 2.982817,
+          "payloadGB": 1.831862,
+          "waitsPerSecond": 16475.368,
+          "meanWaitUs": 35.717,
+          "hostLoad1m": [
+            2.48,
+            0.96
+          ],
+          "busyJiffies": [
+            28,
+            24
+          ],
+          "wireBytesSent": 1831862272,
+          "waitNs": 1755250994,
+          "waited": 49143,
+          "prefetched": 22,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 30.928109,
+          "payloadGB": 24.898372,
+          "waitsPerSecond": 23053.818,
+          "meanWaitUs": 52.808,
+          "hostLoad1m": [
+            2.43,
+            1.87
+          ],
+          "busyJiffies": [
+            883,
+            6853
+          ],
+          "wireBytesSent": 24898371584,
+          "waitNs": 37652532140,
+          "waited": 713011,
+          "prefetched": 489,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 1.872157,
+          "payloadGB": 5.315756,
+          "waitsPerSecond": 80049.919,
+          "meanWaitUs": 89.978,
+          "hostLoad1m": [
+            2.43,
+            2.44
+          ],
+          "busyJiffies": [
+            1830,
+            1889
+          ],
+          "wireBytesSent": 5315756032,
+          "waitNs": 13484667574,
+          "waited": 149866,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 1.17905,
+          "payloadGB": 0.254345,
+          "waitsPerSecond": 7316.908,
+          "meanWaitUs": 75.477,
+          "hostLoad1m": [
+            2.29,
+            2.41
+          ],
+          "busyJiffies": [
+            1,
+            149
+          ],
+          "wireBytesSent": 254345216,
+          "waitNs": 651139759,
+          "waited": 8627,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      },
+      "launchWallSeconds": 47.278955,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 2.52,
+            "cpuSome": {
+              "avg10": 0.36,
+              "avg60": 0.3,
+              "avg300": 0.1,
+              "total": 173397410.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3186847,
+              2596,
+              1374692,
+              91112292,
+              1913660,
+              0,
+              113797,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12682005509384,
+            "portReceivedBytes": 9935530954920
+          },
+          "secondary": {
+            "load1m": 0.95,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.01,
+              "avg300": 0.0,
+              "total": 97266509.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1854495,
+              2115,
+              1326398,
+              90532919,
+              435082,
+              0,
+              4527,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 9935530954920,
+            "portReceivedBytes": 12682005509384
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 2.29,
+            "cpuSome": {
+              "avg10": 0.39,
+              "avg60": 0.25,
+              "avg300": 0.12,
+              "total": 173815551.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3195137,
+              2597,
+              1377561,
+              91193566,
+              1914454,
+              0,
+              113925,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12699352205696,
+            "portReceivedBytes": 9953342140592
+          },
+          "secondary": {
+            "load1m": 2.41,
+            "cpuSome": {
+              "avg10": 0.08,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 97462294.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1864250,
+              2115,
+              1329027,
+              90614070,
+              435501,
+              0,
+              4536,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 9953342140592,
+            "portReceivedBytes": 12699352205696
+          }
+        }
+      },
+      "linkAllTraffic": {
+        "primary": {
+          "portTransmittedBytes": 17346696312,
+          "portReceivedBytes": 17811185672
+        },
+        "secondary": {
+          "portTransmittedBytes": 17811185672,
+          "portReceivedBytes": 17346696312
+        }
+      },
+      "hottestDemandPages": {
+        "boot": {
+          "primary": {
+            "readFaults": 10315,
+            "writeFaults": 14051,
+            "distinctPages": 474,
+            "topFivePageReadWrite": [
+              [
+                154,
+                544,
+                390
+              ],
+              [
+                16,
+                94,
+                708
+              ],
+              [
+                313,
+                472,
+                311
+              ],
+              [
+                315,
+                298,
+                471
+              ],
+              [
+                257684,
+                308,
+                365
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 15929,
+            "writeFaults": 14380,
+            "distinctPages": 3506,
+            "topFivePageReadWrite": [
+              [
+                16,
+                1062,
+                124
+              ],
+              [
+                315,
+                887,
+                242
+              ],
+              [
+                154,
+                579,
+                469
+              ],
+              [
+                513,
+                872,
+                47
+              ],
+              [
+                313,
+                528,
+                332
+              ]
+            ]
+          }
+        },
+        "cargo": {
+          "primary": {
+            "readFaults": 199610,
+            "writeFaults": 170946,
+            "distinctPages": 4811,
+            "topFivePageReadWrite": [
+              [
+                163,
+                9585,
+                1218
+              ],
+              [
+                16,
+                340,
+                10226
+              ],
+              [
+                17,
+                5348,
+                3651
+              ],
+              [
+                313,
+                5201,
+                3669
+              ],
+              [
+                259263,
+                7534,
+                40
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 234148,
+            "writeFaults": 224988,
+            "distinctPages": 10716,
+            "topFivePageReadWrite": [
+              [
+                16,
+                40936,
+                756
+              ],
+              [
+                161,
+                11267,
+                3372
+              ],
+              [
+                313,
+                6860,
+                4776
+              ],
+              [
+                163,
+                3637,
+                7733
+              ],
+              [
+                17,
+                5270,
+                5475
+              ]
+            ]
+          }
+        },
+        "shaReaders": {
+          "primary": {
+            "readFaults": 54325,
+            "writeFaults": 47783,
+            "distinctPages": 2318,
+            "topFivePageReadWrite": [
+              [
+                259263,
+                10094,
+                65
+              ],
+              [
+                639,
+                1860,
+                4445
+              ],
+              [
+                164068,
+                1474,
+                2701
+              ],
+              [
+                164238,
+                1326,
+                2478
+              ],
+              [
+                168232,
+                0,
+                3332
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 49242,
+            "writeFaults": 40016,
+            "distinctPages": 733,
+            "topFivePageReadWrite": [
+              [
+                165281,
+                3248,
+                1663
+              ],
+              [
+                164068,
+                1934,
+                2225
+              ],
+              [
+                639,
+                2219,
+                1575
+              ],
+              [
+                164238,
+                1623,
+                2091
+              ],
+              [
+                174093,
+                3101,
+                317
+              ]
+            ]
+          }
+        },
+        "sort": {
+          "primary": {
+            "readFaults": 1749,
+            "writeFaults": 2005,
+            "distinctPages": 159,
+            "topFivePageReadWrite": [
+              [
+                16,
+                9,
+                219
+              ],
+              [
+                313,
+                49,
+                87
+              ],
+              [
+                257684,
+                57,
+                67
+              ],
+              [
+                154,
+                78,
+                43
+              ],
+              [
+                315,
+                105,
+                16
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 2044,
+            "writeFaults": 3179,
+            "distinctPages": 1500,
+            "topFivePageReadWrite": [
+              [
+                16,
+                351,
+                19
+              ],
+              [
+                313,
+                96,
+                55
+              ],
+              [
+                18,
+                114,
+                19
+              ],
+              [
+                154,
+                48,
+                83
+              ],
+              [
+                315,
+                19,
+                105
+              ]
+            ]
+          }
+        }
+      },
+      "pointFaults": {
+        "read": {
+          "waited": 1024,
+          "grantMeanUs": 23.104677734375,
+          "resumeP50Us": 25.424,
+          "resumeP95Us": 32,
+          "resumeP99Us": 40.736
+        },
+        "upgrade": {
+          "waited": 1024,
+          "grantMeanUs": 7.6923037109375,
+          "resumeP50Us": 9.472,
+          "resumeP95Us": 12.944,
+          "resumeP99Us": 15.472
+        },
+        "recall": {
+          "waited": 1024,
+          "grantMeanUs": 22.292896484375,
+          "resumeP50Us": 23.84,
+          "resumeP95Us": 28.865,
+          "resumeP99Us": 34.8
+        },
+        "exclusive": {
+          "waited": 1024,
+          "grantMeanUs": 25.1898603515625,
+          "resumeP50Us": 26.784,
+          "resumeP95Us": 33.552,
+          "resumeP99Us": 38.816
+        }
+      },
+      "directRawSendDiagnostic": {
+        "primary": {
+          "rawSent": 2048,
+          "directRawSends": 0
+        },
+        "secondary": {
+          "rawSent": 2048,
+          "directRawSends": 0
+        }
+      },
+      "rawSendByPhase": {
+        "boot": {
+          "primary": {
+            "rawSent": 17111,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 10841,
+            "directRawSends": 0
+          }
+        },
+        "cargo-css-module-lexer": {
+          "primary": {
+            "rawSent": 180002,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 199917,
+            "directRawSends": 0
+          }
+        },
+        "command-1": {
+          "primary": {
+            "rawSent": 42508,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 38604,
+            "directRawSends": 0
+          }
+        },
+        "command-3": {
+          "primary": {
+            "rawSent": 2091,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 1790,
+            "directRawSends": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "mem64-12-receive",
+      "mode": "receive",
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 2.893997,
+          "payloadGB": 1.70564,
+          "waitsPerSecond": 15913.632,
+          "meanWaitUs": 38.237,
+          "hostLoad1m": [
+            2.34,
+            2.38
+          ],
+          "busyJiffies": [
+            27,
+            24
+          ],
+          "wireBytesSent": 1705639936,
+          "waitNs": 1760953718,
+          "waited": 46054,
+          "prefetched": 22,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 30.559067,
+          "payloadGB": 18.143707,
+          "waitsPerSecond": 17072.969,
+          "meanWaitUs": 45.86,
+          "hostLoad1m": [
+            2.35,
+            1.77
+          ],
+          "busyJiffies": [
+            416,
+            6447
+          ],
+          "wireBytesSent": 18143707136,
+          "waitNs": 23926784838,
+          "waited": 521734,
+          "prefetched": 497,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 2.037876,
+          "payloadGB": 5.579997,
+          "waitsPerSecond": 75833.86,
+          "meanWaitUs": 89.277,
+          "hostLoad1m": [
+            2.48,
+            1.79
+          ],
+          "busyJiffies": [
+            2038,
+            1990
+          ],
+          "wireBytesSent": 5579997184,
+          "waitNs": 13796936457,
+          "waited": 154540,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 0.971779,
+          "payloadGB": 0.306446,
+          "waitsPerSecond": 10092.829,
+          "meanWaitUs": 39.958,
+          "hostLoad1m": [
+            2.42,
+            1.72
+          ],
+          "busyJiffies": [
+            2,
+            141
+          ],
+          "wireBytesSent": 306446336,
+          "waitNs": 391908457,
+          "waited": 9808,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      },
+      "launchWallSeconds": 54.007509,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 2.29,
+            "cpuSome": {
+              "avg10": 0.39,
+              "avg60": 0.25,
+              "avg300": 0.12,
+              "total": 173820993.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3195255,
+              2597,
+              1377602,
+              91195071,
+              1914456,
+              0,
+              113929,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12699489111660,
+            "portReceivedBytes": 9953479046620
+          },
+          "secondary": {
+            "load1m": 2.38,
+            "cpuSome": {
+              "avg10": 0.08,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 97463656.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1864267,
+              2115,
+              1329043,
+              90615723,
+              435508,
+              0,
+              4536,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 9953479046620,
+            "portReceivedBytes": 12699489111660
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 2.42,
+            "cpuSome": {
+              "avg10": 0.27,
+              "avg60": 0.26,
+              "avg300": 0.14,
+              "total": 174296682.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3204371,
+              2597,
+              1380943,
+              91288519,
+              1915285,
+              0,
+              114061,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12715319044708,
+            "portReceivedBytes": 9969633104672
+          },
+          "secondary": {
+            "load1m": 1.72,
+            "cpuSome": {
+              "avg10": 0.08,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 97683123.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1874308,
+              2115,
+              1332034,
+              90709693,
+              435986,
+              0,
+              4547,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 9969633104672,
+            "portReceivedBytes": 12715319044708
+          }
+        }
+      },
+      "linkAllTraffic": {
+        "primary": {
+          "portTransmittedBytes": 15829933048,
+          "portReceivedBytes": 16154058052
+        },
+        "secondary": {
+          "portTransmittedBytes": 16154058052,
+          "portReceivedBytes": 15829933048
+        }
+      },
+      "hottestDemandPages": {
+        "boot": {
+          "primary": {
+            "readFaults": 9732,
+            "writeFaults": 13228,
+            "distinctPages": 458,
+            "topFivePageReadWrite": [
+              [
+                154,
+                599,
+                428
+              ],
+              [
+                315,
+                263,
+                453
+              ],
+              [
+                16,
+                62,
+                643
+              ],
+              [
+                313,
+                367,
+                332
+              ],
+              [
+                257684,
+                261,
+                298
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 14260,
+            "writeFaults": 13287,
+            "distinctPages": 3503,
+            "topFivePageReadWrite": [
+              [
+                315,
+                866,
+                214
+              ],
+              [
+                154,
+                593,
+                465
+              ],
+              [
+                16,
+                933,
+                84
+              ],
+              [
+                313,
+                482,
+                285
+              ],
+              [
+                18,
+                459,
+                80
+              ]
+            ]
+          }
+        },
+        "cargo": {
+          "primary": {
+            "readFaults": 136119,
+            "writeFaults": 123731,
+            "distinctPages": 4239,
+            "topFivePageReadWrite": [
+              [
+                16,
+                163,
+                10598
+              ],
+              [
+                17,
+                4752,
+                3251
+              ],
+              [
+                157,
+                3365,
+                3119
+              ],
+              [
+                313,
+                3637,
+                2803
+              ],
+              [
+                161,
+                2849,
+                3169
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 184793,
+            "writeFaults": 160881,
+            "distinctPages": 10109,
+            "topFivePageReadWrite": [
+              [
+                16,
+                45020,
+                693
+              ],
+              [
+                161,
+                9203,
+                2991
+              ],
+              [
+                17,
+                4766,
+                5049
+              ],
+              [
+                313,
+                4914,
+                3868
+              ],
+              [
+                257684,
+                4514,
+                2390
+              ]
+            ]
+          }
+        },
+        "shaReaders": {
+          "primary": {
+            "readFaults": 60631,
+            "writeFaults": 52961,
+            "distinctPages": 2602,
+            "topFivePageReadWrite": [
+              [
+                164466,
+                935,
+                7518
+              ],
+              [
+                164465,
+                1660,
+                6416
+              ],
+              [
+                164052,
+                1704,
+                4968
+              ],
+              [
+                165123,
+                4536,
+                1806
+              ],
+              [
+                165103,
+                2914,
+                2172
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 50350,
+            "writeFaults": 47988,
+            "distinctPages": 784,
+            "topFivePageReadWrite": [
+              [
+                167278,
+                2373,
+                6464
+              ],
+              [
+                165123,
+                5734,
+                2146
+              ],
+              [
+                167279,
+                3160,
+                1526
+              ],
+              [
+                164052,
+                2061,
+                2543
+              ],
+              [
+                164465,
+                2080,
+                2261
+              ]
+            ]
+          }
+        },
+        "sort": {
+          "primary": {
+            "readFaults": 2056,
+            "writeFaults": 2539,
+            "distinctPages": 320,
+            "topFivePageReadWrite": [
+              [
+                16,
+                6,
+                250
+              ],
+              [
+                313,
+                53,
+                90
+              ],
+              [
+                257684,
+                59,
+                67
+              ],
+              [
+                315,
+                98,
+                24
+              ],
+              [
+                157,
+                56,
+                56
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 2670,
+            "writeFaults": 3112,
+            "distinctPages": 1243,
+            "topFivePageReadWrite": [
+              [
+                16,
+                437,
+                21
+              ],
+              [
+                313,
+                118,
+                61
+              ],
+              [
+                18,
+                145,
+                19
+              ],
+              [
+                154,
+                51,
+                79
+              ],
+              [
+                315,
+                38,
+                91
+              ]
+            ]
+          }
+        }
+      },
+      "pointFaults": {
+        "read": {
+          "waited": 1024,
+          "grantMeanUs": 29.1894697265625,
+          "resumeP50Us": 32.208,
+          "resumeP95Us": 38.896,
+          "resumeP99Us": 44.864
+        },
+        "upgrade": {
+          "waited": 1024,
+          "grantMeanUs": 13.4726142578125,
+          "resumeP50Us": 10.896,
+          "resumeP95Us": 15.776,
+          "resumeP99Us": 159.824
+        },
+        "recall": {
+          "waited": 1024,
+          "grantMeanUs": 32.154484375,
+          "resumeP50Us": 26.256,
+          "resumeP95Us": 32.272,
+          "resumeP99Us": 149.536
+        },
+        "exclusive": {
+          "waited": 1024,
+          "grantMeanUs": 25.135943359375,
+          "resumeP50Us": 27.968,
+          "resumeP95Us": 35.232,
+          "resumeP99Us": 43.968
+        }
+      },
+      "directRawSendDiagnostic": {
+        "primary": {
+          "rawSent": 2048,
+          "directRawSends": 0
+        },
+        "secondary": {
+          "rawSent": 2048,
+          "directRawSends": 0
+        }
+      },
+      "rawSendByPhase": {
+        "boot": {
+          "primary": {
+            "rawSent": 16188,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 9838,
+            "directRawSends": 0
+          }
+        },
+        "cargo-css-module-lexer": {
+          "primary": {
+            "rawSent": 133149,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 143702,
+            "directRawSends": 0
+          }
+        },
+        "command-1": {
+          "primary": {
+            "rawSent": 41489,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 43655,
+            "directRawSends": 0
+          }
+        },
+        "command-3": {
+          "primary": {
+            "rawSent": 2529,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 2147,
+            "directRawSends": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "mem64-13-send",
+      "mode": "send",
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.399211,
+          "payloadGB": 1.845428,
+          "waitsPerSecond": 14706.646,
+          "meanWaitUs": 37.597,
+          "hostLoad1m": [
+            2.54,
+            1.66
+          ],
+          "busyJiffies": [
+            20,
+            36
+          ],
+          "wireBytesSent": 1845428224,
+          "waitNs": 1879536041,
+          "waited": 49991,
+          "prefetched": 22,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 29.236065,
+          "payloadGB": 19.240452,
+          "waitsPerSecond": 18905.52,
+          "meanWaitUs": 41.632,
+          "hostLoad1m": [
+            2.71,
+            1.84
+          ],
+          "busyJiffies": [
+            736,
+            5813
+          ],
+          "wireBytesSent": 19240452096,
+          "waitNs": 23010953455,
+          "waited": 552723,
+          "prefetched": 516,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 2.095472,
+          "payloadGB": 6.617432,
+          "waitsPerSecond": 88151.01,
+          "meanWaitUs": 79.409,
+          "hostLoad1m": [
+            2.71,
+            1.85
+          ],
+          "busyJiffies": [
+            2185,
+            2012
+          ],
+          "wireBytesSent": 6617432064,
+          "waitNs": 14668347040,
+          "waited": 184718,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 0.853705,
+          "payloadGB": 0.128057,
+          "waitsPerSecond": 4305.937,
+          "meanWaitUs": 44.994,
+          "hostLoad1m": [
+            2.68,
+            1.78
+          ],
+          "busyJiffies": [
+            123,
+            1
+          ],
+          "wireBytesSent": 128057344,
+          "waitNs": 165398683,
+          "waited": 3676,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      },
+      "launchWallSeconds": 54.102477,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 2.42,
+            "cpuSome": {
+              "avg10": 0.4,
+              "avg60": 0.28,
+              "avg300": 0.15,
+              "total": 174309707.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3204502,
+              2597,
+              1380996,
+              91289893,
+              1915416,
+              0,
+              114065,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12715455950672,
+            "portReceivedBytes": 9969770010704
+          },
+          "secondary": {
+            "load1m": 1.66,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 97684684.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1874329,
+              2115,
+              1332060,
+              90711351,
+              435994,
+              0,
+              4547,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 9969770010704,
+            "portReceivedBytes": 12715455950672
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 2.68,
+            "cpuSome": {
+              "avg10": 0.39,
+              "avg60": 0.29,
+              "avg300": 0.16,
+              "total": 174754387.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3215252,
+              2599,
+              1384474,
+              91380574,
+              1917427,
+              0,
+              114199,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12732946934296,
+            "portReceivedBytes": 9987498216240
+          },
+          "secondary": {
+            "load1m": 1.78,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.01,
+              "avg300": 0.0,
+              "total": 97876880.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1883158,
+              2115,
+              1335068,
+              90806754,
+              436476,
+              0,
+              4559,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 9987498216240,
+            "portReceivedBytes": 12732946934296
+          }
+        }
+      },
+      "linkAllTraffic": {
+        "primary": {
+          "portTransmittedBytes": 17490983624,
+          "portReceivedBytes": 17728205536
+        },
+        "secondary": {
+          "portTransmittedBytes": 17728205536,
+          "portReceivedBytes": 17490983624
+        }
+      },
+      "hottestDemandPages": {
+        "boot": {
+          "primary": {
+            "readFaults": 10119,
+            "writeFaults": 14407,
+            "distinctPages": 446,
+            "topFivePageReadWrite": [
+              [
+                154,
+                595,
+                460
+              ],
+              [
+                16,
+                83,
+                775
+              ],
+              [
+                315,
+                275,
+                558
+              ],
+              [
+                313,
+                466,
+                361
+              ],
+              [
+                257684,
+                279,
+                338
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 15708,
+            "writeFaults": 14084,
+            "distinctPages": 3458,
+            "topFivePageReadWrite": [
+              [
+                16,
+                1056,
+                101
+              ],
+              [
+                154,
+                630,
+                478
+              ],
+              [
+                315,
+                874,
+                221
+              ],
+              [
+                356,
+                613,
+                203
+              ],
+              [
+                313,
+                475,
+                338
+              ]
+            ]
+          }
+        },
+        "cargo": {
+          "primary": {
+            "readFaults": 145633,
+            "writeFaults": 132308,
+            "distinctPages": 5064,
+            "topFivePageReadWrite": [
+              [
+                16,
+                187,
+                8969
+              ],
+              [
+                17,
+                4235,
+                3055
+              ],
+              [
+                164168,
+                3951,
+                3071
+              ],
+              [
+                157,
+                3013,
+                2808
+              ],
+              [
+                313,
+                3151,
+                2638
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 168764,
+            "writeFaults": 174249,
+            "distinctPages": 9593,
+            "topFivePageReadWrite": [
+              [
+                16,
+                28477,
+                688
+              ],
+              [
+                164168,
+                1567,
+                8834
+              ],
+              [
+                161,
+                7293,
+                2921
+              ],
+              [
+                17,
+                4103,
+                4538
+              ],
+              [
+                313,
+                3986,
+                3346
+              ]
+            ]
+          }
+        },
+        "shaReaders": {
+          "primary": {
+            "readFaults": 72260,
+            "writeFaults": 51823,
+            "distinctPages": 2598,
+            "topFivePageReadWrite": [
+              [
+                259263,
+                10079,
+                76
+              ],
+              [
+                170637,
+                5987,
+                1842
+              ],
+              [
+                170675,
+                5205,
+                1754
+              ],
+              [
+                165052,
+                1909,
+                2818
+              ],
+              [
+                164064,
+                1819,
+                2265
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 56694,
+            "writeFaults": 55652,
+            "distinctPages": 781,
+            "topFivePageReadWrite": [
+              [
+                170637,
+                5179,
+                2030
+              ],
+              [
+                170675,
+                4383,
+                1795
+              ],
+              [
+                164270,
+                1519,
+                4467
+              ],
+              [
+                165052,
+                2338,
+                3279
+              ],
+              [
+                164064,
+                987,
+                3075
+              ]
+            ]
+          }
+        },
+        "sort": {
+          "primary": {
+            "readFaults": 774,
+            "writeFaults": 1218,
+            "distinctPages": 377,
+            "topFivePageReadWrite": [
+              [
+                315,
+                34,
+                37
+              ],
+              [
+                154,
+                30,
+                37
+              ],
+              [
+                17,
+                18,
+                31
+              ],
+              [
+                313,
+                17,
+                20
+              ],
+              [
+                147,
+                15,
+                21
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 966,
+            "writeFaults": 761,
+            "distinctPages": 274,
+            "topFivePageReadWrite": [
+              [
+                154,
+                42,
+                29
+              ],
+              [
+                315,
+                39,
+                28
+              ],
+              [
+                17,
+                34,
+                19
+              ],
+              [
+                313,
+                21,
+                18
+              ],
+              [
+                257704,
+                20,
+                19
+              ]
+            ]
+          }
+        }
+      },
+      "pointFaults": {
+        "read": {
+          "waited": 1024,
+          "grantMeanUs": 29.1899443359375,
+          "resumeP50Us": 29.952,
+          "resumeP95Us": 34.928,
+          "resumeP99Us": 44.4
+        },
+        "upgrade": {
+          "waited": 1024,
+          "grantMeanUs": 43.1962705078125,
+          "resumeP50Us": 15.888,
+          "resumeP95Us": 38.352,
+          "resumeP99Us": 2010.846
+        },
+        "recall": {
+          "waited": 1024,
+          "grantMeanUs": 26.9116015625,
+          "resumeP50Us": 30.016,
+          "resumeP95Us": 37.456,
+          "resumeP99Us": 148.704
+        },
+        "exclusive": {
+          "waited": 1024,
+          "grantMeanUs": 23.7719462890625,
+          "resumeP50Us": 27.04,
+          "resumeP95Us": 34.96,
+          "resumeP99Us": 42.432
+        }
+      },
+      "directRawSendDiagnostic": {
+        "primary": {
+          "rawSent": 2048,
+          "directRawSends": 2048
+        },
+        "secondary": {
+          "rawSent": 2048,
+          "directRawSends": 2048
+        }
+      },
+      "rawSendByPhase": {
+        "boot": {
+          "primary": {
+            "rawSent": 17433,
+            "directRawSends": 17213
+          },
+          "secondary": {
+            "rawSent": 10726,
+            "directRawSends": 10632
+          }
+        },
+        "cargo-css-module-lexer": {
+          "primary": {
+            "rawSent": 140427,
+            "directRawSends": 136541
+          },
+          "secondary": {
+            "rawSent": 153159,
+            "directRawSends": 151446
+          }
+        },
+        "command-1": {
+          "primary": {
+            "rawSent": 48824,
+            "directRawSends": 39069
+          },
+          "secondary": {
+            "rawSent": 52150,
+            "directRawSends": 41559
+          }
+        },
+        "command-3": {
+          "primary": {
+            "rawSent": 1081,
+            "directRawSends": 1070
+          },
+          "secondary": {
+            "rawSent": 873,
+            "directRawSends": 865
+          }
+        }
+      }
+    },
+    {
+      "id": "mem64-14-receive",
+      "mode": "receive",
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.280445,
+          "payloadGB": 1.830027,
+          "waitsPerSecond": 15051.616,
+          "meanWaitUs": 35.242,
+          "hostLoad1m": [
+            2.62,
+            1.72
+          ],
+          "busyJiffies": [
+            29,
+            23
+          ],
+          "wireBytesSent": 1830027264,
+          "waitNs": 1740126373,
+          "waited": 49376,
+          "prefetched": 24,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 30.676512,
+          "payloadGB": 18.190303,
+          "waitsPerSecond": 16998.804,
+          "meanWaitUs": 49.309,
+          "hostLoad1m": [
+            2.52,
+            1.65
+          ],
+          "busyJiffies": [
+            587,
+            6225
+          ],
+          "wireBytesSent": 18190303232,
+          "waitNs": 25712769286,
+          "waited": 521464,
+          "prefetched": 425,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 2.92313,
+          "payloadGB": 9.88604,
+          "waitsPerSecond": 87016.31,
+          "meanWaitUs": 118.424,
+          "hostLoad1m": [
+            2.48,
+            1.76
+          ],
+          "busyJiffies": [
+            3534,
+            3763
+          ],
+          "wireBytesSent": 9886040064,
+          "waitNs": 30122432539,
+          "waited": 254360,
+          "prefetched": 2,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 0.837571,
+          "payloadGB": 0.154272,
+          "waitsPerSecond": 5179.262,
+          "meanWaitUs": 74.234,
+          "hostLoad1m": [
+            2.44,
+            1.62
+          ],
+          "busyJiffies": [
+            123,
+            0
+          ],
+          "wireBytesSent": 154271744,
+          "waitNs": 322026769,
+          "waited": 4338,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      },
+      "launchWallSeconds": 57.873754,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 2.68,
+            "cpuSome": {
+              "avg10": 0.39,
+              "avg60": 0.29,
+              "avg300": 0.16,
+              "total": 174760126.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3215394,
+              2599,
+              1384518,
+              91382204,
+              1917449,
+              0,
+              114201,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12733083840260,
+            "portReceivedBytes": 9987635122272
+          },
+          "secondary": {
+            "load1m": 1.72,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.01,
+              "avg300": 0.0,
+              "total": 97878159.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1883179,
+              2115,
+              1335095,
+              90808555,
+              436488,
+              0,
+              4559,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 9987635122272,
+            "portReceivedBytes": 12733083840260
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 2.44,
+            "cpuSome": {
+              "avg10": 0.18,
+              "avg60": 0.19,
+              "avg300": 0.15,
+              "total": 175191466.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3226210,
+              2599,
+              1388180,
+              91481274,
+              1918270,
+              0,
+              114333,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12752054487360,
+            "portReceivedBytes": 10006468807112
+          },
+          "secondary": {
+            "load1m": 1.62,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 98101698.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1892356,
+              2115,
+              1338327,
+              90910825,
+              437010,
+              0,
+              4570,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10006468807112,
+            "portReceivedBytes": 12752054487360
+          }
+        }
+      },
+      "linkAllTraffic": {
+        "primary": {
+          "portTransmittedBytes": 18970647100,
+          "portReceivedBytes": 18833684840
+        },
+        "secondary": {
+          "portTransmittedBytes": 18833684840,
+          "portReceivedBytes": 18970647100
+        }
+      },
+      "hottestDemandPages": {
+        "boot": {
+          "primary": {
+            "readFaults": 9851,
+            "writeFaults": 14282,
+            "distinctPages": 463,
+            "topFivePageReadWrite": [
+              [
+                154,
+                520,
+                411
+              ],
+              [
+                315,
+                315,
+                477
+              ],
+              [
+                16,
+                70,
+                719
+              ],
+              [
+                313,
+                442,
+                311
+              ],
+              [
+                257684,
+                262,
+                337
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 14607,
+            "writeFaults": 14008,
+            "distinctPages": 3481,
+            "topFivePageReadWrite": [
+              [
+                16,
+                980,
+                111
+              ],
+              [
+                154,
+                507,
+                479
+              ],
+              [
+                315,
+                690,
+                255
+              ],
+              [
+                313,
+                444,
+                337
+              ],
+              [
+                18,
+                480,
+                93
+              ]
+            ]
+          }
+        },
+        "cargo": {
+          "primary": {
+            "readFaults": 135824,
+            "writeFaults": 128067,
+            "distinctPages": 4553,
+            "topFivePageReadWrite": [
+              [
+                16,
+                212,
+                10584
+              ],
+              [
+                17,
+                4721,
+                3338
+              ],
+              [
+                313,
+                3684,
+                2739
+              ],
+              [
+                157,
+                3214,
+                2961
+              ],
+              [
+                161,
+                2815,
+                3104
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 187798,
+            "writeFaults": 156530,
+            "distinctPages": 9768,
+            "topFivePageReadWrite": [
+              [
+                16,
+                47303,
+                718
+              ],
+              [
+                161,
+                8862,
+                2992
+              ],
+              [
+                17,
+                4825,
+                4950
+              ],
+              [
+                313,
+                4854,
+                3744
+              ],
+              [
+                157,
+                3044,
+                3287
+              ]
+            ]
+          }
+        },
+        "shaReaders": {
+          "primary": {
+            "readFaults": 88780,
+            "writeFaults": 84158,
+            "distinctPages": 2761,
+            "topFivePageReadWrite": [
+              [
+                259263,
+                9237,
+                96
+              ],
+              [
+                1881,
+                2862,
+                6439
+              ],
+              [
+                1125,
+                6711,
+                2364
+              ],
+              [
+                1880,
+                2286,
+                5832
+              ],
+              [
+                1894,
+                2023,
+                5741
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 82381,
+            "writeFaults": 101536,
+            "distinctPages": 789,
+            "topFivePageReadWrite": [
+              [
+                1918,
+                2013,
+                8824
+              ],
+              [
+                1895,
+                1932,
+                8354
+              ],
+              [
+                1881,
+                2904,
+                6539
+              ],
+              [
+                1880,
+                2791,
+                5643
+              ],
+              [
+                1896,
+                1809,
+                6010
+              ]
+            ]
+          }
+        },
+        "sort": {
+          "primary": {
+            "readFaults": 868,
+            "writeFaults": 1537,
+            "distinctPages": 449,
+            "topFivePageReadWrite": [
+              [
+                315,
+                48,
+                53
+              ],
+              [
+                154,
+                34,
+                59
+              ],
+              [
+                17,
+                30,
+                55
+              ],
+              [
+                313,
+                21,
+                48
+              ],
+              [
+                16,
+                2,
+                60
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 1135,
+            "writeFaults": 852,
+            "distinctPages": 270,
+            "topFivePageReadWrite": [
+              [
+                315,
+                52,
+                30
+              ],
+              [
+                154,
+                42,
+                33
+              ],
+              [
+                17,
+                51,
+                21
+              ],
+              [
+                16,
+                60,
+                7
+              ],
+              [
+                313,
+                40,
+                17
+              ]
+            ]
+          }
+        }
+      },
+      "pointFaults": {
+        "read": {
+          "waited": 1024,
+          "grantMeanUs": 54.7102705078125,
+          "resumeP50Us": 28.928,
+          "resumeP95Us": 143.104,
+          "resumeP99Us": 1290.271
+        },
+        "upgrade": {
+          "waited": 1024,
+          "grantMeanUs": 10.2169736328125,
+          "resumeP50Us": 13.6,
+          "resumeP95Us": 17.104,
+          "resumeP99Us": 21.44
+        },
+        "recall": {
+          "waited": 1024,
+          "grantMeanUs": 22.311224609375,
+          "resumeP50Us": 24.416,
+          "resumeP95Us": 28.736,
+          "resumeP99Us": 138.208
+        },
+        "exclusive": {
+          "waited": 1024,
+          "grantMeanUs": 24.084087890625,
+          "resumeP50Us": 27.04,
+          "resumeP95Us": 36.08,
+          "resumeP99Us": 116.352
+        }
+      },
+      "directRawSendDiagnostic": {
+        "primary": {
+          "rawSent": 2048,
+          "directRawSends": 0
+        },
+        "secondary": {
+          "rawSent": 2048,
+          "directRawSends": 0
+        }
+      },
+      "rawSendByPhase": {
+        "boot": {
+          "primary": {
+            "rawSent": 17320,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 10604,
+            "directRawSends": 0
+          }
+        },
+        "cargo-css-module-lexer": {
+          "primary": {
+            "rawSent": 136785,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 140777,
+            "directRawSends": 0
+          }
+        },
+        "command-1": {
+          "primary": {
+            "rawSent": 71825,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 79024,
+            "directRawSends": 0
+          }
+        },
+        "command-3": {
+          "primary": {
+            "rawSent": 1295,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 1059,
+            "directRawSends": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "mem64-15-send",
+      "mode": "send",
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.348464,
+          "payloadGB": 1.904607,
+          "waitsPerSecond": 15400.198,
+          "meanWaitUs": 40.498,
+          "hostLoad1m": [
+            2.49,
+            1.49
+          ],
+          "busyJiffies": [
+            31,
+            15
+          ],
+          "wireBytesSent": 1904607232,
+          "waitNs": 2088364364,
+          "waited": 51567,
+          "prefetched": 23,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 44.78324,
+          "payloadGB": 44.980437,
+          "waitsPerSecond": 28625.709,
+          "meanWaitUs": 44.886,
+          "hostLoad1m": [
+            2.41,
+            1.86
+          ],
+          "busyJiffies": [
+            2029,
+            6535
+          ],
+          "wireBytesSent": 44980436992,
+          "waitNs": 57542203363,
+          "waited": 1281952,
+          "prefetched": 508,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 2.485803,
+          "payloadGB": 8.606122,
+          "waitsPerSecond": 93784.601,
+          "meanWaitUs": 95.725,
+          "hostLoad1m": [
+            2.62,
+            1.79
+          ],
+          "busyJiffies": [
+            2836,
+            2918
+          ],
+          "wireBytesSent": 8606121984,
+          "waitNs": 22316395235,
+          "waited": 233130,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 2.424982,
+          "payloadGB": 1.133707,
+          "waitsPerSecond": 14064.435,
+          "meanWaitUs": 45.779,
+          "hostLoad1m": [
+            2.53,
+            1.66
+          ],
+          "busyJiffies": [
+            199,
+            71
+          ],
+          "wireBytesSent": 1133707264,
+          "waitNs": 1561323720,
+          "waited": 34106,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      },
+      "launchWallSeconds": 71.708863,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 2.49,
+            "cpuSome": {
+              "avg10": 0.15,
+              "avg60": 0.18,
+              "avg300": 0.15,
+              "total": 175198193.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3226385,
+              2599,
+              1388218,
+              91483489,
+              1918272,
+              0,
+              114336,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12752191393388,
+            "portReceivedBytes": 10006605713204
+          },
+          "secondary": {
+            "load1m": 1.62,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 98103478.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1892375,
+              2115,
+              1338355,
+              90913201,
+              437022,
+              0,
+              4570,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10006605713204,
+            "portReceivedBytes": 12752191393388
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 2.53,
+            "cpuSome": {
+              "avg10": 0.29,
+              "avg60": 0.24,
+              "avg300": 0.17,
+              "total": 175849912.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3239438,
+              2600,
+              1393037,
+              91606114,
+              1919178,
+              0,
+              114528,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12784409508220,
+            "portReceivedBytes": 10038217043452
+          },
+          "secondary": {
+            "load1m": 1.66,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 98366519.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1902546,
+              2115,
+              1342611,
+              91040726,
+              437650,
+              0,
+              4583,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10038217043452,
+            "portReceivedBytes": 12784409508220
+          }
+        }
+      },
+      "linkAllTraffic": {
+        "primary": {
+          "portTransmittedBytes": 32218114832,
+          "portReceivedBytes": 31611330248
+        },
+        "secondary": {
+          "portTransmittedBytes": 31611330248,
+          "portReceivedBytes": 32218114832
+        }
+      },
+      "hottestDemandPages": {
+        "boot": {
+          "primary": {
+            "readFaults": 10879,
+            "writeFaults": 14723,
+            "distinctPages": 473,
+            "topFivePageReadWrite": [
+              [
+                154,
+                597,
+                432
+              ],
+              [
+                16,
+                81,
+                779
+              ],
+              [
+                315,
+                341,
+                519
+              ],
+              [
+                313,
+                463,
+                340
+              ],
+              [
+                257684,
+                323,
+                378
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 15663,
+            "writeFaults": 14697,
+            "distinctPages": 3510,
+            "topFivePageReadWrite": [
+              [
+                16,
+                1121,
+                122
+              ],
+              [
+                315,
+                878,
+                254
+              ],
+              [
+                154,
+                587,
+                465
+              ],
+              [
+                313,
+                561,
+                333
+              ],
+              [
+                18,
+                585,
+                102
+              ]
+            ]
+          }
+        },
+        "cargo": {
+          "primary": {
+            "readFaults": 322093,
+            "writeFaults": 347090,
+            "distinctPages": 5267,
+            "topFivePageReadWrite": [
+              [
+                164484,
+                8670,
+                21374
+              ],
+              [
+                170082,
+                11503,
+                10163
+              ],
+              [
+                164483,
+                8829,
+                12815
+              ],
+              [
+                16,
+                308,
+                11797
+              ],
+              [
+                313,
+                5861,
+                5990
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 378042,
+            "writeFaults": 377108,
+            "distinctPages": 10195,
+            "topFivePageReadWrite": [
+              [
+                16,
+                41148,
+                718
+              ],
+              [
+                164484,
+                10423,
+                20888
+              ],
+              [
+                164483,
+                7133,
+                19769
+              ],
+              [
+                170082,
+                13672,
+                9233
+              ],
+              [
+                161,
+                10659,
+                4745
+              ]
+            ]
+          }
+        },
+        "shaReaders": {
+          "primary": {
+            "readFaults": 88610,
+            "writeFaults": 74420,
+            "distinctPages": 2874,
+            "topFivePageReadWrite": [
+              [
+                173369,
+                2214,
+                8678
+              ],
+              [
+                259263,
+                10631,
+                55
+              ],
+              [
+                169794,
+                7691,
+                1964
+              ],
+              [
+                169795,
+                6839,
+                2335
+              ],
+              [
+                169824,
+                2054,
+                6762
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 76009,
+            "writeFaults": 75705,
+            "distinctPages": 895,
+            "topFivePageReadWrite": [
+              [
+                169794,
+                7737,
+                3300
+              ],
+              [
+                169824,
+                3495,
+                5105
+              ],
+              [
+                169795,
+                5110,
+                2439
+              ],
+              [
+                164095,
+                1587,
+                5357
+              ],
+              [
+                173369,
+                2602,
+                3054
+              ]
+            ]
+          }
+        },
+        "sort": {
+          "primary": {
+            "readFaults": 8438,
+            "writeFaults": 9143,
+            "distinctPages": 2524,
+            "topFivePageReadWrite": [
+              [
+                164284,
+                738,
+                74
+              ],
+              [
+                169838,
+                417,
+                265
+              ],
+              [
+                167284,
+                381,
+                299
+              ],
+              [
+                166394,
+                187,
+                157
+              ],
+              [
+                313,
+                127,
+                169
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 7628,
+            "writeFaults": 9639,
+            "distinctPages": 2645,
+            "topFivePageReadWrite": [
+              [
+                164284,
+                74,
+                750
+              ],
+              [
+                169838,
+                306,
+                428
+              ],
+              [
+                167284,
+                318,
+                410
+              ],
+              [
+                16,
+                333,
+                16
+              ],
+              [
+                166394,
+                146,
+                199
+              ]
+            ]
+          }
+        }
+      },
+      "pointFaults": {
+        "read": {
+          "waited": 1024,
+          "grantMeanUs": 21.1087822265625,
+          "resumeP50Us": 23.984,
+          "resumeP95Us": 31.392,
+          "resumeP99Us": 151.328
+        },
+        "upgrade": {
+          "waited": 1024,
+          "grantMeanUs": 7.707228515625,
+          "resumeP50Us": 10.576,
+          "resumeP95Us": 14.304,
+          "resumeP99Us": 20.176
+        },
+        "recall": {
+          "waited": 1024,
+          "grantMeanUs": 55.5142685546875,
+          "resumeP50Us": 22.992,
+          "resumeP95Us": 34.24,
+          "resumeP99Us": 1671.537
+        },
+        "exclusive": {
+          "waited": 1024,
+          "grantMeanUs": 30.7013193359375,
+          "resumeP50Us": 26.16,
+          "resumeP95Us": 33.072,
+          "resumeP99Us": 184.592
+        }
+      },
+      "directRawSendDiagnostic": {
+        "primary": {
+          "rawSent": 2048,
+          "directRawSends": 2048
+        },
+        "secondary": {
+          "rawSent": 2048,
+          "directRawSends": 2048
+        }
+      },
+      "rawSendByPhase": {
+        "boot": {
+          "primary": {
+            "rawSent": 17863,
+            "directRawSends": 17681
+          },
+          "secondary": {
+            "rawSent": 11199,
+            "directRawSends": 11057
+          }
+        },
+        "cargo-css-module-lexer": {
+          "primary": {
+            "rawSent": 345453,
+            "directRawSends": 329755
+          },
+          "secondary": {
+            "rawSent": 340894,
+            "directRawSends": 327734
+          }
+        },
+        "command-1": {
+          "primary": {
+            "rawSent": 64143,
+            "directRawSends": 47694
+          },
+          "secondary": {
+            "rawSent": 67176,
+            "directRawSends": 50126
+          }
+        },
+        "command-3": {
+          "primary": {
+            "rawSent": 8337,
+            "directRawSends": 8295
+          },
+          "secondary": {
+            "rawSent": 8962,
+            "directRawSends": 8913
+          }
+        }
+      }
+    },
+    {
+      "id": "mem64-16-stock",
+      "mode": "stock",
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.125497,
+          "payloadGB": 1.748369,
+          "waitsPerSecond": 14973.939,
+          "meanWaitUs": 37.556,
+          "hostLoad1m": [
+            2.57,
+            1.69
+          ],
+          "busyJiffies": [
+            29,
+            18
+          ],
+          "wireBytesSent": 1748369408,
+          "waitNs": 1757644727,
+          "waited": 46801,
+          "prefetched": 24,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 27.752164,
+          "payloadGB": 19.721355,
+          "waitsPerSecond": 20322.992,
+          "meanWaitUs": 50.8,
+          "hostLoad1m": [
+            2.41,
+            1.55
+          ],
+          "busyJiffies": [
+            721,
+            6336
+          ],
+          "wireBytesSent": 19721355264,
+          "waitNs": 28651610568,
+          "waited": 564007,
+          "prefetched": 465,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 2.142265,
+          "payloadGB": 5.699994,
+          "waitsPerSecond": 74458.559,
+          "meanWaitUs": 81.097,
+          "hostLoad1m": [
+            2.78,
+            1.55
+          ],
+          "busyJiffies": [
+            2070,
+            2182
+          ],
+          "wireBytesSent": 5699993600,
+          "waitNs": 12935750027,
+          "waited": 159510,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 2.13254,
+          "payloadGB": 1.318191,
+          "waitsPerSecond": 18697.893,
+          "meanWaitUs": 40.173,
+          "hostLoad1m": [
+            2.74,
+            1.49
+          ],
+          "busyJiffies": [
+            96,
+            170
+          ],
+          "wireBytesSent": 1318191104,
+          "waitNs": 1601877825,
+          "waited": 39874,
+          "prefetched": 24,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      },
+      "launchWallSeconds": 58.404312,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 2.53,
+            "cpuSome": {
+              "avg10": 0.29,
+              "avg60": 0.24,
+              "avg300": 0.17,
+              "total": 175859662.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3239571,
+              2600,
+              1393071,
+              91607878,
+              1919178,
+              0,
+              114530,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12784546414244,
+            "portReceivedBytes": 10038353949544
+          },
+          "secondary": {
+            "load1m": 1.66,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 98368709.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1902565,
+              2115,
+              1342637,
+              91042619,
+              437651,
+              0,
+              4583,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10038353949544,
+            "portReceivedBytes": 12784546414244
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 2.74,
+            "cpuSome": {
+              "avg10": 0.38,
+              "avg60": 0.27,
+              "avg300": 0.18,
+              "total": 176321339.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3249529,
+              2600,
+              1396610,
+              91708852,
+              1920040,
+              0,
+              114683,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12802750116420,
+            "portReceivedBytes": 10056768067528
+          },
+          "secondary": {
+            "load1m": 1.49,
+            "cpuSome": {
+              "avg10": 0.09,
+              "avg60": 0.04,
+              "avg300": 0.0,
+              "total": 98602813.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1912658,
+              2115,
+              1345747,
+              91145162,
+              438160,
+              0,
+              4594,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10056768067528,
+            "portReceivedBytes": 12802750116420
+          }
+        }
+      },
+      "linkAllTraffic": {
+        "primary": {
+          "portTransmittedBytes": 18203702176,
+          "portReceivedBytes": 18414117984
+        },
+        "secondary": {
+          "portTransmittedBytes": 18414117984,
+          "portReceivedBytes": 18203702176
+        }
+      },
+      "hottestDemandPages": {
+        "boot": {
+          "primary": {
+            "readFaults": 9988,
+            "writeFaults": 13320,
+            "distinctPages": 456,
+            "topFivePageReadWrite": [
+              [
+                154,
+                620,
+                373
+              ],
+              [
+                315,
+                408,
+                467
+              ],
+              [
+                313,
+                496,
+                361
+              ],
+              [
+                16,
+                69,
+                714
+              ],
+              [
+                257684,
+                282,
+                340
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 14463,
+            "writeFaults": 13814,
+            "distinctPages": 3519,
+            "topFivePageReadWrite": [
+              [
+                16,
+                1106,
+                83
+              ],
+              [
+                315,
+                784,
+                264
+              ],
+              [
+                154,
+                490,
+                498
+              ],
+              [
+                313,
+                527,
+                317
+              ],
+              [
+                18,
+                574,
+                77
+              ]
+            ]
+          }
+        },
+        "cargo": {
+          "primary": {
+            "readFaults": 152042,
+            "writeFaults": 135712,
+            "distinctPages": 4449,
+            "topFivePageReadWrite": [
+              [
+                16,
+                216,
+                9719
+              ],
+              [
+                17,
+                4454,
+                3010
+              ],
+              [
+                163,
+                5849,
+                891
+              ],
+              [
+                313,
+                3800,
+                2859
+              ],
+              [
+                157,
+                3070,
+                2841
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 191866,
+            "writeFaults": 177154,
+            "distinctPages": 9854,
+            "topFivePageReadWrite": [
+              [
+                16,
+                42846,
+                698
+              ],
+              [
+                161,
+                9937,
+                2975
+              ],
+              [
+                313,
+                5136,
+                3825
+              ],
+              [
+                17,
+                4109,
+                4640
+              ],
+              [
+                170269,
+                1357,
+                7318
+              ]
+            ]
+          }
+        },
+        "shaReaders": {
+          "primary": {
+            "readFaults": 57895,
+            "writeFaults": 52876,
+            "distinctPages": 2952,
+            "topFivePageReadWrite": [
+              [
+                259263,
+                13734,
+                79
+              ],
+              [
+                593,
+                1296,
+                7591
+              ],
+              [
+                167239,
+                1398,
+                3582
+              ],
+              [
+                164171,
+                1474,
+                2715
+              ],
+              [
+                164095,
+                1542,
+                1797
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 66248,
+            "writeFaults": 41065,
+            "distinctPages": 803,
+            "topFivePageReadWrite": [
+              [
+                167239,
+                20437,
+                1763
+              ],
+              [
+                593,
+                2575,
+                1689
+              ],
+              [
+                164171,
+                1366,
+                2789
+              ],
+              [
+                164095,
+                847,
+                2479
+              ],
+              [
+                16,
+                3017,
+                161
+              ]
+            ]
+          }
+        },
+        "sort": {
+          "primary": {
+            "readFaults": 9998,
+            "writeFaults": 10026,
+            "distinctPages": 2411,
+            "topFivePageReadWrite": [
+              [
+                164326,
+                485,
+                445
+              ],
+              [
+                517,
+                383,
+                407
+              ],
+              [
+                259263,
+                751,
+                9
+              ],
+              [
+                171181,
+                358,
+                98
+              ],
+              [
+                164915,
+                183,
+                252
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 8743,
+            "writeFaults": 11659,
+            "distinctPages": 3254,
+            "topFivePageReadWrite": [
+              [
+                164326,
+                457,
+                488
+              ],
+              [
+                517,
+                398,
+                383
+              ],
+              [
+                259263,
+                5,
+                667
+              ],
+              [
+                16,
+                510,
+                18
+              ],
+              [
+                164915,
+                223,
+                209
+              ]
+            ]
+          }
+        }
+      },
+      "pointFaults": {
+        "read": {
+          "waited": 1024,
+          "grantMeanUs": 28.8470732421875,
+          "resumeP50Us": 31.424,
+          "resumeP95Us": 36.96,
+          "resumeP99Us": 45.456
+        },
+        "upgrade": {
+          "waited": 1024,
+          "grantMeanUs": 39.5313994140625,
+          "resumeP50Us": 10.784,
+          "resumeP95Us": 18.848,
+          "resumeP99Us": 1539.663
+        },
+        "recall": {
+          "waited": 1024,
+          "grantMeanUs": 27.5426220703125,
+          "resumeP50Us": 25.216,
+          "resumeP95Us": 30.704,
+          "resumeP99Us": 137.792
+        },
+        "exclusive": {
+          "waited": 1024,
+          "grantMeanUs": 26.47346875,
+          "resumeP50Us": 28.672,
+          "resumeP95Us": 37.44,
+          "resumeP99Us": 136.224
+        }
+      },
+      "directRawSendDiagnostic": {
+        "primary": {
+          "rawSent": 2048,
+          "directRawSends": 0
+        },
+        "secondary": {
+          "rawSent": 2048,
+          "directRawSends": 0
+        }
+      },
+      "rawSendByPhase": {
+        "boot": {
+          "primary": {
+            "rawSent": 16479,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 10199,
+            "directRawSends": 0
+          }
+        },
+        "cargo-css-module-lexer": {
+          "primary": {
+            "rawSent": 144134,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 156790,
+            "directRawSends": 0
+          }
+        },
+        "command-1": {
+          "primary": {
+            "rawSent": 46279,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 40696,
+            "directRawSends": 0
+          }
+        },
+        "command-3": {
+          "primary": {
+            "rawSent": 9697,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 10417,
+            "directRawSends": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "mem64-17-send",
+      "mode": "send",
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 2.82481,
+          "payloadGB": 1.73015,
+          "waitsPerSecond": 16450.667,
+          "meanWaitUs": 31.21,
+          "hostLoad1m": [
+            2.6,
+            1.45
+          ],
+          "busyJiffies": [
+            27,
+            25
+          ],
+          "wireBytesSent": 1730150400,
+          "waitNs": 1450350294,
+          "waited": 46470,
+          "prefetched": 24,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 15.175527,
+          "payloadGB": 3.318546,
+          "waitsPerSecond": 6369.795,
+          "meanWaitUs": 59.791,
+          "hostLoad1m": [
+            2.66,
+            1.39
+          ],
+          "busyJiffies": [
+            4134,
+            299
+          ],
+          "wireBytesSent": 3318546432,
+          "waitNs": 5779651136,
+          "waited": 96665,
+          "prefetched": 39,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 2.565416,
+          "payloadGB": 6.61717,
+          "waitsPerSecond": 66278.139,
+          "meanWaitUs": 102.408,
+          "hostLoad1m": [
+            3.33,
+            1.51
+          ],
+          "busyJiffies": [
+            2236,
+            2487
+          ],
+          "wireBytesSent": 6617169920,
+          "waitNs": 17412493596,
+          "waited": 170031,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 2.007807,
+          "payloadGB": 0.883032,
+          "waitsPerSecond": 12259.646,
+          "meanWaitUs": 54.187,
+          "hostLoad1m": [
+            2.97,
+            1.55
+          ],
+          "busyJiffies": [
+            116,
+            118
+          ],
+          "wireBytesSent": 883032064,
+          "waitNs": 1333809262,
+          "waited": 24615,
+          "prefetched": 10,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      },
+      "launchWallSeconds": 37.768941,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 2.74,
+            "cpuSome": {
+              "avg10": 0.38,
+              "avg60": 0.27,
+              "avg300": 0.18,
+              "total": 176333393.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3249693,
+              2600,
+              1396649,
+              91710973,
+              1920040,
+              0,
+              114685,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12802887022388,
+            "portReceivedBytes": 10056904973616
+          },
+          "secondary": {
+            "load1m": 1.49,
+            "cpuSome": {
+              "avg10": 0.07,
+              "avg60": 0.04,
+              "avg300": 0.0,
+              "total": 98605884.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1912681,
+              2115,
+              1345786,
+              91147444,
+              438167,
+              0,
+              4594,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10056904973616,
+            "portReceivedBytes": 12802887022388
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 2.97,
+            "cpuSome": {
+              "avg10": 0.4,
+              "avg60": 0.35,
+              "avg300": 0.22,
+              "total": 176712375.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3262037,
+              2601,
+              1398808,
+              91770491,
+              1920637,
+              0,
+              114781,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12813108069464,
+            "portReceivedBytes": 10065130398396
+          },
+          "secondary": {
+            "load1m": 1.55,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.02,
+              "avg300": 0.0,
+              "total": 98726214.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1915638,
+              2115,
+              1347505,
+              91217689,
+              438495,
+              0,
+              4600,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10065130398396,
+            "portReceivedBytes": 12813108069464
+          }
+        }
+      },
+      "linkAllTraffic": {
+        "primary": {
+          "portTransmittedBytes": 10221047076,
+          "portReceivedBytes": 8225424780
+        },
+        "secondary": {
+          "portTransmittedBytes": 8225424780,
+          "portReceivedBytes": 10221047076
+        }
+      },
+      "hottestDemandPages": {
+        "boot": {
+          "primary": {
+            "readFaults": 9022,
+            "writeFaults": 13290,
+            "distinctPages": 410,
+            "topFivePageReadWrite": [
+              [
+                154,
+                500,
+                377
+              ],
+              [
+                315,
+                354,
+                425
+              ],
+              [
+                16,
+                72,
+                670
+              ],
+              [
+                313,
+                415,
+                324
+              ],
+              [
+                356,
+                416,
+                207
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 14500,
+            "writeFaults": 13494,
+            "distinctPages": 3465,
+            "topFivePageReadWrite": [
+              [
+                16,
+                950,
+                91
+              ],
+              [
+                315,
+                744,
+                259
+              ],
+              [
+                154,
+                507,
+                406
+              ],
+              [
+                313,
+                528,
+                308
+              ],
+              [
+                257684,
+                332,
+                292
+              ]
+            ]
+          }
+        },
+        "cargo": {
+          "primary": {
+            "readFaults": 19946,
+            "writeFaults": 33429,
+            "distinctPages": 1959,
+            "topFivePageReadWrite": [
+              [
+                938,
+                822,
+                1643
+              ],
+              [
+                913,
+                558,
+                1086
+              ],
+              [
+                257722,
+                1235,
+                380
+              ],
+              [
+                16,
+                102,
+                1483
+              ],
+              [
+                17,
+                605,
+                925
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 31828,
+            "writeFaults": 18233,
+            "distinctPages": 3101,
+            "topFivePageReadWrite": [
+              [
+                938,
+                1465,
+                778
+              ],
+              [
+                16,
+                1713,
+                50
+              ],
+              [
+                17,
+                945,
+                556
+              ],
+              [
+                913,
+                949,
+                434
+              ],
+              [
+                313,
+                725,
+                565
+              ]
+            ]
+          }
+        },
+        "shaReaders": {
+          "primary": {
+            "readFaults": 50485,
+            "writeFaults": 71103,
+            "distinctPages": 838,
+            "topFivePageReadWrite": [
+              [
+                164074,
+                1885,
+                8139
+              ],
+              [
+                164454,
+                1920,
+                5969
+              ],
+              [
+                165654,
+                652,
+                7096
+              ],
+              [
+                164455,
+                2369,
+                5254
+              ],
+              [
+                165655,
+                651,
+                6541
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 57230,
+            "writeFaults": 60833,
+            "distinctPages": 608,
+            "topFivePageReadWrite": [
+              [
+                164454,
+                2589,
+                6256
+              ],
+              [
+                164455,
+                2184,
+                5655
+              ],
+              [
+                164075,
+                976,
+                6704
+              ],
+              [
+                165553,
+                6898,
+                205
+              ],
+              [
+                164848,
+                1564,
+                4515
+              ]
+            ]
+          }
+        },
+        "sort": {
+          "primary": {
+            "readFaults": 5959,
+            "writeFaults": 6619,
+            "distinctPages": 1028,
+            "topFivePageReadWrite": [
+              [
+                165448,
+                1125,
+                95
+              ],
+              [
+                165455,
+                278,
+                377
+              ],
+              [
+                6396,
+                213,
+                246
+              ],
+              [
+                164326,
+                180,
+                227
+              ],
+              [
+                16,
+                4,
+                305
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 6836,
+            "writeFaults": 6396,
+            "distinctPages": 1811,
+            "topFivePageReadWrite": [
+              [
+                165448,
+                61,
+                733
+              ],
+              [
+                165455,
+                435,
+                260
+              ],
+              [
+                6396,
+                238,
+                213
+              ],
+              [
+                164326,
+                239,
+                184
+              ],
+              [
+                16,
+                363,
+                11
+              ]
+            ]
+          }
+        }
+      },
+      "pointFaults": {
+        "read": {
+          "waited": 1024,
+          "grantMeanUs": 29.3106728515625,
+          "resumeP50Us": 34.352,
+          "resumeP95Us": 40.048,
+          "resumeP99Us": 130.368
+        },
+        "upgrade": {
+          "waited": 1024,
+          "grantMeanUs": 10.8025390625,
+          "resumeP50Us": 14.559,
+          "resumeP95Us": 22.016,
+          "resumeP99Us": 128.592
+        },
+        "recall": {
+          "waited": 1024,
+          "grantMeanUs": 24.40505078125,
+          "resumeP50Us": 28.448,
+          "resumeP95Us": 42.64,
+          "resumeP99Us": 149.12
+        },
+        "exclusive": {
+          "waited": 1024,
+          "grantMeanUs": 27.120154296875,
+          "resumeP50Us": 29.696,
+          "resumeP95Us": 38.192,
+          "resumeP99Us": 877.391
+        }
+      },
+      "directRawSendDiagnostic": {
+        "primary": {
+          "rawSent": 2048,
+          "directRawSends": 2048
+        },
+        "secondary": {
+          "rawSent": 2048,
+          "directRawSends": 2048
+        }
+      },
+      "rawSendByPhase": {
+        "boot": {
+          "primary": {
+            "rawSent": 16393,
+            "directRawSends": 16189
+          },
+          "secondary": {
+            "rawSent": 10007,
+            "directRawSends": 9910
+          }
+        },
+        "cargo-css-module-lexer": {
+          "primary": {
+            "rawSent": 32821,
+            "directRawSends": 32716
+          },
+          "secondary": {
+            "rawSent": 17816,
+            "directRawSends": 17542
+          }
+        },
+        "command-1": {
+          "primary": {
+            "rawSent": 52525,
+            "directRawSends": 44959
+          },
+          "secondary": {
+            "rawSent": 48445,
+            "directRawSends": 40755
+          }
+        },
+        "command-3": {
+          "primary": {
+            "rawSent": 7586,
+            "directRawSends": 7546
+          },
+          "secondary": {
+            "rawSent": 5888,
+            "directRawSends": 5840
+          }
+        }
+      }
+    },
+    {
+      "id": "mem64-18-stock",
+      "mode": "stock",
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.228281,
+          "payloadGB": 1.766916,
+          "waitsPerSecond": 14743.142,
+          "meanWaitUs": 39.159,
+          "hostLoad1m": [
+            2.81,
+            1.43
+          ],
+          "busyJiffies": [
+            28,
+            26
+          ],
+          "wireBytesSent": 1766916096,
+          "waitNs": 1863765767,
+          "waited": 47595,
+          "prefetched": 20,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 16.864637,
+          "payloadGB": 8.128168,
+          "waitsPerSecond": 14166.329,
+          "meanWaitUs": 50.129,
+          "hostLoad1m": [
+            3.33,
+            1
+          ],
+          "busyJiffies": [
+            4919,
+            752
+          ],
+          "wireBytesSent": 8128167936,
+          "waitNs": 11976305499,
+          "waited": 238910,
+          "prefetched": 10,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 2.120185,
+          "payloadGB": 3.127181,
+          "waitsPerSecond": 41702.011,
+          "meanWaitUs": 84.814,
+          "hostLoad1m": [
+            3.22,
+            1
+          ],
+          "busyJiffies": [
+            1437,
+            1549
+          ],
+          "wireBytesSent": 3127181312,
+          "waitNs": 7498943897,
+          "waited": 88416,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 1.159498,
+          "payloadGB": 0.350945,
+          "waitsPerSecond": 8213.037,
+          "meanWaitUs": 72.109,
+          "hostLoad1m": [
+            3.04,
+            1.08
+          ],
+          "busyJiffies": [
+            0,
+            154
+          ],
+          "wireBytesSent": 350945280,
+          "waitNs": 686698061,
+          "waited": 9523,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      },
+      "launchWallSeconds": 43.026312,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 2.97,
+            "cpuSome": {
+              "avg10": 0.4,
+              "avg60": 0.35,
+              "avg300": 0.22,
+              "total": 176726274.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3262161,
+              2601,
+              1398856,
+              91772051,
+              1920644,
+              0,
+              114783,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12813244975492,
+            "portReceivedBytes": 10065267304488
+          },
+          "secondary": {
+            "load1m": 1.43,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.02,
+              "avg300": 0.0,
+              "total": 98727715.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1915657,
+              2115,
+              1347527,
+              91219403,
+              438507,
+              0,
+              4600,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10065267304488,
+            "portReceivedBytes": 12813244975492
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 3.04,
+            "cpuSome": {
+              "avg10": 0.16,
+              "avg60": 0.3,
+              "avg300": 0.22,
+              "total": 177027362.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3272965,
+              2602,
+              1401327,
+              91842095,
+              1922477,
+              0,
+              114907,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12825377135240,
+            "portReceivedBytes": 10074031926744
+          },
+          "secondary": {
+            "load1m": 1.08,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 98877720.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1919327,
+              2115,
+              1349715,
+              91298904,
+              438888,
+              0,
+              4608,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10074031926744,
+            "portReceivedBytes": 12825377135240
+          }
+        }
+      },
+      "linkAllTraffic": {
+        "primary": {
+          "portTransmittedBytes": 12132159748,
+          "portReceivedBytes": 8764622256
+        },
+        "secondary": {
+          "portTransmittedBytes": 8764622256,
+          "portReceivedBytes": 12132159748
+        }
+      },
+      "hottestDemandPages": {
+        "boot": {
+          "primary": {
+            "readFaults": 8756,
+            "writeFaults": 14022,
+            "distinctPages": 444,
+            "topFivePageReadWrite": [
+              [
+                154,
+                599,
+                408
+              ],
+              [
+                16,
+                52,
+                758
+              ],
+              [
+                313,
+                446,
+                321
+              ],
+              [
+                315,
+                276,
+                487
+              ],
+              [
+                524,
+                10,
+                693
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 15378,
+            "writeFaults": 13343,
+            "distinctPages": 3467,
+            "topFivePageReadWrite": [
+              [
+                16,
+                1222,
+                91
+              ],
+              [
+                315,
+                939,
+                228
+              ],
+              [
+                154,
+                554,
+                490
+              ],
+              [
+                313,
+                512,
+                303
+              ],
+              [
+                524,
+                682,
+                10
+              ]
+            ]
+          }
+        },
+        "cargo": {
+          "primary": {
+            "readFaults": 49775,
+            "writeFaults": 89550,
+            "distinctPages": 3134,
+            "topFivePageReadWrite": [
+              [
+                5902,
+                69,
+                4518
+              ],
+              [
+                163,
+                760,
+                3705
+              ],
+              [
+                257704,
+                2716,
+                874
+              ],
+              [
+                257705,
+                2153,
+                941
+              ],
+              [
+                154,
+                1409,
+                1468
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 81310,
+            "writeFaults": 44273,
+            "distinctPages": 3853,
+            "topFivePageReadWrite": [
+              [
+                163,
+                3061,
+                483
+              ],
+              [
+                16,
+                3289,
+                68
+              ],
+              [
+                313,
+                1875,
+                723
+              ],
+              [
+                154,
+                1504,
+                973
+              ],
+              [
+                17,
+                1696,
+                780
+              ]
+            ]
+          }
+        },
+        "shaReaders": {
+          "primary": {
+            "readFaults": 32630,
+            "writeFaults": 33716,
+            "distinctPages": 921,
+            "topFivePageReadWrite": [
+              [
+                164878,
+                402,
+                7493
+              ],
+              [
+                164504,
+                5385,
+                1736
+              ],
+              [
+                164907,
+                181,
+                4746
+              ],
+              [
+                164876,
+                1810,
+                894
+              ],
+              [
+                166419,
+                759,
+                1707
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 34404,
+            "writeFaults": 27679,
+            "distinctPages": 649,
+            "topFivePageReadWrite": [
+              [
+                164876,
+                558,
+                5555
+              ],
+              [
+                164504,
+                4596,
+                1153
+              ],
+              [
+                164878,
+                2721,
+                865
+              ],
+              [
+                166419,
+                1930,
+                972
+              ],
+              [
+                164907,
+                1748,
+                415
+              ]
+            ]
+          }
+        },
+        "sort": {
+          "primary": {
+            "readFaults": 1892,
+            "writeFaults": 2438,
+            "distinctPages": 200,
+            "topFivePageReadWrite": [
+              [
+                16,
+                3,
+                246
+              ],
+              [
+                257684,
+                71,
+                74
+              ],
+              [
+                313,
+                47,
+                95
+              ],
+              [
+                315,
+                107,
+                26
+              ],
+              [
+                154,
+                79,
+                47
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 2715,
+            "writeFaults": 3008,
+            "distinctPages": 1187,
+            "topFivePageReadWrite": [
+              [
+                16,
+                444,
+                11
+              ],
+              [
+                313,
+                119,
+                56
+              ],
+              [
+                154,
+                67,
+                86
+              ],
+              [
+                315,
+                45,
+                107
+              ],
+              [
+                257684,
+                65,
+                74
+              ]
+            ]
+          }
+        }
+      },
+      "pointFaults": {
+        "read": {
+          "waited": 1024,
+          "grantMeanUs": 27.350828125,
+          "resumeP50Us": 32.112,
+          "resumeP95Us": 36.336,
+          "resumeP99Us": 45.888
+        },
+        "upgrade": {
+          "waited": 1024,
+          "grantMeanUs": 10.8367138671875,
+          "resumeP50Us": 15.04,
+          "resumeP95Us": 19.904,
+          "resumeP99Us": 131.392
+        },
+        "recall": {
+          "waited": 1024,
+          "grantMeanUs": 26.667494140625,
+          "resumeP50Us": 27.984,
+          "resumeP95Us": 33.536,
+          "resumeP99Us": 40.576
+        },
+        "exclusive": {
+          "waited": 1024,
+          "grantMeanUs": 25.0120654296875,
+          "resumeP50Us": 29.856,
+          "resumeP95Us": 34.975,
+          "resumeP99Us": 40.512
+        }
+      },
+      "directRawSendDiagnostic": {
+        "primary": {
+          "rawSent": 2048,
+          "directRawSends": 0
+        },
+        "secondary": {
+          "rawSent": 2048,
+          "directRawSends": 0
+        }
+      },
+      "rawSendByPhase": {
+        "boot": {
+          "primary": {
+            "rawSent": 17083,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 9878,
+            "directRawSends": 0
+          }
+        },
+        "cargo-css-module-lexer": {
+          "primary": {
+            "rawSent": 80639,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 43387,
+            "directRawSends": 0
+          }
+        },
+        "command-1": {
+          "primary": {
+            "rawSent": 24904,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 22813,
+            "directRawSends": 0
+          }
+        },
+        "command-3": {
+          "primary": {
+            "rawSent": 3326,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 2029,
+            "directRawSends": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "mem64-19-receive",
+      "mode": "receive",
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.246951,
+          "payloadGB": 1.814299,
+          "waitsPerSecond": 15143.13,
+          "meanWaitUs": 39.071,
+          "hostLoad1m": [
+            2.8,
+            1.07
+          ],
+          "busyJiffies": [
+            30,
+            29
+          ],
+          "wireBytesSent": 1814298624,
+          "waitNs": 1921090682,
+          "waited": 49169,
+          "prefetched": 24,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 32.614789,
+          "payloadGB": 17.897292,
+          "waitsPerSecond": 15797.251,
+          "meanWaitUs": 47.877,
+          "hostLoad1m": [
+            1.91,
+            2.12
+          ],
+          "busyJiffies": [
+            637,
+            6099
+          ],
+          "wireBytesSent": 17897291776,
+          "waitNs": 24667605962,
+          "waited": 515224,
+          "prefetched": 422,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 2.416922,
+          "payloadGB": 7.571571,
+          "waitsPerSecond": 91079.063,
+          "meanWaitUs": 73.269,
+          "hostLoad1m": [
+            2.72,
+            2.11
+          ],
+          "busyJiffies": [
+            2208,
+            2152
+          ],
+          "wireBytesSent": 7571570688,
+          "waitNs": 16128679818,
+          "waited": 220131,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 2.447736,
+          "payloadGB": 0.567149,
+          "waitsPerSecond": 6608.149,
+          "meanWaitUs": 84.679,
+          "hostLoad1m": [
+            2.37,
+            1.94
+          ],
+          "busyJiffies": [
+            171,
+            79
+          ],
+          "wireBytesSent": 567148544,
+          "waitNs": 1369684366,
+          "waited": 16175,
+          "prefetched": 4,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      },
+      "launchWallSeconds": 56.182481,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 2.8,
+            "cpuSome": {
+              "avg10": 0.16,
+              "avg60": 0.3,
+              "avg300": 0.22,
+              "total": 177030070.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3273028,
+              2602,
+              1401369,
+              91843935,
+              1922499,
+              0,
+              114909,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12825514041264,
+            "portReceivedBytes": 10074168832832
+          },
+          "secondary": {
+            "load1m": 1.08,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 98879355.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1919347,
+              2115,
+              1349743,
+              91300828,
+              438896,
+              0,
+              4608,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10074168832832,
+            "portReceivedBytes": 12825514041264
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 2.37,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.11,
+              "avg300": 0.17,
+              "total": 177239886.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3277187,
+              2602,
+              1404165,
+              91947634,
+              1923293,
+              0,
+              115059,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 12842612860044,
+            "portReceivedBytes": 10090028076436
+          },
+          "secondary": {
+            "load1m": 1.94,
+            "cpuSome": {
+              "avg10": 0.01,
+              "avg60": 0.02,
+              "avg300": 0.0,
+              "total": 99087977.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1928892,
+              2115,
+              1352867,
+              91399520,
+              439375,
+              0,
+              4619,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10090028076436,
+            "portReceivedBytes": 12842612860044
+          }
+        }
+      },
+      "linkAllTraffic": {
+        "primary": {
+          "portTransmittedBytes": 17098818780,
+          "portReceivedBytes": 15859243604
+        },
+        "secondary": {
+          "portTransmittedBytes": 15859243604,
+          "portReceivedBytes": 17098818780
+        }
+      },
+      "hottestDemandPages": {
+        "boot": {
+          "primary": {
+            "readFaults": 10266,
+            "writeFaults": 14195,
+            "distinctPages": 452,
+            "topFivePageReadWrite": [
+              [
+                154,
+                668,
+                456
+              ],
+              [
+                313,
+                551,
+                402
+              ],
+              [
+                16,
+                64,
+                787
+              ],
+              [
+                315,
+                329,
+                514
+              ],
+              [
+                257684,
+                309,
+                329
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 16231,
+            "writeFaults": 13906,
+            "distinctPages": 3522,
+            "topFivePageReadWrite": [
+              [
+                16,
+                1167,
+                86
+              ],
+              [
+                315,
+                974,
+                236
+              ],
+              [
+                154,
+                658,
+                490
+              ],
+              [
+                313,
+                729,
+                302
+              ],
+              [
+                18,
+                621,
+                81
+              ]
+            ]
+          }
+        },
+        "cargo": {
+          "primary": {
+            "readFaults": 135799,
+            "writeFaults": 124210,
+            "distinctPages": 4522,
+            "topFivePageReadWrite": [
+              [
+                16,
+                166,
+                9278
+              ],
+              [
+                17,
+                4939,
+                3175
+              ],
+              [
+                157,
+                3569,
+                3250
+              ],
+              [
+                313,
+                3938,
+                2724
+              ],
+              [
+                163,
+                5927,
+                380
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 170943,
+            "writeFaults": 152743,
+            "distinctPages": 9833,
+            "topFivePageReadWrite": [
+              [
+                16,
+                33013,
+                693
+              ],
+              [
+                161,
+                8800,
+                3007
+              ],
+              [
+                17,
+                4368,
+                5179
+              ],
+              [
+                313,
+                4581,
+                3945
+              ],
+              [
+                257684,
+                5575,
+                2333
+              ]
+            ]
+          }
+        },
+        "shaReaders": {
+          "primary": {
+            "readFaults": 63175,
+            "writeFaults": 68038,
+            "distinctPages": 2869,
+            "topFivePageReadWrite": [
+              [
+                170819,
+                2447,
+                4915
+              ],
+              [
+                164663,
+                4514,
+                1614
+              ],
+              [
+                164294,
+                2019,
+                1182
+              ],
+              [
+                167557,
+                2064,
+                1109
+              ],
+              [
+                164214,
+                43,
+                3033
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 81066,
+            "writeFaults": 51632,
+            "distinctPages": 900,
+            "topFivePageReadWrite": [
+              [
+                170819,
+                9061,
+                1144
+              ],
+              [
+                164663,
+                4193,
+                1786
+              ],
+              [
+                164214,
+                3488,
+                79
+              ],
+              [
+                315,
+                3187,
+                230
+              ],
+              [
+                164204,
+                3231,
+                23
+              ]
+            ]
+          }
+        },
+        "sort": {
+          "primary": {
+            "readFaults": 3462,
+            "writeFaults": 4864,
+            "distinctPages": 1857,
+            "topFivePageReadWrite": [
+              [
+                1420,
+                0,
+                904
+              ],
+              [
+                1416,
+                63,
+                206
+              ],
+              [
+                936,
+                94,
+                136
+              ],
+              [
+                16,
+                1,
+                188
+              ],
+              [
+                929,
+                85,
+                97
+              ]
+            ]
+          },
+          "secondary": {
+            "readFaults": 4443,
+            "writeFaults": 3605,
+            "distinctPages": 1784,
+            "topFivePageReadWrite": [
+              [
+                1420,
+                904,
+                0
+              ],
+              [
+                1416,
+                197,
+                61
+              ],
+              [
+                936,
+                128,
+                90
+              ],
+              [
+                16,
+                190,
+                4
+              ],
+              [
+                929,
+                89,
+                78
+              ]
+            ]
+          }
+        }
+      },
+      "pointFaults": {
+        "read": {
+          "waited": 1024,
+          "grantMeanUs": 29.64415625,
+          "resumeP50Us": 32.112,
+          "resumeP95Us": 37.872,
+          "resumeP99Us": 46.768
+        },
+        "upgrade": {
+          "waited": 1024,
+          "grantMeanUs": 20.1453662109375,
+          "resumeP50Us": 13.36,
+          "resumeP95Us": 16.816,
+          "resumeP99Us": 458.784
+        },
+        "recall": {
+          "waited": 1024,
+          "grantMeanUs": 49.7729697265625,
+          "resumeP50Us": 31.408,
+          "resumeP95Us": 38.992,
+          "resumeP99Us": 1514.929
+        },
+        "exclusive": {
+          "waited": 1024,
+          "grantMeanUs": 27.3808779296875,
+          "resumeP50Us": 29.504,
+          "resumeP95Us": 37.648,
+          "resumeP99Us": 43.568
+        }
+      },
+      "directRawSendDiagnostic": {
+        "primary": {
+          "rawSent": 2048,
+          "directRawSends": 0
+        },
+        "secondary": {
+          "rawSent": 2048,
+          "directRawSends": 0
+        }
+      },
+      "rawSendByPhase": {
+        "boot": {
+          "primary": {
+            "rawSent": 17354,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 10330,
+            "directRawSends": 0
+          }
+        },
+        "cargo-css-module-lexer": {
+          "primary": {
+            "rawSent": 132916,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 140175,
+            "directRawSends": 0
+          }
+        },
+        "command-1": {
+          "primary": {
+            "rawSent": 64910,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 50623,
+            "directRawSends": 0
+          }
+        },
+        "command-3": {
+          "primary": {
+            "rawSent": 4948,
+            "directRawSends": 0
+          },
+          "secondary": {
+            "rawSent": 3706,
+            "directRawSends": 0
+          }
+        }
+      }
+    }
+  ],
+  "coPrimary": [
+    "cargo",
+    "shaReaders",
+    "sort"
+  ],
+  "prospectiveCriterion": "A global change needs consistent real workload wins without a repeatable material loss on any co-primary outcome.",
+  "pairedCandidateOverStockSeconds": {
+    "1": {
+      "receive": {
+        "session": 1.14232,
+        "boot": 0.97022,
+        "cargo": 0.98807,
+        "shaReaders": 1.08852,
+        "sort": 0.82421
+      },
+      "send": {
+        "session": 1.14432,
+        "boot": 1.1396,
+        "cargo": 0.94529,
+        "shaReaders": 1.11928,
+        "sort": 0.72406
+      }
+    },
+    "2": {
+      "receive": {
+        "session": 0.99092,
+        "boot": 1.04958,
+        "cargo": 1.10537,
+        "shaReaders": 1.3645,
+        "sort": 0.39276
+      },
+      "send": {
+        "session": 1.2278,
+        "boot": 1.07134,
+        "cargo": 1.61368,
+        "shaReaders": 1.16036,
+        "sort": 1.13713
+      }
+    },
+    "3": {
+      "receive": {
+        "session": 1.30577,
+        "boot": 1.00578,
+        "cargo": 1.93392,
+        "shaReaders": 1.13996,
+        "sort": 2.11103
+      },
+      "send": {
+        "session": 0.87781,
+        "boot": 0.87502,
+        "cargo": 0.89984,
+        "shaReaders": 1.21,
+        "sort": 1.73162
+      }
+    }
+  },
+  "medians": {
+    "receive": {
+      "boot": {
+        "seconds": 3.246951,
+        "payloadGB": 1.814299,
+        "waited": 49169,
+        "meanWaitUs": 38.237,
+        "prefetched": 24
+      },
+      "cargo": {
+        "seconds": 30.676512,
+        "payloadGB": 18.143707,
+        "waited": 521464,
+        "meanWaitUs": 47.877,
+        "prefetched": 425
+      },
+      "shaReaders": {
+        "seconds": 2.416922,
+        "payloadGB": 7.571571,
+        "waited": 220131,
+        "meanWaitUs": 89.277,
+        "prefetched": 0
+      },
+      "sort": {
+        "seconds": 0.971779,
+        "payloadGB": 0.306446,
+        "waited": 9808,
+        "meanWaitUs": 74.234,
+        "prefetched": 0
+      }
+    },
+    "send": {
+      "boot": {
+        "seconds": 3.348464,
+        "payloadGB": 1.845428,
+        "waited": 49991,
+        "meanWaitUs": 37.597,
+        "prefetched": 23
+      },
+      "cargo": {
+        "seconds": 29.236065,
+        "payloadGB": 19.240452,
+        "waited": 552723,
+        "meanWaitUs": 44.886,
+        "prefetched": 508
+      },
+      "shaReaders": {
+        "seconds": 2.485803,
+        "payloadGB": 6.617432,
+        "waited": 184718,
+        "meanWaitUs": 95.725,
+        "prefetched": 0
+      },
+      "sort": {
+        "seconds": 2.007807,
+        "payloadGB": 0.883032,
+        "waited": 24615,
+        "meanWaitUs": 45.779,
+        "prefetched": 0
+      }
+    },
+    "stock": {
+      "boot": {
+        "seconds": 3.125497,
+        "payloadGB": 1.766916,
+        "waited": 47595,
+        "meanWaitUs": 37.556,
+        "prefetched": 22
+      },
+      "cargo": {
+        "seconds": 27.752164,
+        "payloadGB": 19.721355,
+        "waited": 564007,
+        "meanWaitUs": 50.8,
+        "prefetched": 465
+      },
+      "shaReaders": {
+        "seconds": 2.120185,
+        "payloadGB": 5.315756,
+        "waited": 149866,
+        "meanWaitUs": 84.814,
+        "prefetched": 0
+      },
+      "sort": {
+        "seconds": 1.17905,
+        "payloadGB": 0.350945,
+        "waited": 9523,
+        "meanWaitUs": 72.109,
+        "prefetched": 0
+      }
+    }
+  },
+  "singleSparkControl": {
+    "hardware": "Primary GX10 only, 20 vCPUs, 16GiB, JIT, one guest NUMA node, no distributed pager. Same Linux image, read-only build disk, empty tmpfs target, 40 SHA256 processes, and GNU sort --parallel=40. One trial, run after both crossovers.",
+    "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+    "cpuPressure": {
+      "before": {
+        "load1m": 2.26,
+        "cpuSome": {
+          "avg10": 0.0,
+          "avg60": 0.1,
+          "avg300": 0.17,
+          "total": 177254097.0
+        },
+        "cpuFull": {
+          "avg10": 0.0,
+          "avg60": 0.0,
+          "avg300": 0.0,
+          "total": 0.0
+        },
+        "hostCpuTicks": [
+          3277395,
+          2603,
+          1404323,
+          91960883,
+          1923653,
+          0,
+          115074,
+          0,
+          0,
+          0
+        ],
+        "portTransmittedBytes": 12842749766132,
+        "portReceivedBytes": 10090164982588
+      },
+      "after": {
+        "load1m": 2.57,
+        "cpuSome": {
+          "avg10": 0.36,
+          "avg60": 0.16,
+          "avg300": 0.18,
+          "total": 177396578.0
+        },
+        "cpuFull": {
+          "avg10": 0.0,
+          "avg60": 0.0,
+          "avg300": 0.0,
+          "total": 0.0
+        },
+        "hostCpuTicks": [
+          3285959,
+          2603,
+          1404710,
+          91987745,
+          1924016,
+          0,
+          115119,
+          0,
+          0,
+          0
+        ],
+        "portTransmittedBytes": 12842749766132,
+        "portReceivedBytes": 10090164982588
+      }
+    },
+    "coldLibrarySHA256": {
+      "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+      "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+      "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+      "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+      "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+    },
+    "phases": {
+      "boot": 0.733584,
+      "cargo": 9.568949,
+      "shaReaders": 0.920227,
+      "sort": 0.605306
+    },
+    "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+    "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+    "memTotalKiB": 16292076,
+    "launchWallSeconds": 18.230556166
+  },
+  "decision": "Keep the stock native path. Both candidates slowed the 40 unpinned readers in all three blocks. Neither accelerated all three real workloads consistently.",
+  "protectedSendPreflight": {
+    "pages": 1024,
+    "bytesPerPage": 65536,
+    "fullOriginalAndModifiedDigestsMatched": true,
+    "exclusiveMissingWrite": "A plain store followed by atomic validation directly requests exclusive authority. An ARM atomic exchange can issue a read fault plus a write upgrade.",
+    "grants": {
+      "primary": {
+        "rawSent": 2048,
+        "directRawSends": 2048
+      },
+      "secondary": {
+        "rawSent": 2048,
+        "directRawSends": 2048
+      }
+    }
+  }
+}
