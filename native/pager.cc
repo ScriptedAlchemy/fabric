@@ -326,8 +326,8 @@ class Pager {
 
   std::vector<int8_t> residency() const {
     constexpr size_t region = 65536;
-    require(primary && pageSize <= region && region % pageSize == 0 && length <= (1ULL << 32),
-            "residency hints need a wasm32 primary with host pages dividing 64 KiB");
+    require(primary && region % pageSize == 0,
+            "residency hints need a primary with paging granules dividing 64 KiB");
 #ifdef __APPLE__
     size_t hostStride = pageSize / sysconf(_SC_PAGESIZE);
     std::vector<char> resident(pages.size() * hostStride);
@@ -341,7 +341,14 @@ class Pager {
     for (size_t i = 0; i < pages.size(); ++i) {
       const auto owner = pages[i].owner.load(std::memory_order_relaxed);
       if (owner == SECONDARY) ++result[i / stride];
-      else if (owner == PRIMARY && (resident[i * hostStride] & 1)) --result[i / stride];
+      else if (owner == PRIMARY) {
+        for (size_t j = 0; j < hostStride; ++j) {
+          if (resident[i * hostStride + j] & 1) {
+            --result[i / stride];
+            break;
+          }
+        }
+      }
     }
     for (auto& vote : result) vote = (vote > 0) - (vote < 0);
     return result;

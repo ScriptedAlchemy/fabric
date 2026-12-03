@@ -98,7 +98,8 @@ try {
   const files = await readdir(directory, { recursive: true });
   assert.ok(files.every(file => !file.endsWith(".node")), "Rsbuild output must stay free of native code");
   await promisify(execFile)(process.execPath, ["scripts/build-native.mjs", directory]);
-  await promisify(execFile)(process.execPath, ["--test", "test/spark-admission.federation.mjs"], {
+  await promisify(execFile)(process.execPath, ["--test", "test/spark-admission.federation.mjs",
+    ...(["darwin", "linux"].includes(process.platform) ? ["test/residency-native.federation.mjs"] : [])], {
     env: { ...process.env, UNKERNEL_BUILD_DIR: directory },
   });
   const native = (await readdir(directory, { recursive: true })).filter(file => file.endsWith(".node"));
