@@ -10,10 +10,20 @@ export const defaultPolicy = Object.freeze({
   predictor: "window", window: 2, ownership: "off", compression: "off", measure: true,
 });
 
+// The measured settings for a direct RDMA pair, applied only once that path is
+// negotiated: "hold" or "residency", and with "-raw" pages uncompressed, which
+// the link carries faster than either host can compress them.
+export function directDefaults(defaults) {
+  if (typeof defaults !== "string") return undefined;
+  const raw = defaults.endsWith("-raw"), mode = raw ? defaults.slice(0, -4) : defaults;
+  return mode === "hold" || mode === "residency" ? { mode, raw } : undefined;
+}
+
 export function negotiatedPagePolicy(policy, defaults, peer) {
-  if (peer.kind !== "rdma" || peer.pagingPath !== "direct") return policy;
-  if (defaults !== "hold" && defaults !== "residency") return policy;
-  return { ...policy, holdUs: 200, ...(defaults === "residency" && { placement: "residency" }) };
+  const chosen = directDefaults(defaults);
+  if (!chosen || peer.kind !== "rdma" || peer.pagingPath !== "direct") return policy;
+  return { ...policy, holdUs: 200, ...(chosen.mode === "residency" && { placement: "residency" }),
+    ...(chosen.raw && { compression: "off" }) };
 }
 
 const maxPlacementMembers = 256, sectionMiB = 16;

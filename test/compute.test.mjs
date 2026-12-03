@@ -3,7 +3,9 @@ import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
+import { buffer } from "node:stream/consumers";
 import { createRequire } from "node:module";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
@@ -445,36 +447,54 @@ test("a signed direct pair offers measured defaults within the admitted geometry
   const image = { ...kernel, maxResidencyMembers: 2, memoryShape: shape };
   const host = { cores: 2, kernel: image, capabilities: { coherentPaging: { available: true }, lz4: { available: true } } };
   const leafImage = { ...image };
-  const peer = await provider({ peerKey, trustedPeers: origins, host: { ...host, kernel: leafImage, links: () => [b] },
+  const limits = { maxMemoryMiB: 8192 };
+  const peer = await provider({ peerKey, limits, trustedPeers: origins, host: { ...host, kernel: leafImage, links: () => [b] },
     coordination: () => ({ host: "127.0.0.1", port: 7000 }) });
   t.after(peer.close);
+  // A peer from before raw direct pages: the same lease without the newer field.
+  const older = createHttpServer(async (incoming, outgoing) => {
+    const body = await buffer(incoming);
+    const reply = await fetch(peer.url + incoming.url, { method: incoming.method, headers: incoming.headers, ...(body.length && { body }) });
+    const text = await reply.text();
+    outgoing.writeHead(reply.status, { "content-type": "application/json" });
+    outgoing.end(text.replace('"rawDirectDefaults":true,', ""));
+  }).listen(0, "127.0.0.1");
+  await once(older, "listening");
+  t.after(() => older.close());
+  const olderUrl = `http://127.0.0.1:${older.address().port}`;
   for (const [i, port] of ports.entries()) {
-    const root = await provider({ port, peerKey, learn: i === 1, trustedPeers: [peer.url], host: { ...host, links: () => [a] },
+    const root = await provider({ port, peerKey, limits, learn: i === 1, trustedPeers: [peer.url, olderUrl], host: { ...host, links: () => [a] },
       startJob: job => ({ exitCode: 0, defaults: job.directRdmaDefaults ?? null, policy: job.policy }) });
     t.after(root.close);
   }
-  async function request(root, overrides = {}) {
-    const response = await postRun(root, { hosts: 2, cpus: 2, peers: [{ provider: peer.url, cpus: 1 }], poolDefaults: true, ...overrides });
+  async function request(root, overrides = {}, to = peer.url) {
+    const response = await postRun(root, { hosts: 2, cpus: 2, peers: [{ provider: to, cpus: 1 }], poolDefaults: true, ...overrides });
     assert.equal(response.status, 200);
     return (await response.text()).trim().split("\n").map(line => JSON.parse(line)).find(e => e.type === "result").result;
   }
-  assert.equal((await request(origins[0])).defaults, "residency");
+  assert.equal((await request(origins[0])).defaults, "residency-raw");
+  assert.equal((await request(origins[0], {}, olderUrl)).defaults, "residency");
   const model = await request(origins[1]);
-  assert.equal(model.defaults, "hold");
+  assert.equal(model.defaults, "hold-raw");
   assert.equal(model.policy.ownership, "logistic");
   assert.equal(model.policy.compression, "lz4");
-  assert.equal((await request(origins[0], { memoryMiB: 64 })).defaults, "hold");
+  assert.equal((await request(origins[0], { memoryMiB: 64 })).defaults, "hold-raw");
+  // Above 4 GiB only a memory64 residency kernel has an owner table to steer by.
+  assert.equal((await request(origins[0], { memoryMiB: 8192 })).defaults, "hold-raw");
+  image.memory64Residency = true;
+  assert.equal((await request(origins[0], { memoryMiB: 8192 })).defaults, "residency-raw");
+  delete image.memory64Residency;
   for (const policy of [{}, { holdUs: 0 }, { compression: "off" }]) {
     assert.equal((await request(origins[0], { policy })).defaults, null);
   }
   delete image.memoryShape;
-  assert.equal((await request(origins[0])).defaults, "hold");
+  assert.equal((await request(origins[0])).defaults, "hold-raw");
   image.memoryShape = shape;
   delete leafImage.maxResidencyMembers;
-  assert.equal((await request(origins[0])).defaults, "hold");
+  assert.equal((await request(origins[0])).defaults, "hold-raw");
   leafImage.maxResidencyMembers = 2;
   delete image.maxResidencyMembers;
-  assert.equal((await request(origins[0])).defaults, "hold");
+  assert.equal((await request(origins[0])).defaults, "hold-raw");
   b.direct = false;
   assert.equal((await request(origins[0])).defaults, null);
 });
