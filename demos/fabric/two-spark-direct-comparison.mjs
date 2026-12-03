@@ -51,7 +51,7 @@ if (role === "secondary") {
       "cat /sys/devices/system/cpu/online", "cat /sys/devices/system/node/online",
       "mkdir /bench", "mount -t ext4 -o ro,noload /dev/wda /bench", "mount -t tmpfs tmpfs /bench/tmp",
       "for fs in dev proc sys; do mount -o bind /$fs /bench/$fs; done",
-      "chroot /bench /toolchain/bin/rustc -V", "sha256sum /bench/work/size.rs",
+      "chroot /bench /usr/bin/env LD_LIBRARY_PATH=/toolchain/lib /toolchain/bin/rustc -V", "sha256sum /bench/work/size.rs",
     ].join("\n")]);
     const [online, nodes, rustc, source] = setup.split("\n");
     assert.equal(online, "0-3");
@@ -59,7 +59,7 @@ if (role === "secondary") {
     assert.equal(source.split(/\s+/)[0], spec.sourceSha256);
     const before = await vm.fabric.stats();
     const t = performance.now();
-    await run("chroot", ["/bench", "/toolchain/bin/rustc", "--edition=2021", "--crate-type=rlib", "--crate-name=rspack_size",
+    await run("chroot", ["/bench", "/usr/bin/env", "LD_LIBRARY_PATH=/toolchain/lib", "/toolchain/bin/rustc", "--sysroot=/toolchain", "--edition=2021", "--crate-type=rlib", "--crate-name=rspack_size",
       "-Cdebuginfo=0", "-Ccodegen-units=1", "-Cmetadata=fabricbench", "/work/size.rs", "-o", "/tmp/librspack_size.rlib"]);
     const commandMs = Math.round(performance.now() - t);
     const after = await vm.fabric.stats();
