@@ -5,6 +5,7 @@
 test {
     _ = @import("cpu/fpu.zig");
     _ = @import("a64/tests.zig");
+    _ = @import("a64/run.zig");
     _ = @import("a64/crypto_tests.zig");
     _ = @import("a64/tests_excl.zig");
     _ = @import("a64/tests_lse.zig");

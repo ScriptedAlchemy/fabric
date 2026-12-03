@@ -174,10 +174,10 @@ fn kw_run(cpu: *Cpu, regs: *Regs) callconv(.c) u32 {
     return run(cpu, regs);
 }
 /// Sample cached translations of likely live pointers without walking or faulting guest memory.
-/// `owners` names the member that owns each 64 KiB region of a wasm32 guest
+/// `owners` names the member that owns each 64 KiB guest physical region
 /// (0 none, member + 1). Each sampled region adds 2 if writable, else 1, to
 /// `counts[member]` for members below `members`. Returns the total added.
-fn kw_residency_score(cpu: *Cpu, regs: *const Regs, owners: [*]const volatile u16, counts: [*]u16, members: u32) callconv(.c) u32 {
+fn kw_residency_score(cpu: *Cpu, regs: *const Regs, owners: [*]const volatile u16, counts: [*]u16, members: u32, regions: u64) callconv(.c) u32 {
     const pointers = regs.x[19..30].* ++ [2]u64{ regs.sp, regs.tpidr_el0 };
     var seen: [pointers.len]u64 = undefined;
     var count: usize = 0;
@@ -187,7 +187,7 @@ fn kw_residency_score(cpu: *Cpu, regs: *const Regs, owners: [*]const volatile u1
         const writable = cpu.writeFast(va, 1);
         const addr = writable orelse cpu.readFast(va, 1) orelse continue;
         const region = addr >> 16;
-        if (region >= 65536 or std.mem.indexOfScalar(u64, seen[0..count], region) != null) continue;
+        if (region >= regions or std.mem.indexOfScalar(u64, seen[0..count], region) != null) continue;
         seen[count] = region;
         count += 1;
         const owner = owners[@intCast(region)];
@@ -197,6 +197,29 @@ fn kw_residency_score(cpu: *Cpu, regs: *const Regs, owners: [*]const volatile u1
         total += weight;
     }
     return total;
+}
+
+test "residency counts high guest frames only within the kernel owner table" {
+    const allocator = std.testing.allocator;
+    const cpu = try allocator.create(Cpu);
+    defer allocator.destroy(cpu);
+    const regions = 40 * 1024 * 1024 * 1024 / 65536;
+    const owners = try allocator.alloc(u16, regions);
+    defer allocator.free(owners);
+    @memset(owners, 0);
+    const last = owners.len - 1;
+    owners[last] = 2;
+
+    var regs = std.mem.zeroes(Regs);
+    regs.sp = 0x1000;
+    cpu.priv.tlb_w[1] = .{ .tag = 1, .add = (@as(u64, last) << 16) - regs.sp };
+    var votes = [_]u16{ 0, 0 };
+    try std.testing.expectEqual(0, kw_residency_score(cpu, &regs, owners.ptr, &votes, 2, 65536));
+    try std.testing.expectEqual(0, kw_residency_score(cpu, &regs, owners.ptr, &votes, 2, 262144));
+    try std.testing.expectEqual(2, kw_residency_score(cpu, &regs, owners.ptr, &votes, 2, regions));
+    try std.testing.expectEqualSlices(u16, &.{ 0, 2 }, &votes);
+    cpu.priv.tlb_w[1].add += 65536;
+    try std.testing.expectEqual(0, kw_residency_score(cpu, &regs, owners.ptr, &votes, 2, regions));
 }
 
 fn kw_set_pgd(cpu: *Cpu, pgd: u64) callconv(.c) void {

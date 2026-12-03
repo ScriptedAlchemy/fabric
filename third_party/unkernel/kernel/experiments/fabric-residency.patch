@@ -1,10 +1,11 @@
 --- a/arch/wasm/Makefile
 +++ b/arch/wasm/Makefile
-@@ -41,6 +41,9 @@ endif
+@@ -41,6 +41,10 @@ endif
  LDFLAGS_vmlinux += --export-table
  LDFLAGS_vmlinux += --export=_start --export=ret_from_fork --export=kw_resume
  LDFLAGS_vmlinux += --export=wasm_host_irqs --export=linux_banner
 +LDFLAGS_vmlinux += --export-if-defined=kw_fabric_residency --export-if-defined=kw_fabric_epoch
++LDFLAGS_vmlinux += --export-if-defined=kw_fabric_residency_table --export-if-defined=kw_fabric_residency_regions
 +LDFLAGS_vmlinux += --export-if-defined=kw_fabric_policy --export-if-defined=kw_fabric_decisions
 +LDFLAGS_vmlinux += --export-if-defined=kw_fabric_members --export-if-defined=kw_fabric_layout
  LDFLAGS_vmlinux += --export=_end --export=kw_prof
@@ -80,22 +81,30 @@
  	 * a fresh stack: a user task switched out at the reschedule on its way
 --- a/arch/wasm/kernel/traps.c
 +++ b/arch/wasm/kernel/traps.c
-@@ -23,6 +23,136 @@
+@@ -23,6 +23,163 @@
  #include <asm/tlbflush.h>
  #include <asm/wasm.h>
  
 +#ifdef CONFIG_NUMA
 +/* The primary publishes the member that owns each 64 KiB region exclusively:
 + * 0 shared, untouched or unknown, 1 the primary, 2 + i leaf i (node 1 + i).
-+ * A wasm32 guest has at most 65536 regions. No page-table walks in the scheduler. */
++ * Sampling uses cached translations only, including on memory64. */
 +#include <linux/sizes.h>
 +#include <linux/memblock.h>
 +#include <linux/topology.h>
-+u16 kw_fabric_residency[65536] __aligned(SZ_64K);
++#ifdef KW_FABRIC_MEMORY64
++/* The host reads the count with acquire semantics before loading the full-width pointer. */
++u16 *kw_fabric_residency_table __ro_after_init;
++u64 kw_fabric_residency_regions __ro_after_init;
++#else
++u16 kw_fabric_residency[SZ_4G / SZ_64K] __aligned(SZ_64K);
++#define kw_fabric_residency_table kw_fabric_residency
++#define kw_fabric_residency_regions ARRAY_SIZE(kw_fabric_residency)
++#endif
 +u32 kw_fabric_epoch __aligned(SZ_64K);
 +/* How many members the scheduler can tell apart, for the host. */
 +const u32 kw_fabric_members = NR_CPUS < KW_FABRIC_MEMBERS ? NR_CPUS : KW_FABRIC_MEMBERS;
-+extern u32 kw_residency_score(struct kw_cpu *, const struct kw_regs *, const u16 *, u16 *, u32);
++extern u32 kw_residency_score(struct kw_cpu *, const struct kw_regs *, const u16 *, u16 *, u32, u64);
 +static_assert(MAX_NUMNODES >= KW_FABRIC_MEMBERS);
 +
 +struct kw_fabric_policy *kw_fabric_policy;
@@ -125,9 +134,27 @@
 +
 +	if (!members || members > kw_fabric_members)
 +		return;
-+	kw_fabric_policy = memblock_alloc(sizeof(*kw_fabric_policy) +
-+			pairs * (sizeof(u32) + KW_FABRIC_STRATA), SZ_64K);
-+	kw_fabric_decisions = memblock_alloc(sizeof(*kw_fabric_decisions) * members, SZ_64K);
++#ifdef KW_FABRIC_MEMORY64
++	/* Wasm memory.size returns the count of 64 KiB pages in configured guest RAM. */
++	{
++		u64 regions = wasm_memory_size();
++		size_t bytes;
++
++		if (!regions || check_mul_overflow(regions, sizeof(u16), &bytes))
++			panic("fabric residency table size overflow");
++		kw_fabric_residency_table = memblock_alloc_try_nid(bytes, SZ_64K,
++				MEMBLOCK_LOW_LIMIT, MEMBLOCK_ALLOC_ACCESSIBLE, 0);
++		if (!kw_fabric_residency_table)
++			panic("cannot allocate fabric residency table for %llu regions", regions);
++		smp_store_release(&kw_fabric_residency_regions, regions);
++	}
++#endif
++	/* Layout v2 publishes 32-bit offsets even if other physical pages exceed 4 GiB. */
++	kw_fabric_policy = memblock_alloc_try_nid(sizeof(*kw_fabric_policy) +
++			pairs * (sizeof(u32) + KW_FABRIC_STRATA), SZ_64K,
++			MEMBLOCK_LOW_LIMIT, SZ_4G, NUMA_NO_NODE);
++	kw_fabric_decisions = memblock_alloc_try_nid(sizeof(*kw_fabric_decisions) * members,
++			SZ_64K, MEMBLOCK_LOW_LIMIT, SZ_4G, NUMA_NO_NODE);
 +	if (!kw_fabric_policy || !kw_fabric_decisions)
 +		panic("cannot allocate fabric policy for %u members", members);
 +	kw_fabric_layout[0] = 2;
@@ -201,7 +228,8 @@
 +	if (!epoch || epoch == current->thread.fabric_epoch)
 +		return;
 +	current->thread.fabric_epoch = epoch;
-+	if (kw_residency_score(cpu, &regs->user, kw_fabric_residency, counts, nr_node_ids))
++	if (kw_residency_score(cpu, &regs->user, kw_fabric_residency_table, counts,
++			       nr_node_ids, kw_fabric_residency_regions))
 +		kw_record_residency_sample();
 +	kw_fabric_outcome(epoch, counts);
 +	for (i = 0; i < KW_FABRIC_SCORES && score[i]; ++i)
@@ -217,7 +245,7 @@
  /*
   * Instructions per slice; timers, host IRQs and the host yield are checked
   * between slices. The slice belongs to the CPU, not to one kw_run() call:
-@@ -199,6 +329,10 @@ resume:
+@@ -199,6 +356,10 @@ resume:
  #endif
  		ev = kw_run(cpu, &regs->user);
  		local_irq_disable();
@@ -236,7 +264,7 @@
  }
 +
 +__weak u32 kw_residency_score(struct kw_cpu *cpu, const struct kw_regs *regs, const u16 *owners,
-+			      u16 *counts, u32 members)
++			      u16 *counts, u32 members, u64 regions)
 +{
 +	return 0;
 +}

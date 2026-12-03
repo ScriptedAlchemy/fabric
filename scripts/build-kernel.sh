@@ -6,6 +6,7 @@
 #   scripts/build-kernel.sh --numa     # writes build/unkernel-numa.wasm (SMP)
 #   scripts/build-kernel.sh --numa-locality  # also isolates per-host WASI buffers
 #   scripts/build-kernel.sh --numa-residency # also accepts soft scheduling hints from the pager
+#   scripts/build-kernel.sh --numa-residency-memory64  # two-host residency hints sized to the guest RAM
 #   scripts/build-kernel.sh --numa-memory64  # NUMA SMP kernel on a 64-bit Wasm memory (> 4 GiB guests)
 #   scripts/build-kernel.sh [flavor] --cpu-online  # adds /proc/kw_cpu_online (late CPU bring-up) to any SMP flavor;
 #                                                  # writes <flavor>-cpu-online.wasm
@@ -17,14 +18,14 @@
 # builds LLVM's wasm-ld and takes the longest; later runs reuse it.
 set -euo pipefail
 usage() {
-  echo "usage: $0 [--fabric-group|--user-page-grants|--numa|--numa-locality|--numa-residency|--numa-memory64] [--cpu-online]" >&2
+  echo "usage: $0 [--fabric-group|--user-page-grants|--numa|--numa-locality|--numa-residency|--numa-residency-memory64|--numa-memory64] [--cpu-online]" >&2
   exit 2
 }
 flavor="" cpu_online=0
 for arg in "$@"; do
   case "$arg" in
     --cpu-online) cpu_online=1 ;;
-    --user-page-grants|--fabric-group|--numa|--numa-residency|--numa-locality|--numa-memory64)
+    --user-page-grants|--fabric-group|--numa|--numa-residency|--numa-residency-memory64|--numa-locality|--numa-memory64)
       [ -z "$flavor" ] || usage
       flavor="$arg" ;;
     *) usage ;;
@@ -35,6 +36,7 @@ case "$flavor" in
   --user-page-grants) base=unkernel-user-page-grants.wasm ;;
   --fabric-group) base=unkernel-fabric-group.wasm ;;
   --numa) base=unkernel-numa.wasm ;;
+  --numa-residency-memory64) base=unkernel-numa-residency-memory64.wasm ;;
   --numa-residency) base=unkernel-numa-residency.wasm ;;
   --numa-locality) base=unkernel-numa-locality.wasm ;;
   --numa-memory64) base=unkernel-numa-memory64.wasm ;;
@@ -109,10 +111,10 @@ if [ "$BASE" != unkernel.wasm ] || [ "$CPU_ONLINE" = 1 ]; then
   if [ "$BASE" != unkernel.wasm ]; then
     git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-numa.patch"
   fi
-  if [[ "$BASE" = unkernel-numa-locality.wasm || "$BASE" = unkernel-numa-residency.wasm || "$BASE" = unkernel-fabric-group.wasm ]]; then
+  if [[ "$BASE" = unkernel-numa-locality.wasm || "$BASE" = unkernel-numa-residency*.wasm || "$BASE" = unkernel-fabric-group.wasm ]]; then
     git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-wasi-locality.patch"
   fi
-  if [[ "$BASE" = unkernel-numa-residency.wasm || "$BASE" = unkernel-fabric-group.wasm ]]; then
+  if [[ "$BASE" = unkernel-numa-residency*.wasm || "$BASE" = unkernel-fabric-group.wasm ]]; then
     git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-residency.patch"
     git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-fault-locality.patch"
   fi
@@ -122,15 +124,16 @@ if [ "$BASE" != unkernel.wasm ] || [ "$CPU_ONLINE" = 1 ]; then
   if [ "$CPU_ONLINE" = 1 ]; then
     git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-cpu-online.patch"
   fi
+  if [ "$BASE" = unkernel-numa-residency-memory64.wasm ]; then export KCFLAGS="-DKW_FABRIC_MEMORY64"; fi
   KSRC="$scratch/src" KOUT_SMP="$scratch/smp" KW_BASE_OUT="$scratch/base" kernel/build.sh smp
   # The patched SMP kernel is bundled alone: the bundler pairs a UP kernel only with an SMP build of the same tree.
   if [ "$BASE" != unkernel.wasm ]; then grep -Fx CONFIG_NUMA=y "$scratch/smp/.config"; fi
-  if [[ "$BASE" = unkernel-numa-locality.wasm || "$BASE" = unkernel-numa-residency.wasm || "$BASE" = unkernel-fabric-group.wasm ]]; then
+  if [[ "$BASE" = unkernel-numa-locality.wasm || "$BASE" = unkernel-numa-residency*.wasm || "$BASE" = unkernel-fabric-group.wasm ]]; then
     cp "$scratch/smp/vmlinux.map" "/out/${OUTPUT%.wasm}.map"
   fi
   # The wasm64 vmlinux keeps 64-bit memory addressing; vmlinux32.wasm is lowered to 4 GiB.
   module="$scratch/smp/vmlinux32.wasm"
-  if [ "$BASE" = unkernel-numa-memory64.wasm ]; then module="$scratch/smp/vmlinux"; fi
+  if [[ "$BASE" = *-memory64.wasm ]]; then module="$scratch/smp/vmlinux"; fi
   node kernel/tools/bundle.mjs "$module" /out/userland/initrd.cpio.gz \
     -o "/out/$OUTPUT" --smp-cpus "$(sed -n "s/^CONFIG_NR_CPUS=//p" "$scratch/smp/.config")" --cmdline "$(cat /out/userland/cmdline.txt)" --datadisk /out/userland/kwdata.kwsparse.gz
   if [[ "$BASE" != unkernel-numa-memory64.wasm && "$BASE" != unkernel.wasm ]]; then
