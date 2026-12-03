@@ -1,0 +1,53 @@
+{
+  "sourceRevision": "07c8868736de8abeb1706f99b1ad2f2ce4d893e7",
+  "cpuSplit": [
+    2,
+    2
+  ],
+  "memoryMiB": 2560,
+  "jit": true,
+  "numa": false,
+  "paging": "direct RDMA",
+  "compression": "LZ4",
+  "input": {
+    "head": "detached",
+    "materializedCargoTomlBytes": 33381,
+    "sparseCone": [
+      ".cargo",
+      "crates",
+      "scripts",
+      "xtask"
+    ],
+    "clean": true
+  },
+  "earlierPreparedCheckouts": [
+    {
+      "run": 1,
+      "checkoutMs": 35350.967,
+      "wireBytesSent": 2880643417,
+      "waitObservations": 889660
+    },
+    {
+      "run": 4,
+      "checkoutMs": 11168.951,
+      "wireBytesSent": 1129637793,
+      "waitObservations": 305835
+    }
+  ],
+  "verificationOnly": {
+    "checkoutSourceCommit": "ef229581592459c79c29cd9022e568daaca97276",
+    "kernelSha256": "195e72844159df1d4db550bf89bcc584bd6d0f38ce2c175089388c71e731757b",
+    "runtimeCommit": "dfd0baa54bfed2c762bd955d29d68882631fc8e3",
+    "holdUs": 0,
+    "bootMs": 3978.355,
+    "mountMs": 934.493,
+    "checkoutMs": 10023.753,
+    "wireBytesSent": 1261523513,
+    "waitObservations": 337670,
+    "preparedVerificationFastPath": true,
+    "cargoStarted": false,
+    "bothEndpointsClosed": true,
+    "method": "Same prepared source template and new disk as in the four Cargo arms. The private checkpoint stopped the public workload after it returned the verified checkout and completed its measurement; both real endpoints then closed normally."
+  },
+  "measurement": "Both earlier zero-hold boots reused the same checkout; their clone phase reran sparse-checkout, detached checkout and sync. The new helper verified the held revision and returned without those writes. A single verification-only run does not isolate the speedup from host and scheduling variation."
+}
