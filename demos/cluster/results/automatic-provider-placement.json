@@ -120,5 +120,14 @@
         }
       }
     }
+  },
+  "fiveLocalMembers": {
+    "memberProcesses": 5,
+    "host": "One Apple Silicon Mac, five independent Node processes over Unix sockets",
+    "guestCpus": "0-4",
+    "guestMemoryMiB": 384,
+    "output": "5 CPUs updated one heap counter to 5120",
+    "bootAndProbeMs": 159756,
+    "allProcessesExited": true
   }
 }
