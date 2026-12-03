@@ -341,13 +341,13 @@ Keeping that hold, raw pages gave the fastest build on this RDMA link. Fabric's 
 
 One Linux guest ran on both Sparks with CPUs 0–9 supplied by the primary and 10–19 by its peer. Two pairs of fresh guests ran in opposite orders, using the same kernel, 2,560 MiB of flat memory, direct RDMA, raw pages and a 200 µs hold. Linux scheduled all work freely. [Guest CPU samples, all checksums and transport receipts](results/rspack-two-spark-cpu-scaling.json)
 
-| Median across both boots | 2+2 vCPUs | 10+10 vCPUs |
-| --- | ---: | ---: |
-| Cold Cargo build, five libraries | 57.24 s | 60.08 s |
-| Cargo page payload across hosts | 65.45 GB | 111.37 GB |
-| 20 concurrent SHA-256 readers of one 16 MiB file | 5.79 s | 2.56 s |
+| Median across both boots | 2+2 vCPUs | 10+10 vCPUs | 20 vCPUs on one Spark |
+| --- | ---: | ---: | ---: |
+| Cold Cargo build, five libraries | 57.24 s | 60.08 s | 8.70 s |
+| Cargo page payload across hosts | 65.45 GB | 111.37 GB | 0 GB |
+| 20 concurrent SHA-256 readers of one 16 MiB file | 5.79 s | 2.56 s | 0.47 s |
 
-The wider guest finished the parallel hash workload 2.26× faster. The compiler appeared on 19 distinct vCPUs in each 20-vCPU run, but this small dependency graph took about 5% longer and transferred 70% more data. All four builds and all 80 reader outputs matched their references.
+The wider distributed guest finished the parallel hash workload 2.26× faster. The compiler appeared on 19 distinct vCPUs in each 10+10 run, but this small dependency graph took about 5% longer and transferred 70% more data. Two additional fresh runs of the same 20-vCPU guest on the primary Spark eliminated remote page traffic. They completed Cargo 6.90× faster and the hash workload 5.48× faster than the 10+10 layout. All six builds and 120 reader outputs matched their references. [Single-Spark comparison](results/rspack-one-versus-two-sparks.json)
 
 On a kernel that publishes page residency, both Sparks can keep their vCPUs online while Linux favors idle CPUs near a waking task's memory. Four fresh 10+10 boots exposed two NUMA nodes on that same kernel. Enabling residency placement cut the cold Cargo phase from 54.10 to 23.11 s and from 67.32 to 40.38 s in reverse order. The two enabled runs redirected 350 and 404 wakeups during compilation and sent 32.38 and 71.46 GB of page payload. The controls recorded zero redirects and sent 101.17 and 136.25 GB. All five library digests agreed. The read-only hash control took 1.15–1.26 s with NUMA alone and 1.18–1.27 s with residency placement. The two-host launcher uses `numa: true, residencyAffinity: true`; through the managed provider request `policy.placement: "residency"`. [10+10 placement trials](results/rspack-two-spark-residency.json)
 
