@@ -7,6 +7,7 @@ const now = () => performance.timeOrigin + performance.now();
 function check(test, message) { if (!test) throw new Error(message); }
 function channel(stream) {
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  stream.once("close", () => lines.close());
   const messages = lines[Symbol.asyncIterator]();
   return {
     send(message) { stream.write(JSON.stringify(message) + "\n"); },
@@ -30,9 +31,14 @@ export async function joinGroup({ transport, members, assetBase: base, onRegionO
   const controller = new AbortController();
   const stop = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
   const links = [];
+  const destroy = link => { link.control.destroy(); link.paging.destroy(); };
+  const abortLinks = () => links.forEach(destroy);
+  stop.addEventListener("abort", abortLinks, { once: true });
   const open = async (role, transport) => {
+    stop.throwIfAborted();
     const link = await openPeer(role, { ...transport, paging: "bridge" }, { base, signal: stop });
     links.push(link);
+    if (stop.aborted) { destroy(link); throw stop.reason; }
     return link;
   };
   const opening = [open("secondary", transport), ...members.map(m => open("primary", m.transport))];
@@ -134,10 +140,12 @@ export async function joinGroup({ transport, members, assetBase: base, onRegionO
     await Promise.all([routePages(upstream.paging, down.map(l => l.paging), stop, onRegionOwners),
       upstreamControl(), ...children.map(downstreamControl)]);
     outcome = ranges;
+  } catch (error) {
+    throw stop.aborted ? stop.reason : error;
   } finally {
     controller.abort();
     await Promise.allSettled(opening);
-    for (const link of links) { link.control.destroy(); link.paging.destroy(); }
+    stop.removeEventListener("abort", abortLinks);
     receipts = await Promise.all(links.map(link => link.close()));
   }
   return { members: outcome, receipts };

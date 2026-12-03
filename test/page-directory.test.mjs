@@ -237,3 +237,47 @@ test("group peer samples the directory process over IPC and cancels pending read
   await assert.rejects(peer.regionOwners(), /test stop/);
   await closing;
 });
+
+test("an aborted group releases every stream while waiting for the member hellos", { timeout: 3000 }, async t => {
+  const { joinGroup } = await import("../federation/fabric/group.mjs");
+  const dir = await mkdtemp(join(tmpdir(), "uk-group-abort-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const controller = new AbortController();
+  const transports = [0, 1, 2].map(n => ({ kind: "unix", directory: join(dir, String(n)) }));
+  await Promise.all(transports.map(({ directory }) => mkdir(directory, { mode: 0o700 })));
+  const done = joinGroup({ transport: transports[0],
+    members: transports.slice(1).map(transport => ({ transport, cpus: 1 })) }, controller.signal);
+  const endpoints = await Promise.all(transports.map((transport, i) =>
+    openPeer(i ? "secondary" : "primary", transport, { signal: t.signal })));
+  t.after(() => Promise.all(endpoints.map(peer => peer.close())));
+  const closed = endpoints.flatMap(peer => [peer.control, peer.paging]).map(socket => {
+    socket.resume();
+    return once(socket, "close");
+  });
+  const reason = new Error("provider disconnected during admission");
+  controller.abort(reason);
+  await assert.rejects(done, error => error === reason);
+  await Promise.all(closed);
+});
+
+test("the directory releases its private socket path when its owner process disconnects", { timeout: 5000 }, async t => {
+  const { fork } = await import("node:child_process");
+  const { stat } = await import("node:fs/promises");
+  const dir = await mkdtemp(join(tmpdir(), "uk-owner-exit-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const directory = join(dir, "upstream");
+  await mkdir(directory, { mode: 0o700 });
+  const members = [1, 2].map(i => ({ cpus: 1, transport: { kind: "unix", directory: join(dir, String(i)) } }));
+  for (const member of members) await mkdir(member.transport.directory, { mode: 0o700 });
+  const worker = fork(new URL("../federation/fabric/group-worker.mjs", import.meta.url), [], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  const exited = once(worker, "exit");
+  t.after(async () => { worker.kill(); await exited; });
+  worker.send({ type: "start", options: { members, directory } });
+  const [up, ...leaves] = await Promise.all([openPeer("primary", { kind: "unix", directory }, { signal: t.signal }),
+    ...members.map(m => openPeer("secondary", m.transport, { signal: t.signal }))]);
+  t.after(() => Promise.all([up, ...leaves].map(peer => peer.close())));
+  worker.disconnect();
+  assert.deepEqual(await exited, [0, null]);
+  await assert.rejects(stat(directory), { code: "ENOENT" });
+  for (const member of members) assert.ok((await stat(member.transport.directory)).isDirectory());
+});
