@@ -1,5 +1,4 @@
-// Run as guest root with two vCPUs. CPU 1 first-touches anonymous memory,
-// then the page frame numbers distinguish high guest RAM from high virtual addresses.
+// Run as guest root to read the physical frames from pagemap.
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <inttypes.h>
@@ -36,11 +35,16 @@ static uint64_t physical_page(int pagemap, const volatile void *address, size_t 
 }
 
 int main(void) {
+    cpu_set_t allowed;
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) || !CPU_ISSET(0, &allowed)) return 1;
+    int peer_cpu = CPU_SETSIZE - 1;
+    while (peer_cpu > 0 && !CPU_ISSET(peer_cpu, &allowed)) peer_cpu--;
+    if (peer_cpu == 0) { fputs("two online CPUs required\n", stderr); return 1; }
     const size_t length = 65536;
     const long page_size = sysconf(_SC_PAGESIZE);
     const uint64_t seed = UINT64_C(0x61ea972cac5e7203);
     if (page_size <= 0 || length % (size_t)page_size) return 1;
-    pin(1);
+    pin(peer_cpu);
     unsigned char *mapping = mmap(NULL, length, PROT_READ | PROT_WRITE,
                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mapping == MAP_FAILED) { perror("mmap"); return 1; }
@@ -62,7 +66,7 @@ int main(void) {
             *word != seed + offset) return 2;
         *word = ~(seed + offset);
     }
-    pin(1);
+    pin(peer_cpu);
     for (size_t offset = 0; offset < length; offset += page_size) {
         volatile uint64_t *word = (volatile uint64_t *)(mapping + offset);
         if (physical_page(pagemap, word, page_size) != pages[offset / page_size] ||
@@ -70,7 +74,7 @@ int main(void) {
     }
     close(pagemap);
     printf("physical-min=0x%" PRIx64 " physical-max-page=0x%" PRIx64
-           " Linux-pages=%zu page-bytes=%ld writes=1,0 verifies=0,1\n",
-           lowest, highest, length / page_size, page_size);
+           " Linux-pages=%zu page-bytes=%ld writes=%d,0 verifies=0,%d\n",
+           lowest, highest, length / page_size, page_size, peer_cpu, peer_cpu);
     return 0;
 }

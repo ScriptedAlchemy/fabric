@@ -1,5 +1,7 @@
 # Paging and compression on two Sparks
 
+Run two-Spark guest workloads at **40 vCPUs, 20 per Spark**, using a kernel that can bring all 40 online. Verify the guest reports `0-39` before timing the workload. Smaller layouts in the results below are historical measurements.
+
 Both hosts used NVIDIA GB10, AArch64 Linux with 64 KiB host pages and Node v26.13.1. The initial cold-read tests used a private SSH-forwarded paging stream over the direct link. The later RDMA tests identify their transport in each section. Timings include existing machine activity. Payload counts cover page contents and the compressed length prefix. SSH, control frames and packet headers add overhead.
 
 ## Cold reads
@@ -24,7 +26,7 @@ node native/read-ahead-bench.mjs primary "$LOCAL_DIR" native/pager.node 256 4
 
 Build the optional kernel with `scripts/build-kernel.sh --numa`. Use the resulting `build/unkernel-numa.wasm` as `UNKERNEL_KERNEL_FILE` when building the Federation remote on both hosts. The standard boot instructions apply. `PAGER_NUMA=1` on the primary enables two Linux NUMA nodes and verifies vCPU membership against the host split. Linux assigns the lower and upper halves of guest physical memory to the two nodes. The pager can move ownership after a fault. A guest node ID describes Linux allocation and CPU affinity, and does not guarantee that a physical copy stays on that Spark.
 
-Compile `demos/cluster/locality.c` as a static ARM64 executable with `cc -std=c11 -O2 -static -pthread`. Pass this executable to the primary in place of `threads`. Set `PAGER_BENCH=1` on both hosts. The workload matrix uses four vCPUs (two per host) and 320 MiB of guest RAM. With `PAGER_READ_AHEAD=1` each host can issue up to two speculative read requests after a sequence of forward page misses. With `PAGER_COMPRESSION=1` on both hosts, the pager negotiates raw LZ4 block compression and sends the original page whenever it would be smaller. CPU compression needs `liblz4.so.1`.
+Compile `demos/cluster/locality.c` as a static ARM64 executable with `cc -std=c11 -O2 -static -pthread`. Pass this executable to the primary in place of `threads`. Set `PAGER_BENCH=1` on both hosts. The historical matrix below used four vCPUs (two per host) and 320 MiB of guest RAM. With `PAGER_READ_AHEAD=1` each host can issue up to two speculative read requests after a sequence of forward page misses. With `PAGER_COMPRESSION=1` on both hosts, the pager negotiates raw LZ4 block compression and sends the original page whenever it would be smaller. CPU compression needs `liblz4.so.1`.
 
 The scan reads a word every 64 KiB of guest virtual address space. The counter tests perform 100,000 checked increments. They cover one shared address, two adjacent counters and two counters 64 KiB apart in **guest virtual memory**. `cpu=1` places both writers on the first host, `cpu=3` splits them, and `cpu=-1` lets the guest choose. The program checks pinned affinity and records each writer’s finishing CPU. The guest timer includes scheduling and joining the threads. Host command time also includes starting the program.
 
@@ -46,7 +48,7 @@ The two-host `demos/fabric/host.mjs` benchmark uses the machine's negotiated gue
 
 Four fresh 256 MiB Linux guests ran on an Apple M1 Ultra with Node 26.12.1, using two separate Node processes connected by a Unix socket and one guest CPU per process. With the stock SDK and kernel SHA-256 `b116e5c2b5c266dd511b190126b8c52573b7b1bee2c165d80304254cc4344f89`, BusyBox `sha256sum` hashing its own executable twelve times in one invocation took 1.88 and 1.95 s in the interpreter, versus 0.39 and 0.41 s with the JIT. The `gzip -1 -c /bin/busybox | gzip -dc | sha256sum` pipeline varied from 3.61 to 11.22 s across interpreter runs and 4.83 to 6.43 s with the JIT. All hash outputs matched and pinned threads on CPUs 0 and 1 updated the same heap counter to 2,048 in each guest. The CPU hashing result was repeatable. The gzip timings overlap. [Per-run times and output hashes](results/guest-jit-local.csv)
 
-To repeat, run the benchmark hosts with a shared Unix transport directory, `cpus: 2`, `primaryCpus: 1`, `memoryMiB: 256`, `numa: false`, and compression, ownership and predictor set to `off`. Use the static AArch64 build of `demos/cluster/threads.c` for `threads`, `phases: ["pinned"]`, and the two commands above. Alternate fresh boots in interpreter, negotiated, negotiated, interpreter order. A separate two-Spark 40-vCPU trial also measured the public negotiated mode. [Two-Spark JIT measurements](results/public-jit.csv)
+To repeat the local Mac compatibility test, run both benchmark processes on the same Mac with a shared Unix transport directory, `cpus: 2`, `primaryCpus: 1`, `memoryMiB: 256`, `numa: false`, and compression, ownership and predictor set to `off`. Use the static AArch64 build of `demos/cluster/threads.c` for `threads`, `phases: ["pinned"]`, and the two commands above. Alternate fresh boots in interpreter, negotiated, negotiated, interpreter order. A separate two-Spark 40-vCPU trial also measured the public negotiated mode. [Two-Spark JIT measurements](results/public-jit.csv)
 
 ## Reproduce the 40-vCPU comparison
 
@@ -116,7 +118,7 @@ node scripts/fabric-launch.mjs --primary ./ssh-primary --secondary ./ssh-seconda
 node demos/fabric/report.mjs fabric.jsonl > results/fabric-trials.csv
 ```
 
-A spec names `manifest`, `kernel`, `cpus`, `primaryCpus`, `memoryMiB`, `numa`, `units`, `policy` (`predictor`, `window`, `compression`), `compiler`, `threads`, and `transport` with per-role `peerAddress`. The RDMA lend test runs with `--program demos/fabric/lend.mjs`.
+The two-Spark guest spec uses `cpus: 40` and `primaryCpus: 20`. It also names `manifest`, `kernel`, `memoryMiB`, `numa`, `units`, `policy` (`predictor`, `window`, `compression`), `compiler`, `threads`, and `transport` with per-role `peerAddress`. The RDMA lend test runs with `--program demos/fabric/lend.mjs`.
 
 ## Direct RDMA paging
 
@@ -245,7 +247,7 @@ V8 in Node 26.13.1 on both Sparks rejects any memory64 maximum above 262,144 pag
 
 One 16 GiB Linux guest spanned two ASUS GX10 Spark-class systems over RoCE v2, with one vCPU on each host. Linux reported 16,486,100 kB of usable RAM. CPU 1 wrote a 64-bit value on each of sixteen 4 KiB pages. CPU 0 checked and inverted the values, and CPU 1 read them back. On all three passes, guest `/proc/self/pagemap` identified the same physical frames between `0x3f74a7000` and `0x3f74b6000` (about 15.86 GiB). The test touched 128 distinct application bytes in a 64 KiB mapping. A sweep of all usable RAM remains unmeasured. [Probe](../fabric/high-physical.c) · [Spark and Mac results](results/memory64-high-physical.json)
 
-To repeat the bounded test, compile the probe as a static Linux/AArch64 executable (`cc -std=c11 -O2 -static high-physical.c -o high-physical`). Supply the same memory64 SMP image to `machine.boot({kernel, cpus: 2, memoryMiB: 16384, fabric: {primaryCpus: 1, numa: true, transport}})` and `machine.join({kernel, fabric: {maxMemoryMiB: 16384, transport}})`. Run the probe as guest root so it can read page frame numbers. For a larger working set, `demos/fabric/touch.c` writes and cross-checks one word on each 4 KiB page in a requested number of MiB.
+The probe requires guest root to read page frame numbers. Compile it with `cc -std=c11 -O2 -static high-physical.c -o high-physical` on Linux/AArch64. It alternates between CPU 0 and the highest CPU in its affinity mask. A new two-Spark run requires a memory64 kernel supporting 40 online CPUs and 16 GiB, with CPUs 0–19 on the primary and 20–39 on the peer. The archived measurement used the smaller layout above. For a larger working set, `demos/fabric/touch.c` writes and cross-checks one word on each 4 KiB page in a requested number of MiB.
 
 ### Sparse 200 GiB engine test
 
@@ -313,7 +315,7 @@ With all 20 host cores available, no host affinity override, and Cargo selecting
 
 Three interleaved rounds tested the updated AArch64 emulator on the same Spark and workload. Each trial booted a new 20-vCPU NUMA/locality guest, removed the previous Cargo target inside its dedicated test disk and hashed the resulting library. All nine hashes matched. Cargo reported 8.80, 8.90 and 8.93 s with the released SDK and original kernel. With the SDK and kernel built from upstream `c17c6b7`, with the Fabric CPU limit from the kernel configuration, it reported 8.81, 8.69 and 8.50 s. With JIT chaining disabled on that build it reported 8.66, 8.73 and 8.79 s. The median moved from 8.90 to 8.69 seconds. The small sample and overlapping times leave the independent effect of JIT chaining unresolved. Three fresh boots of the final NUMA/locality bundle produced the same library in 9.03, 8.64 and 8.67 seconds. Linux reported CPUs 0–19 in each boot.
 
-To use single-host placement, build a Node remote with a kernel supporting the host's vCPU count, then run the following with a prepared disk that is idle. The command runs the full Rust workload by default. Set `PAGER_RSPACK_PREFLIGHT=1` for the lexer alone. Cargo chooses its job count unless the caller explicitly supplies `CARGO_BUILD_JOBS` (use 2 to reproduce the older two-job runs).
+To use single-host placement, build a Node remote with a kernel supporting the host's vCPU count, then run the following with a prepared disk that is idle. The command runs the full Rust workload by default. Set `PAGER_RSPACK_PREFLIGHT=1` for the lexer alone. Cargo chooses its job count unless the caller explicitly supplies `CARGO_BUILD_JOBS`.
 
 ```sh
 node demos/cluster/rspack-local.mjs dist/node/mf-manifest.json /path/to/rspack-build.img
@@ -324,14 +326,15 @@ To build across two providers, use the [two-host launcher](#running-a-two-host-c
 ```json
 {
   "phases": ["rspack"],
-  "rspackPreflight": true,
-  "memoryMiB": 2560,
+  "cpus": 40,
+  "primaryCpus": 20,
+  "memoryMiB": 3840,
   "policy": { "predictor": "off", "compression": "off", "holdUs": 200 },
   "primary": { "rspackDisk": "/path/to/rspack-build.img" }
 }
 ```
 
-The preflight builds the CSS lexer and its dependencies and hashes the library named by Cargo. Omit `rspackPreflight` for the full `rspack` crate and set the launcher's `--timeout` to cover the build. Cargo chooses its own parallelism. The boot receipt records the negotiated paging transport and JIT state. In a separate four-vCPU trial, direct RDMA compiled one Rspack source file 1.60× and 1.66× faster than bridged RDMA in alternating pairs. [Identical artifacts, timings and page waits](results/two-spark-direct-comparison.json)
+The preflight builds the CSS lexer and its dependencies and hashes the library named by Cargo. The example builds the full `rspack` crate. Set the launcher's `--timeout` to cover the build. Set `rspackPreflight: true` for a lexer-only run at the same CPU count. Cargo chooses its own parallelism. The boot receipt records the negotiated paging transport and JIT state. In a separate four-vCPU trial, direct RDMA compiled one Rspack source file 1.60× and 1.66× faster than bridged RDMA in alternating pairs. [Identical artifacts, timings and page waits](results/two-spark-direct-comparison.json)
 
 On two Sparks with two vCPUs each, a fixed 200 µs hold reduced the median cold Cargo phase from 366.4 s to 157.2 s. Both guest builds with the hold finished faster than either control. Median compressed page payload fell from 71.66 GB to 23.52 GB, and observed page waits fell from 11.47 million to 2.94 million. All five libraries matched byte for byte in four fresh guests. Each arm used direct RDMA, flat guest memory, JIT, LZ4 and automatic Cargo parallelism. [Four-run ownership-hold comparison](results/rspack-direct-hold.json)
 
@@ -357,7 +360,7 @@ The public two-host `machine.run` also booted the rebuilt NUMA/locality kernel w
 
 ### Scheduling from page residency
 
-Build the experimental kernel with `scripts/build-kernel.sh --numa-residency`, then set `UNKERNEL_KERNEL_FILE=build/unkernel-numa-residency.wasm` when building the Federation remote. Build the native pager on each Spark. Pass `numa: true, residencyAffinity: true` in the primary's `fabric` options. Omit `cpus` and `primaryCpus` to use both offers. Read `/proc/kwmove` inside the guest for the number of nonzero residency samples and scheduler redirections.
+Build the experimental kernel with `scripts/build-kernel.sh --numa-residency`, then set `UNKERNEL_KERNEL_FILE=build/unkernel-numa-residency.wasm` when building the Federation remote. Build the native pager on each Spark. Pass `numa: true, residencyAffinity: true` in the primary's `fabric` options. Set `cpus: 40` and `primaryCpus: 20` to request the full two-Spark layout. Read `/proc/kwmove` inside the guest for the number of nonzero residency samples and scheduler redirections.
 
 The primary pager samples exclusive page ownership every two seconds. It filters out untouched primary pages and gives shared regions no vote. At a slice boundary, the emulator looks up distinct 64 KiB regions referenced by the task's stack, thread-local storage and callee-saved registers using its existing data translations. The Linux scheduler uses the resulting decaying score to prefer an eligible idle CPU on the indicated NUMA node. The score leaves the task's affinity mask intact. The experimental table covers up to 4 GiB.
 

@@ -153,7 +153,8 @@ const response = await fetch("https://compute-a.example:7700/v1/runs", {
     command: "sh",
     args: ["-c", "uname -m; nproc"],
     hosts: 2,
-    peers: [{ provider: "https://compute-b.example:7700" }],
+    cpus: 40,
+    peers: [{ provider: "https://compute-b.example:7700", cpus: 20 }],
   }),
   signal,
 });
@@ -234,10 +235,12 @@ For a guest you manage directly, pass `fabric.members` to `machine.boot`. Each m
 
 ### One guest across two hosts
 
+The two-Spark workload runs with 40 online guest vCPUs. Each provider must have 20 available cores and serve a kernel that supports at least 40 vCPUs. Linux reports CPUs 0–39.
+
 ```js
 const machine = await federation.loadRemote("unkernel_remote/machine");
 // Secondary host: lend 20 cores and 2 GiB of page frames to a guest booted elsewhere.
-await machine.join({ fabric: { transport, policy, maxMemoryMiB: 2048 } });
+await machine.join({ kernel, fabric: { transport, policy, maxMemoryMiB: 2048 } });
 // Primary host: boot CPUs 0-19 here and 20-39 on the secondary.
 const vm = await machine.boot({ cpus: 40, memoryMiB: 2048, kernel, fabric: {
   transport, policy: { predictor: "off", compression: "lz4" }, numa: true, primaryCpus: 20 } });
@@ -247,11 +250,11 @@ console.log(await vm.fabric.stats());       // both endpoints' pager counters
 
 With the residency kernel, `residencyAffinity: true` lets Linux wake a task on the host that owns its memory. Adding the experimental `placement: "learned"` prices staying against moving from the measured page wait and calibrates that decision from its outcomes while the guest runs. `vm.fabric.placement` reports the statistics and the strata table ([details](demos/cluster/BENCHMARKS.md#cost-based-wake-up-placement)).
 
-Set `policy.placement` to `"residency"` to use the fixed wake-up rule through the pool or a named provider. Linux considers eligible idle CPUs near the task's sampled memory and respects its affinity mask. These two connected providers each supply ten vCPUs to one guest:
+Set `policy.placement` to `"residency"` to use the fixed wake-up rule through the pool or a named provider. Linux considers eligible idle CPUs near the task's sampled memory and respects its affinity mask. Each Spark supplies 20 vCPUs to the same guest.
 
 ```js
 const result = await sparkA.run("nproc", [], {
-  cpus: 20, peers: [{ url: sparkB.url, cpus: 10 }], policy: { placement: "residency" },
+  cpus: 40, peers: [{ url: sparkB.url, cpus: 20 }], policy: { placement: "residency" },
 });
 console.log(result.stdout, result.fabric.placement.kwmove.residency_redirects);
 ```
@@ -418,10 +421,10 @@ For per-command measurements, set `policy.measurePhases` to capture `result.fabr
 
 For a demand-only measurement with online training, set `speculativeOwnership: false` alongside `ownership: "logistic"`. The pager trains and saves the same weights while requesting writes only on actual write faults.
 
-To enable learning, both hosts pass `policy: { ownership: "logistic" }`. To resume training between boots, the primary supplies `fabric.modelPath` in an existing private directory. The fabric atomically updates one SQLite row holding all participating hosts’ model states as the guest runs. Reopening it with the same kernel and machine shape restores their training state. With learned wake-up placement, a changed member layout can reuse placement outcomes keyed by host pair under the same kernel. The native page models start fresh for that layout because their page addresses and member slots have changed. The previous row stays intact until the new guest saves its first checkpoint. Existing 91-coefficient checkpoints seed the larger model on the first boot. Use `vm.fabric.ownership` to read the primary's weights or run predictions with them.
+To enable learning, both hosts pass `policy: { ownership: "logistic" }`. To resume training between boots, the primary supplies `fabric.modelPath` in an existing private directory. The fabric atomically updates one SQLite row holding all participating hosts’ model states as the guest runs. Reopening it with the same kernel and machine shape restores their training state. With learned wake-up placement, a changed member layout can reuse placement outcomes keyed by host pair under the same kernel. The native page models start fresh for that layout because their page addresses and member slots have changed. For a two-host kernel or geometry change, set `fabric.modelTransferFrom` to the exact previous `{ kernel, cpus, primaryCpus, memoryMiB, numa }`, using the kernel SHA-256. Each host carries over its observation count and address-independent ownership coefficients. Page scores, address-dependent weights, link costs and placement history start fresh. The existing row stays intact until the new guest verifies its topology and saves its first checkpoint. Existing 91-coefficient checkpoints seed the larger model on the first boot. Use `vm.fabric.ownership` to read the primary's weights or run predictions with them.
 
 ```js
-const vm = await machine.boot({ cpus: 4, memoryMiB: 768, fabric: { transport, modelPath,
+const vm = await machine.boot({ kernel, cpus: 40, memoryMiB: 3840, fabric: { transport, primaryCpus: 20, modelPath,
   policy: { ownership: "logistic", latencyAware: true, compression: "lz4" } } });
 vm.fabric.ownership.model;                       // { restored, checkpoints }
 const weights = vm.fabric.ownership.weights();   // the primary's current parameters
