@@ -73,9 +73,11 @@ export async function runCommand(boot, hostName, command, args = [], options = {
       catch (error) { throw signal?.aborted ? abortReason(signal) : error; }
     };
     // Ask Linux what it brought up rather than trusting the request.
-    const probe = await exec(...guestProbe);
-    const where = placement(vm, { hostName, cpus, memoryMiB, guest: parseGuestProbe(probe.stdout),
-      kernelCpuLimit: kernel === undefined ? bundledCpuLimit : kernelCpuLimit(kernel) });
+    const cpuLimit = kernel === undefined ? bundledCpuLimit : kernelCpuLimit(kernel);
+    const probe = async () => placement(vm, { hostName, cpus, memoryMiB,
+      guest: parseGuestProbe((await exec(...guestProbe)).stdout), kernelCpuLimit: cpuLimit });
+    let where = await probe();
+    const closeMembership = options.onVm?.(vm);
     emit("booted", { bootMs, placement: where });
     signal?.throwIfAborted();
     emit("exec", { command, args });
@@ -83,6 +85,7 @@ export async function runCommand(boot, hostName, command, args = [], options = {
     const execStarted = performance.now();
     const result = await exec(command, args, { input, env, cwd, user });
     const execMs = ms(execStarted);
+    await closeMembership?.();
     const fabricInfo = vm.fabric && { policy: vm.fabric.policy, ...(beforeExec && { beforeExec }),
       stats: await vm.fabric.stats().catch(() => undefined) };
     if (vm.fabric?.placement) {
@@ -91,6 +94,7 @@ export async function runCommand(boot, hostName, command, args = [], options = {
       fabricInfo.placement = { ...vm.fabric.placement.stats(), strata: vm.fabric.placement.strata(),
         kwmove: Object.fromEntries([...counters.stdout.matchAll(/(\w+) (\d+)/g)].map(([, key, value]) => [key, Number(value)])) };
     }
+    if (fabric?.reserve?.length) where = await probe();
     const stopMs = await stop();
     return { command, args, exitCode: result.exitCode, signal: result.signal, stdout: result.stdout, stderr: result.stderr,
       placement: where, timing: { bootMs, execMs, stopMs, totalMs: ms(started) },

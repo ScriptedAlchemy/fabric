@@ -487,3 +487,108 @@ test("explicit CPU grants that exceed usable guest RAM fail before contacting th
   assert.match(error.message, /at least 168 MiB/);
   assert.equal((await advert(root.url)).active, 0);
 });
+
+test("a run admits trusted late members only into its reserved slots", async t => {
+  const port = await portForProvider(), primary = `http://127.0.0.1:${port}`;
+  const hotKernel = { ...kernel, cpuHotplug: true };
+  const host = { name: "managed", cores: 4, kernel: hotKernel, capabilities: { coherentPaging: { available: true } } };
+  const opts = { peerKey, trustedPeers: [primary], host, coordination: () => ({ host: "127.0.0.1", port: 7000 }) };
+  const a = await provider(opts), b = await provider(opts);
+  const mismatch = await provider({ ...opts, host: { ...host, kernel: { ...hotKernel, digest: "other" } } });
+  for (const peer of [a, b, mismatch]) t.after(peer.close);
+  const booted = Promise.withResolvers(), finish = Promise.withResolvers(), started = Promise.withResolvers(), activate = Promise.withResolvers();
+  const calls = [];
+  const leader = await provider({ port, peerKey, trustedPeers: [a.url, b.url, mismatch.url], host, limits: { maxCpus: 6 },
+    async startJob(job, { registerMembership, onEvent }) {
+      assert.equal(job.primaryCpus, 2);
+      assert.equal(job.cpus, 4);
+      assert.deepEqual(job.reserve, [{ slot: "west", cpus: 1 }]);
+      registerMembership(async (slot, peer) => {
+        calls.push(peer?.lease);
+        assert.equal(slot, "west");
+        if (calls.length === 1) throw new Error("failed before first CPU start");
+        if (calls.length === 2) {
+          assert.equal(peer.provider, b.url);
+          started.resolve();
+          await activate.promise;
+          throw Object.assign(new Error("Linux online check timed out"), { memberActive: true, member: { host: "late" } });
+        }
+        assert.equal(peer, undefined);
+        return { host: "late", first: 3, count: 1 };
+      });
+      onEvent({ type: "booted" });
+      await finish.promise;
+      registerMembership(undefined);
+      return { exitCode: 0, placement: {} };
+    } });
+  t.after(leader.close);
+  const api = connect(primary, { token });
+  let id;
+  const run = api.run("wait", [], { cpus: 4, peers: [{ url: a.url, cpus: 1 }], reserve: [{ slot: "west", cpus: 1 }],
+    onEvent(e) {
+      if (e.type === "accepted") id = e.id;
+      if (e.type === "booted") booted.resolve();
+    } });
+  try {
+    await Promise.race([booted.promise, run.then(() => assert.fail("guest exited before boot"))]);
+    const add = (provider, slot = "west") => api.addMember(id, { slot, provider });
+    await assert.rejects(connect(primary, { token: "other" }).addMember(id, { slot: "west", provider: b.url }), { status: 401 });
+    await assert.rejects(add("http://unknown.test"), { status: 403 });
+    await assert.rejects(add(b.url, "north"), { status: 400 });
+    await assert.rejects(add(a.url), { status: 409 });
+    await assert.rejects(add(mismatch.url), { status: 412 });
+    await assert.rejects(add(b.url), /before first CPU start/);
+    assert.equal((await advert(b.url)).active, 0);
+    const joining = add(b.url);
+    await started.promise;
+    await assert.rejects(add(b.url), { status: 409 });
+    activate.resolve();
+    await assert.rejects(joining, { memberActive: true, status: 409 });
+    assert.equal((await advert(b.url)).active, 1);
+    assert.deepEqual(await add(b.url), { host: "late", first: 3, count: 1 });
+    await assert.rejects(add(b.url), { status: 409 });
+    assert.equal(calls.length, 3);
+    assert.notEqual(calls[0], calls[1]);
+  } finally {
+    activate.resolve(); finish.resolve();
+    await run;
+  }
+  assert.equal((await advert(b.url)).active, 0);
+  await assert.rejects(api.addMember(id, { slot: "west", provider: b.url }), { status: 404 });
+});
+
+test("a reserved run takes its last CPU count and members from the live guest", async () => {
+  let online = 2, execs = 0;
+  const vm = { memoryMiB: 256, fabric: { hosts: { primary: "one" }, cpus: { primary: [0, 0] },
+    members: [{ host: "two", first: 1, count: 1 }], transport: {}, stats: async () => ({}) },
+    stop: async () => {}, async exec(command) {
+      if (command === "wait") {
+        vm.fabric.members.push({ host: "three", first: 2, count: 1 });
+        online++; execs++;
+      }
+      return { stdout: `0-${online - 1}\nMemTotal: 160000 kB\n`, exitCode: 0 };
+    } };
+  let ready;
+  const run = await runCommand(async () => vm, "one", "wait", [], { cpus: 3, fabric: { reserve: [{ slot: "west", cpus: 1 }] },
+    onVm(value) { ready = value; } });
+  assert.equal(ready, vm);
+  assert.equal(execs, 1);
+  assert.equal(run.placement.guest.onlineCpus, 3);
+  assert.deepEqual(run.placement.hosts.map(h => h.name), ["one", "two", "three"]);
+});
+
+test("managed reservations require stable sizes, room on the primary and a hotplug kernel", async t => {
+  const peers = [{ provider: "https://peer.test", cpus: 1 }];
+  const reserve = [{ slot: "spare", cpus: 1 }];
+  const shape = { command: "true", hosts: 2, cpus: 3, peers, reserve };
+  const limits = { maxCpus: 6, maxMemoryMiB: 256 };
+  assert.deepEqual(validateJob(shape, limits).reserve, reserve);
+  for (const change of [{ reserve: [...reserve, ...reserve] }, { reserve: [{ slot: "s", cpus: -1 }] },
+    { reserve: [{ slot: "", cpus: 1 }] }, { cpus: 2 }, { peers: [{ provider: "https://peer.test" }] },
+    { cpus: undefined }, { hosts: 1, peers: [] }]) {
+    assert.throws(() => validateJob({ ...shape, ...change }, limits), /reserve|grant|Reservation/i);
+  }
+  const root = await provider({ startJob: () => assert.fail("missing hotplug feature reached boot") });
+  t.after(root.close);
+  await assertError(await postRun(root.url, shape), 503, "FabricUnavailableError");
+});

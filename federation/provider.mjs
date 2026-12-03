@@ -15,7 +15,7 @@ import { FabricUnavailableError } from "./fabric/errors.mjs";
 import { discoverLinks } from "./fabric/links.mjs";
 import { legacyPolicyStride } from "./fabric/placement.mjs";
 import { moduleIsMemory64 } from "#unkernel-core";
-import { fabricMemoryShape, hasPlacementGlobals, kernelCpuLimit } from "./fabric/kernel-info.mjs";
+import { fabricMemoryShape, hasPlacementGlobals, kernelCpuLimit, kernelSupportsCpuOnline } from "./fabric/kernel-info.mjs";
 import { createComputeServer, serialize } from "./fabric/provider-http.mjs";
 import * as machine from "./machine.mjs";
 
@@ -139,8 +139,9 @@ async function session() {
   const controller = new AbortController();
   // A peer can send coordinates before this process starts negotiating.
   const ipcExchange = exchanger(message => process.send(message));
-  const exchanges = [], channels = [];
-  let cancelled, peerError;
+  const exchanges = new Set(), channels = new Set();
+  let cancelled, peerError, manageMember;
+  const joining = new Set();
   controller.signal.addEventListener("abort", () => {
     ipcExchange.fail(controller.signal.reason);
     for (const exchange of exchanges) exchange.fail(controller.signal.reason);
@@ -149,6 +150,16 @@ async function session() {
     if (message.type === "start") resolve(message);
     else if (message.type === "cancel") controller.abort(cancelled = new DOMException(message.reason ?? "Cancelled", "AbortError"));
     else if (message.type === "exchange") ipcExchange.receive(message);
+    else if (message.type === "add-member") {
+      const operation = Promise.resolve().then(() => {
+        if (!manageMember) throw new Error("Guest is not accepting members");
+        return manageMember(message.slot, message.peer);
+      }).then(member => process.send({ type: "member", slot: message.slot, member }),
+        error => process.send({ type: "member", slot: message.slot, error: { ...serialize(error),
+          ...(error.memberActive && { memberActive: true, member: error.member }) } }));
+      joining.add(operation);
+      operation.finally(() => joining.delete(operation)).catch(() => {});
+    }
   }));
   let directory;
   const { role, job, config } = start;
@@ -164,26 +175,60 @@ async function session() {
       const options = { cpus: job.cpus, memoryMiB: job.memoryMiB, input, env: job.env, cwd: job.cwd, user: job.user,
         signal: controller.signal, onEvent: event => process.send({ type: "event", event }) };
       if (job.hosts > 1) {
-        const members = [];
-        for (const peer of config.peers) {
+        const active = () => true;
+        const connectMember = async (peer, failure) => {
           const channel = await openPeerChannel(peer, controller.signal);
-          channels.push(channel);
+          channels.add(channel);
           const exchange = exchanger(message => send(message));
-          exchanges.push(exchange);
+          exchanges.add(exchange);
           const send = jsonLines(channel, message => {
             if (message.type === "exchange") exchange.receive(message);
             if (message.type === "error") {
-              peerError = Object.assign(new Error(`Peer ${peer.host} failed: ${message.error.message}`), { name: "PeerFailed", peer: message.error });
-              controller.abort(peerError);
+              const error = Object.assign(new Error(`Peer ${peer.host} failed: ${message.error.message}`),
+                { name: "PeerFailed", peer: message.error });
+              exchange.fail(error);
+              if (failure(error)) { peerError = error; controller.abort(error); }
             }
           });
-          channel.on("close", () => exchange.fail(new Error("The peer closed the coordination channel")));
+          channel.once("close", () => {
+            exchange.fail(new Error("The peer closed the coordination channel"));
+            channels.delete(channel);
+            exchanges.delete(exchange);
+          });
           send({ type: "join", lease: peer.lease, compression: job.policy?.compression, link: peer.pair?.peer, peerAddress: peer.pair?.local.address });
-          members.push({ cpus: peer.cpus, transport: { ...peer.transport, exchange: exchange.exchange } });
-        }
+          return { channel, member: { cpus: peer.cpus, transport: { ...peer.transport, exchange: exchange.exchange } } };
+        };
+        const members = [];
+        for (const peer of config.peers) members.push((await connectMember(peer, active)).member);
+        if (job.reserve?.length) options.onVm = vm => {
+          manageMember = async (slot, peer) => {
+            if (!peer) return vm.fabric.onlineLeaf(slot);
+            const preparing = new AbortController();
+            let started = false;
+            const { member, channel } = await connectMember(peer, error => {
+              preparing.abort(error);
+              return started;
+            });
+            try {
+              const receipt = await vm.fabric.addLeaf({ slot, transport: member.transport,
+                signal: AbortSignal.any([controller.signal, preparing.signal]) });
+              started = true;
+              return receipt;
+            } catch (error) {
+              started = error.memberActive === true;
+              if (!started) channel.destroy();
+              throw error;
+            }
+          };
+          return async () => {
+            manageMember = undefined;
+            process.send({ type: "membership-closed" });
+            await Promise.allSettled([...joining]);
+          };
+        };
         options.fabric = { primaryCpus: job.primaryCpus, bootTimeoutMs: config.bootTimeoutMs,
           modelPath: job.policy?.ownership === "logistic" ? config.modelPath : undefined, policy: job.policy ?? {}, log,
-          ...(members.length === 1 ? { transport: { ...members[0].transport, directory } } : { members }) };
+          ...(job.reserve ? { reserve: job.reserve, members, numa: true } : members.length === 1 ? { transport: { ...members[0].transport, directory } } : { members }) };
       }
       const result = await machine.run(job.command, job.args, options);
       process.send({ type: "result", result });
@@ -264,12 +309,18 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
   const newLayout = globals.has("kw_fabric_layout");
   const width = newLayout ? 256 : legacyPolicyStride;
   const memoryShape = fabricMemoryShape(module);
-  const kernel = { ...(width >= 2 && cpuLimit >= 2 && hasPlacementGlobals(globals) && !moduleIsMemory64(module) &&
-    { learnedPlacement: true, maxPlacementMembers: Math.min(width, cpuLimit), ...(memoryShape && { memoryShape }) }), digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`, cpuLimit };
+  const wasm32 = !moduleIsMemory64(module);
+  const kernel = { digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`, cpuLimit,
+    ...(memoryShape && { memoryShape }),
+    ...(wasm32 && newLayout && memoryShape && kernelSupportsCpuOnline(module) && { cpuHotplug: true }),
+    ...(width >= 2 && cpuLimit >= 2 && hasPlacementGlobals(globals) && wasm32 &&
+      { learnedPlacement: true, maxPlacementMembers: Math.min(width, cpuLimit) }) };
   const maxCpus = Math.min(limits.maxCpus ?? cpuLimit, cpuLimit);
   const maxMemoryMiB = Math.min(limits.maxMemoryMiB ?? 2048, local.memoryMiB, local.sharedMemory64LimitMiB);
   const host = hostname();
   let endpoint;
+  const sessionPeer = peer => ({ ...peer, ...peer.coordination, key: peerKey,
+    transport: pairedTransport(peer.pair?.local, peer.pair?.peer.address, transport) });
   const server = createComputeServer({
     token, log, allowOrigins, tls, origin, trustedPeers, peerKey: key, learn: Boolean(modelPath), coordination: () => endpoint,
     host: { name: host, platform: local.host, cores: local.cores, kernel, capabilities: local, links },
@@ -279,10 +330,36 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
     capabilities: async () => ({ provider: { name: "unkernel-fabric", remote }, host, platform: local.host,
       capabilities: { ...summarize(local), rdma: (await links()).some(link => link.kind === "rdma")
         ? { available: true } : { available: false, reason: "no usable RoCE v2 link" } }, transport }),
-    startJob: (job, { signal, onEvent, peers }) => spawnSession(entry, remote,
-      { type: "start", role: "primary", job, config: { modelPath, bootTimeoutMs: (limits.maxSeconds ?? 3600) * 1000, peers: peers.map(peer => ({
-        ...peer, ...peer.coordination, key: peerKey, transport: pairedTransport(peer.pair?.local, peer.pair?.peer.address, transport),
-      })) } }, { signal, onEvent }).done,
+    startJob: (job, { signal, onEvent, peers, registerMembership }) => {
+      const pending = new Map();
+      const manage = (slot, peer) => new Promise((resolve, reject) => {
+        pending.set(slot, { resolve, reject });
+        child.send({ type: "add-member", slot, ...(peer && { peer: sessionPeer(peer) }) }, error => {
+          if (error) { pending.delete(slot); reject(error); }
+        });
+      });
+      const { child, done } = spawnSession(entry, remote,
+        { type: "start", role: "primary", job, config: { modelPath,
+          bootTimeoutMs: (limits.maxSeconds ?? 3600) * 1000, peers: peers.map(sessionPeer) } }, {
+          signal, onEvent(event) {
+            if (event.type === "booted") registerMembership?.(manage);
+            if (event.type === "stop") registerMembership?.(undefined);
+            onEvent(event);
+          }, onMessage(message) {
+            if (message.type === "membership-closed") registerMembership?.(undefined);
+            if (message.type !== "member") return;
+            const waiter = pending.get(message.slot);
+            pending.delete(message.slot);
+            if (message.error) waiter?.reject(revive(message.error));
+            else waiter?.resolve(message.member);
+          },
+        });
+      return done.finally(() => {
+        registerMembership?.(undefined);
+        for (const waiter of pending.values()) waiter.reject(new Error("The guest session ended"));
+        pending.clear();
+      });
+    },
   });
   const listening = await startListening(server, listen);
   const { address } = listening;

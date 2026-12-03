@@ -64,7 +64,8 @@ function iterate(stream) {
 /**
  * connect(url, { token, fetch }) → { url, capabilities(), run(command, args, options) }.
  * run options: cpus, memoryMiB, hosts (a count or "auto"), peers, policy, input, env, cwd, user,
- * signal (cancels the job and releases its guest), onEvent. With an explicit total and any
+ * reserve (named slots included in cpus), signal, onEvent. After booted, addMember(runId,
+ * { slot, provider }) brings an available trusted provider into a reserved slot. With an explicit total and any
  * { url, cpus } peer, unsized peers get one CPU and the primary gets the remainder.
  */
 export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) {
@@ -108,8 +109,14 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
     async advert({ signal } = {}) {
       return (await request("v1/advert", { signal })).json();
     },
-    async run(command, args = [], { cpus, memoryMiB, hosts, peers, policy, input, env, cwd, user, signal, onEvent = () => {}, [submissionGuard]: guard } = {}) {
+    async addMember(runId, { slot, provider, signal } = {}) {
+      if (typeof runId !== "string" || !/^[\da-f-]{36}$/i.test(runId)) throw new TypeError("Expected an accepted run ID");
+      return (await request(`v1/runs/${runId}/members`, { method: "POST", signal,
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ slot, provider }) })).json();
+    },
+    async run(command, args = [], { reserve, cpus, memoryMiB, hosts, peers, policy, input, env, cwd, user, signal, onEvent = () => {}, [submissionGuard]: guard } = {}) {
       const learned = learnedPlacement(policy, { hosts: 1 + (peers?.length ?? 0), cpus, memoryMiB });
+      if (reserve !== undefined && !peers?.length) throw new TypeError("Reserved slots require explicit peers");
       let selected;
       if (peers !== undefined) {
         if (!Array.isArray(peers) || !peers.length) throw new TypeError("Select at least one peer provider");
@@ -135,7 +142,8 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
         let advert;
         try { advert = await (await request("v1/advert", { signal: guard?.signal ?? signal })).json(); }
         finally { guard?.check(); }
-        if (learned && count > placementCapacity(advert.kernel, memoryMiB ?? Math.min(2048, advert.maxGuestMemoryMiB))) {
+        if (reserve !== undefined && advert.kernel?.cpuHotplug !== true) throw new FabricUnavailableError("cpuHotplug", "the primary cannot online reserved CPUs");
+        if (learned && count + (reserve?.length ?? 0) > placementCapacity(advert.kernel, memoryMiB ?? Math.min(2048, advert.maxGuestMemoryMiB))) {
           throw new FabricUnavailableError("learnedPlacement", "the primary lacks the requested residency kernel width or NUMA sections");
         }
         if (advert.api !== 1 || !Array.isArray(advert.trustedPeers)) {
@@ -151,7 +159,7 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
         hosts = count;
       }
       const response = await request("v1/runs", { method: "POST", signal, headers: { "content-type": "application/json" },
-        body: JSON.stringify({ command, args, cpus, memoryMiB, hosts, peers: selected, policy, input: encodeInput(input), env, cwd, user }) }, guard?.check);
+        body: JSON.stringify({ command, args, cpus, memoryMiB, hosts, peers: selected, reserve, policy, input: encodeInput(input), env, cwd, user }) }, guard?.check);
       let id;
       try {
         for await (const event of lines(iterate(response.body))) {
