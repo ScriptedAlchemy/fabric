@@ -202,7 +202,10 @@ test("group peer samples the directory process over IPC and cancels pending read
   t.after(() => rm(dir, { recursive: true, force: true }));
   const worker = new URL("../federation/fabric/group-worker.mjs", import.meta.url);
   await mkdir(join(dir, "worker"));
-  await writeFile(join(dir, "worker/group-worker.js"), 'import(' + JSON.stringify(worker.href) + ')');
+  await writeFile(join(dir, "worker/group-worker.js"), `
+    if (process.pid === ${process.pid}) throw new Error("Page directory shares the guest process");
+    import(${JSON.stringify(worker.href)});
+  `);
   const members = [0, 1].map(i => ({ cpus: 1, transport: { kind: "unix", directory: join(dir, String(i)) } }));
   for (const member of members) await mkdir(member.transport.directory, { mode: 0o700 });
   const [peer, ...leaves] = await Promise.all([openGroupPeer(members, { base: pathToFileURL(dir + "/"), signal: t.signal }),
