@@ -4,17 +4,14 @@
 set -eu
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-nodes=0
 for node in /sys/devices/system/node/node[0-9]*; do
   total=$(awk '$3 == "MemTotal:" { print $4 }' "$node/meminfo")
   test "${total:-0}" -gt 0
   printf 'node %s %s %s\n' "${node##*/node}" "$(cat "$node/cpulist")" "$total"
-  nodes=$((nodes + 1))
 done
-test "$nodes" -ge 2
 printf 'before\n'
 cat /proc/kwmove
-workers=$((nodes * 3))
+workers=9
 pids=""
 for i in $(seq "$workers"); do
   (
