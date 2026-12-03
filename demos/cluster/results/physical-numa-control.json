@@ -1,0 +1,176 @@
+{
+  "source": {
+    "runtime": "6ff7cfcc00e4279550be1d3b0f29375d3e022435",
+    "kernelSha256": "b116e5c2b5c266dd511b190126b8c52573b7b1bee2c165d80304254cc4344f89",
+    "kernelSource": "fde4ad3273d00690e74f5895d5008c2cac62cc1b",
+    "workload": "eb9bff301fecb70dd571661c3949ee93d015719f",
+    "workloadSha256": "f200b5c3a9886af057809cef6d0be2d40c1c22a47f72a6970c5ca46de57932d5"
+  },
+  "comparisonReceipt": "physical-numa-placement.json",
+  "method": "Third physical job after the learned and stock pair. Fresh providers used the same physical machines and links, kernel, grants, memory and work. Linux saw precisely the same per-member CPU ranges and RAM as in the learned job. All residency and policy counters stayed zero. Timing covers one run per configuration on shared equipment.",
+  "run": {
+    "policy": "numa",
+    "workload": {
+      "writers": 9,
+      "writesPerWorker": 8,
+      "zeroBytesAfterHeader": 262144,
+      "verifiedSha256": [
+        "2bb1cb8289276b7f6ddb7dfda4d3d06207a2bc13838c8e93003dc301fe3d9150",
+        "d14d4bc6e1a7b52ff8c948bc1e3507c921381c19daa7749ec0946b287dd5bc17",
+        "b960a37e72030a5ee49ba65b0a6149612b6ab641632d1812fc396ac1fa7a0c63",
+        "29699da03be83d183cd9c790d3d09716d38a933fdd0707166dac9550bd40d70d",
+        "7c3ef2706cdf39a55d1c8d7eb5067fbda2088640035ffd01a572cb995a063c1c",
+        "349c2286d94f502f5bc0d49a83de71ae1775f34210f230d1287c3d079844713a",
+        "4c6f4cd0e30390b838f98fe3ef14e4047d7c4f3932a809ec94bbe629d4dcf337",
+        "83ab13f9dcc6847c7b6868bce6e434e00c6dbe89f81441d0c9c04d2f98b83753",
+        "0bf892ec51d28daf538806a03c5137a950144290f6f42dde017ffb7357d8aa67"
+      ]
+    },
+    "guest": {
+      "requestedCpus": 60,
+      "online": "0-59",
+      "onlineCpus": 60,
+      "kernelCpuLimit": 256,
+      "memoryMiB": 2048,
+      "linuxMemTotalMiB": 1410,
+      "reservedMiB": 638,
+      "nodes": [
+        {
+          "id": 0,
+          "list": "0-19",
+          "memoryKiB": 480348
+        },
+        {
+          "id": 1,
+          "list": "20-39",
+          "memoryKiB": 476904
+        },
+        {
+          "id": 2,
+          "list": "40-59",
+          "memoryKiB": 486688
+        }
+      ]
+    },
+    "members": [
+      {
+        "member": "spark_a",
+        "role": "primary",
+        "cpus": [
+          0,
+          19
+        ],
+        "pagerDelta": {
+          "wireBytesSent": 1546205827,
+          "waitNs": 523832303446,
+          "waited": 709153
+        },
+        "traffic": []
+      },
+      {
+        "member": "spark_b",
+        "role": "secondary",
+        "cpus": [
+          20,
+          39
+        ],
+        "pagerDelta": {
+          "wireBytesSent": 1145929132,
+          "waitNs": 506935694289,
+          "waited": 502888
+        },
+        "link": "rdma",
+        "paging": "bridge",
+        "traffic": [
+          {
+            "channel": "control",
+            "sent": 5352,
+            "received": 3715,
+            "exitCode": 0
+          },
+          {
+            "channel": "paging",
+            "sent": 2459372707,
+            "received": 1957368723,
+            "exitCode": 0
+          }
+        ]
+      },
+      {
+        "member": "mac",
+        "role": "secondary",
+        "cpus": [
+          40,
+          59
+        ],
+        "pagerDelta": {
+          "wireBytesSent": 647625927,
+          "waitNs": 480425697850,
+          "waited": 431673
+        },
+        "link": "tcp",
+        "traffic": [
+          {
+            "channel": "control",
+            "sent": 5389,
+            "received": 19993
+          },
+          {
+            "channel": "paging",
+            "sent": 2665322119,
+            "received": 1064999320
+          }
+        ]
+      }
+    ],
+    "timingMs": {
+      "bootMs": 391839,
+      "execMs": 293327,
+      "stopMs": 23,
+      "totalMs": 709421
+    },
+    "workloadCounterDelta": {
+      "released": 180,
+      "resumed": 72,
+      "moved": 108,
+      "restarted": 91,
+      "dropped": 198,
+      "lost": 0,
+      "hinted": 162,
+      "followed": 58,
+      "residency_samples": 0,
+      "residency_redirects": 0,
+      "policy_decisions": 0,
+      "policy_redirects": 0,
+      "policy_explored": 0,
+      "policy_hysteresis": 0,
+      "moved_to_0": 0,
+      "moved_to_1": 0,
+      "moved_to_2": 0
+    },
+    "finalKernelCounters": {
+      "released": 239,
+      "resumed": 100,
+      "moved": 139,
+      "restarted": 508,
+      "dropped": 642,
+      "lost": 0,
+      "hinted": 199,
+      "followed": 72,
+      "residency_samples": 0,
+      "residency_redirects": 0,
+      "policy_decisions": 0,
+      "policy_redirects": 0,
+      "policy_explored": 0,
+      "policy_hysteresis": 0,
+      "moved_to_0": 0,
+      "moved_to_1": 0,
+      "moved_to_2": 0
+    },
+    "leasesReleased": [
+      "spark_a",
+      "spark_b",
+      "mac"
+    ]
+  }
+}
