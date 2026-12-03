@@ -7,14 +7,14 @@ function online(list, cpu) {
   });
 }
 
-export function reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, hasWorker, bootTimeoutMs }) {
+export function reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, workersRunning, bootTimeoutMs }) {
   const leaves = new Map();
   const busy = new Set();
   async function bringOnline(leaf) {
     const [first, last] = leaf.cpus;
     const ids = Array.from({ length: last - first + 1 }, (_, i) => first + i);
     const result = await vm.exec("sh", ["-ec", onlineCommand, "cpu-online", ...ids.map(String)], { user: "root", timeout: Math.max(bootTimeoutMs, ids.length * 35000) });
-    if (result.exitCode !== 0 || !ids.every(cpu => online(result.stdout, cpu) && hasWorker(cpu))) {
+    if (result.exitCode !== 0 || !ids.every(cpu => online(result.stdout, cpu)) || !await workersRunning(ids)) {
       throw new Error(`Guest did not bring reserved CPUs ${first}–${last} online: ${result.stderr || result.stdout}`);
     }
     return { ...leaf, online: result.stdout.trim() };

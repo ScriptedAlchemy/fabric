@@ -117,6 +117,7 @@ export async function bootClusterKernel(kernel, {
   const localWorkers = [];
   const startingCpus = [];
   const handlers = new Map();
+  const runningCpus = new Set();
   let vm, pager, stopWaking, closed, bootError;
   let stopping = false;
   let store, modelTimer, residencyTimer, learner, owners, publisher, receiver, modelPending = false, bootReady = false;
@@ -244,7 +245,10 @@ export async function bootClusterKernel(kernel, {
         const listener = handlers.get(m.cpu);
         if (!listener) throw new Error(`Message from unassigned CPU ${m.cpu}`);
         if (m.event.t === "err") m.event.bytes = Buffer.from(m.event.bytes, "base64");
-        if (m.event.t === "running") log(`[fabric] CPU ${m.cpu} instantiated on ${hello.host}`);
+        if (m.event.t === "running") {
+          runningCpus.add(m.cpu);
+          log(`[fabric] CPU ${m.cpu} instantiated on ${hello.host}`);
+        }
         listener.message(m.event);
       }
     }
@@ -396,7 +400,10 @@ export async function bootClusterKernel(kernel, {
       return captured;
     };
     const active = hello.members?.map(m => ({ ...m, first: m.first + primaryCpus }));
-    vm.cluster = { ...(reserved.length && reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, hasWorker: cpu => handlers.has(cpu), bootTimeoutMs })),
+    vm.cluster = { ...(reserved.length && reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, workersRunning: async ids => {
+      if (ids.some(cpu => !runningCpus.has(cpu))) await stats();
+      return ids.every(cpu => runningCpus.has(cpu));
+    }, bootTimeoutMs })),
       ...(store && { model: modelStatus }), ...(learner && { placement: { stats: () => ({ ...learner.stats(), publication: publisher.stats(), ...(owners && { owners: owners.stats() }) }), strata: learner.strata } }), primaryHost: hostname(), get remoteHost() { return active ? active.map(m => m.host).join(", ") : hello.host; }, primaryCpus,
       get remoteCpus() { return active ? active.reduce((sum, m) => sum + m.count, 0) : cpus - primaryCpus; },
       remoteCapabilities: hello.capabilities, members: active, policy, pager, stats, closed };

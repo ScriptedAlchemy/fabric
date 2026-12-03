@@ -6,7 +6,7 @@ const leaf = { slot: "extra", member: 2, identity: "remote", cpus: [2, 3], link:
 function setup(exec, abortLeaf) {
   const active = [{ first: 1, count: 1, host: "first" }];
   const slots = reservedCpuSlots({ vm: { exec }, peer: { addLeaf: async () => leaf, abortLeaf },
-    reserved: [{ slot: "extra", first: 1, count: 2 }], active, primaryCpus: 1, hasWorker: () => true, bootTimeoutMs: 1000 });
+    reserved: [{ slot: "extra", first: 1, count: 2 }], active, primaryCpus: 1, workersRunning: () => true, bootTimeoutMs: 1000 });
   return { active, slots };
 }
 
