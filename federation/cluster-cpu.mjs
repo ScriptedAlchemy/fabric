@@ -132,6 +132,8 @@ export async function bootClusterKernel(kernel, {
 
   async function shutdown(exit) {
     stopping = true;
+    for (const waiter of statsWaiters.values()) waiter.reject?.(new Error("The fabric guest stopped before returning stats"));
+    statsWaiters.clear();
     await stopWaking?.();
     clearInterval(modelTimer);
     clearInterval(residencyTimer);
@@ -230,7 +232,7 @@ export async function bootClusterKernel(kernel, {
           continue;
         }
         if (m.type === "stats") {
-          statsWaiters.get(m.id)?.(m.stats);
+          statsWaiters.get(m.id)?.resolve(m.stats);
           statsWaiters.delete(m.id);
           continue;
         }
@@ -295,11 +297,11 @@ export async function bootClusterKernel(kernel, {
                     learner.tick();
                     if (!samplingWaits) {
                       samplingWaits = true;
-                      statsWaiters.set(++statsId, counters => {
+                      statsWaiters.set(++statsId, { resolve(counters) {
                         samplingWaits = false;
                         if (counters?.members) counters.members.forEach((m, i) => { if (m.stats) learner.wait(m.member ?? 1 + i, m.stats); });
                         else if (counters) learner.wait(1, counters);
-                      });
+                      } });
                       channel.send({ type: "stats-request", id: statsId, counters: true });
                     }
                   }
@@ -388,9 +390,12 @@ export async function bootClusterKernel(kernel, {
     async function stats() {
       if (stopping) throw new Error("The fabric guest is stopping");
       const id = ++statsId;
-      const remote = new Promise(resolve => statsWaiters.set(id, resolve));
-      channel.send({ type: "stats-request", id });
-      return { primary: endpointStats(pager), secondary: await remote };
+      const remote = Promise.withResolvers();
+      statsWaiters.set(id, remote);
+      try {
+        channel.send({ type: "stats-request", id });
+        return { primary: endpointStats(pager), secondary: await remote.promise };
+      } finally { statsWaiters.delete(id); }
     }
     const snapshot = vm.snapshot.bind(vm);
     vm.snapshot = async (options = {}) => {
