@@ -95,3 +95,28 @@ test("losing a member tears down the other directory connections", async () => {
   await assert.rejects(routing, /disconnected/);
   for (const e of [root, a, b]) assert.ok(e.router.destroyed);
 });
+
+test("a full member link allows cached reads to continue on a writable link", { timeout: 3000 }, async t => {
+  const [root, fast, slow] = Array.from({ length: 3 }, endpoint);
+  const routing = routePages(root.router, [fast.router, slow.router], t.signal);
+  routing.catch(() => {});
+  await handshake(root, fast, slow);
+  const block = Buffer.alloc(65536, 42);
+  fast.send(1);
+  await root.take(1);
+  root.send(3, block);
+  assert.deepEqual(await fast.take(3, block.length), block);
+  const queued = once(slow.peer, "readable");
+  slow.send(1);
+  await queued;
+  assert.ok(slow.router.writableNeedDrain);
+  for (let i = 0; i < 4; i++) {
+    fast.send(1);
+    await fast.take(6);
+  }
+  assert.deepEqual(await slow.take(3, block.length), block);
+  for (const e of [root, fast, slow]) e.send(13);
+  await Promise.all([root, fast, slow].map(e => e.take(13)));
+  for (const e of [root, fast, slow]) e.peer.end();
+  await routing;
+});

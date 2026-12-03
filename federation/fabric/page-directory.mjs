@@ -14,10 +14,9 @@ export async function routePages(upstream, members, signal) {
   const sockets = [upstream, ...members], states = new Map(), ready = new Set(), stopped = new Set();
   const hello = new Map();
   let layout, codec, pageSize, pageCount, finished = false;
-  const drained = new Set();
+  const drained = new Map();
+  const frameDrains = new Set();
   const barrier = Promise.withResolvers();
-  // Bound the queued output before consuming more input from any participant.
-  async function backpressure() { await Promise.all([...drained]); }
   function send(socket, op, page, body) {
     let frame = body?.op === op ? body.frame : undefined;
     if (!frame) {
@@ -27,9 +26,13 @@ export async function routePages(upstream, members, signal) {
       body?.bytes.copy(frame, 8);
     }
     if (!socket.write(frame)) {
-      const drain = once(socket, "drain", { signal }).finally(() => drained.delete(drain));
-      drain.catch(() => {});
-      drained.add(drain);
+      let drain = drained.get(socket);
+      if (!drain) {
+        drain = once(socket, "drain", { signal }).finally(() => drained.delete(socket));
+        drain.catch(() => {});
+        drained.set(socket, drain);
+      }
+      frameDrains.add(drain);
     }
   }
   function settle() {
@@ -37,7 +40,7 @@ export async function routePages(upstream, members, signal) {
     for (const p of states.values()) if (p.recall || p.pulling || p.revoking || p.requests.length) return;
     finished = true;
     for (const socket of sockets) send(socket, QUIESCED, 0);
-    backpressure().then(barrier.resolve, barrier.reject);
+    Promise.all(drained.values()).then(barrier.resolve, barrier.reject);
   }
   function advance(page, p) {
     while (!p.revoking && !p.invalidating.size && (p.recall || p.requests.length)) {
@@ -172,7 +175,12 @@ export async function routePages(upstream, members, signal) {
         }
         receive(socket, op, page, body);
         bytes = bytes.subarray(8 + size);
-        if (drained.size) await backpressure();
+        if (frameDrains.size) {
+          // Each input waits only for the outputs its frame filled.
+          const wait = Promise.all(frameDrains);
+          frameDrains.clear();
+          await wait;
+        }
       }
     }
     check(finished && !bytes.length, "participant disconnected from the page directory");
