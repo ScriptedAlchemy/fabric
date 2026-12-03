@@ -319,7 +319,7 @@ export function writePolicy(memory, address, { enabled, exploreShift, migrateCos
 // members named by `identities`, primary first.
 export function placementLoop({ memory, policy, decisions, seed, identities, wide = false, exploreShift = 5 }) {
   const restored = seed ? decodePlacement(seed) : {};
-  const calibration = createPlacement({ ...restored, identities });
+  let calibration = createPlacement({ ...restored, identities });
   const members = identities.length;
   const addresses = Array.from({ length: members }, (_, node) => decisions + node * ringBytes), cursors = addresses.map(() => 0), seen = new Map();
   // [data member][faulting member], 0 unknown. A member's pager measures its
@@ -334,6 +334,18 @@ export function placementLoop({ memory, policy, decisions, seed, identities, wid
   const outcomeScores = identities.map(() => ({ samples: 0, sum: 0 }));
   let dropped = 0;
   return {
+    bind(member, name) {
+      const previous = identities[member];
+      if (previous === name) return;
+      const next = identities.with(member, name);
+      calibration = createPlacement({ ...calibration.state(), identities: next });
+      identities = next;
+      seen.delete(member);
+      for (const row of waitUs) row[member] = 0;
+      outcomeScores[member] = { samples: 0, sum: 0 };
+      shadow.fill(0);
+      published = false;
+    },
     // One member's cumulative pager counters. An interval without a wait keeps
     // the last mean.
     wait(member, stats) {

@@ -400,7 +400,9 @@ export async function bootClusterKernel(kernel, {
       return captured;
     };
     const active = hello.members?.map(m => ({ ...m, first: m.first + primaryCpus }));
-    vm.cluster = { ...(reserved.length && reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, workersRunning: async ids => {
+    vm.cluster = { ...(reserved.length && reservedCpuSlots({ vm, peer, reserved, active, primaryCpus,
+      bindMember: (member, host, slot) => learner?.bind(member, host ? JSON.stringify([slot, host]) : "slot:" + slot),
+      workersRunning: async ids => {
       if (ids.some(cpu => !runningCpus.has(cpu))) await stats();
       return ids.every(cpu => runningCpus.has(cpu));
     }, bootTimeoutMs })),

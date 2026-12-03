@@ -7,7 +7,7 @@ function online(list, cpu) {
   });
 }
 
-export function reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, workersRunning, bootTimeoutMs }) {
+export function reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, workersRunning, bindMember, bootTimeoutMs }) {
   const leaves = new Map();
   const busy = new Set();
   async function bringOnline(leaf) {
@@ -37,6 +37,7 @@ export function reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, work
         try {
           signal?.throwIfAborted();
           if (leaf.cpus[0] !== primaryCpus + spec.first || leaf.cpus[1] !== primaryCpus + spec.first + spec.count - 1) throw new Error("Fabric member CPU range changed during admission");
+          bindMember?.(leaf.member, leaf.identity, slot);
           const result = await bringOnline(leaf);
           record(leaf);
           return result;
@@ -46,6 +47,7 @@ export function reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, work
             record(leaf);
             throw Object.assign(new Error(`CPU slot ${slot} has started and retains its provider: ${cause.message}`, { cause }), { memberActive: true, member: leaf });
           }
+          bindMember?.(leaf.member, undefined, slot);
           throw cause;
         }
       } finally { busy.delete(slot); }
