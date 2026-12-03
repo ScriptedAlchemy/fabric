@@ -58,18 +58,22 @@ for fs in proc dev sys; do mount -o bind /$fs /buildroot/$fs; done
 cat /sys/devices/system/cpu/online
 grep MemTotal /proc/meminfo`]);
   const root = ["chroot", "/buildroot", "/usr/bin/env", "PATH=/toolchain/bin:/usr/bin:/bin",
+    "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=/work/rspack",
     "HOME=/home", "LANG=C", "CARGO_HOME=/cargo", "CARGO_NET_OFFLINE=true",
     "CARGO_PROFILE_DEV_DEBUG=0", "CARGO_INCREMENTAL=0", "CC=/usr/bin/gcc", "CXX=/usr/bin/g++",
     ...(process.env.CARGO_BUILD_JOBS ? ["CARGO_BUILD_JOBS=" + process.env.CARGO_BUILD_JOBS] : []),
     "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=/usr/bin/gcc", "GIT_CONFIG_NOSYSTEM=1", "/bin/sh", "-ec"];
   await command("clone", [...root, `cd /work
-git config --global --replace-all safe.directory /upstream.git
-if ! git -C rspack rev-parse --verify HEAD >/dev/null 2>&1; then
-  if test -d rspack && test -d rspack/.git && ! git -C rspack show-ref --quiet; then rm -rf rspack; fi
-  test ! -e rspack
+upload_pack='git -c safe.directory=/upstream.git upload-pack'
+if test -e rspack; then
+  test -d rspack/.git || { echo "Existing /work/rspack is not a Git checkout" >&2; exit 1; }
+  if ! git -C rspack cat-file -e ${revision}^{commit} 2>/dev/null; then
+    git -C rspack fetch --upload-pack="$upload_pack" --depth=1 file:///upstream.git ${revision}
+  fi
+else
   checkout=$(mktemp -d /work/checkout.XXXXXX)
   trap 'rm -rf "$checkout"' EXIT
-  git clone --progress --depth=1 --no-checkout file:///upstream.git "$checkout"
+  git clone --upload-pack="$upload_pack" --progress --depth=1 --no-checkout file:///upstream.git "$checkout"
   mv "$checkout" rspack
   trap - EXIT
 fi
