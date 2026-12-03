@@ -13,12 +13,12 @@ index 1c29ccd48..f4a98c66a 100644
 +	select USE_PERCPU_NUMA_NODE_ID
 +	help
 +	  kw.fabric_members=A,B,... starts a NUMA node at each listed CPU,
-+	  up to 8 nodes, and splits guest memory into equal parts in the
++	  with one CPU and memory section per node; it splits RAM in the
 +	  same order. kw.numa_split_cpu=N is the two-node form.
 +
 +config NODES_SHIFT
 +	int
-+	default 3 if NUMA
++	default 8 if NUMA
 +
 +config ARCH_SPARSEMEM_ENABLE
 +	def_bool NUMA
