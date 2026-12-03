@@ -411,7 +411,7 @@ export async function runClusterSecondary(kernel, {
   try {
     const module = await loadKernelModule(kernel, { smp: true });
     const memory64 = moduleIsMemory64(module);
-    channel.send({ type: "ready", observeOwnership: 1, resumeControl: 1, cpuRanges: 1, digest: sha256(kernel), modelFormat: 3, pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB,
+    channel.send({ type: "ready", lateAdmission: 1, observeOwnership: 1, resumeControl: 1, cpuRanges: 1, digest: sha256(kernel), modelFormat: 3, pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB,
       policy, capabilities: capabilities && { coherentPaging: capabilities.coherentPaging?.backend, userfaultfd: capabilities.userfaultfd?.available === true, lz4: capabilities.lz4?.available === true,
         threadIds: capabilities.userfaultfd?.threadIds === true } });
     expect(await channel.receive(), "clock");
@@ -436,7 +436,9 @@ export async function runClusterSecondary(kernel, {
         await channel.sendModel("page-model", pager);
         continue;
       }
-      expect(start, "start");
+      const preparing = start.type === "prepare-member";
+      if (preparing && memory) throw new Error("Fabric member already prepared");
+      if (!preparing) expect(start, "start");
       checkShape(start.cpus, start.primaryCpus, start.memoryMiB);
       const jit = start.jit === undefined ? false : start.jit;
       if (typeof jit !== "boolean") throw new TypeError("Expected a boolean remote vCPU JIT option");
@@ -460,6 +462,17 @@ export async function runClusterSecondary(kernel, {
         pager = seed ? attach(memory, channel.fd, false, seed) : attach(memory, channel.fd, false);
         if (modelEnabled && typeof pager.exportModel !== "function") throw new Error("Secondary pager lacks model export");
         log(`[fabric] ${hostname()} attached ${start.memoryMiB} MiB`);
+      }
+      if (jit !== guestJit || start.primaryCpus !== primaryCpus || start.cpus !== totalCpus ||
+          start.memoryMiB * 1048576 !== memory.buffer.byteLength ||
+          first !== memberFirst || count !== memberCount || start.cpu !== memberFirst + workers.length || workers.length >= memberCount) {
+        throw new Error("Invalid remote vCPU placement");
+      }
+      if (preparing) {
+        channel.send({ type: "member-prepared" });
+        continue;
+      }
+      if (!workers.length) {
         const slots = Array.from({ length: count }, (_, i) => start.irqWordSlot + i * 4);
         stopWaking = relayWakeups(memory, slots, 0, error => control.destroy(error));
         const ring = new ConsoleRing(new SharedArrayBuffer(start.consoleBytes));
@@ -467,11 +480,6 @@ export async function runClusterSecondary(kernel, {
           channel.send({ type: "console", bytes: Buffer.from(batch.bytes).toString("base64") });
         });
         output.start();
-      }
-      if (jit !== guestJit || start.primaryCpus !== primaryCpus || start.cpus !== totalCpus ||
-          start.memoryMiB * 1048576 !== memory.buffer.byteLength ||
-          first !== memberFirst || count !== memberCount || start.cpu !== memberFirst + workers.length || workers.length >= memberCount) {
-        throw new Error("Invalid remote vCPU placement");
       }
       const event = m => {
         if (m.t === "err") m = { ...m, bytes: Buffer.from(m.bytes).toString("base64") };
