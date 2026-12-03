@@ -189,7 +189,7 @@ Past 200 µs the waits stop falling while each one lengthens: the mean wait was 
 | adaptive, 400 µs ceiling | 58.0 (50.3–61.7) | 797 k | 1.11 (0.90–1.40) | 47 k |
 | adaptive, 1,000 µs ceiling | 48.5 (41.0–59.2) | 406 k | 1.25 (1.11–1.43) | 40 k |
 
-The adaptive rule made fewer page waits but was not measurably faster than a fixed 200 µs: its ranges overlap the fixed arm's on shared writes, and it was slower on the pipelines. Without a hold the pipelines varied from 86 s to 700 s between runs. The hold stays off by default: it did not help a real multi-threaded program, below.
+The adaptive rule made fewer page waits but was not measurably faster than a fixed 200 µs: its ranges overlap the fixed arm's on shared writes, and it was slower on the pipelines. Without a hold the pipelines varied from 86 s to 700 s between runs. The hold stays off by default. The cold Cargo build below benefited from it, while XZ showed overlapping times.
 
 An unmodified XZ Utils 5.4.5 binary from the Spark, sent into the guest with its libraries through `run()`'s input, compressed 122 MB of text with its automatic thread count (five threads under its default memory limit) in an 8-vCPU, 4 GiB guest. Peers were named per job. Three runs per arm, rotated, with both hosts at a load of 9–25 from other work; all twelve outputs were identical. [All rows](results/xz-hold.csv)
 
@@ -326,12 +326,14 @@ To build across two providers, use the [two-host launcher](#running-a-two-host-c
   "phases": ["rspack"],
   "rspackPreflight": true,
   "memoryMiB": 2560,
-  "policy": { "compression": "lz4" },
+  "policy": { "predictor": "off", "compression": "lz4", "holdUs": 200 },
   "primary": { "rspackDisk": "/path/to/rspack-build.img" }
 }
 ```
 
 The preflight builds the CSS lexer and its dependencies and hashes the library named by Cargo. Omit `rspackPreflight` for the full `rspack` crate and set the launcher's `--timeout` to cover the build. Cargo chooses its own parallelism. The boot receipt records the negotiated paging transport and JIT state. In a separate four-vCPU trial, direct RDMA compiled one Rspack source file 1.60× and 1.66× faster than bridged RDMA in alternating pairs. [Identical artifacts, timings and page waits](results/two-spark-direct-comparison.json)
+
+On two Sparks with two vCPUs each, a fixed 200 µs hold reduced the median cold Cargo phase from 366.4 s to 157.2 s. Both guest builds with the hold finished faster than either control. Median compressed page payload fell from 71.66 GB to 23.52 GB, and observed page waits fell from 11.47 million to 2.94 million. All five libraries matched byte for byte in four fresh guests. Each arm used direct RDMA, flat guest memory, JIT, LZ4 and automatic Cargo parallelism. [Four-run ownership-hold comparison](results/rspack-direct-hold.json)
 
 In a sample 4 h 20 min into the separate distributed full-crate compilation, the two roles together sent 19,638,652 pages, or 1.287 TB at 64 KiB per page. CPU LZ4 and the raw-page fallback reduced that to 213.818 GB of page payload, a ratio of 6.02 to one. This counts sent bytes in each direction once and excludes framing. The native pagers recorded 34,679,253 completed demand-to-grant intervals averaging 1.146 ms. Waits on different pages and hosts overlap. A page can move repeatedly, so logical volume is distinct from the application's working-set size.
 
