@@ -1,6 +1,7 @@
 // One endpoint for scripts/fabric-launch.mjs. Both transports compile the same
 // Rspack source from a read-only guest disk, with all build output on tmpfs.
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createInstance } from "@module-federation/enhanced/runtime";
@@ -14,6 +15,7 @@ const entry = pathToFileURL(resolve(spec.manifest)).href;
 const runtime = createInstance({ name: `rust_${role}`, plugins: [nodeRemotes()], remotes: [{ name: "unkernel_remote", entry, type: "script" }] });
 const machine = await runtime.loadRemote("unkernel_remote/machine");
 const transport = { ...spec.transport, exchange: stdioExchange() };
+const kernel = await readFile(spec.kernel);
 const policy = { compression: "lz4", predictor: "off", ownership: "off", measure: true };
 const log = line => console.error(line);
 const report = row => console.log("RESULT " + JSON.stringify({ trial: spec.trial, role, ...row }));
@@ -26,7 +28,7 @@ function traffic(receipts) {
 }
 
 if (role === "secondary") {
-  const result = await machine.join({ fabric: { transport, policy, maxMemoryMiB: 2560, log } });
+  const result = await machine.join({ kernel, fabric: { transport, policy, maxMemoryMiB: 2560, log } });
   assert.equal(result.transport.paging, spec.transport.paging);
   report({ phase: "stop", paging: result.transport.paging, traffic: traffic(result.receipts) });
 } else {
@@ -35,7 +37,7 @@ if (role === "secondary") {
   const start = performance.now();
   let vm;
   try {
-    vm = await machine.boot({ cpus: 4, memoryMiB: 2560, fabric: { transport, policy, primaryCpus: 2, jit: true,
+    vm = await machine.boot({ kernel, cpus: 4, memoryMiB: 2560, fabric: { transport, policy, primaryCpus: 2, jit: true,
       numa: false, disks: [disk], bootTimeoutMs: 180000, log } });
     const bootMs = Math.round(performance.now() - start);
     assert.equal(vm.fabric.transport.kind, "rdma");
