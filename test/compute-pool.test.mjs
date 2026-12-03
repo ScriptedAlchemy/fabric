@@ -398,7 +398,7 @@ test("withdrawal during group preflight replans before POST and withdrawal after
   assert.deepEqual(posts, [["https://b"]]);
 });
 
-test("learned guest wake-up placement selects only N-way residency providers and sends the policy", async () => {
+test("NUMA and learned placement select N-way providers and send the chosen policy", async () => {
   const { pool, add } = setup();
   const posts = [];
   let supported = true;
@@ -421,7 +421,11 @@ test("learned guest wake-up placement selects only N-way residency providers and
   for (const options of [{ hosts: 1 }, { cpus: 1 }, { hosts: 257 }, { hosts: 9, memoryMiB: 128 }, { memoryMiB: 4097 }]) {
     await assert.rejects(pool.run("true", [], { ...options, policy }), RangeError);
   }
+  const numa = { placement: "numa", measure: false };
+  assert.equal((await pool.run("true", [], { hosts: 3, cpus: 3, policy: numa })).exitCode, 0);
+  assert.deepEqual(posts[1].policy, numa);
+  assert.deepEqual(posts[1].peers, posts[0].peers);
   supported = false;
   await assert.rejects(pool.run("true", [], { cpus: 3, policy }), { capability: "learnedPlacement" });
-  assert.equal(posts.length, 1);
+  assert.equal(posts.length, 2);
 });

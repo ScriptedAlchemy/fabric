@@ -47,7 +47,8 @@ assert.equal(beforeExec.length, count);
 assert.equal(afterExec.length, count);
 const members = selected.map((member, i) => {
   const { role, cpus, link, paging } = placement.hosts[i];
-  if (calibrated) {
+  if (fabric.policy.placement) {
+    assert.equal(nodes.length, count);
     assert.equal(nodes[i].id, i);
     assert.equal(nodes[i].list, cpus[0] === cpus[1] ? String(cpus[0]) : cpus.join("-"));
   }
@@ -79,7 +80,7 @@ const before = rows(output.indexOf("before") + 1, output.indexOf(workers[0]));
 const after = rows(output.indexOf("after") + 1);
 assert.ok(Object.hasOwn(before, "policy_decisions") && Object.hasOwn(after, "policy_decisions"));
 const delta = Object.fromEntries(Object.keys(after).map(key => [key, after[key] - before[key]]));
-const report = { source: { runtime: source.commit, kernelSha256: source.kernel }, policy: calibrated ? "learned" : "linux",
+const report = { source: { runtime: source.commit, kernelSha256: source.kernel }, policy: fabric.policy.placement ?? "linux",
   workload: { writers: workers.length, writesPerWorker: 8, zeroBytesAfterHeader: 262144, verifiedSha256: hashes },
   guest: { ...placement.guest, nodes }, members, timingMs: run.timing, workloadCounterDelta: delta,
   finalKernelCounters: calibrated?.kwmove ?? after, leasesReleased: selected };
@@ -96,5 +97,9 @@ if (calibrated) {
   assert.ok(updates > 0 && writtenBytes >= 0 && writtenBytes <= consideredBytes);
   report.calibration = { examples, displaced, dropped, exploreShift, coefficients, strata };
   report.regionOwners = { bytesPerRegion: 65536, publication: { updates, writtenBytes, consideredBytes }, noExclusiveOwner: regionsByOwner[0], sampler: ownerSampler };
-} else assert.equal(after.policy_decisions, 0, "Linux control must not activate fabric wake-up placement");
+} else {
+  assert.equal(after.policy_decisions, 0, "Linux control must not activate fabric wake-up placement");
+  assert.equal(after.residency_samples, 0, "Linux control must not activate residency sampling");
+  assert.equal(after.residency_redirects, 0, "Linux control must not redirect from residency");
+}
 console.log(JSON.stringify(report, null, 2));
