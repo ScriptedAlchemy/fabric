@@ -444,6 +444,26 @@ test("the loop prices each member's faults by that member's waits and resumes fr
   assert.deepEqual([resumed.stats().examples, resumed.stats().restored, resumed.stats().waitUs], [60, true, [0, 0]]);
 });
 
+test("the first publication clears restored prices and later removes an override when its evidence fades", () => {
+  const memory = new WebAssembly.Memory({ initial: 5, maximum: 5, shared: true });
+  const policy = 65536, decisions = 131072, stride = 2;
+  const prices = new Uint32Array(memory.buffer, policy + 28, stride * stride);
+  const overrides = new Uint8Array(memory.buffer, policy + 28 + prices.byteLength, stride * stride * strataCount);
+  prices.fill(417);
+  overrides.fill(2);
+  const calibration = createPlacement({ identities: ["a", "b"] });
+  for (let i = 0; i < 21; ++i) calibration.observe([
+    { node: 1, from: 0, to: 1, stratum: 3, action: 1, explored: true, y: 1 },
+    { node: 0, from: 0, to: 1, stratum: 3, action: 0, explored: false, y: 0 },
+  ]);
+  const loop = placementLoop({ memory, policy, decisions, identities: ["a", "b"], wide: true, seed: encodePlacement(calibration.state()) });
+  loop.tick();
+  assert.deepEqual([...prices], [0, 0, 0, 0]);
+  assert.deepEqual([...overrides].filter(Boolean), [1]);
+  for (let i = 0; i < 50; ++i) loop.tick();
+  assert.deepEqual([...overrides].filter(Boolean), []);
+});
+
 test("with three members each member's pager prices data elsewhere when it faults", () => {
   const memory = new WebAssembly.Memory({ initial: 6, maximum: 6, shared: true });
   const view = new DataView(memory.buffer);

@@ -179,10 +179,15 @@ export function createPlacement({ identities = ["primary", "secondary"], coeffic
     // absent members do not fade.
     decay() { for (const { cells } of current()) for (let i = 0; i < cells.length; ++i) cells[i] *= decay; },
     // The kernel's override[from][to][stratum].
-    overrides(stride = Math.max(members, legacyPolicyStride)) {
-      const table = new Uint8Array(stride * stride * strataCount);
+    overrides(stride = Math.max(members, legacyPolicyStride), table = new Uint8Array(stride * stride * strataCount), publish) {
       for (const { from, to, cells } of current()) {
-        for (let stratum = 0; stratum < strataCount; ++stratum) table[(from * stride + to) * strataCount + stratum] = override(cells, stratum);
+        const offset = (from * stride + to) * strataCount;
+        for (let stratum = 0; stratum < strataCount; ++stratum) {
+          const next = override(cells, stratum), index = offset + stratum;
+          if (table[index] === next) continue;
+          table[index] = next;
+          publish?.(index, next);
+        }
       }
       return table;
     },
@@ -321,6 +326,11 @@ export function placementLoop({ memory, policy, decisions, seed, identities, wid
   // own faults, wherever the page was, so its mean prices data on every other
   // member when that member faults.
   const waitUs = Array.from({ length: members }, () => new Array(members).fill(0));
+  const stride = wide ? members : legacyPolicyStride;
+  const priceWords = new Uint32Array(memory.buffer, policy + headerWords * 4, stride * stride);
+  const guestOverrides = new Uint8Array(memory.buffer, priceWords.byteOffset + priceWords.byteLength, stride * stride * strataCount);
+  const shadow = new Uint8Array(guestOverrides.length), changedWaits = new Set();
+  let published = false;
   const outcomeScores = identities.map(() => ({ samples: 0, sum: 0 }));
   let dropped = 0;
   return {
@@ -331,7 +341,10 @@ export function placementLoop({ memory, policy, decisions, seed, identities, wid
       const waited = stats.waited - before.waited;
       if (waited > 0) {
         const mean = Math.max(1, Math.min(maxWaitUs, Math.round((stats.waitNs - before.waitNs) / waited / 1000)));
-        for (let data = 0; data < members; ++data) if (data !== member) waitUs[data][member] = mean;
+        if (waitUs[(member + 1) % members][member] !== mean) {
+          for (let data = 0; data < members; ++data) if (data !== member) waitUs[data][member] = mean;
+          changedWaits.add(member);
+        }
       }
       seen.set(member, { waitNs: stats.waitNs, waited: stats.waited });
     },
@@ -344,7 +357,17 @@ export function placementLoop({ memory, policy, decisions, seed, identities, wid
         outcomeScores[node].samples++;
         outcomeScores[node].sum += score;
       }
-      writePolicy(memory, policy, { enabled: true, exploreShift, ...calibration.coefficients, waitUs, override: calibration.overrides(wide ? members : legacyPolicyStride) });
+      if (!published) {
+        // A resumed guest can contain prices and overrides from another host.
+        writePolicy(memory, policy, { enabled: true, exploreShift, ...calibration.coefficients, waitUs, override: calibration.overrides(stride, shadow) });
+        published = true;
+      } else {
+        for (const to of changedWaits) for (let from = 0; from < members; ++from) {
+          if (from !== to) Atomics.store(priceWords, from * stride + to, waitUs[from][to]);
+        }
+        calibration.overrides(stride, shadow, (index, value) => Atomics.store(guestOverrides, index, value));
+      }
+      changedWaits.clear();
     },
     bytes: () => encodePlacement(calibration.state()),
     // waitUs[f] is the mean wait of member f's faults, 0 before one is measured.
