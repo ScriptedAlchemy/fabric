@@ -384,3 +384,7 @@ The two guest kernels came from `1a1fadc` with `--fabric-group`. The experimenta
 | 4 | Stock | 72.70 | 59.16 | 1131.9 |
 
 Against the adjacent stock run, command time fell 38.0% and 55.9% across the two pairs. Command payload fell 25.4% and 29.5%, respectively. Boot took longer with buckets in both pairs. The timekeeping alignment experiment placed the guest’s timekeeping structures on 64 KiB boundaries. Its measurements in the receipt are from three processes on one Mac using Unix sockets.
+
+### Automatic provider selection on the wired fleet
+
+With three hosts requested and CPU count omitted, the Federation pool selected Spark B as primary, Spark A over RDMA and the Mac over its 2.5 GbE connection. The guest booted in 72.25 seconds, reported CPUs 0–59 and released all three providers. Rebuilding the group kernel from the committed subtree reproduced the exact binary used. This run verifies placement and guest boot. [Selected providers, transport receipts and kernel digest](results/automatic-provider-placement.json)

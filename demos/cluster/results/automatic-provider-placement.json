@@ -1,0 +1,124 @@
+{
+  "physical": {
+    "source": {
+      "commit": "0660456e34b8b2819f3b64eee730ac7a15f4f2d7",
+      "kernel": "cd7b67c7aba8e81c170c69ff803e0d954f2426c8b040d744b5aceae5ec6d96aa",
+      "sourceMode": "git archive"
+    },
+    "date": "2026-12-02",
+    "command": "node demos/fabric/discover.mjs registry.json --auto 3",
+    "selection": "Three mutually admitted named Federation remotes. No host order or CPU counts supplied. The two Sparks have a wired RoCE link and the Mac connects over wired 2.5 GbE. Concurrent Rspack work remained active.",
+    "members": [
+      {
+        "member": "spark_b",
+        "role": "primary",
+        "guestCpus": [
+          0,
+          19
+        ]
+      },
+      {
+        "member": "spark_a",
+        "role": "secondary",
+        "guestCpus": [
+          20,
+          39
+        ],
+        "link": "rdma",
+        "paging": "bridge",
+        "bytes": [
+          {
+            "channel": "control",
+            "sent": 5320,
+            "received": 2402,
+            "exitCode": 0
+          },
+          {
+            "channel": "paging",
+            "sent": 354609218,
+            "received": 270857483,
+            "exitCode": 0
+          }
+        ]
+      },
+      {
+        "member": "mac",
+        "role": "secondary",
+        "guestCpus": [
+          40,
+          59
+        ],
+        "link": "tcp",
+        "bytes": [
+          {
+            "channel": "control",
+            "sent": 5337,
+            "received": 2503
+          },
+          {
+            "channel": "paging",
+            "sent": 324760968,
+            "received": 167338245
+          }
+        ]
+      }
+    ],
+    "guest": {
+      "requestedCpus": 60,
+      "online": "0-59",
+      "onlineCpus": 60,
+      "kernelCpuLimit": 256,
+      "memoryMiB": 2048,
+      "linuxMemTotalMiB": 1408,
+      "reservedMiB": 640
+    },
+    "timingMs": {
+      "bootMs": 72250,
+      "execMs": 7,
+      "stopMs": 29,
+      "totalMs": 72315
+    },
+    "allProviderLeasesReleased": true
+  },
+  "plannerReplay": {
+    "method": "One synthetic advert per member, 20 free cores each. Select eight CPUs on one host. Dense lists every member in every trust list. Sparse lists at most five per member. Four calls per case in a single Node process. Timing begins after discovery and excludes network and guest work.",
+    "before": "4102fb9",
+    "after": "94fb95a",
+    "samples": {
+      "sparse": {
+        "members": 4096,
+        "milliseconds": {
+          "new": [
+            7.9802079999999975,
+            5.603374999999996,
+            5.1462920000000025,
+            4.3749579999999995
+          ],
+          "base": [
+            26.444625000000002,
+            15.456083000000007,
+            15.968874999999983,
+            14.439666999999986
+          ]
+        }
+      },
+      "dense": {
+        "members": 768,
+        "milliseconds": {
+          "base": [
+            284.981791,
+            276.759333,
+            271.203583,
+            292.27158299999985
+          ],
+          "new": [
+            3.3748749999999994,
+            1.4626669999999997,
+            1.0592919999999992,
+            1.2037910000000025
+          ]
+        }
+      }
+    }
+  }
+}
