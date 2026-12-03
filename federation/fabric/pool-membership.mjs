@@ -1,12 +1,17 @@
+import { placementCapacity } from "./policy.mjs";
 import { pairLinks } from "./pair-links.mjs";
 
 // The primary owns the lease. An ambiguous POST may already have started a
 // worker, so another provider cannot take that slot until the primary says so.
-export function followReservedSlots({ layout, reserve, memoryMiB, signal, discover, listeners, current, onEvent }) {
+export function followReservedSlots({ layout, reserve, memoryMiB, policy, signal, discover, listeners, current, onEvent }) {
   const primary = layout[0], used = new Set(layout.map(p => p.origin));
   const slots = new Map(reserve.map(r => [r.slot, r.cpus]));
   const lifetime = new AbortController();
-  const stop = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+  const stop = AbortSignal.any([lifetime.signal, primary.member.lifetime.signal, ...(signal ? [signal] : [])]);
+  stop.addEventListener("abort", () => listeners.delete(refresh), { once: true });
+  const guestMiB = memoryMiB ?? Math.min(2048, primary.advert.maxGuestMemoryMiB);
+  const width = layout.length + reserve.length;
+  const needsLz4 = policy?.compression === "lz4" || (policy?.compression === undefined && layout.every(p => p.advert.lz4 === true));
   let id, pending, dirty;
   const emit = event => { try { onEvent?.(event); } catch {} };
   async function fill() {
@@ -14,9 +19,10 @@ export function followReservedSlots({ layout, reserve, memoryMiB, signal, discov
     const candidates = [];
     for (const offer of offers) {
       const b = offer.advert, a = primary.advert;
-      if (used.has(offer.origin) || b?.api !== 1 || !Number.isSafeInteger(b.freeCores) || b.kernel?.cpuHotplug !== true || b.kernel.digest !== a.kernel.digest ||
-          !b.roles?.includes("secondary") || !b.trustedPeers?.includes(primary.origin) || !a.trustedPeers?.includes(offer.origin) ||
-          b.maxGuestMemoryMiB < (memoryMiB ?? Math.min(2048, a.maxGuestMemoryMiB)) || !Array.isArray(b.links)) continue;
+      if (used.has(offer.origin) || b?.api !== 1 || !Number.isSafeInteger(b.freeCores) || b.freeCores < 1 || b.kernel?.cpuHotplug !== true || b.kernel.digest !== a.kernel.digest ||
+          !Array.isArray(b.roles) || !b.roles.includes("secondary") || !Array.isArray(b.trustedPeers) || !b.trustedPeers.includes(primary.origin) ||
+          !a.trustedPeers.includes(offer.origin) || !Number.isSafeInteger(b.maxGuestMemoryMiB) || b.maxGuestMemoryMiB < guestMiB ||
+          (needsLz4 && b.lz4 !== true) || (policy?.placement && placementCapacity(b.kernel, guestMiB) < width) || !Array.isArray(b.links)) continue;
       const pair = pairLinks(a.links, b.links);
       if (pair) candidates.push({ offer, rank: pair.local.kind === "tcp" ? 1 : pair.local.direct && pair.peer.direct ? 3 : 2 });
     }
@@ -27,6 +33,7 @@ export function followReservedSlots({ layout, reserve, memoryMiB, signal, discov
         if (!current(offer) || used.has(offer.origin) || offer.advert.freeCores < cores) continue;
         try {
           const result = await primary.provider.addMember(id, { slot, provider: offer.origin, signal: stop });
+          stop.throwIfAborted();
           slots.delete(slot);
           used.add(offer.origin);
           emit({ type: "member-online", id, slot, provider: offer.origin, member: result });
@@ -34,7 +41,11 @@ export function followReservedSlots({ layout, reserve, memoryMiB, signal, discov
         } catch (error) {
           stop.throwIfAborted();
           emit({ type: "member-error", id, slot, provider: offer.origin, error });
-          if (error.memberActive || !error.status || error.status >= 500 || error.name === "MemberConflict") {
+          const refused = (error.status === 409 && error.name === "Busy") ||
+            (error.status === 422 && ["InsufficientMemory", "InsufficientCores"].includes(error.name)) ||
+            (error.status === 412 && error.name === "KernelMismatch") || (error.status === 403 && error.name === "PeerNotTrusted") ||
+            (error.status === 503 && error.name === "FabricUnavailableError" && ["cpuHotplug", "lz4", "learnedPlacement"].includes(error.capability));
+          if (error.memberActive || !refused) {
             slots.delete(slot);
             used.add(offer.origin);
             break;
@@ -55,7 +66,7 @@ export function followReservedSlots({ layout, reserve, memoryMiB, signal, discov
   return {
     event(event) {
       if (event.type === "accepted") id = event.id;
-      if (event.type === "booted" && id) { listeners.add(refresh); refresh(); }
+      if (event.type === "booted" && id && !stop.aborted) { listeners.add(refresh); refresh(); }
       if (event.type === "stop") close();
       emit(event);
     },

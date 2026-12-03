@@ -97,7 +97,7 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
   const online = new Map();
   const ordered = offers.filter(offer => offer?.advert?.api === 1 && positive(offer.advert.freeCores) &&
     positive(offer.advert.maxGuestMemoryMiB) && offer.advert.maxGuestMemoryMiB >= (memoryMiB ?? 64) &&
-    (!numa || offer.advert.kernel?.learnedPlacement === true) && (!reserve || offer.advert.kernel?.cpuHotplug === true) && Array.isArray(offer.advert.roles)).map(offer => ({ ...offer, origin: httpOrigin(offer.origin) }))
+    (!numa || offer.advert.kernel?.learnedPlacement === true) && Array.isArray(offer.advert.roles)).map(offer => ({ ...offer, origin: httpOrigin(offer.origin) }))
     .filter(offer => offer.origin).sort(byOrigin);
   for (const offer of ordered) {
     if (online.has(offer.origin)) continue;
@@ -141,7 +141,7 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
     const guestMiB = memoryMiB ?? Math.min(2048, a.maxGuestMemoryMiB);
     const width = numa ? placementCapacity(a.kernel, guestMiB) - (reserve?.length ?? 0) : Infinity;
     if (width < (hosts === "auto" ? 2 : hosts)) continue;
-    if ((reserve && (!a.peerCpuGrants || !a.memberGroups || presentCpus > limit)) || hosts === 1 || !a.roles.includes("primary") || !positive(limit) || (cpus !== undefined && cpus > limit) ||
+    if ((reserve && (a.kernel?.cpuHotplug !== true || a.peerCpuGrants !== true || a.memberGroups !== true || presentCpus > limit)) || hosts === 1 || !a.roles.includes("primary") || !positive(limit) || (cpus !== undefined && cpus > limit) ||
         !a.kernel.digest || !Array.isArray(a.links) || !a.roles.includes("secondary") ||
         (policy?.compression === "lz4" && a.lz4 === false)) continue;
     const edges = [];
