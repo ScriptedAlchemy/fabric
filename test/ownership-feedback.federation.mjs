@@ -27,7 +27,13 @@ if (process.send) {
     process.send("wrote");
   }
   await once(process, "message");
-  process.send(pager.stats());
+  assert.throws(() => pager.stats(true, 101), RangeError);
+  const stats = pager.stats(true, 5);
+  assert.deepEqual(stats.hottest, [[0, stats.readFaults, stats.writeFaults]]);
+  assert.equal(stats.readFaults, rounds);
+  assert.equal(stats.faultedPages, 1);
+  assert.deepEqual(pager.stats(true).faults, []);
+  process.send(stats);
   await pager.close();
   socket.destroy();
   process.disconnect();

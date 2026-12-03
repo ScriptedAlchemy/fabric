@@ -73,12 +73,17 @@ function otherWork() {
 // One endpoint's receipt: pager counters, demand faults by kind, the hottest
 // pages and this host's process CPU time. Fault counters reset on each call.
 export function endpointStats(pager) {
-  const { faults = [], ...counters } = pager.stats(true);
-  let readFaults = 0, writeFaults = 0;
-  for (const [, reads, writes] of faults) { readFaults += reads; writeFaults += writes; }
-  const hottest = faults.sort((a, b) => b[1] + b[2] - a[1] - a[2]).slice(0, 5);
+  const { faults = [], ...counters } = pager.stats(true, 5);
+  if (!counters.hottest) {
+    // Previously built native remotes return all nonempty rows.
+    counters.readFaults = 0;
+    counters.writeFaults = 0;
+    for (const [, reads, writes] of faults) { counters.readFaults += reads; counters.writeFaults += writes; }
+    counters.faultedPages = faults.length;
+    counters.hottest = faults.sort((a, b) => b[1] + b[2] - a[1] - a[2]).slice(0, 5);
+  }
   const { user, system } = process.cpuUsage();
-  return { host: hostname(), timeMs: now(), ...counters, readFaults, writeFaults, faultedPages: faults.length, hottest,
+  return { host: hostname(), timeMs: now(), ...counters,
     cpuUserUs: user, cpuSystemUs: system, loadAverage1m: loadavg()[0], ...otherWork() };
 }
 

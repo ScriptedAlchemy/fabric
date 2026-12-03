@@ -1198,15 +1198,54 @@ void attach(const FunctionCallbackInfo<Value>& args) {
       result->Set(c, String::NewFromUtf8Literal(i, "pollUs"), Number::New(i, p->pollMicroseconds())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "waited"), Number::New(i, p->waited.load())).Check();
       if (a.Length() && a[0]->IsTrue()) {
+        struct Fault {
+          uint32_t page, reads, writes;
+          uint64_t total() const { return uint64_t(reads) + writes; }
+        };
+        auto hotter = [](const Fault& a, const Fault& b) {
+          return a.total() != b.total() ? a.total() > b.total() : a.page < b.page;
+        };
+        const bool compact = a.Length() > 1;
+        if (compact && (!a[1]->IsUint32() || a[1].As<Uint32>()->Value() > 100)) {
+          i->ThrowException(Exception::RangeError(String::NewFromUtf8Literal(i, "Expected 0..100 hot pages")));
+          return;
+        }
+        const unsigned limit = compact ? a[1].As<Uint32>()->Value() : 0;
+        std::array<Fault, 100> top;
+        unsigned kept = 0;
         auto faults = Array::New(i);
+        auto append = [&](const Fault& f) {
+          Local<Value> fields[] = {Number::New(i, f.page), Number::New(i, f.reads), Number::New(i, f.writes)};
+          faults->Set(c, faults->Length(), Array::New(i, fields, 3)).Check();
+        };
+        uint64_t reads = 0, writes = 0;
+        size_t active = 0;
         for (size_t page = 0; page < p->profile.size(); ++page) {
           auto& sample = p->profile[page];
-          uint32_t reads = sample.reads.exchange(0), writes = sample.writes.exchange(0);
-          if (!reads && !writes) continue;
-          Local<Value> fields[] = {Number::New(i, page), Number::New(i, reads), Number::New(i, writes)};
-          faults->Set(c, faults->Length(), Array::New(i, fields, 3)).Check();
+          if (!sample.reads.load(std::memory_order_relaxed) && !sample.writes.load(std::memory_order_relaxed)) continue;
+          Fault f{static_cast<uint32_t>(page), sample.reads.exchange(0, std::memory_order_relaxed),
+                  sample.writes.exchange(0, std::memory_order_relaxed)};
+          if (!compact) { append(f); continue; }
+          reads += f.reads;
+          writes += f.writes;
+          ++active;
+          if (kept < limit) {
+            top[kept++] = f;
+            std::push_heap(top.begin(), top.begin() + kept, hotter);
+          } else if (kept && hotter(f, top[0])) {
+            std::pop_heap(top.begin(), top.begin() + kept, hotter);
+            top[kept - 1] = f;
+            std::push_heap(top.begin(), top.begin() + kept, hotter);
+          }
         }
-        result->Set(c, String::NewFromUtf8Literal(i, "faults"), faults).Check();
+        if (compact) {
+          std::sort_heap(top.begin(), top.begin() + kept, hotter);
+          for (unsigned n = 0; n < kept; ++n) append(top[n]);
+          result->Set(c, String::NewFromUtf8Literal(i, "hottest"), faults).Check();
+          result->Set(c, String::NewFromUtf8Literal(i, "readFaults"), Number::New(i, reads)).Check();
+          result->Set(c, String::NewFromUtf8Literal(i, "writeFaults"), Number::New(i, writes)).Check();
+          result->Set(c, String::NewFromUtf8Literal(i, "faultedPages"), Number::New(i, active)).Check();
+        } else result->Set(c, String::NewFromUtf8Literal(i, "faults"), faults).Check();
       }
       a.GetReturnValue().Set(result);
     }, External::New(isolate, pager.get())).ToLocalChecked();
