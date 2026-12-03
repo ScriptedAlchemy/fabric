@@ -55,7 +55,9 @@ Register the runtime plugin `fabricDiscovery(onRemote)` to observe expose names 
 const open = async name => (await federation.loadRemote(name + "/compute")).open(origin => credentials.get(origin));
 const [sparkA, sparkB, mac] = await Promise.all(["spark_a", "spark_b", "mac"].map(open));
 const local = await mac.run("uname", ["-m"], { hosts: 1 });
-const distributed = await sparkA.run("cat", ["/sys/devices/system/cpu/online"], { peers: [sparkB] });
+const distributed = await sparkA.run("cat", ["/sys/devices/system/cpu/online"], {
+  cpus: 40, peers: [{ url: sparkB.url, cpus: 20 }],
+});
 ```
 
 Each physical provider has its own remote name, manifest, API origin and credential. The [discovery consumer](../fabric/discover.mjs) accepts a JSON registry mapping each name to `{ entry, origin, tokenFile }`. Passing `--each` starts a separate Linux guest on every provider. Passing `--batch` measures six independent SHA-256 guest jobs across the available hosts. Explicit selection sends the selected peer origins to the primary. The primary must implement authenticated `GET /v1/advert` and trust that origin before the client submits the job. Earlier servers can serve single-host jobs; explicit peer selection fails closed.
@@ -66,7 +68,7 @@ A running service can admit a new compute provider into a named slot declared at
 
 Six independent unmodified guest commands each hashed 64 MiB. Alternating one Spark, all three providers twice, and one Spark again gave 14.39 seconds mean on Spark A and 5.08 seconds across both Sparks and the wired Mac. Each physical host finished two jobs in each three-provider run. Inputs were generated inside each guest; this measures compute placement for independent jobs with small inputs and outputs. [Trial results](../cluster/results/physical-batch.csv).
 
-A provider started with `--concurrency 4` can run four independent one-vCPU jobs at once when it has four free cores. Set `options.cpus` on each batch job, or run the discovery example with `FABRIC_TRIAL_CPUS=1`. A job that omits its CPU count takes the provider’s available core budget. On one Mac, eight fresh guests each hashed 64 MiB. Using the available slots reduced median batch time from 23.37 to 5.92 seconds across five paired runs. [Measurements](../cluster/results/provider-batch-slots.json)
+A provider started with `--concurrency 4` can run four independent one-vCPU jobs at once when it has four free cores. Set `options.cpus` on each batch job, or run the single-Mac discovery example with `FABRIC_TRIAL_CPUS=1`. A job that omits its CPU count takes the provider’s available core budget. On one Mac, eight fresh guests each hashed 64 MiB. Using the available slots reduced median batch time from 23.37 to 5.92 seconds across five paired runs. [Measurements](../cluster/results/provider-batch-slots.json)
 
 The [subtree software-pager experiment](../fabric/user-page-grants.md) exercises a different case: a single guest on the Mac pauses at a user-page access and obtains the bytes from a Spark.
 
