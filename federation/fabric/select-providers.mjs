@@ -82,7 +82,7 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
     if (online.has(offer.origin)) continue;
     const { advert } = offer;
     online.set(offer.origin, { offer, name: offer.name, origin: offer.origin, capacity: advert.freeCores,
-      trust: new Set(Array.isArray(advert.trustedPeers) ? advert.trustedPeers.map(httpOrigin) : []) });
+      limit: Math.min(advert.kernel?.cpuLimit, advert.maxGuestCpus ?? advert.kernel?.cpuLimit) });
   }
   let best;
   function consider(primary, peers, grants) {
@@ -93,23 +93,37 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
     best = { score, result: [primary, ...peers].map((p, i) => ({ ...p.offer, cpus: grants[i] })) };
   }
 
-  for (const primary of online.values()) {
-    const a = primary.offer.advert;
-    if (!a.roles.includes("primary") || !positive(a.kernel?.cpuLimit)) continue;
-    const limit = Math.min(a.kernel.cpuLimit, a.maxGuestCpus ?? a.kernel.cpuLimit);
-    if (!positive(limit) || (cpus !== undefined && cpus > limit)) continue;
-    const local = Math.min(primary.capacity, limit);
-    if ((hosts === 1 || hosts === "auto") && (cpus ?? local) <= local) {
-      consider(primary, [], [cpus ?? local]);
-      continue;
+  if (hosts === 1 || hosts === "auto") {
+    for (const primary of online.values()) {
+      if (!primary.offer.advert.roles.includes("primary") || !positive(primary.limit)) continue;
+      const local = Math.min(primary.capacity, primary.limit);
+      if ((cpus ?? local) <= local) consider(primary, [], [cpus ?? local]);
     }
-    if (hosts === 1 || best?.score[0] === 1 || !a.kernel.digest || !Array.isArray(a.links) ||
-        !a.roles.includes("secondary") || (policy?.compression === "lz4" && a.lz4 === false)) continue;
+    if (best) return best.result;
+  }
 
+  const normalized = new Map();
+  function trusted(member) {
+    if (!member.trust) {
+      const entries = member.offer.advert.trustedPeers;
+      member.trust = new Set();
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        if (!normalized.has(entry)) normalized.set(entry, httpOrigin(entry));
+        member.trust.add(normalized.get(entry));
+      }
+    }
+    return member.trust;
+  }
+
+  for (const primary of online.values()) {
+    const a = primary.offer.advert, limit = primary.limit;
+    if (hosts === 1 || !a.roles.includes("primary") || !positive(limit) || (cpus !== undefined && cpus > limit) ||
+        !a.kernel.digest || !Array.isArray(a.links) || !a.roles.includes("secondary") ||
+        (policy?.compression === "lz4" && a.lz4 === false)) continue;
     const edges = [];
-    for (const origin of primary.trust) {
+    for (const origin of trusted(primary)) {
       const secondary = online.get(origin);
-      if (!secondary || secondary === primary || !secondary.trust.has(primary.origin)) continue;
+      if (!secondary || secondary === primary || !trusted(secondary).has(primary.origin)) continue;
       const b = secondary.offer.advert;
       if (!b.roles.includes("secondary") || a.kernel.digest !== b.kernel?.digest ||
           b.maxGuestMemoryMiB < (memoryMiB ?? Math.min(2048, a.maxGuestMemoryMiB)) ||

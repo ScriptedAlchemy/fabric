@@ -88,3 +88,12 @@ test("reproduces legacy implicit grants and tries another primary if that split 
   assert.throws(() => selectProviders(offers, { hosts: 3, cpus: 17 }), unavailable);
   assert.deepEqual(shape(selectProviders(offers, { hosts: 3 })), [["root", 2], ["c", 9], ["d", 6]]);
 });
+
+test("placing a guest on one of many providers does not traverse any peer graph", () => {
+  const providers = Array.from({ length: 1024 }, (_, i) => {
+    const entry = offer("node-" + i, i === 991 ? 16 : 1, 1);
+    Object.defineProperty(entry.advert, "trustedPeers", { get() { throw new Error("unnecessary link traversal"); } });
+    return entry;
+  });
+  assert.deepEqual(shape(selectProviders(providers, { cpus: 12 })), [["node-991", 12]]);
+});
