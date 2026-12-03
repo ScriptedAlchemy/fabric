@@ -54,24 +54,4 @@ export async function discoverLinks({
   return [...rdma, ...tcp];
 }
 
-function network(address, prefix) {
-  const bits = address.split(".").reduce((value, octet) => (value << 8) | Number(octet), 0);
-  return prefix === 0 ? 0 : bits >>> (32 - prefix);
-}
-
-export function pairLinks(mine, theirs) {
-  let best, rank = 0;
-  for (const local of mine) {
-    for (const peer of theirs) {
-      if (local.kind !== peer.kind || local.address === peer.address) continue;
-      const prefix = Math.max(local.prefix, peer.prefix);
-      if (network(local.address, prefix) !== network(peer.address, prefix)) continue;
-      const score = local.kind === "tcp" ? 1 : local.direct && peer.direct ? 3 : 2;
-      if (score > rank) {
-        best = { local, peer };
-        rank = score;
-      }
-    }
-  }
-  return best;
-}
+export { pairLinks } from "./pair-links.mjs";
