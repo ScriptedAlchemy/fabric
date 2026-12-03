@@ -4,6 +4,38 @@ import { Readable } from "node:stream";
 
 const revision = "07c8868736de8abeb1706f99b1ad2f2ce4d893e7";
 
+export const prepareSparseCheckout = String.raw`
+revision=$1
+set -- .cargo crates scripts xtask
+head=$(git rev-parse --verify HEAD 2>/dev/null || true)
+if test "$head" = "$revision" && ! git symbolic-ref --quiet HEAD >/dev/null &&
+   test -s Cargo.toml && test "$(git config --bool core.sparseCheckoutCone)" = true &&
+   test "$(git sparse-checkout list)" = "$(printf '%s\n' "$@")" &&
+   git diff-index --cached --quiet HEAD -- &&
+   perl -e '
+     # Git lists present index entries as H and skipped entries as S. Deleted entries also emit R.
+     my %cone = map { $_ => 1 } @ARGV;
+     open(my $files, "-|", "git", "ls-files", "--sparse", "--cached", "--deleted", "-t", "-z") or exit 1;
+     local $/ = "\0";
+     while (<$files>) {
+       chomp;
+       my ($tag, $path) = split / /, $_, 2;
+       my ($dir) = split m{/}, $path, 2;
+       my $included = index($path, "/") < 0 || $cone{$dir};
+       exit 1 if $tag ne ($included ? "H" : "S");
+     }
+     close($files) or exit 1;
+   ' "$@"
+then
+  echo "$head"
+  exit 0
+fi
+git sparse-checkout set "$@"
+git checkout --detach "$revision"
+test "$(git rev-parse HEAD)" = "$revision"
+git rev-parse HEAD
+sync`;
+
 export async function measureRspack(vm, checkpoint, { preflight = process.env.PAGER_RSPACK_PREFLIGHT === "1" } = {}) {
   async function command(label, args, onLine) {
     console.log("WORKLOAD", JSON.stringify({ phase: label, timeMs: Date.now() }));
@@ -78,11 +110,7 @@ else
   trap - EXIT
 fi
 cd rspack
-git sparse-checkout set crates xtask .cargo scripts
-git checkout --detach ${revision}
-test "$(git rev-parse HEAD)" = ${revision}
-git rev-parse HEAD
-sync`]);
+${prepareSparseCheckout}`, "sh", revision]);
   await command("toolchain", [...root, "rustc -Vv && cargo -V"]);
   const packages = preflight ? ["css-module-lexer"] : ["css-module-lexer", "rspack"];
   for (const pkg of packages) {
