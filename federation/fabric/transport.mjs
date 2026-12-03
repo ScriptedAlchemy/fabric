@@ -27,14 +27,14 @@ async function connectWhenReady(path, signal, child) {
     if (info?.isSocket()) {
       const socket = connect(path);
       try {
-        await once(socket, "connect");
+        await once(socket, "connect", { signal });
         return socket;
       } catch (error) {
         socket.destroy();
         if (error.code !== "ENOENT" && error.code !== "ECONNREFUSED") throw error;
       }
     }
-    await delay(20);
+    await delay(20, undefined, { signal });
   }
 }
 
@@ -136,16 +136,36 @@ async function rdmaChannel(channel, { directory, device, port = 1, gidIndex = 5,
   }
 }
 
-async function listen(paths, signal) {
-  const servers = paths.map(() => createServer({ pauseOnConnect: true }));
+async function openUnixPair(role, paths, signal, onListening) {
+  const setup = new AbortController();
+  const stop = signal ? AbortSignal.any([signal, setup.signal]) : setup.signal;
+  stop.throwIfAborted();
+  const servers = [], sockets = [];
+  const opening = paths.map(async path => {
+    let socket;
+    if (role === "secondary") {
+      const server = createServer({ pauseOnConnect: true });
+      servers.push(server);
+      const connection = once(server, "connection", { signal: stop });
+      server.listen({ path, signal: stop });
+      [socket] = await connection;
+    } else {
+      socket = await connectWhenReady(path, stop);
+    }
+    sockets.push(socket);
+    return socket;
+  });
   try {
-    const sockets = servers.map(server => once(server, "connection", { signal }).then(([socket]) => socket));
-    await Promise.all(servers.map((server, i) => {
-      const ready = once(server, "listening");
-      server.listen(paths[i]);
-      return ready;
-    }));
-    return await Promise.all(sockets);
+    const ready = Promise.all(servers.map(server => once(server, "listening", { signal: stop })));
+    const [pair] = await Promise.all([Promise.all(opening), ready.then(() => {
+      if (role === "secondary") onListening?.();
+    })]);
+    return pair;
+  } catch (error) {
+    setup.abort(error);
+    await Promise.allSettled(opening);
+    for (const socket of sockets) socket.destroy();
+    throw error;
   } finally {
     for (const server of servers) if (server.listening) server.close();
   }
@@ -292,18 +312,25 @@ async function pagingRelay(directory, data) {
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await closed;
     await replies.return();
+    await rm(path, { force: true });
   };
   send({ path, tls: tlsOptions, ...data });
   const relay = {
     port: undefined,
     setKey: key => send({ key }),
     // Resolves once the peer's connection is authenticated and relayed.
-    async opened() {
-      await next();
+    async opened(signal) {
+      await untilAbort(next(), signal);
+      signal?.throwIfAborted();
       const local = connect(path);
-      await once(local, "connect");
-      await rm(path, { force: true });
-      return local;
+      try {
+        await once(local, "connect", { signal });
+        await rm(path, { force: true });
+        return local;
+      } catch (error) {
+        local.destroy();
+        throw error;
+      }
     },
     async close() {
       try {
@@ -324,40 +351,57 @@ async function pagingRelay(directory, data) {
 
 const sessionKeyFor = (session, psk, channel) => ({ identity: `${session}:${channel}`, psk: new Uint8Array(psk) });
 
-// Both streams from a listener, or the abort reason.
+function untilAbort(promise, signal) {
+  if (!signal) return promise;
+  const cancelled = Promise.withResolvers();
+  const abort = () => cancelled.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  if (signal.aborted) abort();
+  return Promise.race([cancelled.promise, promise]).finally(() => signal.removeEventListener("abort", abort));
+}
+
 async function accepted(listener, signal) {
-  try {
-    return await Promise.race([listener.accepted, new Promise((_, reject) => {
-      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-    })]);
-  } finally {
-    listener.server.close();
-  }
+  try { return await untilAbort(listener.accepted, signal); }
+  finally { listener.server.close(); }
 }
 
 async function openTls(role, { directory, session, psk, listener, pagingListener, peerEndpoint, signal }) {
-  let control, paging, closePaging;
-  if (role === "secondary") {
-    [control] = await accepted(listener, signal);
-    paging = await pagingListener.opened();
-    closePaging = pagingListener.close;
-  } else {
-    control = tlsConnect({ ...tlsOptions, host: peerEndpoint.host, port: peerEndpoint.port,
-      pskCallback: () => ({ identity: `${session}:control`, psk }), checkServerIdentity: () => undefined });
-    await once(control, "secureConnect");
-    if (!peerEndpoint.pagingPort) throw new Error("The peer offered no TLS paging port");
-    const relay = await pagingRelay(directory, { mode: "connect", host: peerEndpoint.host, port: peerEndpoint.pagingPort,
+  let control, paging, relay = pagingListener;
+  const lost = new AbortController();
+  const disconnected = () => lost.abort(new Error("TLS control disconnected before paging opened"));
+  const opening = signal ? AbortSignal.any([signal, lost.signal]) : lost.signal;
+  try {
+    if (role === "secondary") {
+      [control] = await accepted(listener, signal);
+    } else {
+      if (!peerEndpoint.pagingPort) throw new Error("The peer offered no TLS paging port");
+      control = tlsConnect({ ...tlsOptions, host: peerEndpoint.host, port: peerEndpoint.port,
+        pskCallback: () => ({ identity: `${session}:control`, psk }), checkServerIdentity: () => undefined });
+      await once(control, "secureConnect", { signal });
+    }
+    control.on("close", disconnected).on("error", disconnected);
+    if (control.destroyed) disconnected();
+    relay ??= await pagingRelay(directory, { mode: "connect", host: peerEndpoint.host, port: peerEndpoint.pagingPort,
       key: sessionKeyFor(session, psk, "paging") });
-    paging = await relay.opened();
-    closePaging = relay.close;
+    paging = await relay.opened(opening);
+  } catch (error) {
+    control?.destroy();
+    // The negotiation owns its listener until this function returns.
+    if (!pagingListener) await relay?.dispose();
+    throw signal?.aborted ? signal.reason : error;
+  } finally {
+    control?.off("close", disconnected).off("error", disconnected);
   }
   control.setNoDelay(true);
+  let closed;
   return {
     control, paging, kind: "tls",
-    close: async () => {
+    close() {
       control.destroy();
       paging.destroy();
-      return [{ channel: "control", sent: control.bytesWritten, received: control.bytesRead }, await closePaging()];
+      return closed ??= relay.close().then(receipt => [
+        { channel: "control", sent: control.bytesWritten, received: control.bytesRead }, receipt,
+      ]);
     },
   };
 }
@@ -469,20 +513,21 @@ async function negotiate(role, transport, { base, signal, openRdma: rdmaOpener =
       : { available: false, reason: local.reason },
     privateLink: transport.encryption === "off" };
   let key, listener, tcpListener, pagingListener;
-  if (role === "primary") {
-    key = { session: randomUUID(), psk: randomBytes(32) };
-    Object.assign(offer, { session: key.session, psk: key.psk.toString("base64") });
-  } else {
-    listener = await tlsServer(transport.address ?? "127.0.0.1", () => key, ["control"]);
-    pagingListener = await pagingRelay(directory, { mode: "listen", address: transport.address ?? "127.0.0.1" });
-    offer.tls = { host: transport.address ?? "127.0.0.1", port: listener.server.address().port, pagingPort: pagingListener.port };
-    if (offer.privateLink) {
-      tcpListener = await tcpServer(transport.address ?? "127.0.0.1", () => key);
-      offer.tcp = { host: transport.address ?? "127.0.0.1", port: tcpListener.server.address().port };
-    }
-  }
   try {
-    const peer = JSON.parse(await exchange("negotiate", JSON.stringify(offer)));
+    if (role === "primary") {
+      key = { session: randomUUID(), psk: randomBytes(32) };
+      Object.assign(offer, { session: key.session, psk: key.psk.toString("base64") });
+    } else {
+      listener = await tlsServer(transport.address ?? "127.0.0.1", () => key, ["control"]);
+      pagingListener = await pagingRelay(directory, { mode: "listen", address: transport.address ?? "127.0.0.1" });
+      offer.tls = { host: transport.address ?? "127.0.0.1", port: listener.server.address().port, pagingPort: pagingListener.port };
+      if (offer.privateLink) {
+        tcpListener = await tcpServer(transport.address ?? "127.0.0.1", () => key);
+        offer.tcp = { host: transport.address ?? "127.0.0.1", port: tcpListener.server.address().port };
+      }
+    }
+    signal?.throwIfAborted();
+    const peer = JSON.parse(await untilAbort(exchange("negotiate", JSON.stringify(offer)), signal));
     if (peer.version !== 1) throw new Error(`Peer speaks fabric negotiation version ${peer.version}`);
     if (role === "secondary") {
       if (typeof peer.session !== "string" || typeof peer.psk !== "string") throw new Error("Primary sent no session key");
@@ -509,7 +554,7 @@ async function negotiate(role, transport, { base, signal, openRdma: rdmaOpener =
           attemptAbort.abort();
           if (!opened) attempt.then(late => late.close()).catch(() => {});
         }
-        const remote = JSON.parse(await exchange("route", JSON.stringify({ ...route, ok: !route.reason })));
+        const remote = JSON.parse(await untilAbort(exchange("route", JSON.stringify({ ...route, ok: !route.reason })), signal));
         const control = routeOutcome(route.control, remote.control ?? (remote.ok ? "ok" : "failed"));
         const pagingRoute = routeOutcome(route.paging, remote.paging ?? (remote.ok ? "ok" : "failed"));
         selected = control === "ok" && pagingRoute === "ok";
@@ -575,14 +620,7 @@ export async function openPeer(role, transport, { base, signal, onListening, ope
   if (transport.kind === "auto") return negotiate(role, transport, { base, signal, openRdma: rdmaOpener, probeRdma: probe });
   if (transport.kind === "unix") {
     const paths = channels.map(name => join(transport.directory, name));
-    let control, paging;
-    if (role === "secondary") {
-      const accepted = listen(paths, signal);
-      onListening?.();
-      [control, paging] = await accepted;
-    } else {
-      [control, paging] = await Promise.all(paths.map(path => connectWhenReady(path, signal)));
-    }
+    const [control, paging] = await openUnixPair(role, paths, signal, onListening);
     return { control, paging, kind: "unix", reason: "requested", close: async () => { control.destroy(); paging.destroy(); return []; } };
   }
   if (transport.kind === "rdma") return { ...await openRdma(transport, { base, signal }), reason: "requested" };

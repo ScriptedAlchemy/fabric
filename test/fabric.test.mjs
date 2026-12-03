@@ -399,3 +399,71 @@ test("TLS delivers a faulted page while the entire secondary guest process is su
     await exited;
   }
 });
+
+test("aborting an outstanding negotiation closes the control and paging listeners", { timeout: 3000 }, async t => {
+  const { connect } = await import("node:net");
+  const [directory] = await privateDirs(t, 1);
+  const offered = Promise.withResolvers(), response = Promise.withResolvers();
+  const controller = new AbortController();
+  const opening = openPeer("secondary", { kind: "auto", directory, rdma: false, exchange(_, value) {
+    offered.resolve(JSON.parse(value).tls);
+    return response.promise;
+  } }, { signal: controller.signal });
+  const cleanup = async () => { response.resolve("{}"); await opening.catch(() => {}); };
+  t.after(cleanup);
+  const { host, port, pagingPort } = await offered.promise;
+  const reason = new Error("lease withdrawn before the primary answered");
+  controller.abort(reason);
+  await assert.rejects(opening, error => error === reason);
+  for (const endpoint of [port, pagingPort]) {
+    const socket = connect(endpoint, host);
+    try { await assert.rejects(once(socket, "connect"), { code: "ECONNREFUSED" }); }
+    finally { socket.destroy(); }
+  }
+});
+
+test("an authenticated control disconnect closes the unpaired TLS paging relay", { timeout: 3000 }, async t => {
+  const { connect: tlsConnect } = await import("node:tls");
+  const { connect } = await import("node:net");
+  const [directory] = await privateDirs(t, 1);
+  const session = "partial-link", psk = Buffer.alloc(32, 69);
+  const offered = Promise.withResolvers(), controller = new AbortController();
+  const opening = openPeer("secondary", { kind: "auto", directory, rdma: false, exchange(_, value) {
+    offered.resolve(JSON.parse(value).tls);
+    return JSON.stringify({ version: 1, session, psk: psk.toString("base64"), rdma: { available: false } });
+  } }, { signal: controller.signal });
+  const { host, port, pagingPort } = await offered.promise;
+  const control = tlsConnect({ host, port, ciphers: "PSK-AES256-GCM-SHA384", maxVersion: "TLSv1.2",
+    pskCallback: () => ({ identity: session + ":control", psk }), checkServerIdentity: () => undefined });
+  t.after(() => { control.destroy(); controller.abort(); });
+  await once(control, "secureConnect");
+  control.end();
+  await assert.rejects(opening, /control disconnected/);
+  const page = connect(pagingPort, host);
+  try { await assert.rejects(once(page, "connect"), { code: "ECONNREFUSED" }); }
+  finally { page.destroy(); }
+});
+
+test("aborting a partially connected Unix pair closes the established control socket on either side", { timeout: 3000 }, async t => {
+  const { connect, createServer } = await import("node:net");
+  const [a, b] = await privateDirs(t, 2);
+  const controller = new AbortController();
+  const server = createServer();
+  t.after(() => server.close());
+  server.listen(join(a, "control"));
+  await once(server, "listening");
+  const connected = once(server, "connection");
+  const dial = openPeer("primary", { kind: "unix", directory: a }, { signal: controller.signal });
+  const [accepted] = await connected;
+  t.after(() => accepted.destroy());
+  const listening = Promise.withResolvers();
+  const answering = openPeer("secondary", { kind: "unix", directory: b }, { signal: controller.signal, onListening: listening.resolve });
+  await listening.promise;
+  const client = connect(join(b, "control"));
+  await once(client, "connect");
+  t.after(() => client.destroy());
+  const closed = [accepted, client].map(socket => { socket.resume(); return once(socket, "close"); });
+  controller.abort();
+  await Promise.all([dial, answering].map(pending => assert.rejects(pending)));
+  await Promise.all(closed);
+});

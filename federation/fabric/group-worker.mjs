@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { joinGroup } from "./group.mjs";
 
@@ -12,7 +12,8 @@ function abortPending(reason) {
 process.on("disconnect", () => abortPending(new Error("Fabric directory parent disconnected")));
 process.on("message", ({ id, value, error, abort, type, options }) => {
   if (type === "start") {
-    run(options).then(result => send({ result }), error => send({ error: error.message }))
+    run(options).finally(() => rm(options.directory, { recursive: true, force: true }))
+      .then(result => send({ result }), error => send({ error: error.message }))
       .finally(() => { if (process.connected) process.disconnect(); });
     return;
   }
