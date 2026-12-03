@@ -13,7 +13,7 @@ index 1c29ccd48..f4a98c66a 100644
 +	select USE_PERCPU_NUMA_NODE_ID
 +	help
 +	  kw.fabric_members=A,B,... starts a NUMA node at each listed CPU,
-+	  with one CPU and memory section per node; it splits RAM in the
++	  with one CPU and usable memory section per node, in the
 +	  same order. kw.numa_split_cpu=N is the two-node form.
 +
 +config NODES_SHIFT
@@ -106,11 +106,12 @@ index 6b58421e0..acb98d407 100644
  #include <linux/mm.h>
  #include <linux/sched/task.h>
  #include <asm/processor.h>
-@@ -28,6 +29,97 @@ __visible unsigned long wasm_memory_grow(unsigned long delta_pages)
+@@ -28,6 +29,118 @@ __visible unsigned long wasm_memory_grow(unsigned long delta_pages)
  	return __builtin_wasm_memory_grow(0, delta_pages);
  }
  
 +#ifdef CONFIG_NUMA
++#include <asm/kwcpu.h>
 +/*
 + * One node per fabric member: node 0 is the primary, from CPU 0, and node m
 + * starts at kw_first_cpu[m]. kw.fabric_members lists the first CPU of each
@@ -158,19 +159,39 @@ index 6b58421e0..acb98d407 100644
 +
 +static int __init kw_numa_init(void)
 +{
-+	phys_addr_t start = memblock_start_of_DRAM(), end = memblock_end_of_DRAM(), from = start, to;
-+	unsigned int m;
++	phys_addr_t start = memblock_start_of_DRAM(), end = memblock_end_of_DRAM();
++	const phys_addr_t section = 1UL << SECTION_SIZE_BITS;
++	phys_addr_t begin = 0, length = 0, lo, hi, from = start, to;
++	unsigned int n = min_t(unsigned int, wasm_cpu_count(), nr_cpu_ids);
++	unsigned int m, need[MAX_NUMNODES], required = 0, extra, used = 0;
++	u64 i;
 +	int ret;
 +
-+	for (m = 0; m < kw_members; m++, from = to) {
-+		to = m + 1 == kw_members ? end :
-+		     round_down(start + div_u64((u64)(end - start) * (m + 1), kw_members),
-+				1UL << SECTION_SIZE_BITS);
-+		if (to <= from) {
-+			pr_warn("NUMA: cannot split %llu bytes into %u members\n",
-+				(unsigned long long)(end - start), kw_members);
-+			return -EINVAL;
++	/* The image, SMP init flag and initrd are reserved before NUMA setup.
++	 * Split full, contiguous, unreserved sections, leaving any prefix and
++	 * suffix attached to the first and last nodes for physical coverage. */
++	for_each_free_mem_range(i, NUMA_NO_NODE, MEMBLOCK_NONE, &lo, &hi, NULL) {
++		lo = round_up(lo, section);
++		hi = round_down(hi, section);
++		if (hi > lo && hi - lo > length) {
++			begin = lo;
++			length = hi - lo;
 +		}
++	}
++	for (m = 0; m < kw_members; m++) {
++		unsigned int after = m + 1 < kw_members ? kw_first_cpu[m + 1] : n;
++		unsigned int secondary = after - kw_first_cpu[m] - (m == 0);
++		/* CPU 0's kwemu storage is already in the kernel image. */
++		need[m] = DIV_ROUND_UP_ULL((u64)secondary * KW_CPU_SIZE + 1, section);
++		required += need[m];
++	}
++	if (length / section < required)
++		panic("fabric NUMA: %u members and %u CPUs need %u free memory sections, found %llu",
++		      kw_members, n, required, (unsigned long long)(length / section));
++	extra = length / section - required;
++	for (m = 0; m < kw_members; m++, from = to) {
++		used += need[m] + extra / kw_members + (m < extra % kw_members);
++		to = m + 1 == kw_members ? end : begin + (phys_addr_t)used * section;
 +		ret = numa_add_memblk(m, from, to);
 +		if (ret)
 +			return ret;
