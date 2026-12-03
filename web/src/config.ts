@@ -6,11 +6,11 @@
 //
 // The settings below are kept in localStorage (SETTINGS_KEY: {name: value},
 // only those that differ from the defaults). Each one except ?simulate,
-// ?showcase, ?routes and ?autohide has a control in Settings (Options.tsx); Reboot saves
+// ?showcase and ?routes has a control in Settings (Options.tsx); Reboot saves
 // them there (ui.ts nextSettings()) and loads the page's bare URL. A URL
 // parameter of the same name overrides the saved one for that load (links,
-// the browser tests); the page never writes the URL. ?simulate, ?showcase,
-// ?routes and ?autohide are read from the URL only.
+// the browser tests); the page never writes the URL. ?simulate, ?showcase
+// and ?routes are read from the URL only.
 //
 //   ?mem=MiB                           kernel memory (default: auto, from the SDK's autoMemoryMiB():
 //                                      512 on phones, 2048 otherwise, less on low-memory devices)
@@ -214,10 +214,6 @@
 //   ?showcase[=warm,<step>,...]        URL only: a fast scripted tour of the apps with captions;
 //                                      warm pre-installs them, step ids pick a subset
 //                                      (showcase.ts); read in launcher.ts
-//   ?autohide=0|1                      URL only: 0: the console never minimizes itself after
-//                                      boot; 1: it does even where Settings > Desktop turned it
-//                                      off or automation drives the browser (navigator.webdriver,
-//                                      off by default there); read in autohide.ts
 //   ?simulate=nojspi,oom,lowmem        URL only: fake a failure (for tests)
 import { DEFAULT_MEMORY_FALLBACK_MIB, MAX_CPUS, autoMemoryMiB, glUrl, kernelSmpUrl, kernelUrl, opfsBlocker, vkShaderUrl, webCpuBlocker } from "./sdk.ts";
 import { distros as DISTROS } from "virtual:unkernel-kernel";

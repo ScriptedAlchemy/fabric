@@ -24,6 +24,7 @@ Run the row for what you changed, and no more.
 | USB (kwusb, `js/core/usb*.ts`, `js/web/usb.ts`) | `pnpm test:usb` (the host's unit tests, `test/usb-host.test.ts`, and the kernel end to end, `test/usb.test.ts`: UP, and 2 CPUs in worker mode); `pnpm test:serial` and `pnpm typecheck` |
 | Block, ext4, data disk | `pnpm test:block` |
 | SDK (`js/`) | `pnpm typecheck`; `pnpm test:api` |
+| The page's desktop core (`web/src/core/`; `wm.ts`, `wmsnap.ts`) | `pnpm typecheck:web`; `node --test web/test/desktop.test.ts` |
 | Web Audio sink and microphone (`js/web/audio.ts`, `audio-in.ts`, `js/core/sound-in-ring.ts`) | `pnpm typecheck`; `pnpm test:audio`; for the microphone `node test/mic-check.mjs` |
 | Host file systems (9p, `kw9p`) | `pnpm test:9p`; `pnpm test:api` (after a kw9p change, `kernel/build.sh base` first) |
 | Inbound to the guest (`vm.connect`, `vm.fetch`, `websocketOver`, kwtty CONNECT, `--forward`), kwtty's detachable sessions (`vm.attach`) | `pnpm test:http`; `pnpm test:ws`; `pnpm test:tty`; `pnpm test:api` (after a kwtty change, `kernel/build.sh base` first) |

@@ -20,7 +20,7 @@ import { SerialHost, serialPorts, type Serial, type SerialOption, type SerialSta
 import { BluetoothHost, type Bluetooth, type BluetoothOption, type BluetoothStats } from "./bluetooth.ts";
 import { UsbHost, UsbWorkerSide, attachUsbBackends, usbPorts, type Usb, type UsbOption, type UsbStats } from "./usb.ts";
 import type { GpuBackend, VirtioGpuStats } from "./virtio-gpu.ts";
-import { attachOn, connectOn, execOn, spawnOn, ttySessions, type AttachOptions, type ConnectOptions, type ExecOptions, type ExecResult, type GuestSocket, type PipeOptions, type Pty, type PtyOptions, type Subprocess, type TtySessionSnapshot } from "./tty.ts";
+import { attachOn, connectOn, execOn, spawnOn, ttySessions, watchDefaultUser, type AttachOptions, type ConnectOptions, type ExecOptions, type ExecResult, type GuestSocket, type PipeOptions, type Pty, type PtyOptions, type Subprocess, type TtySessionSnapshot } from "./tty.ts";
 import { fetchOver } from "./http.ts";
 import { CommandTable, parseCommands, type CommandsOption, type HostCommand } from "./commands.ts";
 import { MountTable, parseMounts, snapshotMountMismatch, type FsSource, type Mount, type MountOptions, type MountsOption } from "./mounts.ts";
@@ -1214,6 +1214,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	if (opts.worker) {
 		checkWorkerOptions(platform, opts);
 		const vm = await createKernelInWorker(platform, opts, progress, glPrep?.gpu, mounts, cameraStore);
+		if (opts.distro !== undefined && vm.vsock) watchDefaultUser(vm.vsock, opts.log ?? ((m: string) => console.error(m)));
 		if (vm.serial) attachSerialBackends(vm.serial, typeof opts.serial === "object" ? opts.serial.attach : undefined, opts.log ?? ((m: string) => console.error(m)));
 		if (vm.bluetooth && typeof opts.bluetooth === "object" && opts.bluetooth.attach) attachBluetoothController(vm.bluetooth, opts.bluetooth.attach, opts.log ?? ((m: string) => console.error(m)));
 		if (vm.usb) attachUsbBackends(vm.usb, typeof opts.usb === "object" ? opts.usb.attach : undefined, opts.log ?? ((m: string) => console.error(m)));
@@ -1355,6 +1356,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	}
 	instance.attachTailscale(tailscale);
 	if (vsock) instance.attachVsock(vsock);
+	if (vsock && distro) watchDefaultUser(vsock, log);
 	instance.attachSerial(serialHost);
 	if (serialHost) attachSerialBackends(serialHost, serialOpt?.attach, log);
 	instance.attachBluetooth(btHost);

@@ -2298,7 +2298,8 @@ console.log(stdout.trim());
 
 	// A distro root (guest/distro/alpine, the kw layer of guest/base/rootfs on top): what only a full userland has.
 	describe("Alpine, one kernel", { concurrency: 1, skip: noAlpine || (!kernelHasVsock && "the kernel under test has no kwvsock") }, () => {
-		const alp = sharedKernel(() => ({ distro: alpine!, log: () => {}, commands: { whoru: (c) => `uid ${c.uid}\n` } }));
+		const alpLog: string[] = [];
+		const alp = sharedKernel(() => ({ distro: alpine!, log: (m) => alpLog.push(m), commands: { whoru: (c) => `uid ${c.uid}\n` } }));
 
 		test("boots the Alpine image under the overlay root, with the kw layer on top", async () => {
 			const r = await alp.vm.exec("sh", ["-c", "cat /etc/alpine-release /usr/lib/kw-distro; apk --version; grep ' / ' /proc/self/mounts; command -v kwbox"]);
@@ -2317,6 +2318,7 @@ console.log(stdout.trim());
 
 		test("as the image's user (uid 1000): host commands linked by root and run by the user, a host mount the user can write", async () => {
 			assert.equal((await alp.vm.exec("sh", ["-c", "id -u; ls -l /run/kw/bin/whoru | cut -c1; whoru"])).stdout, "1000\nl\nuid 1000\n");
+			assert.deepEqual(alpLog.filter((m) => m.includes("no account")), []);
 			const m = await alp.vm.mount("/mnt/host", new MemoryFs({ "a.txt": "host\n" }));
 			const r = await alp.vm.exec("sh", ["-c", "stat -c '%U %u' /mnt/host /mnt/host/a.txt; echo guest > /mnt/host/b.txt; mkdir /mnt/host/d; cat /mnt/host/b.txt"]);
 			assert.equal(r.stdout, "user 1000\nuser 1000\nguest\n", r.stderr);
@@ -2327,6 +2329,31 @@ console.log(stdout.trim());
 			alp.vm.write("poweroff\n");
 			assert.equal((await alp.vm.exited).code, 0);
 		});
+	});
+
+	// An image with an ext4 superblock labelled "nouser" stands in for an image without the account `user`:
+	// the base initramfs does not mount it, and the base shell has root only.
+	for (const { worker, name } of MODES) test(`a distro image without the account "user" (${name}): programs run as root, one warning per kernel, none for an explicit user`,
+		{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
+		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-nouser-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const img = new Uint8Array(1 << 20);
+		new DataView(img.buffer).setUint16(1024 + 0x38, 0xef53, true);
+		img.set(new TextEncoder().encode("nouser"), 1024 + 0x78);
+		writeFileSync(path.join(dir, "nouser.ext4"), img);
+		const logs: string[] = [];
+		const vm = await boot(t, { worker, distro: path.join(dir, "nouser.ext4"), log: (m) => logs.push(m) });
+		const warnings = () => logs.filter((m) => m.includes('no account "user"'));
+		assert.equal((await vm.exec("id", ["-u"], { user: "root" })).stdout, "0\n");
+		assert.deepEqual(warnings(), []);
+		const pty = await vm.spawn("id", ["-u"]);
+		let out = "";
+		for await (const c of pty.output) out += new TextDecoder().decode(c);
+		assert.equal(out.trim(), "0");
+		const [a, b] = await Promise.all([vm.exec("id", ["-u"]), vm.exec("id", ["-u"])]);
+		assert.equal(a.stdout + b.stdout, "0\n0\n");
+		assert.equal(warnings().length, 1, logs.join("\n"));
+		assert.match(warnings()[0]!, /run programs as root; pass user: "root"/);
 	});
 
 	test("connect() and fetch() on an instance created with vsock: false: ENODEV", async (t) => {
