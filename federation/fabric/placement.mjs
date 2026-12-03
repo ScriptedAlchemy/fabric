@@ -312,6 +312,7 @@ export function placementLoop({ memory, policy, decisions, seed, identities, exp
   // own faults, wherever the page was, so its mean prices data on every other
   // member when that member faults.
   const waitUs = Array.from({ length: members }, () => new Array(members).fill(0));
+  const outcomeScores = identities.map(() => ({ samples: 0, sum: 0 }));
   let dropped = 0;
   return {
     // One member's cumulative pager counters. An interval without a wait keeps
@@ -330,11 +331,15 @@ export function placementLoop({ memory, policy, decisions, seed, identities, exp
       dropped += batch.dropped;
       calibration.decay();
       calibration.observe(batch.records);
+      for (const { node, score } of batch.records) {
+        outcomeScores[node].samples++;
+        outcomeScores[node].sum += score;
+      }
       writePolicy(memory, policy, { enabled: true, exploreShift, ...calibration.coefficients, waitUs, override: calibration.overrides() });
     },
     bytes: () => encodePlacement(calibration.state()),
     // waitUs[f] is the mean wait of member f's faults, 0 before one is measured.
-    stats: () => ({ ...calibration.stats(), dropped, members: identities, waitUs: waitUs.map((_, f) => waitUs[(f + 1) % members][f]),
+    stats: () => ({ ...calibration.stats(), dropped, outcomeScores: outcomeScores.map(row => ({ ...row })), members: identities, waitUs: waitUs.map((_, f) => waitUs[(f + 1) % members][f]),
       coefficients: calibration.coefficients, exploreShift, restored: Boolean(restored.pairs?.length || restored.pooled) }),
     strata: () => calibration.strata(),
   };

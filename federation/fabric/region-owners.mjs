@@ -32,7 +32,7 @@ export function checkGroupOwners(table, regions, leaves) {
 export function ownerSampler({ regionOwners, leaves, layout, periods = 3 }) {
   if (typeof regionOwners !== "function") throw new TypeError("The group peer lacks regionOwners()");
   const counts = { tables: 0, stale: 0, discarded: 0, skipped: 0, rejected: 0, failed: 0 };
-  let ticks = 0, pending = false, stopped = false, table, tableTick, expired = false;
+  let ticks = 0, pending = false, stopped = false, table, published, tableTick, expired = false;
   return {
     tick(native) {
       ++ticks;
@@ -52,16 +52,23 @@ export function ownerSampler({ regionOwners, leaves, layout, periods = 3 }) {
       if (table && ticks - tableTick > periods) [table, expired] = [undefined, true];
       if (!table) {
         if (expired) counts.stale++;
-        return new Uint16Array(native.length);
+        published = new Uint16Array(native.length);
+      } else {
+        published = combineOwners(native, table);
       }
-      return combineOwners(native, table);
+      return published;
     },
     // A new membership layout invalidates every table of the old one.
     relayout(next) {
       if (next === layout) return;
-      [layout, table, expired] = [next, undefined, false];
+      [layout, table, published, expired] = [next, undefined, undefined, false];
     },
     stop() { stopped = true; },
-    stats: () => ({ ...counts }),
+    stats() {
+      if (!published) return { ...counts };
+      const regionsByOwner = new Array(leaves + 2).fill(0);
+      for (const owner of published) regionsByOwner[owner]++;
+      return { ...counts, regionsByOwner };
+    },
   };
 }

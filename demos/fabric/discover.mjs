@@ -39,6 +39,7 @@ async function run(names, hosts = names.length) {
   const requested = process.env.FABRIC_TRIAL_CPUS ? { cpus: Number(process.env.FABRIC_TRIAL_CPUS) } : {};
   if (process.env.FABRIC_TRIAL_LATENCY_AWARE === "1") requested.policy = { ownership: "logistic", latencyAware: true };
   if (process.env.FABRIC_TRIAL_OBSERVE_ONLY === "1") requested.policy = { ownership: "logistic", speculativeOwnership: false };
+  if (process.env.FABRIC_TRIAL_PLACEMENT) requested.policy = { ...requested.policy, placement: process.env.FABRIC_TRIAL_PLACEMENT };
   if (process.env.FABRIC_TRIAL_PHASES === "1") requested.policy = { ...requested.policy, measurePhases: true };
   const options = { ...requested, hosts, ...(peers.length && { peers }) };
   const script = process.env.FABRIC_TRIAL_SCRIPT;
