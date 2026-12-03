@@ -27,7 +27,7 @@ const federation = createInstance({ name: leaf ? "home_host_leaf" : "home_host_p
 const machine = await federation.loadRemote("unkernel_remote/machine");
 const kernel = new Uint8Array(await readFile(kernelPath));
 const log = message => process.stderr.write(`${message}\n`);
-const memoryMiB = 768, perMember = 4, cpus = 2 * perMember;
+const memoryMiB = 1536, perMember = Number(process.env.CPUS_PER_MEMBER ?? 8), cpus = 2 * perMember;
 const policy = { placement: process.env.PLACEMENT ?? "numa" };
 
 if (leaf) {
@@ -55,7 +55,7 @@ async function arm(name, mask) {
     { env: { ...process.env, HOME_HOST_KERNEL: resolve(kernelPath), HOME_HOST_MANIFEST: entry }, stdio: ["ignore", "inherit", "inherit"] });
   try {
     const vm = await machine.boot({ kernel, cpus, memoryMiB, fabric: {
-      transport: { kind: "unix", directory }, primaryCpus: perMember, policy, jit: false, bootTimeoutMs: 600_000, log } });
+      transport: { kind: "unix", directory }, primaryCpus: perMember, policy, jit: true, bootTimeoutMs: 600_000, log } });
     try {
       const sh = async (command, input) => {
         const result = await vm.exec("sh", ["-ec", command], { timeout: 600_000, input });

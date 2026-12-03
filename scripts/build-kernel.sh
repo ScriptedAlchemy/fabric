@@ -110,6 +110,7 @@ if [ "$BASE" != unkernel.wasm ] || [ "$CPU_ONLINE" = 1 ]; then
   git -C "$src" worktree add -q --detach "$scratch/src" HEAD
   if [ "$BASE" != unkernel.wasm ]; then
     git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-numa.patch"
+    git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-stack-page.patch"
   fi
   if [[ "$BASE" = unkernel-numa-locality.wasm || "$BASE" = unkernel-numa-residency*.wasm || "$BASE" = unkernel-fabric-group.wasm ]]; then
     git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-wasi-locality.patch"

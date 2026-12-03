@@ -71,9 +71,10 @@ function otherWork() {
 }
 
 // One endpoint's receipt: pager counters, demand faults by kind, the hottest
-// pages and this host's process CPU time. Fault counters reset on each call.
-export function endpointStats(pager) {
-  const { faults = [], ...counters } = pager.stats(true, 5);
+// pages (five unless asked for more, at most 100) and this host's process CPU
+// time. Fault counters reset on each call.
+export function endpointStats(pager, hottest = 5) {
+  const { faults = [], ...counters } = pager.stats(true, hottest);
   if (!counters.hottest) {
     // Previously built native remotes return all nonempty rows.
     counters.readFaults = 0;
@@ -420,14 +421,15 @@ export async function bootClusterKernel(kernel, {
     }
     bootReady = true;
     // Both endpoints' counters, the secondary's over the control stream.
-    async function stats() {
+    async function stats({ hottest } = {}) {
+      if (hottest !== undefined && (!Number.isInteger(hottest) || hottest < 0 || hottest > 100)) throw new RangeError("Expected 0..100 hot pages");
       if (stopping) throw new Error("The fabric guest is stopping");
       const id = ++statsId;
       const remote = Promise.withResolvers();
       statsWaiters.set(id, remote);
       try {
-        channel.send({ type: "stats-request", id });
-        return { primary: endpointStats(pager), secondary: await remote.promise,
+        channel.send({ type: "stats-request", id, ...(hottest !== undefined && { hottest }) });
+        return { primary: endpointStats(pager, hottest), secondary: await remote.promise,
           ...(publisher && { residency: { abi, regions: memoryMiB * 16, ...publisher.stats(), ...(residencyFailure && { error: residencyFailure }) } }) };
       } finally { statsWaiters.delete(id); }
     }
@@ -495,7 +497,7 @@ export async function runClusterSecondary(kernel, {
           const { waitNs, waited } = pager.stats();
           stats = { waitNs, waited };
         } else if (pager) {
-          stats = { ...endpointStats(pager), workerCpus: workers.map((_, i) => memberFirst + i) };
+          stats = { ...endpointStats(pager, start.hottest), workerCpus: workers.map((_, i) => memberFirst + i) };
         }
         channel.send({ type: "stats", id: start.id, stats });
         continue;
