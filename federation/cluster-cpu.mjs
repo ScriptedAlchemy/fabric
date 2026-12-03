@@ -104,10 +104,11 @@ function startWorker(source, init, onMessage, onError) {
 }
 
 export async function bootClusterKernel(kernel, {
-  cpus, primaryCpus, memoryMiB, restore, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, placement, disks, modelPath, jit: requestedJit,
+  cpus, primaryCpus, memoryMiB, restore, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, placement, disks, modelPath, modelTransferFrom, jit: requestedJit,
   policy, capabilities, log = console.error, onOutput, onProgress, bootTimeoutMs = 120_000,
 }) {
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
+  if (modelTransferFrom !== undefined && modelPath === undefined) throw new Error("modelTransferFrom needs an existing modelPath");
   if (typeof residencyAffinity !== "boolean") throw new TypeError("Expected a boolean residency affinity option");
   if (placement !== undefined && (placement !== "learned" || !residencyAffinity)) throw new TypeError('Expected placement "learned" together with residencyAffinity');
   if (requestedJit !== undefined && typeof requestedJit !== "boolean") throw new TypeError("Expected a boolean guest JIT option");
@@ -184,9 +185,10 @@ export async function bootClusterKernel(kernel, {
     if (modelPath !== undefined) {
       if (policy && policy.ownership !== "logistic") throw new Error("modelPath requires logistic ownership on both hosts");
       if (hello.pageModel !== 1) throw new Error("Secondary lacks page model checkpoint support");
-      store = openPageModel(modelPath, { kernel: hello.digest, cpus, primaryCpus, memoryMiB, numa, members: layoutMembers }, { resumePlacement: placement === "learned" });
-      modelStatus.restored = Boolean(store.seed);
-      log(`[fabric] Page model ${store.seed ? "restored" : "cold"}: ${modelPath}`);
+      store = openPageModel(modelPath, { kernel: hello.digest, cpus, primaryCpus, memoryMiB, numa, members: layoutMembers }, { resumePlacement: placement === "learned", modelTransferFrom });
+      modelStatus.restored = Boolean(store.seed && !store.transfer);
+      if (store.transfer) modelStatus.transfer = store.transfer;
+      log(`[fabric] Page model ${store.transfer ? "transferred portable ownership coefficients" : store.seed ? "restored" : "cold"}: ${modelPath}`);
     }
     const t0 = now();
     channel.send({ type: "clock" });
@@ -343,7 +345,7 @@ export async function bootClusterKernel(kernel, {
           if (init.cpu === (hello.members ? bootCpus - 1 : primaryCpus) && store) {
             if (typeof pager.exportModel !== "function") throw new Error("Primary pager lacks model export");
             modelTimer = setInterval(() => {
-              if (modelPending || stopping) return;
+              if (modelPending || stopping || (store.transfer && !bootReady)) return;
               modelPending = true;
               channel.send({ type: "page-model-request" });
             }, 15000);

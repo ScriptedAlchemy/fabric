@@ -200,3 +200,69 @@ test("only a reserved range can carry an absent model in a group frame", () => {
   assert.throws(() => unpackMemberModels(partial, [{ reserved: true }, {}]), /size/);
   assert.throws(() => unpackMemberModels(Buffer.concat([partial, Buffer.alloc(1)]), members), /Trailing/);
 });
+
+for (const version of [2, 3]) {
+  test(`v${version} ownership transfer keeps role-specific portable coefficients and replaces the source only on a valid save`, async t => {
+    const dir = await mkdtemp(join(tmpdir(), "transfer-model-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const path = join(dir, "model");
+    const destination = { ...shape, kernel: "b".repeat(64), cpus: 40, primaryCpus: 20, memoryMiB: 3840 };
+    const options = { modelTransferFrom: shape };
+    assert.throws(() => openPageModel(path, destination, options), /existing two-host model/);
+    assert.deepEqual(await readdir(dir), []);
+    const observations = [60861471, 63228309];
+    const donors = observations.map(n => {
+      const original = weights(n, version, true);
+      const bytes = Buffer.concat([original.subarray(0, 32), Buffer.alloc(5), original.subarray(32)]);
+      bytes.writeUInt32LE(1, 24);
+      bytes.writeUInt32LE(42, 32);
+      bytes[36] = 8;
+      for (let i = 0; i < (version === 3 ? 1307 : 91); i++) bytes.writeFloatLE(i + (n % 4) / 4, 45 + 4 * i);
+      bytes.writeUInt32LE(crc32(bytes.subarray(0, -4)), bytes.length - 4);
+      return bytes;
+    });
+    const placement = encodePlacement(createPlacement({ identities: ["a", "b"] }).state());
+    const source = openPageModel(path, shape);
+    try { source.save(...donors, placement); } finally { source.close(); }
+    assert.throws(() => openPageModel(path, destination), /different kernel or machine shape/);
+    assert.throws(() => openPageModel(path, destination, { modelTransferFrom: { ...shape, cpus: 8 } }), /requested transfer source/);
+    assert.throws(() => openPageModel(path, { ...destination, members: [] }, options), /two-host destination/);
+    const transfer = openPageModel(path, destination, options);
+    const seeds = [transfer.seed.primary, transfer.seed.secondary];
+    try {
+      assert.equal(transfer.placement, undefined);
+      assert.deepEqual(transfer.transfer, { source: shape, primaryObservations: String(observations[0]), secondaryObservations: String(observations[1]) });
+      for (const [role, seed] of seeds.entries()) {
+        assert.equal(seed.readUInt32LE(4), 3);
+        assert.equal(seed.readUInt32LE(16), 61440);
+        assert.equal(seed.readBigUInt64LE(20), 0n);
+        assert.equal(seed.readBigUInt64LE(32), BigInt(observations[role]));
+        for (let i = 0; i < 1307; i++) {
+          const portable = i < 2 || (i >= 82 && i < (version === 2 ? 91 : 155));
+          assert.equal(seed.readFloatLE(40 + 4 * i), portable ? donors[role].readFloatLE(45 + 4 * i) : 0);
+        }
+      }
+      const untrained = Buffer.from(seeds[1]);
+      untrained.writeBigUInt64LE(0n, 32);
+      untrained.writeUInt32LE(crc32(untrained.subarray(0, -4)), untrained.length - 4);
+      assert.throws(() => transfer.save(seeds[0], untrained), /lost transferred/);
+    } finally { transfer.close(); }
+    const preserved = openPageModel(path, shape);
+    try {
+      assert.deepEqual([preserved.seed.primary, preserved.seed.secondary], donors);
+      assert.deepEqual(preserved.placement, placement);
+    } finally { preserved.close(); }
+    const ready = openPageModel(path, destination, options);
+    try { ready.save(...seeds); } finally { ready.close(); }
+    const exact = openPageModel(path, destination, options);
+    try {
+      assert.equal(exact.transfer, undefined);
+      assert.equal(exact.placement, undefined);
+      assert.deepEqual([exact.seed.primary, exact.seed.secondary], seeds);
+    } finally { exact.close(); }
+    assert.throws(() => openPageModel(path, shape), /different kernel or machine shape/);
+    const db = new DatabaseSync(path);
+    try { assert.equal(db.prepare("SELECT count(*) AS n FROM model").get().n, 1); } finally { db.close(); }
+    assert.deepEqual(await readdir(dir), ["model"]);
+  });
+}
