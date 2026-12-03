@@ -1,0 +1,40 @@
+{
+  "dateLocal": "2026-12-02",
+  "baselineReceipt": "flat-nine-restore.json",
+  "runtimeSource": "6b5a201",
+  "experiment": "Retain one published lock waiter for up to four 100-microsecond waits. A repeat requires a genuine timeout, a still-busy lock, no pending IRQ, unchanged spin settings and a future or absent timer deadline. CSD waits keep their existing behavior.",
+  "control": {
+    "kernelSha256": "b116e5c2b5c266dd511b190126b8c52573b7b1bee2c165d80304254cc4344f89",
+    "spinSleepUs": 100,
+    "parameterEvidence": "The preceding comparison read 100 from /sys/module/kernel/parameters/kw_spin_sleep_us before changing its separate tuned guest to 3000. The default baseline and this four-wait candidate both left the parameter at the compiled default, without a separate sysfs read.",
+    "captureToCounterSec": 384.51,
+    "identityToCounterSec": 143.36,
+    "guestRcuStallWarnings": 8
+  },
+  "candidate": {
+    "kernelSha256": "447fc986d819e67f88e2fa3eed62a25b20aa37d0a8cbedcd9a74cbb4edf84ca9",
+    "workload": "demos/cluster/threads.c all",
+    "workloadBinarySha256": "5ea8d996865f161e18fc0aaf96312c9d5dd91b660cab1bfff8eeb65359b5cc8f",
+    "environment": "One Apple silicon Mac. Flat 288 MiB, nine independent Node endpoints with one vCPU each and a separate coherence directory over Unix sockets. JIT, compression, predictor and ownership learning off.",
+    "sourceAndRestoredBootId": "b643923d-97f5-4e02-bda3-b36cfc47bea1",
+    "guestCpuList": "0-8",
+    "guestNumaNodes": 1,
+    "checkpointBytes": 301989888,
+    "captureSec": 1.69,
+    "restoredIdentityVerifiedSec": 161.86,
+    "restoredCounterVerifiedSec": 532.65,
+    "captureToCounterSec": 530.96,
+    "identityToCounterSec": 370.79,
+    "sourceAndRestoredCounter": "9 CPUs updated one heap counter to 9216",
+    "firstGuestRcuStallSec": 23.42,
+    "guestRcuStallWarnings": 10,
+    "allNineEndpointsExitedZeroSec": 532.98,
+    "trialDeadlineSec": 600,
+    "primaryBootPageSamples": 5,
+    "sampleWindowAfterCaptureSec": 25.44,
+    "observedFaultsOnLockPages675To690": 0,
+    "upperBoundOnFaultsOnThosePagesDuringWindow": 3616
+  },
+  "checks": "A compiled harness exercised sixteen wait and abort interleavings in the patched function. It checked timeout, notification, mismatched word, ready lock, IRQ, stop, mode changes, pending or short timer, CSD and cleanup of the single published waiter. The local and restored guests both completed the pinned shared-counter workload.",
+  "interpretation": "The candidate took 146.45 seconds longer from checkpoint capture to the verified counter in this single comparison. Boot diagnostics retained only the top five pages per interval and ended before the counter. The baseline and candidate boot sample windows were 121.92 and 25.44 seconds. These samples cannot measure the workload's total lock-page faults. The candidate was discarded."
+}
