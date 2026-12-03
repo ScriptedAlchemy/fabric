@@ -457,7 +457,11 @@ test("a signed direct pair offers measured defaults within the admitted geometry
     const reply = await fetch(peer.url + incoming.url, { method: incoming.method, headers: incoming.headers, ...(body.length && { body }) });
     const text = await reply.text();
     outgoing.writeHead(reply.status, { "content-type": "application/json" });
-    outgoing.end(text.replace('"rawDirectDefaults":true,', ""));
+    if (!text) return outgoing.end();
+    const legacy = JSON.parse(text);
+    delete legacy.rawDirectDefaults;
+    delete legacy.memory64Residency;
+    outgoing.end(JSON.stringify(legacy));
   }).listen(0, "127.0.0.1");
   await once(older, "listening");
   t.after(() => older.close());
@@ -482,7 +486,10 @@ test("a signed direct pair offers measured defaults within the admitted geometry
   // Above 4 GiB only a memory64 residency kernel has an owner table to steer by.
   assert.equal((await request(origins[0], { memoryMiB: 8192 })).defaults, "hold-raw");
   image.memory64Residency = true;
+  assert.equal((await request(origins[0], { memoryMiB: 8192 })).defaults, "hold-raw");
+  leafImage.memory64Residency = true;
   assert.equal((await request(origins[0], { memoryMiB: 8192 })).defaults, "residency-raw");
+  assert.equal((await request(origins[0], { memoryMiB: 8192 }, olderUrl)).defaults, "hold");
   delete image.memory64Residency;
   for (const policy of [{}, { holdUs: 0 }, { compression: "off" }]) {
     assert.equal((await request(origins[0], { policy })).defaults, null);
