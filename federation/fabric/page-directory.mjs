@@ -19,10 +19,13 @@ export async function routePages(upstream, members, signal) {
   // Bound the queued output before consuming more input from any participant.
   async function backpressure() { await Promise.all([...drained]); }
   function send(socket, op, page, body) {
-    const frame = Buffer.allocUnsafe(8 + (body?.bytes.length ?? 0));
-    frame.writeUInt32BE(op + (body?.compressed ? compressed : 0));
-    frame.writeUInt32BE(page, 4);
-    body?.bytes.copy(frame, 8);
+    let frame = body?.op === op ? body.frame : undefined;
+    if (!frame) {
+      frame = Buffer.allocUnsafe(8 + (body?.bytes.length ?? 0));
+      frame.writeUInt32BE(op + (body?.compressed ? compressed : 0));
+      frame.writeUInt32BE(page, 4);
+      body?.bytes.copy(frame, 8);
+    }
     if (!socket.write(frame)) {
       const drain = once(socket, "drain", { signal }).finally(() => drained.delete(drain));
       drain.catch(() => {});
@@ -162,7 +165,12 @@ export async function routePages(upstream, members, signal) {
         }
         check(!encoded || payloadOps.has(op), "invalid compressed control frame");
         if (bytes.length < 8 + size) break;
-        receive(socket, op, page, size ? { bytes: bytes.subarray(8, 8 + size), compressed: encoded } : undefined);
+        let body;
+        if (size) {
+          const frame = bytes.subarray(0, 8 + size);
+          body = { op, frame, bytes: frame.subarray(8), compressed: encoded };
+        }
+        receive(socket, op, page, body);
         bytes = bytes.subarray(8 + size);
         if (drained.size) await backpressure();
       }
