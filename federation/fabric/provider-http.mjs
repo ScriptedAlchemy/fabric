@@ -5,7 +5,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { authenticatePeer, createLease, leaseTtlMs, providerOrigin, requestLease, validLinks } from "./leases.mjs";
 import { needsNumaPlacement, normalizePolicy, placementCapability, placementCapacity, requiredCapabilities } from "./policy.mjs";
 import { minimumFabricMemoryMiB } from "./kernel-info.mjs";
-import { pairLinks } from "./links.mjs";
+import { directRdmaPair, pairLinks } from "./pair-links.mjs";
 
 const maxBody = 16 * 1048576;
 
@@ -95,7 +95,9 @@ export function validateJob(body, limits) {
   try { needsNumaPlacement(policy, { hosts: hosts === "auto" ? (peers.length + 1) : hosts, cpus, memoryMiB }); }
   catch (error) { throw bad(error.message); }
   const selected = peers.map(peer => ({ provider: providerOrigin(peer.provider), ...(split && { cpus: peer.cpus ?? 1 }) }));
-  return { command, args, cpus, memoryMiB, hosts, peers: selected, ...(reserve && { reserve: reserve.map(({ slot, cpus }) => ({ slot, cpus })) }), policy, input, env, cwd, user };
+  const poolDefaults = body.poolDefaults === true && hosts === 2 && peers.length === 1 && !reserve && policy === undefined;
+  return { command, args, cpus, memoryMiB, hosts, peers: selected, ...(reserve && { reserve: reserve.map(({ slot, cpus }) => ({ slot, cpus })) }),
+    ...(poolDefaults && { poolDefaults }), policy, input, env, cwd, user };
 }
 
 const crossHostCost = "Every guest page written on one host and then used on the other crosses the link, one 64 KiB page at a time. " +
@@ -153,7 +155,7 @@ function leaseRequest(body) {
     if (placementMembers !== undefined && (!policy.placement || !Number.isSafeInteger(placementMembers))) throw bad("Invalid placement member count");
     needsNumaPlacement(policy, { hosts: placementMembers, memoryMiB });
     if (lateAdmission !== undefined && lateAdmission !== true) throw bad("Invalid late admission request");
-    return { cpus, memoryMiB, kernelDigest, placementMembers, lateAdmission, policy: normalizePolicy(policy), primary: providerOrigin(primary), ttlMs };
+    return { cpus, memoryMiB, kernelDigest, placementMembers, lateAdmission, poolDefaults: body.poolDefaults === true, policy: normalizePolicy(policy), primary: providerOrigin(primary), ttlMs };
   } catch (error) { throw bad(error.message); }
 }
 
@@ -174,7 +176,8 @@ function leaseResponse(body, cpus, memoryMiB) {
       !Number.isInteger(coordination.port) || coordination.port < 1 || coordination.port > 65535) {
     throw unavailable("peer", "the peer returned an invalid lease");
   }
-  return { lease, grant, host, links, coordination, lz4: body.lz4 === true };
+  return { lease, grant, host, links, coordination, lz4: body.lz4 === true, poolDefaults: body.poolDefaults === true,
+    maxResidencyMembers: body.maxResidencyMembers };
 }
 
 export function createComputeServer({ token, startJob, capabilities, limits, allowOrigins = [], tls, log = () => {},
@@ -257,6 +260,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const expiresAt = Date.now() + job.ttlMs;
     const grant = { cpus, memoryMiB: job.memoryMiB };
     const placement = { lease, expiresAt, grant, host: hostName, links: availableLinks, coordination: endpoint,
+      ...(job.poolDefaults && { poolDefaults: true, maxResidencyMembers: kernel.maxResidencyMembers }),
       ...(job.lateAdmission && { lateAdmission: true }), ...(job.policy.placement === "residency" ? { maxResidencyMembers: width } : job.policy.placement && { learnedPlacement: true, maxPlacementMembers: width }), ...(localCapabilities.lz4?.available && { lz4: true }) };
     active.set(lease, { cpus, placement, policy: job.policy, lease: createLease({ expiresAt, onRelease: () => active.delete(lease) }) });
     reply(response, 201, placement);
@@ -362,7 +366,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       try {
         admitted = await requestLease(secondary, peerKey, "POST", "/v1/leases", JSON.stringify({
           role: "secondary", cpus: wanted, memoryMiB: job.memoryMiB, kernelDigest: kernel.digest,
-          ...(job.policy?.placement && { placementMembers: memberCount }), ...(late && { lateAdmission: true }),
+          ...(job.poolDefaults && { poolDefaults: true }), ...(job.policy?.placement && { placementMembers: memberCount }), ...(late && { lateAdmission: true }),
           policy: job.policy ?? {}, primary: provider, ttlMs: leaseTtlMs,
         }));
         body = await admitted.json();
@@ -421,7 +425,16 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
           primaryCpus = split[0];
           admittedPeers.forEach((peer, i) => { peer.cpus = split[i + 1]; });
         }
-        requireGuestMemory([primaryCpus, ...admittedPeers.map(peer => peer.cpus)]);
+        const grants = [primaryCpus, ...admittedPeers.map(peer => peer.cpus)];
+        requireGuestMemory(grants);
+        const peer = admittedPeers[0];
+        if (job.poolDefaults && peer.poolDefaults && directRdmaPair(peer.pair)) {
+          // NUMA is part of the persistent page model identity.
+          const fits = !learn && job.memoryMiB <= 4096 && placementCapacity(kernel, job.memoryMiB, "residency") >= 2 &&
+            Number.isSafeInteger(peer.maxResidencyMembers) && peer.maxResidencyMembers >= 2 && kernel.memoryShape &&
+            job.memoryMiB >= minimumFabricMemoryMiB(kernel.memoryShape, grants);
+          job.directRdmaDefaults = fits ? "residency" : "hold";
+        }
         plan.providers = [{ provider, host: hostName, role: "primary", cpus: primaryCpus },
           ...admittedPeers.map(({ provider, host, cpus, lease }) => ({ provider, host, role: "secondary", cpus, lease }))];
       } else {

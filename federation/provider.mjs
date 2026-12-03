@@ -168,7 +168,7 @@ async function session() {
     directory = await mkdtemp(join(tmpdir(), "uk-job-"));
     if (role === "secondary") {
       const result = await machine.join({ signal: controller.signal, fabric: { transport: { ...config.transport, directory, exchange: ipcExchange.exchange },
-        policy: job.policy, maxMemoryMiB: config.maxMemoryMiB, log } });
+        policy: job.policy, directRdmaDefaults: job.directRdmaDefaults, maxMemoryMiB: config.maxMemoryMiB, log } });
       process.send({ type: "joined", result: { transport: result.transport, stats: result.stats, receipts: result.receipts } });
     } else {
       const input = job.input?.base64 !== undefined ? Buffer.from(job.input.base64, "base64") : job.input;
@@ -195,7 +195,7 @@ async function session() {
             channels.delete(channel);
             exchanges.delete(exchange);
           });
-          send({ type: "join", lease: peer.lease, compression: job.policy?.compression, link: peer.pair?.peer, peerAddress: peer.pair?.local.address });
+          send({ type: "join", lease: peer.lease, compression: job.policy?.compression, directRdmaDefaults: job.directRdmaDefaults, link: peer.pair?.peer, peerAddress: peer.pair?.local.address });
           return { channel, member: { cpus: peer.cpus, transport: { ...peer.transport, exchange: exchange.exchange } } };
         };
         const members = [];
@@ -226,7 +226,7 @@ async function session() {
             await Promise.allSettled([...joining]);
           };
         };
-        options.fabric = { primaryCpus: job.primaryCpus, bootTimeoutMs: config.bootTimeoutMs,
+        options.fabric = { primaryCpus: job.primaryCpus, directRdmaDefaults: job.directRdmaDefaults, bootTimeoutMs: config.bootTimeoutMs,
           modelPath: job.policy?.ownership === "logistic" ? config.modelPath : undefined, policy: job.policy ?? {}, log,
           ...(job.reserve ? { reserve: job.reserve, members } : members.length === 1 ? { transport: { ...members[0].transport, directory } } : { members }) };
       }
@@ -414,7 +414,10 @@ async function startCoordination({ host, port, key, remote, entry, transport, se
         const config = { transport: pairedTransport(link, message.peerAddress, transport, address),
           maxMemoryMiB: joined.grant.memoryMiB };
         try {
-          started = spawnSession(entry, remote, { type: "start", role: "secondary", job: { policy: { ...joined.policy,
+          const defaults = joined.poolDefaults && message.directRdmaDefaults;
+          const accepted = defaults === "hold" || (defaults === "residency" && joined.maxResidencyMembers >= 2);
+          started = spawnSession(entry, remote, { type: "start", role: "secondary", job: {
+            ...(accepted && { directRdmaDefaults: defaults }), policy: { ...joined.policy,
             ...(joined.lz4 && message.compression === "lz4" && { compression: "lz4" }) } }, config },
             { signal: joined.signal, onMessage: relayed => relayed.type === "exchange" && send(relayed) });
         } catch (error) {

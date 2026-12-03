@@ -1,7 +1,8 @@
 import { remoteSnapshotInfo } from "./discovery.mjs";
-import { admissionCapacityRefusal, submissionGuard } from "./fabric/client.mjs";
+import { admissionCapacityRefusal, poolRdmaDefaults, submissionGuard } from "./fabric/client.mjs";
 import { FabricUnavailableError } from "./fabric/errors.mjs";
 import { followReservedSlots } from "./fabric/pool-membership.mjs";
+import { directRdmaPair, pairLinks } from "./fabric/pair-links.mjs";
 import { selectProviders } from "./fabric/select-providers.mjs";
 
 // Federation module loading cannot be cancelled. Stop waiting for a late manifest
@@ -161,10 +162,13 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
         };
         const membership = options.reserve && followReservedSlots({ layout, ...options, listeners, current,
           discover: async (signal, used) => (await discover({ signal }, used)).offers });
+        const direct = peers.length === 1 && !options.reserve && options.policy === undefined &&
+          directRdmaPair(pairLinks(primary.advert.links, rest[0].advert.links));
         try {
           guard.check();
           return await primary.provider.run(command, args, { ...options, hosts: layout.length,
-            ...(peers.length && { peers }), ...(membership && { onEvent: membership.event }), [submissionGuard]: guard });
+            ...(peers.length && { peers }),
+            ...(direct && { [poolRdmaDefaults]: true }), ...(membership && { onEvent: membership.event }), [submissionGuard]: guard });
         } catch (error) {
           options.signal?.throwIfAborted();
           if (error === withdrawn) {

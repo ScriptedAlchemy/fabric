@@ -6,6 +6,7 @@ import { needsNumaPlacement, placementCapability, placementCapacity } from "./po
 import { FabricUnavailableError } from "./errors.mjs";
 
 // The provider client and its consuming pool can come from separate federation bundles.
+export const poolRdmaDefaults = Symbol.for("unkernel.fabric.poolRdmaDefaults");
 export const submissionGuard = Symbol.for("unkernel.fabric.submissionGuard");
 export const admissionCapacityRefusal = Symbol.for("unkernel.fabric.admissionCapacityRefusal");
 
@@ -114,7 +115,7 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
       return (await request(`v1/runs/${runId}/members`, { method: "POST", signal,
         headers: { "content-type": "application/json" }, body: JSON.stringify({ slot, provider }) })).json();
     },
-    async run(command, args = [], { reserve, cpus, memoryMiB, hosts, peers, policy, input, env, cwd, user, signal, onEvent = () => {}, [submissionGuard]: guard } = {}) {
+    async run(command, args = [], { reserve, cpus, memoryMiB, hosts, peers, policy, input, env, cwd, user, signal, onEvent = () => {}, [submissionGuard]: guard, [poolRdmaDefaults]: autoRdma } = {}) {
       const numa = needsNumaPlacement(policy, { hosts: 1 + (peers?.length ?? 0), cpus, memoryMiB });
       if (reserve !== undefined && !peers?.length) throw new TypeError("Reserved slots require explicit peers");
       let selected;
@@ -159,7 +160,7 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
         hosts = count;
       }
       const response = await request("v1/runs", { method: "POST", signal, headers: { "content-type": "application/json" },
-        body: JSON.stringify({ command, args, cpus, memoryMiB, hosts, peers: selected, reserve, policy, input: encodeInput(input), env, cwd, user }) }, guard?.check);
+        body: JSON.stringify({ command, args, cpus, memoryMiB, hosts, peers: selected, reserve, policy, ...(autoRdma && { poolDefaults: true }), input: encodeInput(input), env, cwd, user }) }, guard?.check);
       let id;
       try {
         for await (const event of lines(iterate(response.body))) {

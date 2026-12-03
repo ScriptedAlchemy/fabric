@@ -436,6 +436,49 @@ test("fixed peer CPU grants reach live leases on differently sized providers", a
   for (const url of [primary, wide.url, narrow.url]) assert.equal((await advert(url)).active, 0);
 });
 
+test("a signed direct pair offers measured defaults within the admitted geometry", async t => {
+  const ports = await Promise.all([portForProvider(), portForProvider()]);
+  const origins = ports.map(p => "http://127.0.0.1:" + p);
+  const link = address => ({ kind: "rdma", address, device: "verbs", port: 1, gidIndex: 0, prefix: 24, direct: true });
+  const a = link("10.1.0.1"), b = link("10.1.0.2");
+  const shape = { sectionBytes: 16 * 2**20, lowReservedBytes: 55 * 2**20, initrdReservedBytes: 8 * 2**20, secondaryCpuBytes: 2**20 };
+  const image = { ...kernel, maxResidencyMembers: 2, memoryShape: shape };
+  const host = { cores: 2, kernel: image, capabilities: { coherentPaging: { available: true }, lz4: { available: true } } };
+  const leafImage = { ...image };
+  const peer = await provider({ peerKey, trustedPeers: origins, host: { ...host, kernel: leafImage, links: () => [b] },
+    coordination: () => ({ host: "127.0.0.1", port: 7000 }) });
+  t.after(peer.close);
+  for (const [i, port] of ports.entries()) {
+    const root = await provider({ port, peerKey, learn: i === 1, trustedPeers: [peer.url], host: { ...host, links: () => [a] },
+      startJob: job => ({ exitCode: 0, defaults: job.directRdmaDefaults ?? null, policy: job.policy }) });
+    t.after(root.close);
+  }
+  async function request(root, overrides = {}) {
+    const response = await postRun(root, { hosts: 2, cpus: 2, peers: [{ provider: peer.url, cpus: 1 }], poolDefaults: true, ...overrides });
+    assert.equal(response.status, 200);
+    return (await response.text()).trim().split("\n").map(line => JSON.parse(line)).find(e => e.type === "result").result;
+  }
+  assert.equal((await request(origins[0])).defaults, "residency");
+  const model = await request(origins[1]);
+  assert.equal(model.defaults, "hold");
+  assert.equal(model.policy.ownership, "logistic");
+  assert.equal(model.policy.compression, "lz4");
+  assert.equal((await request(origins[0], { memoryMiB: 64 })).defaults, "hold");
+  for (const policy of [{}, { holdUs: 0 }, { compression: "off" }]) {
+    assert.equal((await request(origins[0], { policy })).defaults, null);
+  }
+  delete image.memoryShape;
+  assert.equal((await request(origins[0])).defaults, "hold");
+  image.memoryShape = shape;
+  delete leafImage.maxResidencyMembers;
+  assert.equal((await request(origins[0])).defaults, "hold");
+  leafImage.maxResidencyMembers = 2;
+  delete image.maxResidencyMembers;
+  assert.equal((await request(origins[0])).defaults, "hold");
+  b.direct = false;
+  assert.equal((await request(origins[0])).defaults, null);
+});
+
 test("provider admission rejects an unsupported wake-up policy before executing", async t => {
   const root = await provider({ startJob: () => assert.fail("unsupported placement reached execution") });
   t.after(root.close);

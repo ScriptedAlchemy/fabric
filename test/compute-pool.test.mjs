@@ -209,6 +209,29 @@ function wireGroup(add, names, fetcher) {
   }
 }
 
+test("only an unconfigured pair with reciprocal direct RDMA offers requests pool defaults", async () => {
+  const { pool, add } = setup(), posts = [];
+  let direct = true;
+  wireGroup(add, ["leader", "b", "c"], async (name, member, url, init) => {
+    if (url.pathname === "/v1/advert") {
+      const advert = await member.advert();
+      advert.links = advert.links.map(link => ({ ...link, kind: "rdma", device: "test", port: 1, gidIndex: 0,
+        direct: name === "leader" || direct }));
+      return Response.json(advert);
+    }
+    posts.push(JSON.parse(init.body));
+    return new Response('{"type":"result","result":{"exitCode":0}}\n');
+  });
+  for (const options of [{ cpus: 1 }, { cpus: 2 }, { hosts: 3, cpus: 3 }, { cpus: 2, policy: {} },
+    { cpus: 2, policy: { holdUs: 0 } }, { cpus: 2, policy: { compression: "off" } }]) {
+    await pool.run("true", [], options);
+  }
+  direct = false;
+  await pool.run("true", [], { cpus: 2 });
+  assert.deepEqual(posts.map(p => !!p.poolDefaults), [false, true, false, false, false, false, false]);
+  assert.deepEqual(posts.slice(3, 6).map(p => p.policy), [{}, { holdUs: 0 }, { compression: "off" }]);
+});
+
 test("a refusing group member is replaced while the primary and healthy peer are retained", async () => {
   const { pool, add } = setup();
   const posts = [];

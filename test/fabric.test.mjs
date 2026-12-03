@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { sharedMemory64LimitMiB } from "../federation/fabric/capabilities.mjs";
 import { hostKey, resolveNative } from "../federation/fabric/native.mjs";
-import { normalizePolicy, pagerArguments, pagerAttach } from "../federation/fabric/policy.mjs";
+import { negotiatedPagePolicy, normalizePolicy, pagerArguments, pagerAttach } from "../federation/fabric/policy.mjs";
 import { openPeer } from "../federation/fabric/transport.mjs";
 
 test("page policies map to the native pager's arguments", () => {
@@ -221,6 +221,8 @@ test("a failed RDMA route falls back to TLS on both hosts before any fabric stat
   ] });
   assert.equal(primary.kind, "tls");
   assert.equal(secondary.kind, "tls");
+  const baseline = normalizePolicy({ compression: "lz4" });
+  for (const endpoint of [primary, secondary]) assert.equal(negotiatedPagePolicy(baseline, "residency", endpoint), baseline);
   assert.match(primary.reason, /RDMA route failed \(here: queue pair did not connect\); using TLS/);
   assert.match(secondary.reason, /RDMA route failed \(here: RDMA setup exceeded 300 ms\); using TLS/);
   primary.control.write("still one session");
@@ -359,6 +361,16 @@ test("the pager's poll budget is validated and passed only when set", () => {
   assert.equal(pagerArguments(normalizePolicy({})).length, 6);
   assert.equal(pagerArguments(normalizePolicy({ pollUs: 0 })).at(-1), 0);
   assert.throws(() => normalizePolicy({ pollUs: 6000 }), /pollUs must be 0\.\.5000/);
+});
+
+test("only negotiated direct RDMA activates optional policy settings on the pager", () => {
+  const policy = normalizePolicy({ compression: "lz4" }), direct = { kind: "rdma", pagingPath: "direct" };
+  assert.deepEqual(negotiatedPagePolicy(policy, "residency", direct), { ...policy, holdUs: 200, placement: "residency" });
+  assert.deepEqual(negotiatedPagePolicy(policy, "hold", direct), { ...policy, holdUs: 200 });
+  assert.equal(negotiatedPagePolicy(policy, undefined, direct), policy);
+  for (const fallback of [{ kind: "rdma", pagingPath: "bridge" }, { kind: "tcp" }, { kind: "group" }]) {
+    assert.equal(negotiatedPagePolicy(policy, "residency", fallback), policy);
+  }
 });
 
 test("a page hold is validated and reaches the pager after the poll slot", () => {

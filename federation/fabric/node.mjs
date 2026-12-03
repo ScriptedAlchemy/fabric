@@ -9,7 +9,7 @@ import { checkCpuRequest } from "./cpus.mjs";
 import { FabricUnavailableError } from "./errors.mjs";
 import { loadAddon } from "./native.mjs";
 import { fabricOwnership } from "./ownership.mjs";
-import { normalizePolicy, pagerAttach, requiredCapabilities } from "./policy.mjs";
+import { negotiatedPagePolicy, normalizePolicy, pagerAttach, requiredCapabilities } from "./policy.mjs";
 import { openGroupPeer } from "./group-peer.mjs";
 import { openPeer } from "./transport.mjs";
 
@@ -30,16 +30,18 @@ async function kernelBytes(kernel, base) {
 
 // Probe, check every feature the requested shape uses, then resolve the
 // pager addon this remote ships for the host.
-async function prepare({ transport, policy: requested, assetBase: base, attach }) {
+async function prepare({ transport, policy: requested, directRdmaDefaults, assetBase: base, attach }) {
   const policy = normalizePolicy(requested);
   const capabilities = await probeCapabilities({ base, rdma: transport?.kind === "rdma" ? transport : undefined });
   // A caller-supplied attach owns its pager, so it skips the userfaultfd probe.
   requireCapabilities(capabilities, [...requiredCapabilities(policy, capabilities), ...(transport?.kind === "rdma" ? ["rdma"] : [])]
     .filter(name => !(attach && (name === "userfaultfd" || name === "coherentPaging"))));
-  if (attach) return { policy, capabilities, attach };
-  const pager = await loadAddon("pager", { base });
-  if (!pager.exports) throw new FabricUnavailableError("pager", pager.reason);
-  return { policy, capabilities, attach: pagerAttach(pager.exports, policy) };
+  const pager = attach ? undefined : await loadAddon("pager", { base });
+  if (pager && !pager.exports) throw new FabricUnavailableError("pager", pager.reason);
+  return { capabilities, onRoute(peer) {
+    const effective = negotiatedPagePolicy(policy, directRdmaDefaults, peer);
+    return { policy: effective, attach: attach ?? pagerAttach(pager.exports, effective) };
+  } };
 }
 
 /**
@@ -86,11 +88,12 @@ export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fab
   memoryMiB ??= 256;
   const { transport, assetBase: base, primaryCpus, numa, residencyAffinity, placement, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress } = fabric;
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
-  const { policy, capabilities, attach } = await prepare(fabric);
+  const { capabilities, onRoute } = await prepare(fabric);
   const [bytes, workerSource] = await Promise.all([kernelBytes(kernel, base), readTextAsset("worker/cluster-cpu-worker.js", base)]);
   if (fabric.reserve !== undefined && (!fabric.members || !Array.isArray(fabric.reserve) || !fabric.reserve.length)) throw new TypeError("CPU reservations need initial group members and at least one named slot");
   if (fabric.members && transport) throw new TypeError("Set the transport on each group member");
   const peer = fabric.members ? await openGroupPeer(fabric.members, { base, signal, reserve: fabric.reserve }) : await openPeer("primary", transport, { base, signal });
+  const { policy, attach } = onRoute(peer);
   let vm;
   try {
     vm = await bootClusterKernel(bytes, {
@@ -140,9 +143,10 @@ export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fab
  */
 export async function joinFabric(kernel, { signal, fabric }) {
   const { transport, assetBase: base, maxMemoryMiB, log, onListening } = fabric;
-  const { policy, capabilities, attach } = await prepare(fabric);
+  const { capabilities, onRoute } = await prepare(fabric);
   const [bytes, workerSource] = await Promise.all([kernelBytes(kernel, base), readTextAsset("worker/cluster-cpu-worker.js", base)]);
   const peer = await openPeer("secondary", transport, { base, signal, onListening });
+  const { policy, attach } = onRoute(peer);
   let pager, receipts;
   try {
     pager = await runClusterSecondary(bytes, {

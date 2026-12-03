@@ -10,6 +10,12 @@ export const defaultPolicy = Object.freeze({
   predictor: "window", window: 2, ownership: "off", compression: "off", measure: true,
 });
 
+export function negotiatedPagePolicy(policy, defaults, peer) {
+  if (peer.kind !== "rdma" || peer.pagingPath !== "direct") return policy;
+  if (defaults !== "hold" && defaults !== "residency") return policy;
+  return { ...policy, holdUs: 200, ...(defaults === "residency" && { placement: "residency" }) };
+}
+
 const maxPlacementMembers = 256, sectionMiB = 16;
 
 export function placementCapability(mode) {
