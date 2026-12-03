@@ -136,6 +136,7 @@ if [ "$BASE" != unkernel.wasm ] || [ "$CPU_ONLINE" = 1 ]; then
   if [[ "$BASE" != unkernel-numa-memory64.wasm && "$BASE" != unkernel.wasm ]]; then
     node /lab/scripts/bundle-fabric-memory.mjs "/out/$OUTPUT"
   fi
+  if [ "$CPU_ONLINE" = 1 ]; then node /lab/scripts/bundle-cpu-online.mjs "/out/$OUTPUT"; fi
   exit 0
 fi
 kernel/build.sh smp

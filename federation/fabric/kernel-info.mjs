@@ -43,10 +43,32 @@ export function kernelCpuLimit(kernel) {
   return new DataView(section.buffer, section.byteOffset, 4).getUint32(0, true);
 }
 
+// A named custom section of a kernel given as bytes or a compiled module.
+function sectionOf(kernel, name) {
+  if (kernel instanceof WebAssembly.Module) {
+    const [found] = WebAssembly.Module.customSections(kernel, name);
+    return found && new Uint8Array(found);
+  }
+  if (kernel instanceof Uint8Array || kernel instanceof ArrayBuffer) return customSection(kernel, name);
+  return undefined;
+}
+
+/**
+ * Whether a kernel bundle carries the late CPU bring-up trigger
+ * (/proc/kw_cpu_online): its `unkernel.cpu-online` section holds version 1.
+ * Only a `--cpu-online` build writes it. This says the kernel can bring a
+ * reserved CPU online, not that a given guest booted with any in reserve.
+ */
+export function kernelSupportsCpuOnline(kernel) {
+  const section = sectionOf(kernel, "unkernel.cpu-online");
+  if (!section) return false;
+  if (section.byteLength !== 4) throw new Error("Invalid CPU online marker in kernel bundle");
+  return new DataView(section.buffer, section.byteOffset, 4).getUint32(0, true) === 1;
+}
+
 /** The kernel command line bundled with a kernel (its `unkernel.cmdline` section), if any. */
 export function bundledCmdline(kernel) {
-  const section = kernel instanceof WebAssembly.Module ? WebAssembly.Module.customSections(kernel, "unkernel.cmdline")[0] :
-    customSection(kernel, "unkernel.cmdline");
+  const section = sectionOf(kernel, "unkernel.cmdline");
   return section && new TextDecoder().decode(section);
 }
 
