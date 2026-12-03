@@ -3,7 +3,7 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 
 import { authenticatePeer, createLease, leaseTtlMs, providerOrigin, requestLease, validLinks } from "./leases.mjs";
-import { normalizePolicy, requiredCapabilities } from "./policy.mjs";
+import { learnedPlacement, normalizePolicy, requiredCapabilities } from "./policy.mjs";
 import { pairLinks } from "./links.mjs";
 
 const maxBody = 16 * 1048576;
@@ -80,6 +80,8 @@ export function validateJob(body, limits) {
   if (input !== undefined && typeof input !== "string" && typeof input?.base64 !== "string") throw bad("input must be a string or { base64 }");
   if (cwd !== undefined && typeof cwd !== "string") throw bad("cwd must be a string");
   if (user !== undefined && typeof user !== "string" && !Number.isSafeInteger(user)) throw bad("user must be a name or uid");
+  try { learnedPlacement(policy, { hosts: hosts === "auto" ? (peers.length + 1) : hosts, cpus, memoryMiB }); }
+  catch (error) { throw bad(error.message); }
   const selected = peers.map(peer => ({ provider: providerOrigin(peer.provider), ...(split && { cpus: peer.cpus ?? 1 }) }));
   return { command, args, cpus, memoryMiB, hosts, peers: selected, policy, input, env, cwd, user };
 }
@@ -107,7 +109,7 @@ export function planPlacement(job, limits) {
   const fits = (job.cpus === undefined || job.cpus <= oneHostCpus) && job.memoryMiB <= limits.maxMemoryMiB;
   const size = job.cpus === undefined ? `Every available core and ${job.memoryMiB} MiB`
     : `${job.cpus} vCPU${job.cpus === 1 ? "" : "s"} and ${job.memoryMiB} MiB`;
-  if (job.hosts === 1 || (job.hosts === "auto" && fits)) {
+  if (job.hosts === 1 || (job.hosts === "auto" && fits && !job.policy?.placement)) {
     if (!fits) throw bad(`${size} do not fit on ${hostName} (${oneHostCpus} cores); ask for hosts: 2 or "auto"`);
     const limited = limits.hostCores > oneHostCpus && limits.kernelCpuLimit === oneHostCpus
       ? ` This kernel brings up at most ${limits.kernelCpuLimit} CPUs, so it uses ${oneHostCpus} of the host's ${limits.hostCores} cores.` : "";
@@ -120,8 +122,9 @@ export function planPlacement(job, limits) {
   if (peers.length > 1) {
     return { requested: job.hosts, hosts: peers.length + 1, reason: "One coherent guest spans the selected providers." };
   }
-  if (job.hosts === 2) {
-    return { requested: 2, hosts: 2, reason: "Two hosts were requested, so one coherent guest spans both.",
+  if (job.hosts === 2 || (job.hosts === "auto" && job.policy?.placement)) {
+    return { requested: job.hosts, hosts: 2, reason: job.hosts === "auto"
+      ? "Learned wake-up placement requires a coherent guest across members." : "Two hosts were requested, so one coherent guest spans both.",
       ...(fits && job.cpus !== undefined && { advisory: `${size} would fit on ${hostName} alone. ${crossHostCost}` }) };
   }
   return { requested: "auto", hosts: 2, reason: `${cannotFit}, so one coherent guest spans two hosts.`,
@@ -134,8 +137,10 @@ function leaseRequest(body) {
       !Number.isSafeInteger(memoryMiB) || memoryMiB < 64 || typeof kernelDigest !== "string" ||
       !providerOrigin(primary) || !Number.isSafeInteger(ttlMs) || ttlMs < 1 || !Number.isSafeInteger(Date.now() + ttlMs) ||
       !policy || typeof policy !== "object" || Array.isArray(policy)) throw bad("Invalid secondary lease request");
-  try { return { cpus, memoryMiB, kernelDigest, policy: normalizePolicy(policy), primary: providerOrigin(primary), ttlMs }; }
-  catch (error) { throw bad(error.message); }
+  try {
+    learnedPlacement(policy, { memoryMiB });
+    return { cpus, memoryMiB, kernelDigest, policy: normalizePolicy(policy), primary: providerOrigin(primary), ttlMs };
+  } catch (error) { throw bad(error.message); }
 }
 
 function requirePolicy(capabilities, policy = {}) {
@@ -219,6 +224,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const job = leaseRequest(parseJson(body));
     if (!trustedPeers.includes(job.primary) || job.primary === ownOrigin()) throw notTrusted(job.primary);
     const endpoint = coordination();
+    if (job.policy.placement && !kernel.learnedPlacement) throw unavailable("learnedPlacement", "this peer lacks the wasm32 N-way residency kernel");
     requirePolicy(localCapabilities, job.policy);
     if (!endpoint) throw unavailable("peer", "the coordination listener is unavailable");
     if (job.kernelDigest !== kernel.digest) throw failure(412, "KernelMismatch", "The providers use different guest kernels");
@@ -233,7 +239,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const expiresAt = Date.now() + job.ttlMs;
     const grant = { cpus, memoryMiB: job.memoryMiB };
     const placement = { lease, expiresAt, grant, host: hostName, links: availableLinks, coordination: endpoint,
-      ...(localCapabilities.lz4?.available && { lz4: true }) };
+      ...(job.policy.placement && { learnedPlacement: true }), ...(localCapabilities.lz4?.available && { lz4: true }) };
     active.set(lease, { cpus, placement, policy: job.policy, lease: createLease({ expiresAt, onRelease: () => active.delete(lease) }) });
     reply(response, 201, placement);
   }
@@ -267,6 +273,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     }
 
     const job = validateJob(parseJson(await readBody(request)), { ...config, maxCpus: maxGuestCpus });
+    if (job.policy?.placement && !kernel.learnedPlacement) throw unavailable("learnedPlacement", "this provider lacks the wasm32 N-way residency kernel");
     const plan = planPlacement(job, { ...config, oneHostCpus: usableCores, hostName, trustedPeers });
     if (learn && plan.hosts > 1) job.policy = { ownership: "logistic", ...job.policy };
     const provider = ownOrigin();
@@ -344,6 +351,9 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
           }
           if (isLeaseId(body?.lease)) leases.push({ provider: secondary, lease: body.lease });
           const remote = leaseResponse(body, wanted, job.memoryMiB);
+          if (job.policy?.placement && body.learnedPlacement !== true) {
+            throw unavailable("learnedPlacement", `peer ${secondary} did not confirm learned placement`);
+          }
           admittedPeers.push({ ...remote, provider: secondary, cpus: remote.grant.cpus, pair: pairLinks(localLinks, remote.links) });
           remaining -= remote.grant.cpus;
         }

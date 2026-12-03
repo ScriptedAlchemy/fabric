@@ -1,3 +1,4 @@
+import { hasPlacementGlobals } from "./fabric/kernel-info.mjs";
 import irqWorkerSource from "./fabric/irq-worker.cjs?workerSource";
 import { distributedSnapshotError } from "./fabric/errors.mjs";
 import { createHash } from "node:crypto";
@@ -194,7 +195,7 @@ export async function bootClusterKernel(kernel, {
       throw new Error("Residency affinity needs the two-node wasm32 residency kernel");
     }
     if (residencyAffinity && hello.members && !nway) throw new Error("Residency affinity across a member group needs a kernel that exports kw_fabric_members");
-    if (placement && !["kw_fabric_policy", "kw_fabric_decisions", "kw_fabric_members"].every(name => globals.has(name))) {
+    if (placement && !hasPlacementGlobals(globals)) {
       throw new Error("Learned placement needs a residency kernel that exports kw_fabric_policy, kw_fabric_decisions and kw_fabric_members");
     }
     if (!moduleIsMemory64(module) && memoryMiB > 4096) throw new RangeError("More than 4 GiB requires a memory64 SMP kernel");

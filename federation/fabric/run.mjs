@@ -54,7 +54,7 @@ export async function runCommand(boot, hostName, command, args = [], options = {
   const emit = (type, value = {}) => { try { onEvent({ type, ...value }); } catch {} };
   const started = performance.now();
   const ms = from => Math.round(performance.now() - from);
-  emit("boot", { cpus, memoryMiB, hosts: fabric ? 2 : 1 });
+  emit("boot", { cpus, memoryMiB, hosts: fabric ? 1 + (fabric.members?.length ?? 1) : 1 });
   const vm = await boot({ kernel, cpus, memoryMiB, signal, ...(fabric && { fabric }) });
   const bootMs = ms(started);
   let stopping;
@@ -85,6 +85,12 @@ export async function runCommand(boot, hostName, command, args = [], options = {
     const execMs = ms(execStarted);
     const fabricInfo = vm.fabric && { policy: vm.fabric.policy, ...(beforeExec && { beforeExec }),
       stats: await vm.fabric.stats().catch(() => undefined) };
+    if (vm.fabric?.placement) {
+      const counters = await exec("cat", ["/proc/kwmove"]);
+      if (counters.exitCode !== 0 || !/\bpolicy_decisions \d+/.test(counters.stdout)) throw new Error("Guest wake-up placement counters unavailable");
+      fabricInfo.placement = { ...vm.fabric.placement.stats(), strata: vm.fabric.placement.strata(),
+        kwmove: Object.fromEntries([...counters.stdout.matchAll(/(\w+) (\d+)/g)].map(([, key, value]) => [key, Number(value)])) };
+    }
     const stopMs = await stop();
     return { command, args, exitCode: result.exitCode, signal: result.signal, stdout: result.stdout, stderr: result.stderr,
       placement: where, timing: { bootMs, execMs, stopMs, totalMs: ms(started) },

@@ -397,3 +397,31 @@ test("withdrawal during group preflight replans before POST and withdrawal after
   assert.equal((await job).exitCode, 0);
   assert.deepEqual(posts, [["https://b"]]);
 });
+
+test("learned guest wake-up placement selects only N-way residency providers and sends the policy", async () => {
+  const { pool, add } = setup();
+  const posts = [];
+  let supported = true;
+  wireGroup(add, ["leader", "old", "b", "c"], async (name, member, url, init) => {
+    if (url.pathname === "/v1/advert") {
+      const advert = await member.advert();
+      advert.freeCores = 4;
+      if (supported && name !== "old") advert.kernel.learnedPlacement = true;
+      return Response.json(advert);
+    }
+    posts.push(JSON.parse(init.body));
+    return new Response('{"type":"result","result":{"exitCode":0}}\n');
+  });
+  const policy = { placement: "learned" };
+  assert.equal((await pool.plan({ cpus: 3 })).length, 1);
+  assert.equal((await pool.plan({ cpus: 3, policy })).length, 2);
+  assert.equal((await pool.run("true", [], { hosts: 3, cpus: 3, policy })).exitCode, 0);
+  assert.deepEqual(posts[0].policy, policy);
+  assert.deepEqual(posts[0].peers.map(p => p.provider), ["https://b", "https://c"]);
+  for (const options of [{ hosts: 1 }, { cpus: 1 }, { hosts: 9 }, { memoryMiB: 4097 }]) {
+    await assert.rejects(pool.run("true", [], { ...options, policy }), RangeError);
+  }
+  supported = false;
+  await assert.rejects(pool.run("true", [], { cpus: 3, policy }), { capability: "learnedPlacement" });
+  assert.equal(posts.length, 1);
+});
