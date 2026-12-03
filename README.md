@@ -304,7 +304,7 @@ On Apple Silicon, `openMetalCodec()` loads the remote's Metal addon and shader a
 
 ## Boot more than 16 vCPUs
 
-The published SMP kernel is built with `CONFIG_NR_CPUS=16`, and upstream's Kconfig allows at most 32. When asked for more, the guest brings up 16 CPUs, but `vm.stats().cpus` still reports the requested number. [`third_party/unkernel`](third_party/unkernel) is a squashed subtree of upstream Unkernel. Its build fetches pinned Linux sources and applies the kernel patch series. One lab commit widens the range to 2-4096 and builds with 256. Each online CPU reserves about 9 MiB of kwemu state in guest RAM, so a CPU costs memory only when the host offers it.
+The published SMP kernel is built with `CONFIG_NR_CPUS=16`, and upstream's Kconfig allows at most 32. When asked for more, the guest brings up 16 CPUs, but `vm.stats().cpus` still reports the requested number. [`third_party/unkernel`](third_party/unkernel) is a squashed subtree of upstream Unkernel. Its build fetches pinned Linux sources and applies the kernel patch series. One lab commit widens the range to 2-4096 and builds with 256. Each present CPU reserves about 9 MiB of kwemu state in guest RAM, online or not, so a CPU costs memory only when the host offers it.
 
 Build the bundle with Docker, then compare the CPUs Linux brings online with the number requested:
 
@@ -327,6 +327,27 @@ On a 20-thread M1 Ultra with Node 26.12.1:
 | 128 | 128 | 1846 MiB | 3171 MiB | 6.3x |
 
 Linux schedules all 128 CPUs in one address space. Beyond the host's 20 threads, the vCPUs take turns on the same cores and throughput falls. More vCPUs can't add parallelism unless the host has more cores.
+
+## Add vCPUs to a running guest
+
+A local guest can boot with CPUs present but offline and bring them online later. Build the kernel with the trigger, boot with `onlineCpus`, then call `vm.onlineCpu(n)`:
+
+```sh
+scripts/build-kernel.sh --cpu-online   # writes build/unkernel-cpu-online.wasm; combine with --numa and the other SMP flavors
+node demos/fabric/cpu-online.mjs build/unkernel-cpu-online.wasm build/unkernel.wasm
+```
+
+```js
+const vm = await machine.boot(kernel, { cpus: 4, onlineCpus: 2 }); // present 0-3, online 0-1 (maxcpus=2)
+await vm.onlineCpu(2); // { cpu: 2, online: "0-2", onlineCpus: 3 }
+```
+
+`vm.onlineCpu(n)` writes `n` to the root-only `/proc/kw_cpu_online` (`kernel/experiments/fabric-cpu-online.patch`), which runs Linux's own bring-up (`cpu_device_up()`) on CPU 0. It resolves once `/sys/devices/system/cpu/online` lists the CPU. It rejects with `CpuOnlineError` and a `code`: `not-present`, `already-online`, `host-refused`, or `unsupported` on a kernel without the trigger. Without `onlineCpus`, boot is unchanged. `run()` receipts report `presentCpus`, `onlineCpus` and `reservedCpus`.
+
+- **Add only.** CPUs must be declared at boot as `cpus`. A CPU cannot be removed: a task's kernel stack lives on its CPU's host thread (`ARCH_TASKS_STAY_ON_CPU`), so taking the CPU away would take the stacks with it.
+- **Reserved CPUs cost RAM.** Each present CPU holds about 9 MiB of kwemu state in guest RAM whether online or not. Measured MemTotal on a 1024 MiB guest: 1001732 KiB with 2 present, 983172 KiB with 4 present and 2 online, 983172 KiB with 4 online, so 9280 KiB per reserved CPU.
+- **RAM stays fixed.** The guest's shared Wasm memory has a fixed size for its lifetime.
+- **One host only.** `onlineCpus` applies to local guests on Node. Fabric and browser boots reject it. A provider joining a pool does not add CPUs to a running guest.
 
 ## Automatic placement across federated providers
 

@@ -1,8 +1,9 @@
 import { availableParallelism, hostname } from "node:os";
-import { createKernel } from "unkernel";
+import { createKernel, loadBytes } from "unkernel";
 import { bootClusterKernel, endpointStats, runClusterSecondary } from "../cluster-cpu.mjs";
 import { readAsset, readTextAsset } from "./assets.mjs";
 import { probeCapabilities, requireCapabilities } from "./capabilities.mjs";
+import { onlineCpu, onlineCpusCmdline } from "./cpu-online.mjs";
 import { checkCpuRequest } from "./cpus.mjs";
 import { FabricUnavailableError } from "./errors.mjs";
 import { loadAddon } from "./native.mjs";
@@ -40,12 +41,22 @@ async function prepare({ transport, policy: requested, assetBase: base, attach }
   return { policy, capabilities, attach: pagerAttach(pager.exports, policy) };
 }
 
-export async function boot(kernel, { cpus, ...options } = {}) {
+/**
+ * A guest on this host. `cpus` CPUs are present; with `onlineCpus`, only that
+ * many start online and vm.onlineCpu(n) adds the others while it runs.
+ */
+export async function boot(kernel, { cpus, onlineCpus, ...options } = {}) {
   if (options.restore === undefined) {
     cpus ??= availableParallelism();
     if (kernel === undefined && __UNKERNEL_BUNDLED_CPU_LIMIT__) cpus = Math.min(cpus, __UNKERNEL_BUNDLED_CPU_LIMIT__);
   }
-  return createKernel({ ...options, kernel: kernel ?? await readAsset("unkernel.wasm"), worker: true, cpus });
+  kernel ??= await readAsset("unkernel.wasm");
+  if (onlineCpus === undefined) return createKernel({ ...options, kernel, worker: true, cpus });
+  if (!(kernel instanceof WebAssembly.Module)) kernel = await loadBytes(kernel);
+  const cmdline = onlineCpusCmdline({ cpus, onlineCpus, cmdline: options.cmdline, restore: options.restore }, kernel);
+  const vm = await createKernel({ ...options, kernel, worker: true, cpus, cmdline });
+  vm.onlineCpu = cpu => onlineCpu(vm, cpu);
+  return vm;
 }
 
 /**
