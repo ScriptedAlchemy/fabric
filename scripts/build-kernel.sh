@@ -104,6 +104,9 @@ if [ "$OUTPUT" != unkernel.wasm ]; then
   if [ "$OUTPUT" = unkernel-numa-memory64.wasm ]; then module="$scratch/smp/vmlinux"; fi
   node kernel/tools/bundle.mjs "$module" /out/userland/initrd.cpio.gz \
     -o "/out/$OUTPUT" --smp-cpus "$(sed -n "s/^CONFIG_NR_CPUS=//p" "$scratch/smp/.config")" --cmdline "$(cat /out/userland/cmdline.txt)" --datadisk /out/userland/kwdata.kwsparse.gz
+  if [ "$OUTPUT" != unkernel-numa-memory64.wasm ]; then
+    node /lab/scripts/bundle-fabric-memory.mjs "/out/$OUTPUT"
+  fi
   exit 0
 fi
 kernel/build.sh smp

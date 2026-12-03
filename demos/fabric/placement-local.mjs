@@ -37,6 +37,8 @@ if (leaf) {
 }
 
 const count = Number(members);
+const perMember = Number(process.env.PLACEMENT_CPUS_PER_MEMBER ?? 2);
+assert.ok(Number.isSafeInteger(perMember) && perMember >= 1, "Expected a positive vCPU count per member");
 assert.ok(Number.isInteger(count) && count >= 2, "Expected at least two members");
 const work = await mkdtemp(join(tmpdir(), "uk-placement-"));
 const leaves = [];
@@ -50,9 +52,9 @@ try {
       { env: { ...process.env, PLACEMENT_KERNEL: resolve(kernelPath), PLACEMENT_MANIFEST: entry }, stdio: ["ignore", "inherit", "inherit"] }));
   }
   const transports = directories.map(directory => ({ kind: "unix", directory }));
-  const vm = await machine.boot({ kernel, cpus: count * 2, memoryMiB, fabric: {
-    ...(count === 2 ? { transport: transports[0] } : { members: transports.map(transport => ({ cpus: 2, transport })) }),
-    primaryCpus: 2, policy, modelPath, numa: true, residencyAffinity: true, ...(process.env.PLACEMENT !== "fixed" && { placement: "learned" }), jit: false, bootTimeoutMs: 600_000, log } });
+  const vm = await machine.boot({ kernel, cpus: count * perMember, memoryMiB, fabric: {
+    ...(count === 2 ? { transport: transports[0] } : { members: transports.map(transport => ({ cpus: perMember, transport })) }),
+    primaryCpus: perMember, policy, modelPath, numa: true, residencyAffinity: true, ...(process.env.PLACEMENT !== "fixed" && { placement: "learned" }), jit: false, bootTimeoutMs: 600_000, log } });
   try {
     const sh = async command => {
       const result = await vm.exec("sh", ["-ec", command], { timeout: 600_000 });
@@ -60,8 +62,16 @@ try {
       return result.stdout.trim();
     };
     const nodes = await sh('for n in /sys/devices/system/node/node[0-9]*; do echo "${n##*/} $(cat $n/cpulist) $(sed -n "s/^Node [0-9]* MemTotal: *//p" $n/meminfo)"; done');
+    const online = await sh("cat /sys/devices/system/cpu/online");
+    assert.equal(online, "0-" + (count * perMember - 1));
+    const byId = nodes.split("\n").map(line => line.split(" ")).sort((a,b) => Number(a[0].slice(4)) - Number(b[0].slice(4)));
+    assert.equal(byId.length, count);
+    byId.forEach(([node, cpus], i) => {
+      assert.equal(node, "node" + i);
+      assert.equal(cpus, perMember === 1 ? String(i) : (i * perMember) + "-" + ((i + 1) * perMember - 1));
+    });
     const cmdline = (await sh("cat /proc/cmdline")).match(/kw\.\S+/g);
-    console.log("TOPOLOGY", JSON.stringify({ members: vm.fabric.members ?? vm.fabric.hosts, nodes: nodes.split("\n"), cmdline }));
+    console.log("TOPOLOGY", JSON.stringify({ members: vm.fabric.members ?? vm.fabric.hosts, nodes: nodes.split("\n"), online, cmdline }));
     // Each worker writes its own tmpfs file, so its pages gather on the member
     // that runs it; sleeps make it wake up again and again.
     const workers = count * 3;

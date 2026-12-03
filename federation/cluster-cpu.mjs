@@ -1,4 +1,4 @@
-import { hasPlacementGlobals } from "./fabric/kernel-info.mjs";
+import { fabricMemoryShape, hasPlacementGlobals, minimumFabricMemoryMiB } from "./fabric/kernel-info.mjs";
 import irqWorkerSource from "./fabric/irq-worker.cjs?workerSource";
 import { distributedSnapshotError } from "./fabric/errors.mjs";
 import { createHash } from "node:crypto";
@@ -190,6 +190,14 @@ export async function bootClusterKernel(kernel, {
     // table has two signed nodes and every leaf shares node 1.
     const nway = globals.has("kw_fabric_members"), members = 1 + (hello.members?.length ?? 1);
     if (numa && nway && !globals.has("kw_fabric_layout") && members > legacyPolicyStride) throw new RangeError(`This kernel supports at most ${legacyPolicyStride} NUMA members`);
+    if (numa) {
+      const shape = fabricMemoryShape(module);
+      if (shape) {
+        const grants = [primaryCpus, ...(hello.members?.map(m => m.count) ?? [cpus - primaryCpus])];
+        const minimum = minimumFabricMemoryMiB(shape, grants);
+        if (memoryMiB < minimum) throw new RangeError(`Fabric NUMA needs at least ${minimum} MiB for this kernel and CPU layout`);
+      }
+    }
     if (residencyAffinity && (!numa || memoryMiB > 4096 || moduleIsMemory64(module) ||
         !["kw_fabric_residency", "kw_fabric_epoch"].every(name => globals.has(name)))) {
       throw new Error("Residency affinity needs the two-node wasm32 residency kernel");
