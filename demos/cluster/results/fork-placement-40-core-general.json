@@ -1,0 +1,2252 @@
+{
+  "scope": "Run a new process on its parent\u2019s NUMA member if it has an allowed idle CPU. Same binary, 40-vCPU coherent 16GiB two-Spark direct RDMA guest. Only the kernel command line differs.",
+  "sourceCommit": "a4efd041fb35620726dbfe043c98f843cb7dc7cb",
+  "eligibleForPromotion": false,
+  "predeclaredCriterion": "Preregistered before hardware launch. Identical 40-vCPU,20+20,16GiB direct-RDMA dynamic-residency kernel JIT raw 200us. Off/fork/fork/off, with exec policy disabled on all arms. Promote only with at least fifteen percent lower Cargo demand page payload, faster Cargo elapsed time in both orders, and no more than ten percent slower unpinned SHA readers. Report both paired ratios and all three real workloads individually; elapsed wall and all payload bytes (both directions) include cold Cargo only for that comparison.",
+  "method": [
+    "Four sequential fresh boots in off/fork/fork/off order. Same 20+20 Linux CPU layout, dynamic fixed-residency kernel, raw/200\u00b5s direct RDMA, JIT and two-page window, and no ownership model or changed affinity. The fork-only arms verify kw.fabric_start=2 in the running guest cmdline; both arms verify actual kernel fork and exec counters. An ordinary Linux scheduler may move a task later.",
+    "Each run builds the same five Cargo .rlib files cold into a fresh tmpfs target, hashes them, runs forty unrestricted SHA256 readers of one 16MiB file and GNU sort --parallel=40 on the same 262144 scrambled fixed-width records. All outputs and both hosts must validate. The authoritative disk is opened read-only. Phase schedulers are increments since the prior checkpoint."
+  ],
+  "runs": [
+    {
+      "id": "fork-01-stock",
+      "mode": "stock",
+      "kernelSha256": "2fa662df803674444df528360222cf6c99bcce32bd52a56d5ff587d62a189eeb",
+      "startBits": [],
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "sessionWallSeconds": 61.3752045,
+      "physicalPressure": {
+        "elapsedNs": 61375204500,
+        "before": {
+          "primary": {
+            "load1m": 3.65,
+            "cpuSome": {
+              "avg10": 0.04,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 180829982.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3387381,
+              2617,
+              1459520,
+              93391542,
+              1939169,
+              0,
+              117399,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 13275616931752,
+            "portReceivedBytes": 10459615646952
+          },
+          "secondary": {
+            "load1m": 2.32,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 101854117.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              2004396,
+              2115,
+              1401591,
+              92901105,
+              446567,
+              0,
+              4767,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10459615646952,
+            "portReceivedBytes": 13275616931752
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 1.93,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 181057834.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3391598,
+              2617,
+              1462607,
+              93504658,
+              1940414,
+              0,
+              117541,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 13293698603924,
+            "portReceivedBytes": 10476952595740
+          },
+          "secondary": {
+            "load1m": 3.76,
+            "cpuSome": {
+              "avg10": 0.08,
+              "avg60": 0.04,
+              "avg300": 0.0,
+              "total": 102094532.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              2014372,
+              2115,
+              1404914,
+              93009458,
+              447129,
+              0,
+              4779,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10476952595740,
+            "portReceivedBytes": 13293698603924
+          }
+        }
+      },
+      "phases": {
+        "boot": {
+          "seconds": 3.0238885,
+          "waits": 46881,
+          "payloadBytes": 1748828160,
+          "meanWaitUs": 38.06475890019411,
+          "readFaults": 23541,
+          "writeFaults": 27142,
+          "scheduler": {
+            "released": 18,
+            "resumed": 7,
+            "moved": 11,
+            "restarted": 202,
+            "dropped": 213,
+            "lost": 0,
+            "hinted": 14,
+            "followed": 9,
+            "residency_samples": 6,
+            "residency_redirects": 6,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 6,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            32,
+            21
+          ]
+        },
+        "mount": {
+          "seconds": 0.350659365,
+          "waits": 10696,
+          "payloadBytes": 379977728,
+          "meanWaitUs": 30.32430114061331,
+          "readFaults": 5244,
+          "writeFaults": 5855,
+          "scheduler": {
+            "released": 4,
+            "resumed": 1,
+            "moved": 3,
+            "restarted": 2,
+            "dropped": 4,
+            "lost": 0,
+            "hinted": 5,
+            "followed": 3,
+            "residency_samples": 0,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            5,
+            4
+          ]
+        },
+        "clone": {
+          "seconds": 8.83231704,
+          "waits": 118243,
+          "payloadBytes": 4045078528,
+          "meanWaitUs": 48.32658198794009,
+          "readFaults": 58438,
+          "writeFaults": 61783,
+          "scheduler": {
+            "released": 34,
+            "resumed": 29,
+            "moved": 5,
+            "restarted": 12,
+            "dropped": 14,
+            "lost": 0,
+            "hinted": 28,
+            "followed": 4,
+            "residency_samples": 10,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            130,
+            54
+          ]
+        },
+        "toolchain": {
+          "seconds": 3.208714177000002,
+          "waits": 43283,
+          "payloadBytes": 1502019584,
+          "meanWaitUs": 52.4255416214218,
+          "readFaults": 21378,
+          "writeFaults": 22584,
+          "scheduler": {
+            "released": 6,
+            "resumed": 6,
+            "moved": 0,
+            "restarted": 2,
+            "dropped": 2,
+            "lost": 0,
+            "hinted": 0,
+            "followed": 0,
+            "residency_samples": 5,
+            "residency_redirects": 1,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 1,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            13,
+            9
+          ]
+        },
+        "cargo-css-module-lexer": {
+          "seconds": 31.938243999999997,
+          "waits": 506138,
+          "payloadBytes": 17595236352,
+          "meanWaitUs": 49.37747220323311,
+          "readFaults": 306932,
+          "writeFaults": 275585,
+          "scheduler": {
+            "released": 864,
+            "resumed": 327,
+            "moved": 537,
+            "restarted": 47,
+            "dropped": 581,
+            "lost": 0,
+            "hinted": 824,
+            "followed": 497,
+            "residency_samples": 172,
+            "residency_redirects": 203,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 203,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            488,
+            6231
+          ]
+        },
+        "verify-css-module-lexer": {
+          "seconds": 0.35404001900000004,
+          "waits": 8295,
+          "payloadBytes": 302972928,
+          "meanWaitUs": 29.2056063893912,
+          "readFaults": 3895,
+          "writeFaults": 4430,
+          "scheduler": {
+            "released": 2,
+            "resumed": 1,
+            "moved": 1,
+            "restarted": 0,
+            "dropped": 1,
+            "lost": 0,
+            "hinted": 1,
+            "followed": 0,
+            "residency_samples": 3,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            7,
+            10
+          ]
+        },
+        "command-0": {
+          "seconds": 0.051183343999997306,
+          "waits": 4025,
+          "payloadBytes": 137887744,
+          "meanWaitUs": 23.06549366459627,
+          "readFaults": 1735,
+          "writeFaults": 2310,
+          "scheduler": {
+            "released": 0,
+            "resumed": 0,
+            "moved": 0,
+            "restarted": 0,
+            "dropped": 0,
+            "lost": 0,
+            "hinted": 0,
+            "followed": 0,
+            "residency_samples": 3,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            3,
+            4
+          ]
+        },
+        "command-1": {
+          "seconds": 2.3247675279999966,
+          "waits": 200904,
+          "payloadBytes": 7246774272,
+          "meanWaitUs": 99.09411801158761,
+          "readFaults": 148101,
+          "writeFaults": 116768,
+          "scheduler": {
+            "released": 113,
+            "resumed": 101,
+            "moved": 12,
+            "restarted": 2,
+            "dropped": 21,
+            "lost": 0,
+            "hinted": 22,
+            "followed": 4,
+            "residency_samples": 44,
+            "residency_redirects": 1,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 1,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            2659,
+            2636
+          ]
+        },
+        "command-2": {
+          "seconds": 7.289930510999999,
+          "waits": 21045,
+          "payloadBytes": 692912128,
+          "meanWaitUs": 104.7322595390829,
+          "readFaults": 9807,
+          "writeFaults": 11521,
+          "scheduler": {
+            "released": 16,
+            "resumed": 16,
+            "moved": 0,
+            "restarted": 2,
+            "dropped": 1,
+            "lost": 0,
+            "hinted": 0,
+            "followed": 0,
+            "residency_samples": 10,
+            "residency_redirects": 1,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 1,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            2,
+            719
+          ]
+        },
+        "command-3": {
+          "seconds": 2.474887002000003,
+          "waits": 26226,
+          "payloadBytes": 965738496,
+          "meanWaitUs": 65.90728719591245,
+          "readFaults": 13950,
+          "writeFaults": 13079,
+          "scheduler": {
+            "released": 14,
+            "resumed": 13,
+            "moved": 1,
+            "restarted": 0,
+            "dropped": 1,
+            "lost": 0,
+            "hinted": 1,
+            "followed": 1,
+            "residency_samples": 7,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            144,
+            114
+          ]
+        }
+      },
+      "totalScheduler": {
+        "released": 1071,
+        "resumed": 501,
+        "moved": 570,
+        "restarted": 269,
+        "dropped": 838,
+        "lost": 0,
+        "hinted": 895,
+        "followed": 518,
+        "residency_samples": 260,
+        "residency_redirects": 212,
+        "shadow_decisions": 0,
+        "shadow_proposed_moves": 0,
+        "policy_decisions": 0,
+        "policy_redirects": 0,
+        "policy_explored": 0,
+        "policy_hysteresis": 0,
+        "moved_to_0": 6,
+        "moved_to_1": 206,
+        "exec_kept": 0,
+        "exec_spilled": 0,
+        "fork_kept": 0,
+        "fork_spilled": 0
+      }
+    },
+    {
+      "id": "fork-02-fork",
+      "mode": "fork",
+      "kernelSha256": "2fa662df803674444df528360222cf6c99bcce32bd52a56d5ff587d62a189eeb",
+      "startBits": [
+        "kw.fabric_start=2"
+      ],
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "sessionWallSeconds": 61.162441959,
+      "physicalPressure": {
+        "elapsedNs": 61162441959,
+        "before": {
+          "primary": {
+            "load1m": 1.85,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 181058254.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3391599,
+              2617,
+              1462608,
+              93504931,
+              1940414,
+              0,
+              117541,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 13293698603924,
+            "portReceivedBytes": 10476952595740
+          },
+          "secondary": {
+            "load1m": 3.76,
+            "cpuSome": {
+              "avg10": 0.08,
+              "avg60": 0.04,
+              "avg300": 0.0,
+              "total": 102095027.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              2014373,
+              2115,
+              1404915,
+              93009729,
+              447134,
+              0,
+              4779,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10476952595740,
+            "portReceivedBytes": 13293698603924
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 1.46,
+            "cpuSome": {
+              "avg10": 0.08,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 181277243.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3395362,
+              2618,
+              1465645,
+              93618659,
+              1941297,
+              0,
+              117664,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 13309653802668,
+            "portReceivedBytes": 10493799709556
+          },
+          "secondary": {
+            "load1m": 2.79,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.01,
+              "avg300": 0.0,
+              "total": 102329188.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              2024649,
+              2115,
+              1408205,
+              93117474,
+              447656,
+              0,
+              4792,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10493799709556,
+            "portReceivedBytes": 13309653802668
+          }
+        }
+      },
+      "phases": {
+        "boot": {
+          "seconds": 2.14896663,
+          "waits": 21888,
+          "payloadBytes": 851378176,
+          "meanWaitUs": 45.74437892909357,
+          "readFaults": 12975,
+          "writeFaults": 13434,
+          "scheduler": {
+            "released": 10,
+            "resumed": 5,
+            "moved": 5,
+            "restarted": 207,
+            "dropped": 212,
+            "lost": 0,
+            "hinted": 18,
+            "followed": 5,
+            "residency_samples": 0,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 195,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            13,
+            25
+          ]
+        },
+        "mount": {
+          "seconds": 0.2945820249999997,
+          "waits": 5967,
+          "payloadBytes": 212598784,
+          "meanWaitUs": 43.18922272498743,
+          "readFaults": 3213,
+          "writeFaults": 3272,
+          "scheduler": {
+            "released": 2,
+            "resumed": 1,
+            "moved": 1,
+            "restarted": 5,
+            "dropped": 6,
+            "lost": 0,
+            "hinted": 2,
+            "followed": 1,
+            "residency_samples": 0,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 17,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            3,
+            6
+          ]
+        },
+        "clone": {
+          "seconds": 8.128381111000001,
+          "waits": 115766,
+          "payloadBytes": 3982557184,
+          "meanWaitUs": 41.429023746177634,
+          "readFaults": 56273,
+          "writeFaults": 60751,
+          "scheduler": {
+            "released": 8,
+            "resumed": 5,
+            "moved": 3,
+            "restarted": 6,
+            "dropped": 9,
+            "lost": 0,
+            "hinted": 37,
+            "followed": 3,
+            "residency_samples": 15,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 33,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            6,
+            116
+          ]
+        },
+        "toolchain": {
+          "seconds": 4.037169468,
+          "waits": 51887,
+          "payloadBytes": 1813315584,
+          "meanWaitUs": 49.31938246574286,
+          "readFaults": 25250,
+          "writeFaults": 27122,
+          "scheduler": {
+            "released": 2,
+            "resumed": 0,
+            "moved": 2,
+            "restarted": 1,
+            "dropped": 3,
+            "lost": 0,
+            "hinted": 3,
+            "followed": 2,
+            "residency_samples": 7,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 6,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            1,
+            18
+          ]
+        },
+        "cargo-css-module-lexer": {
+          "seconds": 35.258691034,
+          "waits": 575300,
+          "payloadBytes": 20089405440,
+          "meanWaitUs": 51.97601152268382,
+          "readFaults": 338104,
+          "writeFaults": 319036,
+          "scheduler": {
+            "released": 996,
+            "resumed": 398,
+            "moved": 598,
+            "restarted": 40,
+            "dropped": 637,
+            "lost": 0,
+            "hinted": 923,
+            "followed": 564,
+            "residency_samples": 182,
+            "residency_redirects": 110,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 110,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 152,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            539,
+            6386
+          ]
+        },
+        "verify-css-module-lexer": {
+          "seconds": 0.2708960549999974,
+          "waits": 6032,
+          "payloadBytes": 214761472,
+          "meanWaitUs": 37.58027569628647,
+          "readFaults": 3000,
+          "writeFaults": 3272,
+          "scheduler": {
+            "released": 0,
+            "resumed": 0,
+            "moved": 0,
+            "restarted": 0,
+            "dropped": 0,
+            "lost": 0,
+            "hinted": 0,
+            "followed": 0,
+            "residency_samples": 4,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 7,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            0,
+            11
+          ]
+        },
+        "command-0": {
+          "seconds": 0.03937618300000031,
+          "waits": 1662,
+          "payloadBytes": 51380224,
+          "meanWaitUs": 33.055546931407946,
+          "readFaults": 654,
+          "writeFaults": 1016,
+          "scheduler": {
+            "released": 0,
+            "resumed": 0,
+            "moved": 0,
+            "restarted": 0,
+            "dropped": 0,
+            "lost": 0,
+            "hinted": 0,
+            "followed": 0,
+            "residency_samples": 3,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 3,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            0,
+            3
+          ]
+        },
+        "command-1": {
+          "seconds": 1.894298708000002,
+          "waits": 119148,
+          "payloadBytes": 4127916032,
+          "meanWaitUs": 70.31016435861282,
+          "readFaults": 98559,
+          "writeFaults": 65799,
+          "scheduler": {
+            "released": 113,
+            "resumed": 107,
+            "moved": 6,
+            "restarted": 13,
+            "dropped": 20,
+            "lost": 0,
+            "hinted": 30,
+            "followed": 3,
+            "residency_samples": 33,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 30,
+            "fork_spilled": 16
+          },
+          "hostBusyJiffies": [
+            1866,
+            1505
+          ]
+        },
+        "command-2": {
+          "seconds": 6.977695728999999,
+          "waits": 15610,
+          "payloadBytes": 506658816,
+          "meanWaitUs": 109.98033997437541,
+          "readFaults": 7360,
+          "writeFaults": 8814,
+          "scheduler": {
+            "released": 17,
+            "resumed": 17,
+            "moved": 0,
+            "restarted": 1,
+            "dropped": 1,
+            "lost": 0,
+            "hinted": 0,
+            "followed": 0,
+            "residency_samples": 8,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 3,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            2,
+            690
+          ]
+        },
+        "command-3": {
+          "seconds": 1.0220524029999942,
+          "waits": 8066,
+          "payloadBytes": 244645888,
+          "meanWaitUs": 60.82044916935284,
+          "readFaults": 3889,
+          "writeFaults": 4652,
+          "scheduler": {
+            "released": 1,
+            "resumed": 1,
+            "moved": 0,
+            "restarted": 0,
+            "dropped": 0,
+            "lost": 0,
+            "hinted": 0,
+            "followed": 0,
+            "residency_samples": 3,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 7,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            1,
+            131
+          ]
+        }
+      },
+      "totalScheduler": {
+        "released": 1149,
+        "resumed": 534,
+        "moved": 615,
+        "restarted": 273,
+        "dropped": 888,
+        "lost": 0,
+        "hinted": 1013,
+        "followed": 578,
+        "residency_samples": 255,
+        "residency_redirects": 110,
+        "shadow_decisions": 0,
+        "shadow_proposed_moves": 0,
+        "policy_decisions": 0,
+        "policy_redirects": 0,
+        "policy_explored": 0,
+        "policy_hysteresis": 0,
+        "moved_to_0": 0,
+        "moved_to_1": 110,
+        "exec_kept": 0,
+        "exec_spilled": 0,
+        "fork_kept": 453,
+        "fork_spilled": 16
+      }
+    },
+    {
+      "id": "fork-03-fork",
+      "mode": "fork",
+      "kernelSha256": "2fa662df803674444df528360222cf6c99bcce32bd52a56d5ff587d62a189eeb",
+      "startBits": [
+        "kw.fabric_start=2"
+      ],
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "sessionWallSeconds": 60.45232725,
+      "physicalPressure": {
+        "elapsedNs": 60452327250,
+        "before": {
+          "primary": {
+            "load1m": 1.46,
+            "cpuSome": {
+              "avg10": 0.08,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 181277724.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3395367,
+              2618,
+              1465659,
+              93618910,
+              1941297,
+              0,
+              117665,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 13309653802668,
+            "portReceivedBytes": 10493799709556
+          },
+          "secondary": {
+            "load1m": 2.79,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.01,
+              "avg300": 0.0,
+              "total": 102329881.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              2024650,
+              2115,
+              1408210,
+              93117748,
+              447656,
+              0,
+              4792,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10493799709556,
+            "portReceivedBytes": 13309653802668
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 1.05,
+            "cpuSome": {
+              "avg10": 0.08,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 181497954.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3400048,
+              2663,
+              1468760,
+              93730184,
+              1942129,
+              0,
+              117799,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 13324992938072,
+            "portReceivedBytes": 10509018651040
+          },
+          "secondary": {
+            "load1m": 3.12,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.02,
+              "avg300": 0.0,
+              "total": 102569954.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              2035137,
+              2115,
+              1411488,
+              93223841,
+              448200,
+              0,
+              4804,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10509018651040,
+            "portReceivedBytes": 13324992938072
+          }
+        }
+      },
+      "phases": {
+        "boot": {
+          "seconds": 2.7281272750000003,
+          "waits": 23576,
+          "payloadBytes": 908984320,
+          "meanWaitUs": 61.448479300984054,
+          "readFaults": 13222,
+          "writeFaults": 14199,
+          "scheduler": {
+            "released": 7,
+            "resumed": 2,
+            "moved": 5,
+            "restarted": 205,
+            "dropped": 197,
+            "lost": 0,
+            "hinted": 20,
+            "followed": 4,
+            "residency_samples": 6,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 174,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            13,
+            26
+          ]
+        },
+        "mount": {
+          "seconds": 0.6939460159999998,
+          "waits": 8634,
+          "payloadBytes": 304087040,
+          "meanWaitUs": 73.86705918461895,
+          "readFaults": 4279,
+          "writeFaults": 4703,
+          "scheduler": {
+            "released": 2,
+            "resumed": 1,
+            "moved": 1,
+            "restarted": 2,
+            "dropped": 16,
+            "lost": 0,
+            "hinted": 1,
+            "followed": 1,
+            "residency_samples": 3,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 18,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            1,
+            11
+          ]
+        },
+        "clone": {
+          "seconds": 8.049866135,
+          "waits": 112948,
+          "payloadBytes": 3880583168,
+          "meanWaitUs": 38.55921210645607,
+          "readFaults": 55408,
+          "writeFaults": 59338,
+          "scheduler": {
+            "released": 12,
+            "resumed": 6,
+            "moved": 6,
+            "restarted": 8,
+            "dropped": 13,
+            "lost": 0,
+            "hinted": 33,
+            "followed": 6,
+            "residency_samples": 12,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 33,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            1,
+            125
+          ]
+        },
+        "toolchain": {
+          "seconds": 4.193408905999998,
+          "waits": 52560,
+          "payloadBytes": 1839661056,
+          "meanWaitUs": 46.24452402968037,
+          "readFaults": 25419,
+          "writeFaults": 27497,
+          "scheduler": {
+            "released": 4,
+            "resumed": 3,
+            "moved": 1,
+            "restarted": 2,
+            "dropped": 4,
+            "lost": 0,
+            "hinted": 1,
+            "followed": 1,
+            "residency_samples": 5,
+            "residency_redirects": 2,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 2,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 5,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            2,
+            13
+          ]
+        },
+        "cargo-css-module-lexer": {
+          "seconds": 32.501842194,
+          "waits": 531292,
+          "payloadBytes": 18433507328,
+          "meanWaitUs": 48.77096742281081,
+          "readFaults": 325556,
+          "writeFaults": 287740,
+          "scheduler": {
+            "released": 636,
+            "resumed": 273,
+            "moved": 363,
+            "restarted": 40,
+            "dropped": 403,
+            "lost": 0,
+            "hinted": 532,
+            "followed": 345,
+            "residency_samples": 153,
+            "residency_redirects": 58,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 58,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 146,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            472,
+            6685
+          ]
+        },
+        "verify-css-module-lexer": {
+          "seconds": 0.2656373059999969,
+          "waits": 6101,
+          "payloadBytes": 219414528,
+          "meanWaitUs": 34.405306671037536,
+          "readFaults": 2944,
+          "writeFaults": 3326,
+          "scheduler": {
+            "released": 1,
+            "resumed": 1,
+            "moved": 0,
+            "restarted": 0,
+            "dropped": 0,
+            "lost": 0,
+            "hinted": 0,
+            "followed": 0,
+            "residency_samples": 6,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 7,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            0,
+            10
+          ]
+        },
+        "command-0": {
+          "seconds": 0.02251035399999819,
+          "waits": 1634,
+          "payloadBytes": 52690944,
+          "meanWaitUs": 27.866771725826194,
+          "readFaults": 662,
+          "writeFaults": 1003,
+          "scheduler": {
+            "released": 1,
+            "resumed": 1,
+            "moved": 0,
+            "restarted": 0,
+            "dropped": 0,
+            "lost": 0,
+            "hinted": 0,
+            "followed": 0,
+            "residency_samples": 3,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 2,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            0,
+            1
+          ]
+        },
+        "command-1": {
+          "seconds": 2.6838619279999985,
+          "waits": 98488,
+          "payloadBytes": 3477667840,
+          "meanWaitUs": 85.00168296645278,
+          "readFaults": 83086,
+          "writeFaults": 56794,
+          "scheduler": {
+            "released": 56,
+            "resumed": 49,
+            "moved": 7,
+            "restarted": 11,
+            "dropped": 18,
+            "lost": 0,
+            "hinted": 31,
+            "followed": 3,
+            "residency_samples": 8,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 28,
+            "fork_spilled": 21
+          },
+          "hostBusyJiffies": [
+            1354,
+            1498
+          ]
+        },
+        "command-2": {
+          "seconds": 7.207496562,
+          "waits": 16144,
+          "payloadBytes": 534839296,
+          "meanWaitUs": 128.4944714444995,
+          "readFaults": 7605,
+          "writeFaults": 8933,
+          "scheduler": {
+            "released": 17,
+            "resumed": 16,
+            "moved": 1,
+            "restarted": 6,
+            "dropped": 7,
+            "lost": 0,
+            "hinted": 1,
+            "followed": 1,
+            "residency_samples": 7,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 7,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            1,
+            716
+          ]
+        },
+        "command-3": {
+          "seconds": 0.9552406530000007,
+          "waits": 8435,
+          "payloadBytes": 256376832,
+          "meanWaitUs": 50.13115554238293,
+          "readFaults": 4003,
+          "writeFaults": 4934,
+          "scheduler": {
+            "released": 0,
+            "resumed": 0,
+            "moved": 0,
+            "restarted": 0,
+            "dropped": 0,
+            "lost": 0,
+            "hinted": 1,
+            "followed": 0,
+            "residency_samples": 3,
+            "residency_redirects": 0,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 0,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 7,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            0,
+            139
+          ]
+        }
+      },
+      "totalScheduler": {
+        "released": 736,
+        "resumed": 352,
+        "moved": 384,
+        "restarted": 274,
+        "dropped": 658,
+        "lost": 0,
+        "hinted": 620,
+        "followed": 361,
+        "residency_samples": 206,
+        "residency_redirects": 60,
+        "shadow_decisions": 0,
+        "shadow_proposed_moves": 0,
+        "policy_decisions": 0,
+        "policy_redirects": 0,
+        "policy_explored": 0,
+        "policy_hysteresis": 0,
+        "moved_to_0": 0,
+        "moved_to_1": 60,
+        "exec_kept": 0,
+        "exec_spilled": 0,
+        "fork_kept": 427,
+        "fork_spilled": 21
+      }
+    },
+    {
+      "id": "fork-04-stock",
+      "mode": "stock",
+      "kernelSha256": "2fa662df803674444df528360222cf6c99bcce32bd52a56d5ff587d62a189eeb",
+      "startBits": [],
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "sessionWallSeconds": 59.214815125,
+      "physicalPressure": {
+        "elapsedNs": 59214815125,
+        "before": {
+          "primary": {
+            "load1m": 1.05,
+            "cpuSome": {
+              "avg10": 0.08,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 181498361.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3400050,
+              2663,
+              1468761,
+              93730459,
+              1942129,
+              0,
+              117800,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 13324992938072,
+            "portReceivedBytes": 10509018651040
+          },
+          "secondary": {
+            "load1m": 3.12,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.02,
+              "avg300": 0.0,
+              "total": 102570360.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              2035138,
+              2115,
+              1411496,
+              93224110,
+              448200,
+              0,
+              4804,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10509018651040,
+            "portReceivedBytes": 13324992938072
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 1.43,
+            "cpuSome": {
+              "avg10": 0.0,
+              "avg60": 0.01,
+              "avg300": 0.0,
+              "total": 181702875.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3405353,
+              2748,
+              1471753,
+              93838635,
+              1942996,
+              0,
+              117951,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 13340077613012,
+            "portReceivedBytes": 10522675809240
+          },
+          "secondary": {
+            "load1m": 3.68,
+            "cpuSome": {
+              "avg10": 0.08,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 102801324.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              2044775,
+              2115,
+              1414656,
+              93328734,
+              448727,
+              0,
+              4816,
+              0,
+              0,
+              0
+            ],
+            "portTransmittedBytes": 10522675809240,
+            "portReceivedBytes": 13340077613012
+          }
+        }
+      },
+      "phases": {
+        "boot": {
+          "seconds": 3.1092862230000002,
+          "waits": 41307,
+          "payloadBytes": 1540161536,
+          "meanWaitUs": 44.178418573123196,
+          "readFaults": 21467,
+          "writeFaults": 23888,
+          "scheduler": {
+            "released": 9,
+            "resumed": 5,
+            "moved": 4,
+            "restarted": 201,
+            "dropped": 205,
+            "lost": 0,
+            "hinted": 11,
+            "followed": 4,
+            "residency_samples": 1,
+            "residency_redirects": 37,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 37,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            16,
+            18
+          ]
+        },
+        "mount": {
+          "seconds": 0.30565438600000017,
+          "waits": 6356,
+          "payloadBytes": 225181696,
+          "meanWaitUs": 37.94011595342983,
+          "readFaults": 3108,
+          "writeFaults": 3485,
+          "scheduler": {
+            "released": 0,
+            "resumed": 0,
+            "moved": 0,
+            "restarted": 3,
+            "dropped": 3,
+            "lost": 0,
+            "hinted": 2,
+            "followed": 0,
+            "residency_samples": 0,
+            "residency_redirects": 17,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 17,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            2,
+            10
+          ]
+        },
+        "clone": {
+          "seconds": 9.470626386,
+          "waits": 113284,
+          "payloadBytes": 3897163776,
+          "meanWaitUs": 48.4972432735426,
+          "readFaults": 55173,
+          "writeFaults": 59407,
+          "scheduler": {
+            "released": 12,
+            "resumed": 7,
+            "moved": 5,
+            "restarted": 6,
+            "dropped": 10,
+            "lost": 0,
+            "hinted": 51,
+            "followed": 6,
+            "residency_samples": 14,
+            "residency_redirects": 30,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 30,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            1,
+            127
+          ]
+        },
+        "toolchain": {
+          "seconds": 3.0070458710000003,
+          "waits": 46588,
+          "payloadBytes": 1637875712,
+          "meanWaitUs": 35.68934717094531,
+          "readFaults": 22559,
+          "writeFaults": 24449,
+          "scheduler": {
+            "released": 2,
+            "resumed": 2,
+            "moved": 0,
+            "restarted": 0,
+            "dropped": 0,
+            "lost": 0,
+            "hinted": 1,
+            "followed": 0,
+            "residency_samples": 3,
+            "residency_redirects": 5,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 5,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            1,
+            13
+          ]
+        },
+        "cargo-css-module-lexer": {
+          "seconds": 31.870519594000005,
+          "waits": 504751,
+          "payloadBytes": 17466064896,
+          "meanWaitUs": 50.381295506101026,
+          "readFaults": 306933,
+          "writeFaults": 275394,
+          "scheduler": {
+            "released": 379,
+            "resumed": 167,
+            "moved": 212,
+            "restarted": 54,
+            "dropped": 262,
+            "lost": 0,
+            "hinted": 324,
+            "followed": 201,
+            "residency_samples": 135,
+            "residency_redirects": 138,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 7,
+            "moved_to_1": 131,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            949,
+            5415
+          ]
+        },
+        "verify-css-module-lexer": {
+          "seconds": 0.23741591599999812,
+          "waits": 5426,
+          "payloadBytes": 193527808,
+          "meanWaitUs": 35.8616275340951,
+          "readFaults": 2686,
+          "writeFaults": 2936,
+          "scheduler": {
+            "released": 1,
+            "resumed": 1,
+            "moved": 0,
+            "restarted": 0,
+            "dropped": 0,
+            "lost": 0,
+            "hinted": 1,
+            "followed": 0,
+            "residency_samples": 6,
+            "residency_redirects": 6,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 6,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            2,
+            7
+          ]
+        },
+        "command-0": {
+          "seconds": 0.0288555020000058,
+          "waits": 1632,
+          "payloadBytes": 57933824,
+          "meanWaitUs": 27.88654718137255,
+          "readFaults": 748,
+          "writeFaults": 958,
+          "scheduler": {
+            "released": 0,
+            "resumed": 0,
+            "moved": 0,
+            "restarted": 0,
+            "dropped": 0,
+            "lost": 0,
+            "hinted": 0,
+            "followed": 0,
+            "residency_samples": 4,
+            "residency_redirects": 3,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 3,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            1,
+            2
+          ]
+        },
+        "command-1": {
+          "seconds": 1.3736128240000034,
+          "waits": 60838,
+          "payloadBytes": 2121400320,
+          "meanWaitUs": 68.91883081297873,
+          "readFaults": 51897,
+          "writeFaults": 33599,
+          "scheduler": {
+            "released": 45,
+            "resumed": 42,
+            "moved": 3,
+            "restarted": 1,
+            "dropped": 8,
+            "lost": 0,
+            "hinted": 29,
+            "followed": 2,
+            "residency_samples": 43,
+            "residency_redirects": 25,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 25,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            837,
+            1301
+          ]
+        },
+        "command-2": {
+          "seconds": 7.581001499999998,
+          "waits": 19306,
+          "payloadBytes": 682164224,
+          "meanWaitUs": 118.13959965813737,
+          "readFaults": 10148,
+          "writeFaults": 9613,
+          "scheduler": {
+            "released": 21,
+            "resumed": 20,
+            "moved": 1,
+            "restarted": 4,
+            "dropped": 2,
+            "lost": 0,
+            "hinted": 1,
+            "followed": 1,
+            "residency_samples": 6,
+            "residency_redirects": 3,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 3,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            92,
+            663
+          ]
+        },
+        "command-3": {
+          "seconds": 1.156335134999994,
+          "waits": 10172,
+          "payloadBytes": 305463296,
+          "meanWaitUs": 61.50618295320488,
+          "readFaults": 4699,
+          "writeFaults": 5979,
+          "scheduler": {
+            "released": 0,
+            "resumed": 0,
+            "moved": 0,
+            "restarted": 0,
+            "dropped": 0,
+            "lost": 0,
+            "hinted": 0,
+            "followed": 0,
+            "residency_samples": 3,
+            "residency_redirects": 7,
+            "shadow_decisions": 0,
+            "shadow_proposed_moves": 0,
+            "policy_decisions": 0,
+            "policy_redirects": 0,
+            "policy_explored": 0,
+            "policy_hysteresis": 0,
+            "moved_to_0": 0,
+            "moved_to_1": 7,
+            "exec_kept": 0,
+            "exec_spilled": 0,
+            "fork_kept": 0,
+            "fork_spilled": 0
+          },
+          "hostBusyJiffies": [
+            1,
+            144
+          ]
+        }
+      },
+      "totalScheduler": {
+        "released": 469,
+        "resumed": 244,
+        "moved": 225,
+        "restarted": 269,
+        "dropped": 490,
+        "lost": 0,
+        "hinted": 420,
+        "followed": 214,
+        "residency_samples": 215,
+        "residency_redirects": 271,
+        "shadow_decisions": 0,
+        "shadow_proposed_moves": 0,
+        "policy_decisions": 0,
+        "policy_redirects": 0,
+        "policy_explored": 0,
+        "policy_hysteresis": 0,
+        "moved_to_0": 7,
+        "moved_to_1": 264,
+        "exec_kept": 0,
+        "exec_spilled": 0,
+        "fork_kept": 0,
+        "fork_spilled": 0
+      }
+    }
+  ],
+  "pairedForkOverStockRatios": [
+    {
+      "boot": {
+        "seconds": 0.7106633164549553,
+        "payloadBytes": 0.48682780588345514,
+        "waits": 0.46688423881743135
+      },
+      "cargo": {
+        "seconds": 1.103964608511351,
+        "payloadBytes": 1.1417525197219924,
+        "waits": 1.1366465272317037
+      },
+      "shaReaders": {
+        "seconds": 0.8148336060206725,
+        "payloadBytes": 0.5696211689591868,
+        "waits": 0.5930593716401864
+      },
+      "sort": {
+        "seconds": 0.4129693202857562,
+        "payloadBytes": 0.25332519001085774,
+        "waits": 0.3075573858003508
+      }
+    },
+    {
+      "boot": {
+        "seconds": 0.8774127176904807,
+        "payloadBytes": 0.5901876515892941,
+        "waits": 0.5707507202169124
+      },
+      "cargo": {
+        "seconds": 1.0198089836012227,
+        "payloadBytes": 1.05538983381549,
+        "waits": 1.052582362392546
+      },
+      "shaReaders": {
+        "seconds": 1.9538707568152347,
+        "payloadBytes": 1.6393265369168983,
+        "waits": 1.6188566356553469
+      },
+      "sort": {
+        "seconds": 0.826093252800803,
+        "payloadBytes": 0.839304870199528,
+        "waits": 0.8292371215100275
+      }
+    }
+  ],
+  "medianSeconds": {
+    "stock": {
+      "boot": 3.0665873615,
+      "cargo": 31.904381797,
+      "shaReaders": 1.849190176,
+      "sort": 1.8156110684999986
+    },
+    "fork": {
+      "boot": 2.4385469525000003,
+      "cargo": 33.880266614,
+      "shaReaders": 2.2890803180000003,
+      "sort": 0.9886465279999974
+    }
+  }
+}
