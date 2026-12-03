@@ -1,7 +1,7 @@
 // Boot a two-provider guest, start a third provider after exec, and online its
 // reserved CPU through the public HTTP API. Requires Docker, a native pager,
 // and a Federation dist built with the marked group CPU-online kernel.
-//   node demos/fabric/provider-hot-add.mjs [dist]
+//   node demos/fabric/provider-hot-add.mjs [dist] [learned|residency]
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -20,6 +20,8 @@ import { unpackMemberModels } from "../../federation/member-model.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const bundle = resolve(process.argv[2] ?? "dist");
+const placement = process.argv[3] ?? "learned";
+assert.ok(["learned", "residency"].includes(placement));
 const kernel = await readFile(join(bundle, "node/unkernel.wasm"));
 const digest = createHash("sha256").update(kernel).digest("hex");
 const counterBuild = spawnSync("docker", [
@@ -99,6 +101,7 @@ try {
     const ad = await clients[i].advert({ signal });
     assert.equal(ad.kernel.digest, "sha256:" + digest);
     assert.equal(ad.kernel.cpuHotplug, true);
+    if (placement === "residency") assert.ok(ad.kernel.maxResidencyMembers >= 3);
     assert.ok(ad.roles.includes("secondary"));
   }
   await Promise.all([start(0), start(1)]);
@@ -115,7 +118,7 @@ try {
     'echo "after $$ $(cat /proc/sys/kernel/random/boot_id) $token $(cat /sys/devices/system/cpu/online)"',
     "cat /sys/devices/system/node/node2/cpulist",
     "/tmp/threads all",
-    "grep policy_decisions /proc/kwmove",
+    placement === "residency" ? "grep residency_samples /proc/kwmove" : "grep policy_decisions /proc/kwmove",
   ].join("\n");
   const executing = Promise.withResolvers();
   let id, prior;
@@ -124,7 +127,7 @@ try {
     peers: [{ url: origins[1], cpus: 1 }],
     reserve: [{ slot: "spare", cpus: 1 }],
     memoryMiB: 256,
-    policy: { placement: "learned", ownership: "logistic", speculativeOwnership: false },
+    policy: { placement, ownership: "logistic", speculativeOwnership: false },
     input: counterBuild.stdout,
     signal,
     onEvent: (event) => {
@@ -162,7 +165,11 @@ try {
   assert.match(before[3], /^[-a-f\d]{36}$/);
   assert.equal(lines[2], "2");
   assert.equal(lines[3], "3 CPUs updated one heap counter to 3072");
-  assert.match(lines[4], /^policy_decisions \d+/);
+  assert.match(lines[4], placement === "residency" ? /^residency_samples \d+/ : /^policy_decisions \d+/);
+  if (placement === "residency") {
+    assert.ok(result.fabric.placement.kwmove.residency_samples > 0);
+    assert.equal(result.fabric.placement.kwmove.policy_decisions, 0);
+  }
   const db = new DatabaseSync(join(dir, "weights"), { readOnly: true });
   try {
     const rows = db.prepare("SELECT * FROM model").all();
@@ -177,7 +184,7 @@ try {
     assert.ok(trained.every((n) => n > 0));
     console.log(
       JSON.stringify({
-        digest,
+        digest, placement,
         before: prior.online,
         after: joined.online,
         pid: before[1],

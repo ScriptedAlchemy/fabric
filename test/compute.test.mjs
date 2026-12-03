@@ -396,7 +396,7 @@ test("three provider admission releases an earlier grant when the last peer refu
 test("fixed peer CPU grants reach live leases on differently sized providers", async t => {
   const port = await portForProvider();
   const primary = `http://127.0.0.1:${port}`;
-  const host = { kernel, capabilities: { coherentPaging: { available: true }, lz4: { available: true } } };
+  const host = { kernel: { ...kernel, maxResidencyMembers: 3 }, capabilities: { coherentPaging: { available: true }, lz4: { available: true } } };
   const member = { peerKey, trustedPeers: [primary], coordination: () => ({ host: "127.0.0.1", port: 7000 }) };
   const wide = await provider({ ...member, host: { ...host, cores: 3 } });
   t.after(wide.close);
@@ -404,7 +404,7 @@ test("fixed peer CPU grants reach live leases on differently sized providers", a
   t.after(narrow.close);
   const leader = await provider({ port, peerKey, trustedPeers: [wide.url, narrow.url], host: { ...host, cores: 2 },
     limits: { maxCpus: 9 }, startJob: (job, { peers }) => ({
-      exitCode: 0, placement: {}, primary: job.primaryCpus, total: job.cpus, grants: peers.map(p => p.grant.cpus),
+      exitCode: 0, placement: {}, primary: job.primaryCpus, total: job.cpus, grants: peers.map(p => p.grant.cpus), policy: job.policy,
     }) });
   t.after(leader.close);
   const api = connect(primary, { token });
@@ -418,6 +418,9 @@ test("fixed peer CPU grants reach live leases on differently sized providers", a
   assert.deepEqual([result.primary, ...result.grants], [2, 3, 1]);
   assert.equal(result.total, 6);
   assert.deepEqual(result.placement.decision.providers.map(p => p.cpus), [2, 3, 1]);
+  const fixed = await api.run("true", [], { cpus: 6, peers, policy: { placement: "residency", measure: false } });
+  assert.equal(fixed.policy.placement, "residency");
+  assert.deepEqual([fixed.primary, ...fixed.grants], [2, 3, 1]);
   await assert.rejects(api.run("true", [], { cpus: 6, peers: [narrow.url, { url: wide.url, cpus: 1 }] }), { status: 429 });
   await assert.rejects(api.run("true", [], { cpus: 6, peers: [{ url: wide.url, cpus: 2 }, { url: narrow.url, cpus: 2 }] }),
     { status: 422, name: "InsufficientCores" });
@@ -440,6 +443,9 @@ test("provider admission rejects an unsupported wake-up policy before executing"
   const request = { hosts: 2, cpus: 2, peers: [{ provider: peer }] };
   await assertError(await postRun(root.url, { ...request, policy: { placement: "missing" } }), 400, "BadRequest");
   await assertError(await postRun(root.url, { ...request, policy: { placement: "learned" } }), 503, "FabricUnavailableError");
+  const unsupported = await postRun(root.url, { ...request, policy: { placement: "residency" } });
+  assert.equal(unsupported.status, 503);
+  assert.equal((await unsupported.json()).error.capability, "residencyPlacement");
   await assert.rejects(connect(root.url, { token }).run("true", [], {
     hosts: 2, cpus: 2, peers: [peer], policy: { placement: "learned" },
   }), { capability: "learnedPlacement" });
@@ -456,6 +462,15 @@ test("run returns wake-up counters, measured waits and pair calibration before s
   assert.deepEqual(result.fabric.placement, { members: ["a", "b"], waitUs: [23, 34], strata: [{ from: "b", to: "a" }],
     kwmove: { policy_decisions: 7, policy_redirects: 1, moved_to_0: 1, moved_to_1: 0 } });
   assert.deepEqual(calls.slice(-2), [["exec", "cat", "/proc/kwmove"], ["stop"]]);
+});
+
+test("fixed placement returns kernel wake-up counters without a calibration model", async () => {
+  const fabric = { hosts: { primary: "a", secondary: "b" }, cpus: { primary: [0, 0], secondary: [1, 1] },
+    policy: { placement: "residency" }, transport: { kind: "tls" }, stats: async () => ({}) };
+  const { boot } = fakeBoot({ fabric, exec: (_signal, cmd, args) => ({ exitCode: 0,
+    stdout: cmd === "cat" && args[0] === "/proc/kwmove" ? "residency_samples 12 residency_redirects 3" : "ok" }) });
+  const result = await runCommand(boot, "a", "echo", [], { cpus: 2, fabric: {} });
+  assert.deepEqual(result.fabric.placement, { kwmove: { residency_samples: 12, residency_redirects: 3 } });
 });
 
 test("a legacy kernel refuses nine-member placement before contacting peers", async t => {

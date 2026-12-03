@@ -247,7 +247,18 @@ console.log(await vm.fabric.stats());       // both endpoints' pager counters
 
 With the residency kernel, `residencyAffinity: true` lets Linux wake a task on the host that owns its memory. Adding the experimental `placement: "learned"` prices staying against moving from the measured page wait and calibrates that decision from its outcomes while the guest runs. `vm.fabric.placement` reports the statistics and the strata table ([details](demos/cluster/BENCHMARKS.md#cost-based-wake-up-placement)).
 
-For a command submitted through Federation, request the wake-up policy when selecting the guest. The primary and peers must serve the same wasm32 N-way residency kernel (build with `scripts/build-kernel.sh --fabric-group` and set `UNKERNEL_KERNEL_FILE=build/unkernel-fabric-group.wasm` when bundling each Node remote).
+Set `policy.placement` to `"residency"` to use the fixed wake-up rule through the pool or a named provider. Linux considers eligible idle CPUs near the task's sampled memory and respects its affinity mask. These two connected providers each supply ten vCPUs to one guest:
+
+```js
+const result = await sparkA.run("nproc", [], {
+  cpus: 20, peers: [{ url: sparkB.url, cpus: 10 }], policy: { placement: "residency" },
+});
+console.log(result.stdout, result.fabric.placement.kwmove.residency_redirects);
+```
+
+Use matching wasm32 residency kernels. Each provider advertises `kernel.maxResidencyMembers`. The original two-node kernel supports a direct pair. Groups and reserved slots require a group kernel wide enough for all members, and reserved slots also require CPU hot-add support.
+
+For learned placement through Federation, request the wake-up policy when selecting the guest. The primary and peers must serve the same wasm32 N-way residency kernel (build with `scripts/build-kernel.sh --fabric-group` and set `UNKERNEL_KERNEL_FILE=build/unkernel-fabric-group.wasm` when bundling each Node remote).
 
 ```js
 const options = { hosts: 3, cpus: 6, memoryMiB: 768, policy: { placement: "learned" } };

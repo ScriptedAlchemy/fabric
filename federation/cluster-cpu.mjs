@@ -292,6 +292,11 @@ export async function bootClusterKernel(kernel, {
               publisher = regionPublisher(table);
               const epoch = new Uint32Array(init.memory.buffer, Number(vm.kernel.exports.kw_fabric_epoch.value), 1);
               const layout = nway ? placementLayout(init.memory, vm.kernel.exports, members) : undefined;
+              if (restore) {
+                // The snapshot can contain owner hints and an enabled price model from its previous hosts.
+                Atomics.store(epoch, 0, 0);
+                if (layout && !placement) Atomics.store(new Uint32Array(init.memory.buffer, layout.policy, 1), 0, 0);
+              }
               if (nway && hello.members) owners = ownerSampler({ regionOwners: peer.regionOwners, leaves: layoutMembers.length, layout: JSON.stringify(layoutMembers) });
               if (placement) {
                 learner = placementLoop({ memory: init.memory, ...layout, seed: store?.placement,

@@ -22,7 +22,7 @@ export function followReservedSlots({ layout, reserve, memoryMiB, policy, signal
       if (used.has(offer.origin) || b?.api !== 1 || !Number.isSafeInteger(b.freeCores) || b.freeCores < 1 || b.kernel?.cpuHotplug !== true || b.kernel.digest !== a.kernel.digest ||
           !Array.isArray(b.roles) || !b.roles.includes("secondary") || !Array.isArray(b.trustedPeers) || !b.trustedPeers.includes(primary.origin) ||
           !a.trustedPeers.includes(offer.origin) || !Number.isSafeInteger(b.maxGuestMemoryMiB) || b.maxGuestMemoryMiB < guestMiB ||
-          (needsLz4 && b.lz4 !== true) || (policy?.placement && placementCapacity(b.kernel, guestMiB) < width) || !Array.isArray(b.links)) continue;
+          (needsLz4 && b.lz4 !== true) || (policy?.placement && placementCapacity(b.kernel, guestMiB, policy.placement) < width) || !Array.isArray(b.links)) continue;
       const pair = pairLinks(a.links, b.links);
       if (pair) candidates.push({ offer, rank: pair.local.kind === "tcp" ? 1 : pair.local.direct && pair.peer.direct ? 3 : 2 });
     }
@@ -44,7 +44,7 @@ export function followReservedSlots({ layout, reserve, memoryMiB, policy, signal
           const refused = (error.status === 409 && error.name === "Busy") ||
             (error.status === 422 && ["InsufficientMemory", "InsufficientCores"].includes(error.name)) ||
             (error.status === 412 && error.name === "KernelMismatch") || (error.status === 403 && error.name === "PeerNotTrusted") ||
-            (error.status === 503 && error.name === "FabricUnavailableError" && ["cpuHotplug", "lz4", "learnedPlacement"].includes(error.capability));
+            (error.status === 503 && error.name === "FabricUnavailableError" && ["cpuHotplug", "lz4", "learnedPlacement", "residencyPlacement"].includes(error.capability));
           if (error.memberActive || !refused) {
             slots.delete(slot);
             used.add(offer.origin);

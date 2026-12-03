@@ -398,15 +398,18 @@ test("withdrawal during group preflight replans before POST and withdrawal after
   assert.deepEqual(posts, [["https://b"]]);
 });
 
-test("NUMA and learned placement select N-way providers and send the chosen policy", async () => {
+test("NUMA, fixed residency and learned placement select N-way providers and send the chosen policy", async () => {
   const { pool, add } = setup();
   const posts = [];
-  let supported = true;
+  let supported = true, fixed = true;
   wireGroup(add, ["leader", "old", "b", "c"], async (name, member, url, init) => {
     if (url.pathname === "/v1/advert") {
       const advert = await member.advert();
       advert.freeCores = 4;
-      if (supported && name !== "old") advert.kernel.learnedPlacement = true;
+      if (supported) {
+        advert.kernel.learnedPlacement = name !== "old";
+        if (fixed && name !== "old") advert.kernel.maxResidencyMembers = 4;
+      }
       return Response.json(advert);
     }
     posts.push(JSON.parse(init.body));
@@ -425,9 +428,15 @@ test("NUMA and learned placement select N-way providers and send the chosen poli
   assert.equal((await pool.run("true", [], { hosts: 3, cpus: 3, policy: numa })).exitCode, 0);
   assert.deepEqual(posts[1].policy, numa);
   assert.deepEqual(posts[1].peers, posts[0].peers);
+  const residency = { placement: "residency", measure: false };
+  assert.equal((await pool.run("true", [], { hosts: 3, cpus: 3, policy: residency })).exitCode, 0);
+  assert.deepEqual(posts[2].policy, residency);
+  assert.deepEqual(posts[2].peers, posts[0].peers);
+  fixed = false;
+  await assert.rejects(pool.run("true", [], { cpus: 3, policy: residency }), { capability: "residencyPlacement" });
   supported = false;
   await assert.rejects(pool.run("true", [], { cpus: 3, policy }), { capability: "learnedPlacement" });
-  assert.equal(posts.length, 2);
+  assert.equal(posts.length, 3);
 });
 
 test("reserved pool slots admit a newly registered remote after Linux boots", async () => {

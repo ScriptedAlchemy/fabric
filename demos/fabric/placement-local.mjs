@@ -28,7 +28,8 @@ const kernel = new Uint8Array(await readFile(kernelPath));
 const log = message => process.stderr.write(`${message}\n`);
 const memoryMiB = 768;
 const modelPath = process.env.PLACEMENT_MODEL;
-const policy = modelPath ? { ownership: "logistic", speculativeOwnership: false } : undefined;
+const policy = { placement: process.env.PLACEMENT === "fixed" ? "residency" : "learned",
+  ...(modelPath && { ownership: "logistic", speculativeOwnership: false }) };
 
 if (leaf) {
   const result = await machine.join({ kernel, fabric: { transport: { kind: "unix", directory: rest[0] }, maxMemoryMiB: memoryMiB, policy, log } });
@@ -54,7 +55,7 @@ try {
   const transports = directories.map(directory => ({ kind: "unix", directory }));
   const vm = await machine.boot({ kernel, cpus: count * perMember, memoryMiB, fabric: {
     ...(count === 2 ? { transport: transports[0] } : { members: transports.map(transport => ({ cpus: perMember, transport })) }),
-    primaryCpus: perMember, policy, modelPath, numa: true, residencyAffinity: true, ...(process.env.PLACEMENT !== "fixed" && { placement: "learned" }), jit: false, bootTimeoutMs: 600_000, log } });
+    primaryCpus: perMember, policy, modelPath, jit: false, bootTimeoutMs: 600_000, log } });
   try {
     const sh = async command => {
       const result = await vm.exec("sh", ["-ec", command], { timeout: 600_000 });

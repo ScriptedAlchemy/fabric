@@ -1,5 +1,5 @@
 import { FabricUnavailableError } from "./errors.mjs";
-import { needsNumaPlacement, placementCapacity } from "./policy.mjs";
+import { needsNumaPlacement, placementCapability, placementCapacity } from "./policy.mjs";
 import { minimumFabricMemoryMiB } from "./kernel-info.mjs";
 import { pairLinks } from "./pair-links.mjs";
 
@@ -97,7 +97,7 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
   const online = new Map();
   const ordered = offers.filter(offer => offer?.advert?.api === 1 && positive(offer.advert.freeCores) &&
     positive(offer.advert.maxGuestMemoryMiB) && offer.advert.maxGuestMemoryMiB >= (memoryMiB ?? 64) &&
-    (!numa || offer.advert.kernel?.learnedPlacement === true) && Array.isArray(offer.advert.roles)).map(offer => ({ ...offer, origin: httpOrigin(offer.origin) }))
+    (!numa || placementCapacity(offer.advert.kernel, memoryMiB, policy.placement) >= 2) && Array.isArray(offer.advert.roles)).map(offer => ({ ...offer, origin: httpOrigin(offer.origin) }))
     .filter(offer => offer.origin).sort(byOrigin);
   for (const offer of ordered) {
     if (online.has(offer.origin)) continue;
@@ -139,7 +139,7 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
   for (const primary of online.values()) {
     const a = primary.offer.advert, limit = primary.limit;
     const guestMiB = memoryMiB ?? Math.min(2048, a.maxGuestMemoryMiB);
-    const width = numa ? placementCapacity(a.kernel, guestMiB) - (reserve?.length ?? 0) : Infinity;
+    const width = numa ? placementCapacity(a.kernel, guestMiB, policy.placement) - (reserve?.length ?? 0) : Infinity;
     if (width < (hosts === "auto" ? 2 : hosts)) continue;
     if ((reserve && (a.kernel?.cpuHotplug !== true || a.peerCpuGrants !== true || a.memberGroups !== true || presentCpus > limit)) || hosts === 1 || !a.roles.includes("primary") || !positive(limit) || (cpus !== undefined && cpus > limit) ||
         !a.kernel.digest || !Array.isArray(a.links) || !a.roles.includes("secondary") ||
@@ -153,7 +153,7 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
           b.maxGuestMemoryMiB < guestMiB ||
           (policy?.compression === "lz4" && b.lz4 === false) || !Array.isArray(b.links)) continue;
       const pair = pairLinks(a.links, b.links);
-      if (pair) edges.push({ ...secondary, width: numa ? placementCapacity(b.kernel, guestMiB) - (reserve?.length ?? 0) : Infinity, rank: pair.local.kind === "tcp" ? 1 : pair.local.direct && pair.peer.direct ? 3 : 2 });
+      if (pair) edges.push({ ...secondary, width: numa ? placementCapacity(b.kernel, guestMiB, policy.placement) - (reserve?.length ?? 0) : Infinity, rank: pair.local.kind === "tcp" ? 1 : pair.local.direct && pair.peer.direct ? 3 : 2 });
     }
     edges.sort(byLink);
     const capacities = edges.map(p => p.capacity).sort((a, b) => b - a);
@@ -187,7 +187,7 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
       break;
     }
   }
-  if (!best && numa) throw new FabricUnavailableError("learnedPlacement", "no eligible group offers the wasm32 N-way residency kernel, CPUs, RAM and peer links");
+  if (!best && numa) throw new FabricUnavailableError(placementCapability(policy.placement), "no eligible group offers the requested wasm32 placement kernel, CPUs, RAM and peer links");
   if (!best) throw new FabricUnavailableError("placement", "no available provider group satisfies the requested CPUs, guest RAM, and peer links");
   return best.result;
 }

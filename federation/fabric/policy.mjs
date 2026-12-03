@@ -12,9 +12,16 @@ export const defaultPolicy = Object.freeze({
 
 const maxPlacementMembers = 256, sectionMiB = 16;
 
-export function placementCapacity(kernel, memoryMiB = 4096) {
-  if (kernel?.learnedPlacement !== true) return 0;
-  const width = kernel.maxPlacementMembers ?? 8;
+export function placementCapability(mode) {
+  return mode === "residency" ? "residencyPlacement" : "learnedPlacement";
+}
+
+export function placementCapacity(kernel, memoryMiB = 4096, mode) {
+  let width = kernel?.maxResidencyMembers;
+  if (mode !== "residency") {
+    if (kernel?.learnedPlacement !== true) return 0;
+    width = kernel.maxPlacementMembers ?? 8;
+  }
   if (!Number.isSafeInteger(width) || width < 2 || !Number.isSafeInteger(kernel.cpuLimit) ||
       !Number.isSafeInteger(memoryMiB) || memoryMiB < 1) return 0;
   return Math.min(width, kernel.cpuLimit, maxPlacementMembers, Math.floor(memoryMiB / sectionMiB));
@@ -22,7 +29,7 @@ export function placementCapacity(kernel, memoryMiB = 4096) {
 
 export function needsNumaPlacement(policy, { hosts, cpus, memoryMiB } = {}) {
   if (policy?.placement === undefined) return false;
-  if (!["numa", "learned"].includes(policy.placement)) throw new RangeError('placement must be "numa", "learned" or omitted');
+  if (!["numa", "residency", "learned"].includes(policy.placement)) throw new RangeError('placement must be "numa", "residency", "learned" or omitted');
   if ((hosts !== undefined && hosts !== "auto" && (hosts < 2 || hosts > maxPlacementMembers)) || cpus === 1) {
     throw new RangeError(`Fabric NUMA placement needs 2 to ${maxPlacementMembers} fabric members, each with a vCPU`);
   }

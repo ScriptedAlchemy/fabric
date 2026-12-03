@@ -83,6 +83,16 @@ test("stopping while admission is in flight suppresses late events", async () =>
   assert.equal(state.listeners.size, 0);
 });
 
+test("a reserved residency slot requires the full guest width on the joining provider", async () => {
+  const state = fixture({ policy: { placement: "residency" } });
+  try {
+    state.offers[0].advert.kernel.maxResidencyMembers = 2;
+    state.offers[1].advert.kernel.maxResidencyMembers = 3;
+    state.boot(); await drain();
+    assert.deepEqual(state.attempts.map(r => r.provider), [state.offers[1].origin]);
+  } finally { state.close(); }
+});
+
 test("an incompatible advert is skipped before issuing a lease request", async () => {
   for (const change of [a => delete a.maxGuestMemoryMiB, a => a.lz4 = false,
     a => a.kernel.maxPlacementMembers = 2, a => a.trustedPeers = "https://primary.test"]) {

@@ -3,7 +3,7 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 
 import { authenticatePeer, createLease, leaseTtlMs, providerOrigin, requestLease, validLinks } from "./leases.mjs";
-import { needsNumaPlacement, normalizePolicy, placementCapacity, requiredCapabilities } from "./policy.mjs";
+import { needsNumaPlacement, normalizePolicy, placementCapability, placementCapacity, requiredCapabilities } from "./policy.mjs";
 import { minimumFabricMemoryMiB } from "./kernel-info.mjs";
 import { pairLinks } from "./links.mjs";
 
@@ -238,9 +238,9 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const job = leaseRequest(parseJson(body));
     if (!trustedPeers.includes(job.primary) || job.primary === ownOrigin()) throw notTrusted(job.primary);
     const endpoint = coordination();
-    const width = placementCapacity(kernel, job.memoryMiB);
+    const width = placementCapacity(kernel, job.memoryMiB, job.policy?.placement);
     if (job.policy.placement && (job.placementMembers ?? 2) > width) {
-      throw unavailable("learnedPlacement", `this peer supports ${width} placement members at ${job.memoryMiB} MiB`);
+      throw unavailable(placementCapability(job.policy.placement), `this peer supports ${width} placement members at ${job.memoryMiB} MiB`);
     }
     if (job.lateAdmission && !kernel.cpuHotplug) throw unavailable("cpuHotplug", "this peer cannot join a running guest");
     requirePolicy(localCapabilities, job.policy);
@@ -257,7 +257,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const expiresAt = Date.now() + job.ttlMs;
     const grant = { cpus, memoryMiB: job.memoryMiB };
     const placement = { lease, expiresAt, grant, host: hostName, links: availableLinks, coordination: endpoint,
-      ...(job.lateAdmission && { lateAdmission: true }), ...(job.policy.placement && { learnedPlacement: true, maxPlacementMembers: width }), ...(localCapabilities.lz4?.available && { lz4: true }) };
+      ...(job.lateAdmission && { lateAdmission: true }), ...(job.policy.placement === "residency" ? { maxResidencyMembers: width } : job.policy.placement && { learnedPlacement: true, maxPlacementMembers: width }), ...(localCapabilities.lz4?.available && { lz4: true }) };
     active.set(lease, { cpus, placement, policy: job.policy, lease: createLease({ expiresAt, onRelease: () => active.delete(lease) }) });
     reply(response, 201, placement);
   }
@@ -301,8 +301,8 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const job = validateJob(parseJson(await readBody(request)), { ...config, maxCpus: maxGuestCpus });
     if (job.reserve && !kernel.cpuHotplug) throw unavailable("cpuHotplug", "this kernel cannot online reserved guest CPUs");
     const memberCount = job.peers.length + 1 + (job.reserve?.length ?? 0);
-    if (job.policy?.placement && memberCount > placementCapacity(kernel, job.memoryMiB)) {
-      throw unavailable("learnedPlacement", `this provider supports ${placementCapacity(kernel, job.memoryMiB)} placement members at ${job.memoryMiB} MiB`);
+    if (job.policy?.placement && memberCount > placementCapacity(kernel, job.memoryMiB, job.policy?.placement)) {
+      throw unavailable(placementCapability(job.policy.placement), `this provider supports ${placementCapacity(kernel, job.memoryMiB, job.policy?.placement)} placement members at ${job.memoryMiB} MiB`);
     }
     const plan = planPlacement(job, { ...config, oneHostCpus: usableCores, hostName, trustedPeers });
     if (learn && plan.hosts > 1) job.policy = { ownership: "logistic", ...job.policy };
@@ -327,7 +327,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       if ((!job.policy?.placement && !job.reserve) || !kernel.memoryShape) return;
       if (job.reserve) grants = job.policy?.placement ? [...grants, ...job.reserve.map(r => r.cpus)] : [cpus];
       const minMiB = minimumFabricMemoryMiB(kernel.memoryShape, grants);
-      if (job.memoryMiB < minMiB) throw unavailable(job.policy?.placement ? "learnedPlacement" : "cpuHotplug", `CPU grants ${grants.join(", ")} need at least ${minMiB} MiB for this kernel`);
+      if (job.memoryMiB < minMiB) throw unavailable(job.policy?.placement ? placementCapability(job.policy.placement) : "cpuHotplug", `CPU grants ${grants.join(", ")} need at least ${minMiB} MiB for this kernel`);
     }
     if (primaryCpus < 1 || primaryCpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
     if (secondaries.length && job.peers[0].cpus !== undefined) requireGuestMemory([primaryCpus, ...job.peers.map(p => p.cpus)]);
@@ -377,8 +377,8 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       const remote = leaseResponse(body, wanted, job.memoryMiB);
       if (late && body.lateAdmission !== true) throw unavailable("cpuHotplug", "the peer does not support late membership");
       if (job.policy?.placement && memberCount > placementCapacity({ ...kernel, learnedPlacement: body.learnedPlacement,
-        maxPlacementMembers: body.maxPlacementMembers ?? 8 }, job.memoryMiB)) {
-        throw unavailable("learnedPlacement", `peer ${secondary} did not confirm learned placement`);
+        maxPlacementMembers: body.maxPlacementMembers ?? 8, maxResidencyMembers: body.maxResidencyMembers }, job.memoryMiB, job.policy.placement)) {
+        throw unavailable(placementCapability(job.policy.placement), `peer ${secondary} did not confirm the requested placement`);
       }
       return { ...remote, provider: secondary, cpus: remote.grant.cpus, pair: pairLinks(localLinks, remote.links) };
     }

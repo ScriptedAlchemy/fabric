@@ -310,10 +310,13 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
   const width = newLayout ? 256 : legacyPolicyStride;
   const memoryShape = fabricMemoryShape(module);
   const wasm32 = !moduleIsMemory64(module);
+  const groupPlacement = hasPlacementGlobals(globals);
+  const pairResidency = !globals.has("kw_fabric_members") && globals.has("kw_fabric_residency") && globals.has("kw_fabric_epoch");
   const kernel = { digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`, cpuLimit,
     ...(memoryShape && { memoryShape }),
     ...(wasm32 && newLayout && memoryShape && kernelSupportsCpuOnline(module) && { cpuHotplug: true }),
-    ...(width >= 2 && cpuLimit >= 2 && hasPlacementGlobals(globals) && wasm32 &&
+    ...(wasm32 && cpuLimit >= 2 && (pairResidency || groupPlacement) && { maxResidencyMembers: Math.min(groupPlacement ? width : 2, cpuLimit) }),
+    ...(width >= 2 && cpuLimit >= 2 && groupPlacement && wasm32 &&
       { learnedPlacement: true, maxPlacementMembers: Math.min(width, cpuLimit) }) };
   const maxCpus = Math.min(limits.maxCpus ?? cpuLimit, cpuLimit);
   const maxMemoryMiB = Math.min(limits.maxMemoryMiB ?? 2048, local.memoryMiB, local.sharedMemory64LimitMiB);

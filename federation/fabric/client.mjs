@@ -2,7 +2,7 @@
 // machine never runs anything on a server; connect() names the service that
 // accepts work, authenticates with a bearer token and streams progress. The
 // same code runs in browsers and Node.
-import { needsNumaPlacement, placementCapacity } from "./policy.mjs";
+import { needsNumaPlacement, placementCapability, placementCapacity } from "./policy.mjs";
 import { FabricUnavailableError } from "./errors.mjs";
 
 // The provider client and its consuming pool can come from separate federation bundles.
@@ -143,8 +143,8 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
         try { advert = await (await request("v1/advert", { signal: guard?.signal ?? signal })).json(); }
         finally { guard?.check(); }
         if (reserve !== undefined && advert.kernel?.cpuHotplug !== true) throw new FabricUnavailableError("cpuHotplug", "the primary cannot online reserved CPUs");
-        if (numa && count + (reserve?.length ?? 0) > placementCapacity(advert.kernel, memoryMiB ?? Math.min(2048, advert.maxGuestMemoryMiB))) {
-          throw new FabricUnavailableError("learnedPlacement", "the primary lacks the requested residency kernel width or NUMA sections");
+        if (numa && count + (reserve?.length ?? 0) > placementCapacity(advert.kernel, memoryMiB ?? Math.min(2048, advert.maxGuestMemoryMiB), policy.placement)) {
+          throw new FabricUnavailableError(placementCapability(policy.placement), "the primary lacks the requested residency kernel width or NUMA sections");
         }
         if (advert.api !== 1 || !Array.isArray(advert.trustedPeers)) {
           throw new FabricUnavailableError("peer-selection", "the primary does not advertise explicit peer admission");
