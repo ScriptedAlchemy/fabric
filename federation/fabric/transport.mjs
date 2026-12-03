@@ -117,7 +117,9 @@ async function rdmaChannel(channel, { directory, device, port = 1, gidIndex = 5,
       socket, receipt,
       async close() {
         socket.end();
-        const code = await Promise.race([exited, delay(10_000).then(() => "timeout")]);
+        let timer;
+        const timeout = new Promise(resolve => { timer = setTimeout(resolve, 10_000, "timeout"); });
+        const code = await Promise.race([exited, timeout]).finally(() => clearTimeout(timer));
         if (code === "timeout") child.kill();
         child.stdin.end();
         receipt.exitCode = code;
