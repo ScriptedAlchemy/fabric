@@ -40,6 +40,14 @@ The same NUMA-capable kernel image was used for this four-vCPU matrix. Each row 
 
 With one node and raw pages, the in-guest shared-counter median was 261 ms for writers pinned together and 1,118 ms for writers split across the Sparks. With LZ4 the corresponding times were 233 ms and 657 ms. The two-round placement learner selected the same host for the shared counter in both fresh trials. For the independent counters its choices varied. Exposing two NUMA nodes did not produce a consistent overall time improvement. Page-request wait is summed across requests that can overlap; it can exceed elapsed time.
 
+### Guest JIT in the two-host benchmark
+
+The two-host `demos/fabric/host.mjs` benchmark uses the machine's negotiated guest JIT when the trial spec omits `jit`. Set `"jit": false` to reproduce interpreter runs. The boot record reports the effective mode.
+
+Four fresh 256 MiB Linux guests ran on an Apple M1 Ultra with Node 26.12.1, using two separate Node processes connected by a Unix socket and one guest CPU per process. With the stock SDK and kernel SHA-256 `b116e5c2b5c266dd511b190126b8c52573b7b1bee2c165d80304254cc4344f89`, BusyBox `sha256sum` hashing its own executable twelve times in one invocation took 1.88 and 1.95 s in the interpreter, versus 0.39 and 0.41 s with the JIT. The `gzip -1 -c /bin/busybox | gzip -dc | sha256sum` pipeline varied from 3.61 to 11.22 s across interpreter runs and 4.83 to 6.43 s with the JIT. All hash outputs matched and pinned threads on CPUs 0 and 1 updated the same heap counter to 2,048 in each guest. The CPU hashing result was repeatable. The gzip timings overlap. [Per-run times and output hashes](results/guest-jit-local.csv)
+
+To repeat, run the benchmark hosts with a shared Unix transport directory, `cpus: 2`, `primaryCpus: 1`, `memoryMiB: 256`, `numa: false`, and compression, ownership and predictor set to `off`. Use the static AArch64 build of `demos/cluster/threads.c` for `threads`, `phases: ["pinned"]`, and the two commands above. Alternate fresh boots in interpreter, negotiated, negotiated, interpreter order. A separate two-Spark 40-vCPU trial also measured the public negotiated mode. [Two-Spark JIT measurements](results/public-jit.csv)
+
 ## Reproduce the 40-vCPU comparison
 
 Build the optional NUMA kernel and both Node remotes as above. Use the original statically linked `threads.c` workload. Follow the two-host boot instructions with 40 vCPUs and 2048 MiB. In the environments of both Node processes, set `PAGER_NUMA=1 PAGER_MEASURE_PROOF=1 PAGER_READ_AHEAD=1 PAGER_COMPRESSION=1`. Set `UNKERNEL_BOOT_TIMEOUT_MS=540000` on the primary and give the outer launchers sufficient time for boot, setup and workload completion. For the matched raw control, start fresh processes and sockets using the same kernel, with both read-ahead and compression set to zero.
