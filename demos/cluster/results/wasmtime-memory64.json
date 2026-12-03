@@ -1,0 +1,45 @@
+{
+  "dateLocal": "2026-12-02",
+  "host": "arm64 macOS",
+  "engine": "Wasmtime 51.0.0",
+  "probe": "demos/fabric/wasmtime-memory64.py",
+  "bytes": 214748364800,
+  "atomicOffsets": [
+    0,
+    214748364792
+  ],
+  "valuesReadBack": [
+    142,
+    164
+  ],
+  "stockKernelSha256": "8b07ec69109d2c7778ca9cf70520f223819dded28032d5a5006540defbec7b87",
+  "widenedKernelSha256": "c62748ecf0cf4cd9e0aacae3e96f87017e0e634ba1ca872a11d6d2b5d70e31c3",
+  "stockImportMaxPages": 262144,
+  "widenedImportMaxPages": 3276800,
+  "hostFunctionsStubbed": 87,
+  "widenedKernelInstantiated": true,
+  "guestBooted": false,
+  "sectionsCompared": 17,
+  "onlyChangedSection": "2 (imports)",
+  "unchangedCodeSectionSha256": "b9fd505954edc58215e80cf1c209a506ea16dc5e813a34e247b0ffcc423674f6",
+  "node": {
+    "versions": [
+      "26.12.1 on macOS arm64",
+      "26.13.1 on Spark Linux arm64"
+    ],
+    "v8": "14.6.202.34-node.40",
+    "sharedMemory64MaxPages": 262144,
+    "testedFlags": [
+      "--wasm-max-mem-pages=3276800",
+      "--no-wasm-memory64-trap-handling"
+    ],
+    "allocationError": "WebAssembly.Memory(): Property 'maximum': value 3276800 is above the upper bound 262144",
+    "typedViewsOnMac": "Uint8Array and DataView covered 214748364800 bytes of an ordinary growable SharedArrayBuffer. An Int32Array worker atomic addressed its final 32-bit word. Passing an ordinary SharedArrayBuffer to an env.memory import raised a LinkError."
+  },
+  "bun": {
+    "version": "1.3.5",
+    "jspiAvailable": false,
+    "sharedMemory64Descriptor": "Rejected BigInt initial and maximum even on a one-page control."
+  },
+  "coverage": "Two instances in the same Wasmtime store accessed two distant words. The kernel was instantiated with stub host functions; no guest workload or cross-host paging ran in Wasmtime."
+}
