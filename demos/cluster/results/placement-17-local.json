@@ -1,5 +1,5 @@
 {
-  "kernelSha256": "1d496adc39d60eff0d9a805b740165712c9e978d510878e4e7d5215ecc01b084",
+  "kernelSha256": "b116e5c2b5c266dd511b190126b8c52573b7b1bee2c165d80304254cc4344f89",
   "mode": "local guest with synthetic exclusive owner and 400 us waits",
   "members": 17,
   "memoryMiB": 1088,
@@ -23,12 +23,12 @@
     "15",
     "16"
   ],
-  "residencySamples": 169,
-  "pricedDecisions": 419,
-  "redirects": 76,
+  "residencySamples": 72,
+  "pricedDecisions": 203,
+  "redirects": 74,
   "targetMember": 16,
-  "movesToTarget": 76,
-  "learnedExamples": 7,
+  "movesToTarget": 74,
+  "learnedExamples": 6,
   "learnedTargetMembers": [
     "16"
   ]
