@@ -68,7 +68,7 @@ const child = spawn(process.execPath, [new URL(import.meta.url).pathname, "leaf"
   { env: { ...process.env, HOT_PAGES_KERNEL: resolve(kernelPath), HOT_PAGES_MANIFEST: entry }, stdio: ["ignore", "inherit", "inherit"] });
 try {
   const vm = await machine.boot({ kernel, cpus, memoryMiB, fabric: {
-    transport: { kind: "unix", directory }, primaryCpus: perMember, policy, jit: true, bootTimeoutMs: 600_000, log } });
+    transport: { kind: "unix", directory }, primaryCpus: perMember, policy, jit: process.env.GUEST_JIT !== "0", bootTimeoutMs: 600_000, log } });
   try {
     const sh = async (command, input) => {
       const result = await vm.exec("sh", ["-ec", command], { timeout: 600_000, input });
