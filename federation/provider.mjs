@@ -228,7 +228,7 @@ async function session() {
         };
         options.fabric = { primaryCpus: job.primaryCpus, bootTimeoutMs: config.bootTimeoutMs,
           modelPath: job.policy?.ownership === "logistic" ? config.modelPath : undefined, policy: job.policy ?? {}, log,
-          ...(job.reserve ? { reserve: job.reserve, members, numa: true } : members.length === 1 ? { transport: { ...members[0].transport, directory } } : { members }) };
+          ...(job.reserve ? { reserve: job.reserve, members } : members.length === 1 ? { transport: { ...members[0].transport, directory } } : { members }) };
       }
       const result = await machine.run(job.command, job.args, options);
       process.send({ type: "result", result });

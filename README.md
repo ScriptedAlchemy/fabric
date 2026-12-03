@@ -385,7 +385,7 @@ federation.registerRemotes([{ name: "spark_b", entry: manifestURL, type: "script
 const result = await job;
 ```
 
-The pool checks available members after boot and when another remote registers. The primary admits a mutually trusted provider with a matching kernel, available cores, guest memory capacity and a usable link. The new worker joins the running Linux guest and faults in its existing pages on demand. A direct client can name the provider with `client.addMember(runId, { slot: "extra", provider: origin })` after the `booted` event. On a partially completed admission, retry the same slot and provider. An online worker stays with its guest until shutdown.
+The pool checks available members after boot and when another remote registers. The primary admits a mutually trusted provider with a matching kernel, available cores, guest memory capacity and a usable link. The new worker joins the running Linux guest and faults in its existing pages on demand. The default guest presents one memory node. Select `policy.placement: "numa"` or `"learned"` when you want Linux to see separate NUMA nodes. A direct client can name the provider with `client.addMember(runId, { slot: "extra", provider: origin })` after the `booted` event. On a partially completed admission, retry the same slot and provider. An online worker stays with its guest until shutdown.
 
 `node demos/fabric/discover.mjs registry.json --auto 3` selects three providers for one coherent guest. `node scripts/compute-pool-smoke.mjs` exercises live registration from Node and Chromium using two local HTTP providers.
 

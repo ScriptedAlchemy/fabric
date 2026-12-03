@@ -173,7 +173,7 @@ export async function bootClusterKernel(kernel, {
     ({ cpus, primaryCpus } = negotiateCpus(cpus, primaryCpus ?? (hello.members && cpus !== undefined ? cpus - capacity : undefined), availableParallelism(), capacity));
     checkCpuRequest(cpus, primaryCpus, memoryMiB);
     const bootCpus = primaryCpus + (hello.members ? hello.cores : cpus - primaryCpus);
-    if (reserved.length && (restore || !numa)) throw new Error("Reserved CPU slots require a fresh NUMA boot");
+    if (reserved.length && restore) throw new Error("Reserved CPU slots require a fresh boot");
     if (hello.members && cpus - primaryCpus !== capacity) throw new RangeError("Requested vCPUs differ from the admitted member layout");
     if (bundledCpuLimit && cpus > bundledCpuLimit) {
       throw new RangeError(`The bundled kernel supports ${bundledCpuLimit} CPUs; this guest needs ${cpus}. Build the remote with a larger SMP kernel.`);
@@ -200,11 +200,11 @@ export async function bootClusterKernel(kernel, {
     // table has two signed nodes and every leaf shares node 1.
     const nway = globals.has("kw_fabric_members"), members = 1 + (layoutMembers?.length ?? 1);
     if (numa && nway && !globals.has("kw_fabric_layout") && members > legacyPolicyStride) throw new RangeError(`This kernel supports at most ${legacyPolicyStride} NUMA members`);
-    if (numa) {
+    if (numa || reserved.length) {
       const shape = fabricMemoryShape(module);
       if (shape) {
         const grants = [primaryCpus, ...(layoutMembers?.map(m => m.count) ?? [cpus - primaryCpus])];
-        const minimum = minimumFabricMemoryMiB(shape, grants);
+        const minimum = minimumFabricMemoryMiB(shape, numa ? grants : [cpus]);
         if (memoryMiB < minimum) throw new RangeError(`Fabric NUMA needs at least ${minimum} MiB for this kernel and CPU layout`);
       }
     }
@@ -255,6 +255,12 @@ export async function bootClusterKernel(kernel, {
       }
     }
 
+    const bootArgs = [];
+    if (numa) {
+      bootArgs.push("kw.numa_split_cpu=" + primaryCpus);
+      if (hello.members) bootArgs.push("kw.fabric_members=" + layoutMembers.map(m => primaryCpus + m.first).join(","));
+    }
+    if (reserved.length) bootArgs.push("maxcpus=" + bootCpus);
     vm = await createKernelOn({
       ...platform,
       spawnCpu: function spawnCpu(init) {
@@ -344,7 +350,7 @@ export async function bootClusterKernel(kernel, {
         }
       },
     }, { kernel: module, restore, worker: false, jit, cpus, memoryMiB, memoryFallbackMiB: [], disks, signal, onOutput, onProgress, log,
-      ...(numa && { cmdline: `${bundledBoot(module).cmdline ?? ""} kw.numa_split_cpu=${primaryCpus}${hello.members ? ` kw.fabric_members=${layoutMembers.map(m => primaryCpus + m.first)}` : ""}${reserved.length ? ` maxcpus=${bootCpus}` : ""}`.trim() }),
+      ...(bootArgs.length && { cmdline: [bundledBoot(module).cmdline, ...bootArgs].filter(Boolean).join(" ") }),
     });
     closed = vm.exited.then(shutdown);
     closed.catch(() => {});
@@ -370,10 +376,10 @@ export async function bootClusterKernel(kernel, {
           const prefix = `${i + 1}:`;
           return nodes[i + 1] !== prefix + range(primaryCpus + m.first, primaryCpus + m.first + m.count - 1) && !(m.reserved && nodes[i + 1] === prefix);
         })) throw new Error("Requested NUMA topology requires the fabric NUMA guest kernel");
-        if (reserved.length) {
-          const capable = await vm.exec("sh", ["-ec", 'test -w /proc/kw_cpu_online && cat /sys/devices/system/cpu/present'], { signal, timeout: bootTimeoutMs });
-          if (capable.exitCode || capable.stdout.trim() !== `0-${cpus - 1}`) throw new Error("Guest lacks reserved CPU bring-up");
-        }
+      }
+      if (reserved.length) {
+        const capable = await vm.exec("sh", ["-ec", 'test -w /proc/kw_cpu_online && cat /sys/devices/system/cpu/present'], { signal, timeout: bootTimeoutMs });
+        if (capable.exitCode || capable.stdout.trim() !== `0-${cpus - 1}`) throw new Error("Guest lacks reserved CPU bring-up");
       }
       if (online.exitCode !== 0 || online.stdout.trim() !== `0-${bootCpus - 1}` ||
           handlers.size !== bootCpus - primaryCpus || vm.memoryMiB !== memoryMiB) {
