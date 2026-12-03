@@ -462,7 +462,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
               const member = await control(name, peer || undefined);
               leases.push(...acquired);
               occupied.set(name, { provider: secondary, phase: "online" });
-              plan.providers.push({ provider: secondary, role: "secondary", slot: name, cpus: entry.cpus, host: member.host });
+              plan.providers.push({ provider: secondary, role: "secondary", slot: name, cpus: entry.cpus, host: member.identity });
               plan.hosts = plan.providers.length;
               plan.reason = "A trusted provider joined a reserved CPU slot.";
               return member;

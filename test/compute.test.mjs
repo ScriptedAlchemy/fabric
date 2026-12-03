@@ -511,10 +511,10 @@ test("a run admits trusted late members only into its reserved slots", async t =
           assert.equal(peer.provider, b.url);
           started.resolve();
           await activate.promise;
-          throw Object.assign(new Error("Linux online check timed out"), { memberActive: true, member: { host: "late" } });
+          throw Object.assign(new Error("Linux online check timed out"), { memberActive: true, member: { identity: "late" } });
         }
         assert.equal(peer, undefined);
-        return { host: "late", first: 3, count: 1 };
+        return { identity: "late", cpus: [3, 3], online: "0-3" };
       });
       onEvent({ type: "booted" });
       await finish.promise;
@@ -545,13 +545,15 @@ test("a run admits trusted late members only into its reserved slots", async t =
     activate.resolve();
     await assert.rejects(joining, { memberActive: true, status: 409 });
     assert.equal((await advert(b.url)).active, 1);
-    assert.deepEqual(await add(b.url), { host: "late", first: 3, count: 1 });
+    assert.deepEqual(await add(b.url), { identity: "late", cpus: [3, 3], online: "0-3" });
     await assert.rejects(add(b.url), { status: 409 });
     assert.equal(calls.length, 3);
     assert.notEqual(calls[0], calls[1]);
   } finally {
     activate.resolve(); finish.resolve();
-    await run;
+    const result = await run;
+    assert.equal(result.placement.decision.hosts, 3);
+    assert.equal(result.placement.decision.providers.at(-1).host, "late");
   }
   assert.equal((await advert(b.url)).active, 0);
   await assert.rejects(api.addMember(id, { slot: "west", provider: b.url }), { status: 404 });
