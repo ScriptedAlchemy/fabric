@@ -72,6 +72,37 @@
       "meanWaitUs": 71.51
     }
   },
+  "hotPagesDuringFullCargo": {
+    "pageBytes": 65536,
+    "scope": "Both endpoints' cargo-rspack checkpoint. Each endpoint sums all read and write demand faults requiring a peer since its preceding sample, resets the counters and retains its five hottest pages. Both endpoints listed the same five pages. Multiple faults can wait for one grant. Per-page wait times and within-page access addresses were not recorded.",
+    "primary": { "readFaults": 26933784, "writeFaults": 24891715 },
+    "secondary": { "readFaults": 31597021, "writeFaults": 22648422 },
+    "allPagesDemandFaults": 106070942,
+    "pages154And156DemandFaults": 15897542,
+    "pages154And156Fraction": 0.149876504349325,
+    "columns": ["page", "primaryReads", "primaryWrites", "secondaryReads", "secondaryWrites"],
+    "rows": [
+      [154, 3384661, 856619, 3061598, 825862],
+      [156, 1441771, 2453481, 1505199, 2368351],
+      [6232, 439968, 994507, 591626, 1128521],
+      [5799, 634932, 525170, 658327, 638035],
+      [302, 474151, 495175, 1029616, 268536]
+    ],
+    "baselineMapping": {
+      "verification": "The unlowered NUMA linker map matches all 26,558 function body sizes and offsets in the measured image after a uniform five-byte Wasm section-header adjustment. Exported addresses and the constants for IRQ and WASI buffers were independently checked in the image. A local boot of the same bytes reproduced CPUs 0–19 and 20–39 and Linux MemTotal of 16,131,156 KiB.",
+      "154": "CPU0's wasm_host_irqs at 0x9a4d80 and all 39 other active IRQ slots share this page. It also contains other kernel data, including the beginning of kw_park_slots at 0x9ae0c0.",
+      "156": "All 40 active WASI per-CPU scratch buffers start on this page, from 0x9c6300 to 0x9cbac0 at 576-byte intervals. Clock reads write into these buffers. The page also contains profiler data and coordination counters.",
+      "302": "The first 41,920 bytes are the end of CPU0's 9 MiB emulator state at 0x12ea3c0. The rest contains Linux objects including mm_cachep, nr_threads and total_forks.",
+      "5799And6232": "Addresses 0x16a70000 and 0x18580000 are outside the static image and all 40 emulator state buffers. Each contained sixteen free 4 KiB Linux pages (KPF_BUDDY) just after a matching local boot. Their owners during Cargo are unknown."
+    },
+    "residencyKernelMapping": {
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "verification": "Read the initialized IRQ and WASI pointers for all 40 CPUs in a local boot with the same memory size and CPU split.",
+      "irqPages": { "cpu0": 157, "cpus1To19": 160, "cpus20To39": 161 },
+      "wasiPages": { "cpus0To19": 165, "cpus20To39": 166 },
+      "scope": "The candidate places the two hosts' per-CPU IRQ slots and WASI scratch on separate pages. Cross-host interrupts still access a target CPU's slot. This layout check establishes no per-symbol fault count or Cargo speedup."
+    }
+  },
   "ownershipModelDuringFullCargo": {
     "primary": {
       "ownershipPredictions": 5566930,
