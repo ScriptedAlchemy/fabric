@@ -1,0 +1,2358 @@
+{
+  "runtimeCommit": "1f7ad48484cf97bef7fe52b90ea6b7450f55751a",
+  "preregistration": {
+    "registeredUtc": "2026-12-03T22:03:22+00:00",
+    "randomSeedHex": "f76422b1c503f528",
+    "blocks": [
+      [
+        "disabled",
+        "trained"
+      ],
+      [
+        "trained",
+        "disabled"
+      ],
+      [
+        "trained",
+        "disabled"
+      ],
+      [
+        "disabled",
+        "trained"
+      ]
+    ],
+    "primary": "Paired ratio of trained/disabled full session wall from launcher spawn until both hosts exit (includes boot, cold build, control setup/verification, SHA readers, GNU sort, and orderly stop). Report median paired ratio and all four pairs.",
+    "secondary": [
+      "Guest boot and by-workload wall seconds (cold CSS Cargo, forty SHA readers and parallel GNU sort), across each pair; normalized direction remains trained over disabled.",
+      "Pager wait count, mean wait, payload bytes sent separately per phase; both host pressure before/after each session.",
+      "One trial means one complete independent guest boot; five mutually dependent build artifacts are checksums, never five timing samples."
+    ],
+    "fixed": {
+      "kernelSha256": "a8a32915900a23f674ef0c8a303c0c1a3bb0fbc6a239e712f76db9bb13171f39",
+      "cpus": 40,
+      "primaryCpus": 20,
+      "memoryMiB": 16384,
+      "numa": true,
+      "residency": false,
+      "predictor": "off",
+      "transport": "direct RDMA",
+      "compression": "off",
+      "holdUs": 200,
+      "jit": true,
+      "cargoJobs": "automatic",
+      "disabledLoadsOrUpdatesModel": false
+    }
+  },
+  "preregistrationSha256": "d44ee12d497a758838b2be794b47a8e7c786ff2e259963cd8df21241bd58d648",
+  "method": [
+    "Fresh 40-vCPU/16GiB guest for each arm. Same Linux kernel and CPU split, verified cold offline Cargo build, forty unpinned shared-file hash readers, and GNU sort. The authority disk was opened read-only and the target directory mounted in tmpfs.",
+    "Trained arms used the one live two-role ownership model with ordinary checkpoints. Disabled arms did not open the model. A read-only SQLite query validated its checksum and model training counts before and after each trial. The classifier continued learning over successive trained arms.",
+    "Physical CPU pressure totals come from /proc/pressure/cpu with cumulative microseconds at each host. Host CPU ticks are cumulative from /proc/stat including idle.",
+    "Policy-on reduces elapsed time when a paired ratio is below 1. No workload-independent speed claim or statistical significance is inferred from four blocks."
+  ],
+  "runs": [
+    {
+      "id": "fair-01-disabled",
+      "mode": "disabled",
+      "kernelSha256": "a8a32915900a23f674ef0c8a303c0c1a3bb0fbc6a239e712f76db9bb13171f39",
+      "policy": {
+        "predictor": "off",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "holdUs": 200,
+        "hold": "fixed"
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.436306,
+          "payloadGB": 2.068185,
+          "waitsPerSecond": 16122.254,
+          "meanWaitUs": 46.669,
+          "hostLoad1m": [
+            1.33,
+            2.97
+          ],
+          "busyJiffies": [
+            38,
+            25
+          ],
+          "wireBytesSent": 2068185088,
+          "waitNs": 2585517776,
+          "waited": 55401,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 93.049797,
+          "payloadGB": 181.779694,
+          "waitsPerSecond": 54762.838,
+          "meanWaitUs": 52.183,
+          "hostLoad1m": [
+            1.95,
+            3.22
+          ],
+          "busyJiffies": [
+            9656,
+            9416
+          ],
+          "wireBytesSent": 181779693568,
+          "waitNs": 265905138105,
+          "waited": 5095671,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 4.506064,
+          "payloadGB": 12.436374,
+          "waitsPerSecond": 68765.12,
+          "meanWaitUs": 98.95,
+          "hostLoad1m": [
+            1.87,
+            3.12
+          ],
+          "busyJiffies": [
+            5606,
+            5775
+          ],
+          "wireBytesSent": 12436373504,
+          "waitNs": 30660721680,
+          "waited": 309860,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 2.453841,
+          "payloadGB": 1.328349,
+          "waitsPerSecond": 15646.084,
+          "meanWaitUs": 42.988,
+          "hostLoad1m": [
+            1.66,
+            3.01
+          ],
+          "busyJiffies": [
+            135,
+            192
+          ],
+          "wireBytesSent": 1328349184,
+          "waitNs": 1650452644,
+          "waited": 38393,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      },
+      "launchWallSeconds": 117.857267,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 1.28,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.03,
+              "avg300": 0.05,
+              "total": 169182282.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3068698,
+              2589,
+              1323483,
+              89906565,
+              1899955,
+              0,
+              111407,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 3.06,
+            "cpuSome": {
+              "avg10": 0.19,
+              "avg60": 0.13,
+              "avg300": 0.04,
+              "total": 93459509.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1731073,
+              1911,
+              1264818,
+              89330934,
+              428764,
+              0,
+              4392,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 1.66,
+            "cpuSome": {
+              "avg10": 0.05,
+              "avg60": 0.03,
+              "avg300": 0.03,
+              "total": 169741889.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3083343,
+              2590,
+              1332774,
+              90112729,
+              1901934,
+              0,
+              111794,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 3.01,
+            "cpuSome": {
+              "avg10": 0.05,
+              "avg60": 0.04,
+              "avg300": 0.01,
+              "total": 94183170.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1753594,
+              1911,
+              1275380,
+              89529337,
+              429772,
+              0,
+              4411,
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      },
+      "model": {
+        "before": {
+          "rowSha256": "a323317a9d747fe314bc85c094e89bf2395b935159a12fbde43a2ea9d3d4e57c",
+          "primary": {
+            "count": 150861707,
+            "scores": 56577,
+            "weightsSha256": "c134322a72d165058b3290a15f779129c997502ed687466ad489fb901499be44"
+          },
+          "secondary": {
+            "count": 193231294,
+            "scores": 59759,
+            "weightsSha256": "25bf8374b899a37f0f4c3b14d18145415af9cd0774546d22b5406616f3c59f44"
+          }
+        },
+        "after": {
+          "rowSha256": "a323317a9d747fe314bc85c094e89bf2395b935159a12fbde43a2ea9d3d4e57c",
+          "primary": {
+            "count": 150861707,
+            "scores": 56577,
+            "weightsSha256": "c134322a72d165058b3290a15f779129c997502ed687466ad489fb901499be44"
+          },
+          "secondary": {
+            "count": 193231294,
+            "scores": 59759,
+            "weightsSha256": "25bf8374b899a37f0f4c3b14d18145415af9cd0774546d22b5406616f3c59f44"
+          }
+        }
+      }
+    },
+    {
+      "id": "fair-02-trained",
+      "mode": "trained",
+      "kernelSha256": "a8a32915900a23f674ef0c8a303c0c1a3bb0fbc6a239e712f76db9bb13171f39",
+      "policy": {
+        "predictor": "off",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "off",
+        "measure": true,
+        "holdUs": 200,
+        "hold": "fixed"
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.067986,
+          "payloadGB": 2.036728,
+          "waitsPerSecond": 14909.453,
+          "meanWaitUs": 38.658,
+          "hostLoad1m": [
+            1.69,
+            3.01
+          ],
+          "busyJiffies": [
+            27,
+            30
+          ],
+          "wireBytesSent": 2036727808,
+          "waitNs": 1768311343,
+          "waited": 45742,
+          "prefetched": 0,
+          "ownershipPredictions": 8178,
+          "ownershipAudited": 2431,
+          "ownershipCorrect": 2037,
+          "ownershipMlObserved": 23016,
+          "ownershipMlEvaluated": 14734,
+          "ownershipMlBrierSum": 2851.538171284151
+        },
+        "cargo": {
+          "seconds": 39.893011,
+          "payloadGB": 64.233538,
+          "waitsPerSecond": 41837.604,
+          "meanWaitUs": 59.964,
+          "hostLoad1m": [
+            1.91,
+            2.96
+          ],
+          "busyJiffies": [
+            7273,
+            6495
+          ],
+          "wireBytesSent": 64233537536,
+          "waitNs": 100081476525,
+          "waited": 1669028,
+          "prefetched": 0,
+          "ownershipPredictions": 163652,
+          "ownershipAudited": 51391,
+          "ownershipCorrect": 42050,
+          "ownershipMlObserved": 864461,
+          "ownershipMlEvaluated": 698402,
+          "ownershipMlBrierSum": 125539.64404789687
+        },
+        "shaReaders": {
+          "seconds": 4.387709,
+          "payloadGB": 14.948827,
+          "waitsPerSecond": 76817.54,
+          "meanWaitUs": 112.187,
+          "hostLoad1m": [
+            2.15,
+            3.04
+          ],
+          "busyJiffies": [
+            5788,
+            6587
+          ],
+          "wireBytesSent": 14948827136,
+          "waitNs": 37812806484,
+          "waited": 337053,
+          "prefetched": 0,
+          "ownershipPredictions": 39995,
+          "ownershipAudited": 13205,
+          "ownershipCorrect": 11941,
+          "ownershipMlObserved": 153697,
+          "ownershipMlEvaluated": 111935,
+          "ownershipMlBrierSum": 19433.907979928874
+        },
+        "sort": {
+          "seconds": 1.991669,
+          "payloadGB": 1.627324,
+          "waitsPerSecond": 20464.741,
+          "meanWaitUs": 38.896,
+          "hostLoad1m": [
+            2.14,
+            2.89
+          ],
+          "busyJiffies": [
+            159,
+            129
+          ],
+          "wireBytesSent": 1627324416,
+          "waitNs": 1585350858,
+          "waited": 40759,
+          "prefetched": 0,
+          "ownershipPredictions": 6770,
+          "ownershipAudited": 2003,
+          "ownershipCorrect": 1620,
+          "ownershipMlObserved": 21774,
+          "ownershipMlEvaluated": 15981,
+          "ownershipMlBrierSum": 3435.0816635131923
+        }
+      },
+      "launchWallSeconds": 65.371582,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 1.66,
+            "cpuSome": {
+              "avg10": 0.05,
+              "avg60": 0.03,
+              "avg300": 0.03,
+              "total": 169742552.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3083355,
+              2590,
+              1332779,
+              90113221,
+              1901960,
+              0,
+              111795,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 3.01,
+            "cpuSome": {
+              "avg10": 0.05,
+              "avg60": 0.04,
+              "avg300": 0.01,
+              "total": 94184451.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1753625,
+              1911,
+              1275400,
+              89529815,
+              429772,
+              0,
+              4411,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 2.14,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.03,
+              "avg300": 0.02,
+              "total": 170064164.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3093534,
+              2590,
+              1337347,
+              90226224,
+              1903224,
+              0,
+              112028,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 2.89,
+            "cpuSome": {
+              "avg10": 0.12,
+              "avg60": 0.06,
+              "avg300": 0.01,
+              "total": 94555451.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1767795,
+              1911,
+              1280656,
+              89639025,
+              430352,
+              0,
+              4424,
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      },
+      "model": {
+        "before": {
+          "rowSha256": "a323317a9d747fe314bc85c094e89bf2395b935159a12fbde43a2ea9d3d4e57c",
+          "primary": {
+            "count": 150861707,
+            "scores": 56577,
+            "weightsSha256": "c134322a72d165058b3290a15f779129c997502ed687466ad489fb901499be44"
+          },
+          "secondary": {
+            "count": 193231294,
+            "scores": 59759,
+            "weightsSha256": "25bf8374b899a37f0f4c3b14d18145415af9cd0774546d22b5406616f3c59f44"
+          }
+        },
+        "after": {
+          "rowSha256": "2a1b196f4110e6ff0a16cbd1964298485d7f93da9b07e90532adfe9d4b9400bd",
+          "primary": {
+            "count": 151251816,
+            "scores": 56805,
+            "weightsSha256": "df38bf78e3271c1940d335288459cfc79896fb755ed0c754d2d41609b81f5c7e"
+          },
+          "secondary": {
+            "count": 193731356,
+            "scores": 60070,
+            "weightsSha256": "f740f961a4aed463309ce73e80f80950350a38e01e08f430a6d173243c94b3c3"
+          }
+        }
+      }
+    },
+    {
+      "id": "fair-03-trained",
+      "mode": "trained",
+      "kernelSha256": "a8a32915900a23f674ef0c8a303c0c1a3bb0fbc6a239e712f76db9bb13171f39",
+      "policy": {
+        "predictor": "off",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "off",
+        "measure": true,
+        "holdUs": 200,
+        "hold": "fixed"
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.241413,
+          "payloadGB": 2.3359,
+          "waitsPerSecond": 16661.252,
+          "meanWaitUs": 44.475,
+          "hostLoad1m": [
+            1.96,
+            2.9
+          ],
+          "busyJiffies": [
+            30,
+            27
+          ],
+          "wireBytesSent": 2335899648,
+          "waitNs": 2401923710,
+          "waited": 54006,
+          "prefetched": 0,
+          "ownershipPredictions": 8458,
+          "ownershipAudited": 2491,
+          "ownershipCorrect": 2108,
+          "ownershipMlObserved": 27140,
+          "ownershipMlEvaluated": 18547,
+          "ownershipMlBrierSum": 3577.2456160531415
+        },
+        "cargo": {
+          "seconds": 53.393153,
+          "payloadGB": 73.635725,
+          "waitsPerSecond": 35014.358,
+          "meanWaitUs": 65.466,
+          "hostLoad1m": [
+            3.11,
+            3.23
+          ],
+          "busyJiffies": [
+            8882,
+            5545
+          ],
+          "wireBytesSent": 73635725312,
+          "waitNs": 122391218604,
+          "waited": 1869527,
+          "prefetched": 0,
+          "ownershipPredictions": 209261,
+          "ownershipAudited": 66761,
+          "ownershipCorrect": 55627,
+          "ownershipMlObserved": 970765,
+          "ownershipMlEvaluated": 758971,
+          "ownershipMlBrierSum": 135822.42441813002
+        },
+        "shaReaders": {
+          "seconds": 4.346739,
+          "payloadGB": 8.852341,
+          "waitsPerSecond": 47828.956,
+          "meanWaitUs": 135.217,
+          "hostLoad1m": [
+            3.42,
+            3.13
+          ],
+          "busyJiffies": [
+            5028,
+            5017
+          ],
+          "wireBytesSent": 8852340736,
+          "waitNs": 28111585042,
+          "waited": 207900,
+          "prefetched": 0,
+          "ownershipPredictions": 26011,
+          "ownershipAudited": 8578,
+          "ownershipCorrect": 7698,
+          "ownershipMlObserved": 102063,
+          "ownershipMlEvaluated": 74698,
+          "ownershipMlBrierSum": 12185.934878117267
+        },
+        "sort": {
+          "seconds": 2.291401,
+          "payloadGB": 1.582629,
+          "waitsPerSecond": 17473.152,
+          "meanWaitUs": 53.405,
+          "hostLoad1m": [
+            3.23,
+            2.95
+          ],
+          "busyJiffies": [
+            147,
+            189
+          ],
+          "wireBytesSent": 1582628864,
+          "waitNs": 2138212442,
+          "waited": 40038,
+          "prefetched": 0,
+          "ownershipPredictions": 5348,
+          "ownershipAudited": 1540,
+          "ownershipCorrect": 1227,
+          "ownershipMlObserved": 21075,
+          "ownershipMlEvaluated": 15973,
+          "ownershipMlBrierSum": 3360.791756919498
+        }
+      },
+      "launchWallSeconds": 82.148942,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 2.14,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.03,
+              "avg300": 0.02,
+              "total": 170065006.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3093542,
+              2590,
+              1337350,
+              90226649,
+              1903224,
+              0,
+              112029,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 2.89,
+            "cpuSome": {
+              "avg10": 0.12,
+              "avg60": 0.06,
+              "avg300": 0.01,
+              "total": 94555668.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1767817,
+              1911,
+              1280661,
+              89639433,
+              430355,
+              0,
+              4424,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 3.23,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.06,
+              "avg300": 0.02,
+              "total": 170481967.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3106532,
+              2593,
+              1342952,
+              90368154,
+              1905406,
+              0,
+              112282,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 2.95,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 95065389.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1783993,
+              2115,
+              1289472,
+              89775806,
+              431104,
+              0,
+              4445,
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      },
+      "model": {
+        "before": {
+          "rowSha256": "2a1b196f4110e6ff0a16cbd1964298485d7f93da9b07e90532adfe9d4b9400bd",
+          "primary": {
+            "count": 151251816,
+            "scores": 56805,
+            "weightsSha256": "df38bf78e3271c1940d335288459cfc79896fb755ed0c754d2d41609b81f5c7e"
+          },
+          "secondary": {
+            "count": 193731356,
+            "scores": 60070,
+            "weightsSha256": "f740f961a4aed463309ce73e80f80950350a38e01e08f430a6d173243c94b3c3"
+          }
+        },
+        "after": {
+          "rowSha256": "5832912e1e47b48130b68c1fef76853a823895b8844f0dd1822bd8c2aed9c529",
+          "primary": {
+            "count": 151662821,
+            "scores": 57421,
+            "weightsSha256": "db3bd6bbc6bfabd7cf5650c7de12371c456d94c1acd880d6c3d41f3dead98b8d"
+          },
+          "secondary": {
+            "count": 194249414,
+            "scores": 60525,
+            "weightsSha256": "68fc7e3dd48d4a41b8c6e9fbac7ee745ed3be9f76b692d3cba9ef2631296c88e"
+          }
+        }
+      }
+    },
+    {
+      "id": "fair-04-disabled",
+      "mode": "disabled",
+      "kernelSha256": "a8a32915900a23f674ef0c8a303c0c1a3bb0fbc6a239e712f76db9bb13171f39",
+      "policy": {
+        "predictor": "off",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "holdUs": 200,
+        "hold": "fixed"
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 2.781152,
+          "payloadGB": 1.821901,
+          "waitsPerSecond": 17191.8,
+          "meanWaitUs": 34.487,
+          "hostLoad1m": [
+            3.05,
+            2.8
+          ],
+          "busyJiffies": [
+            24,
+            15
+          ],
+          "wireBytesSent": 1821900800,
+          "waitNs": 1648924001,
+          "waited": 47813,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 59.625626,
+          "payloadGB": 111.695561,
+          "waitsPerSecond": 52386.435,
+          "meanWaitUs": 69.835,
+          "hostLoad1m": [
+            3.06,
+            3.42
+          ],
+          "busyJiffies": [
+            10952,
+            6552
+          ],
+          "wireBytesSent": 111695560704,
+          "waitNs": 218134695256,
+          "waited": 3123574,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 4.367383,
+          "payloadGB": 13.120635,
+          "waitsPerSecond": 76846.944,
+          "meanWaitUs": 96.626,
+          "hostLoad1m": [
+            3.14,
+            3.79
+          ],
+          "busyJiffies": [
+            5466,
+            5525
+          ],
+          "wireBytesSent": 13120634880,
+          "waitNs": 32429535754,
+          "waited": 335620,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 2.162338,
+          "payloadGB": 1.120272,
+          "waitsPerSecond": 14679.483,
+          "meanWaitUs": 41.914,
+          "hostLoad1m": [
+            2.88,
+            3.52
+          ],
+          "busyJiffies": [
+            88,
+            154
+          ],
+          "wireBytesSent": 1120272384,
+          "waitNs": 1330426641,
+          "waited": 31742,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      },
+      "launchWallSeconds": 83.842599,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 3.23,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.06,
+              "avg300": 0.02,
+              "total": 170486005.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3106555,
+              2593,
+              1342965,
+              90368565,
+              1905406,
+              0,
+              112284,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 2.95,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 95066189.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1784018,
+              2115,
+              1289517,
+              89776191,
+              431104,
+              0,
+              4445,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 2.88,
+            "cpuSome": {
+              "avg10": 0.12,
+              "avg60": 0.06,
+              "avg300": 0.02,
+              "total": 170924883.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3119952,
+              2593,
+              1349908,
+              90512321,
+              1906275,
+              0,
+              112571,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 3.52,
+            "cpuSome": {
+              "avg10": 0.22,
+              "avg60": 0.09,
+              "avg300": 0.01,
+              "total": 95612622.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1800044,
+              2115,
+              1300813,
+              89913410,
+              431815,
+              0,
+              4463,
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      },
+      "model": {
+        "before": {
+          "rowSha256": "5832912e1e47b48130b68c1fef76853a823895b8844f0dd1822bd8c2aed9c529",
+          "primary": {
+            "count": 151662821,
+            "scores": 57421,
+            "weightsSha256": "db3bd6bbc6bfabd7cf5650c7de12371c456d94c1acd880d6c3d41f3dead98b8d"
+          },
+          "secondary": {
+            "count": 194249414,
+            "scores": 60525,
+            "weightsSha256": "68fc7e3dd48d4a41b8c6e9fbac7ee745ed3be9f76b692d3cba9ef2631296c88e"
+          }
+        },
+        "after": {
+          "rowSha256": "5832912e1e47b48130b68c1fef76853a823895b8844f0dd1822bd8c2aed9c529",
+          "primary": {
+            "count": 151662821,
+            "scores": 57421,
+            "weightsSha256": "db3bd6bbc6bfabd7cf5650c7de12371c456d94c1acd880d6c3d41f3dead98b8d"
+          },
+          "secondary": {
+            "count": 194249414,
+            "scores": 60525,
+            "weightsSha256": "68fc7e3dd48d4a41b8c6e9fbac7ee745ed3be9f76b692d3cba9ef2631296c88e"
+          }
+        }
+      }
+    },
+    {
+      "id": "fair-05-trained",
+      "mode": "trained",
+      "kernelSha256": "a8a32915900a23f674ef0c8a303c0c1a3bb0fbc6a239e712f76db9bb13171f39",
+      "policy": {
+        "predictor": "off",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "off",
+        "measure": true,
+        "holdUs": 200,
+        "hold": "fixed"
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 2.951371,
+          "payloadGB": 2.138309,
+          "waitsPerSecond": 16530.62,
+          "meanWaitUs": 39.419,
+          "hostLoad1m": [
+            2.65,
+            3.32
+          ],
+          "busyJiffies": [
+            38,
+            42
+          ],
+          "wireBytesSent": 2138308608,
+          "waitNs": 1923163053,
+          "waited": 48788,
+          "prefetched": 0,
+          "ownershipPredictions": 8598,
+          "ownershipAudited": 2556,
+          "ownershipCorrect": 2136,
+          "ownershipMlObserved": 24994,
+          "ownershipMlEvaluated": 16290,
+          "ownershipMlBrierSum": 3237.5530712706677
+        },
+        "cargo": {
+          "seconds": 52.482977,
+          "payloadGB": 89.153733,
+          "waitsPerSecond": 42816.55,
+          "meanWaitUs": 55.07,
+          "hostLoad1m": [
+            2.89,
+            3.09
+          ],
+          "busyJiffies": [
+            8162,
+            6328
+          ],
+          "wireBytesSent": 89153732608,
+          "waitNs": 123750842145,
+          "waited": 2247140,
+          "prefetched": 0,
+          "ownershipPredictions": 276449,
+          "ownershipAudited": 88897,
+          "ownershipCorrect": 74759,
+          "ownershipMlObserved": 1178532,
+          "ownershipMlEvaluated": 900109,
+          "ownershipMlBrierSum": 165466.0833268184
+        },
+        "shaReaders": {
+          "seconds": 4.22018,
+          "payloadGB": 10.619585,
+          "waitsPerSecond": 56387.644,
+          "meanWaitUs": 104.601,
+          "hostLoad1m": [
+            3.3,
+            3.16
+          ],
+          "busyJiffies": [
+            4657,
+            4750
+          ],
+          "wireBytesSent": 10619584512,
+          "waitNs": 24891530621,
+          "waited": 237966,
+          "prefetched": 0,
+          "ownershipPredictions": 27556,
+          "ownershipAudited": 9132,
+          "ownershipCorrect": 8153,
+          "ownershipMlObserved": 106604,
+          "ownershipMlEvaluated": 78445,
+          "ownershipMlBrierSum": 14067.988877616212
+        },
+        "sort": {
+          "seconds": 2.238737,
+          "payloadGB": 1.259405,
+          "waitsPerSecond": 13973.059,
+          "meanWaitUs": 53.103,
+          "hostLoad1m": [
+            3.1,
+            3.06
+          ],
+          "busyJiffies": [
+            118,
+            145
+          ],
+          "wireBytesSent": 1259405312,
+          "waitNs": 1661157976,
+          "waited": 31282,
+          "prefetched": 0,
+          "ownershipPredictions": 4795,
+          "ownershipAudited": 1463,
+          "ownershipCorrect": 1216,
+          "ownershipMlObserved": 16731,
+          "ownershipMlEvaluated": 12132,
+          "ownershipMlBrierSum": 2495.633372536715
+        }
+      },
+      "launchWallSeconds": 74.040618,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 2.88,
+            "cpuSome": {
+              "avg10": 0.12,
+              "avg60": 0.06,
+              "avg300": 0.02,
+              "total": 170926007.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3119970,
+              2593,
+              1349915,
+              90512736,
+              1906275,
+              0,
+              112572,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 3.52,
+            "cpuSome": {
+              "avg10": 0.22,
+              "avg60": 0.09,
+              "avg300": 0.01,
+              "total": 95613066.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1800068,
+              2115,
+              1300821,
+              89913828,
+              431815,
+              0,
+              4464,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 3.1,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.04,
+              "avg300": 0.01,
+              "total": 171272858.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3132291,
+              2594,
+              1355322,
+              90639406,
+              1907717,
+              0,
+              112875,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 3.06,
+            "cpuSome": {
+              "avg10": 0.12,
+              "avg60": 0.07,
+              "avg300": 0.01,
+              "total": 96046108.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1814298,
+              2115,
+              1306803,
+              90039120,
+              432485,
+              0,
+              4475,
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      },
+      "model": {
+        "before": {
+          "rowSha256": "5832912e1e47b48130b68c1fef76853a823895b8844f0dd1822bd8c2aed9c529",
+          "primary": {
+            "count": 151662821,
+            "scores": 57421,
+            "weightsSha256": "db3bd6bbc6bfabd7cf5650c7de12371c456d94c1acd880d6c3d41f3dead98b8d"
+          },
+          "secondary": {
+            "count": 194249414,
+            "scores": 60525,
+            "weightsSha256": "68fc7e3dd48d4a41b8c6e9fbac7ee745ed3be9f76b692d3cba9ef2631296c88e"
+          }
+        },
+        "after": {
+          "rowSha256": "841d673e1d30d90578703632067cbe283d0d6993d86e466076bf7bb86d45bff8",
+          "primary": {
+            "count": 152100316,
+            "scores": 57598,
+            "weightsSha256": "829d961e259c7526b0a48c88d23df4b93e0281f62fc25d497bab07ef09f50f2b"
+          },
+          "secondary": {
+            "count": 194846142,
+            "scores": 60635,
+            "weightsSha256": "89484aa8d9f8598df42502939d0413b701c577e0cfb75a396f42e82a8ce27a84"
+          }
+        }
+      }
+    },
+    {
+      "id": "fair-06-disabled",
+      "mode": "disabled",
+      "kernelSha256": "a8a32915900a23f674ef0c8a303c0c1a3bb0fbc6a239e712f76db9bb13171f39",
+      "policy": {
+        "predictor": "off",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "holdUs": 200,
+        "hold": "fixed"
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.180564,
+          "payloadGB": 1.982202,
+          "waitsPerSecond": 16580.395,
+          "meanWaitUs": 38.424,
+          "hostLoad1m": [
+            2.93,
+            2.98
+          ],
+          "busyJiffies": [
+            29,
+            28
+          ],
+          "wireBytesSent": 1982201856,
+          "waitNs": 2026302096,
+          "waited": 52735,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 55.924854,
+          "payloadGB": 75.078959,
+          "waitsPerSecond": 37754.752,
+          "meanWaitUs": 57.279,
+          "hostLoad1m": [
+            2.65,
+            2.64
+          ],
+          "busyJiffies": [
+            8348,
+            7091
+          ],
+          "wireBytesSent": 75078959104,
+          "waitNs": 120939860783,
+          "waited": 2111429,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 3.007734,
+          "payloadGB": 6.020006,
+          "waitsPerSecond": 54264.767,
+          "meanWaitUs": 76.391,
+          "hostLoad1m": [
+            2.6,
+            2.64
+          ],
+          "busyJiffies": [
+            3300,
+            3478
+          ],
+          "wireBytesSent": 6020005888,
+          "waitNs": 12468076334,
+          "waited": 163214,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 1.981066,
+          "payloadGB": 1.119093,
+          "waitsPerSecond": 16099.414,
+          "meanWaitUs": 45.082,
+          "hostLoad1m": [
+            2.47,
+            2.62
+          ],
+          "busyJiffies": [
+            148,
+            129
+          ],
+          "wireBytesSent": 1119092736,
+          "waitNs": 1437834551,
+          "waited": 31894,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      },
+      "launchWallSeconds": 76.760729,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 3.1,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.04,
+              "avg300": 0.01,
+              "total": 171274027.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3132297,
+              2594,
+              1355324,
+              90639788,
+              1907717,
+              0,
+              112876,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 3.06,
+            "cpuSome": {
+              "avg10": 0.12,
+              "avg60": 0.07,
+              "avg300": 0.01,
+              "total": 96046276.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1814318,
+              2115,
+              1306806,
+              90039490,
+              432485,
+              0,
+              4475,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 2.47,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 171624893.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3143098,
+              2594,
+              1360564,
+              90774688,
+              1908650,
+              0,
+              113102,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 2.62,
+            "cpuSome": {
+              "avg10": 0.12,
+              "avg60": 0.07,
+              "avg300": 0.01,
+              "total": 96519995.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1830136,
+              2115,
+              1312902,
+              90168733,
+              433139,
+              0,
+              4488,
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      },
+      "model": {
+        "before": {
+          "rowSha256": "841d673e1d30d90578703632067cbe283d0d6993d86e466076bf7bb86d45bff8",
+          "primary": {
+            "count": 152100316,
+            "scores": 57598,
+            "weightsSha256": "829d961e259c7526b0a48c88d23df4b93e0281f62fc25d497bab07ef09f50f2b"
+          },
+          "secondary": {
+            "count": 194846142,
+            "scores": 60635,
+            "weightsSha256": "89484aa8d9f8598df42502939d0413b701c577e0cfb75a396f42e82a8ce27a84"
+          }
+        },
+        "after": {
+          "rowSha256": "841d673e1d30d90578703632067cbe283d0d6993d86e466076bf7bb86d45bff8",
+          "primary": {
+            "count": 152100316,
+            "scores": 57598,
+            "weightsSha256": "829d961e259c7526b0a48c88d23df4b93e0281f62fc25d497bab07ef09f50f2b"
+          },
+          "secondary": {
+            "count": 194846142,
+            "scores": 60635,
+            "weightsSha256": "89484aa8d9f8598df42502939d0413b701c577e0cfb75a396f42e82a8ce27a84"
+          }
+        }
+      }
+    },
+    {
+      "id": "fair-07-disabled",
+      "mode": "disabled",
+      "kernelSha256": "a8a32915900a23f674ef0c8a303c0c1a3bb0fbc6a239e712f76db9bb13171f39",
+      "policy": {
+        "predictor": "off",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "holdUs": 200,
+        "hold": "fixed"
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.083264,
+          "payloadGB": 1.954415,
+          "waitsPerSecond": 16868.163,
+          "meanWaitUs": 35.621,
+          "hostLoad1m": [
+            2.35,
+            2.49
+          ],
+          "busyJiffies": [
+            36,
+            15
+          ],
+          "wireBytesSent": 1954414592,
+          "waitNs": 1852601362,
+          "waited": 52009,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 64.958474,
+          "payloadGB": 94.48679,
+          "waitsPerSecond": 41145.563,
+          "meanWaitUs": 59.866,
+          "hostLoad1m": [
+            2.96,
+            2.99
+          ],
+          "busyJiffies": [
+            7246,
+            8170
+          ],
+          "wireBytesSent": 94486790144,
+          "waitNs": 160007200547,
+          "waited": 2672753,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 3.455446,
+          "payloadGB": 9.389081,
+          "waitsPerSecond": 72657.191,
+          "meanWaitUs": 87.336,
+          "hostLoad1m": [
+            2.96,
+            2.99
+          ],
+          "busyJiffies": [
+            4202,
+            4422
+          ],
+          "wireBytesSent": 9389080576,
+          "waitNs": 21926744958,
+          "waited": 251063,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 2.693888,
+          "payloadGB": 1.084162,
+          "waitsPerSecond": 11258.447,
+          "meanWaitUs": 64.419,
+          "hostLoad1m": [
+            2.73,
+            2.41
+          ],
+          "busyJiffies": [
+            164,
+            131
+          ],
+          "wireBytesSent": 1084162048,
+          "waitNs": 1953768827,
+          "waited": 30329,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      },
+      "launchWallSeconds": 86.72528,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 2.35,
+            "cpuSome": {
+              "avg10": 0.06,
+              "avg60": 0.03,
+              "avg300": 0.0,
+              "total": 171626327.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3143104,
+              2594,
+              1360566,
+              90775135,
+              1908650,
+              0,
+              113103,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 2.62,
+            "cpuSome": {
+              "avg10": 0.12,
+              "avg60": 0.07,
+              "avg300": 0.01,
+              "total": 96522037.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1830159,
+              2115,
+              1312906,
+              90169158,
+              433139,
+              0,
+              4488,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 2.73,
+            "cpuSome": {
+              "avg10": 0.14,
+              "avg60": 0.13,
+              "avg300": 0.03,
+              "total": 172337484.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3161839,
+              2595,
+              1367798,
+              90916525,
+              1911861,
+              0,
+              113393,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 2.41,
+            "cpuSome": {
+              "avg10": 0.05,
+              "avg60": 0.07,
+              "avg300": 0.01,
+              "total": 96936746.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1847031,
+              2115,
+              1320841,
+              90315092,
+              434023,
+              0,
+              4510,
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      },
+      "model": {
+        "before": {
+          "rowSha256": "841d673e1d30d90578703632067cbe283d0d6993d86e466076bf7bb86d45bff8",
+          "primary": {
+            "count": 152100316,
+            "scores": 57598,
+            "weightsSha256": "829d961e259c7526b0a48c88d23df4b93e0281f62fc25d497bab07ef09f50f2b"
+          },
+          "secondary": {
+            "count": 194846142,
+            "scores": 60635,
+            "weightsSha256": "89484aa8d9f8598df42502939d0413b701c577e0cfb75a396f42e82a8ce27a84"
+          }
+        },
+        "after": {
+          "rowSha256": "841d673e1d30d90578703632067cbe283d0d6993d86e466076bf7bb86d45bff8",
+          "primary": {
+            "count": 152100316,
+            "scores": 57598,
+            "weightsSha256": "829d961e259c7526b0a48c88d23df4b93e0281f62fc25d497bab07ef09f50f2b"
+          },
+          "secondary": {
+            "count": 194846142,
+            "scores": 60635,
+            "weightsSha256": "89484aa8d9f8598df42502939d0413b701c577e0cfb75a396f42e82a8ce27a84"
+          }
+        }
+      }
+    },
+    {
+      "id": "fair-08-trained",
+      "mode": "trained",
+      "kernelSha256": "a8a32915900a23f674ef0c8a303c0c1a3bb0fbc6a239e712f76db9bb13171f39",
+      "policy": {
+        "predictor": "off",
+        "window": 2,
+        "ownership": "logistic",
+        "compression": "off",
+        "measure": true,
+        "holdUs": 200,
+        "hold": "fixed"
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.293566,
+          "payloadGB": 2.204893,
+          "waitsPerSecond": 15535.746,
+          "meanWaitUs": 44.775,
+          "hostLoad1m": [
+            2.75,
+            2.21
+          ],
+          "busyJiffies": [
+            44,
+            37
+          ],
+          "wireBytesSent": 2204893184,
+          "waitNs": 2291056728,
+          "waited": 51168,
+          "prefetched": 0,
+          "ownershipPredictions": 7552,
+          "ownershipAudited": 2202,
+          "ownershipCorrect": 1839,
+          "ownershipMlObserved": 25315,
+          "ownershipMlEvaluated": 17655,
+          "ownershipMlBrierSum": 3669.0389778017598
+        },
+        "cargo": {
+          "seconds": 45.128241,
+          "payloadGB": 68.242375,
+          "waitsPerSecond": 38926.068,
+          "meanWaitUs": 57.36,
+          "hostLoad1m": [
+            3.26,
+            1.96
+          ],
+          "busyJiffies": [
+            9030,
+            6093
+          ],
+          "wireBytesSent": 68242374656,
+          "waitNs": 100762236369,
+          "waited": 1756665,
+          "prefetched": 0,
+          "ownershipPredictions": 178696,
+          "ownershipAudited": 56198,
+          "ownershipCorrect": 46273,
+          "ownershipMlObserved": 906490,
+          "ownershipMlEvaluated": 725614,
+          "ownershipMlBrierSum": 129977.57022941767
+        },
+        "shaReaders": {
+          "seconds": 4.817889,
+          "payloadGB": 15.394406,
+          "waitsPerSecond": 71660.425,
+          "meanWaitUs": 113.964,
+          "hostLoad1m": [
+            3.32,
+            1.81
+          ],
+          "busyJiffies": [
+            6163,
+            6391
+          ],
+          "wireBytesSent": 15394406400,
+          "waitNs": 39346419290,
+          "waited": 345252,
+          "prefetched": 0,
+          "ownershipPredictions": 42041,
+          "ownershipAudited": 13989,
+          "ownershipCorrect": 12624,
+          "ownershipMlObserved": 157863,
+          "ownershipMlEvaluated": 114245,
+          "ownershipMlBrierSum": 19489.298587929443
+        },
+        "sort": {
+          "seconds": 2.340746,
+          "payloadGB": 1.471283,
+          "waitsPerSecond": 15737.292,
+          "meanWaitUs": 44.608,
+          "hostLoad1m": [
+            3.28,
+            1.77
+          ],
+          "busyJiffies": [
+            146,
+            124
+          ],
+          "wireBytesSent": 1471283200,
+          "waitNs": 1643223172,
+          "waited": 36837,
+          "prefetched": 0,
+          "ownershipPredictions": 6659,
+          "ownershipAudited": 1753,
+          "ownershipCorrect": 1389,
+          "ownershipMlObserved": 19754,
+          "ownershipMlEvaluated": 14443,
+          "ownershipMlBrierSum": 2967.06261661608
+        }
+      },
+      "launchWallSeconds": 69.845493,
+      "cpuPressure": {
+        "before": {
+          "primary": {
+            "load1m": 2.73,
+            "cpuSome": {
+              "avg10": 0.14,
+              "avg60": 0.13,
+              "avg300": 0.03,
+              "total": 172340104.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3161886,
+              2595,
+              1367811,
+              90917176,
+              1911861,
+              0,
+              113394,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 2.41,
+            "cpuSome": {
+              "avg10": 0.05,
+              "avg60": 0.07,
+              "avg300": 0.01,
+              "total": 96937524.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1847032,
+              2115,
+              1320848,
+              90315799,
+              434023,
+              0,
+              4510,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "after": {
+          "primary": {
+            "load1m": 3.28,
+            "cpuSome": {
+              "avg10": 0.37,
+              "avg60": 0.18,
+              "avg300": 0.06,
+              "total": 172944532.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              3180268,
+              2596,
+              1373321,
+              91029238,
+              1913029,
+              0,
+              113601,
+              0,
+              0,
+              0
+            ]
+          },
+          "secondary": {
+            "load1m": 1.77,
+            "cpuSome": {
+              "avg10": 0.05,
+              "avg60": 0.04,
+              "avg300": 0.0,
+              "total": 97210630.0
+            },
+            "cpuFull": {
+              "avg10": 0.0,
+              "avg60": 0.0,
+              "avg300": 0.0,
+              "total": 0.0
+            },
+            "hostCpuTicks": [
+              1853845,
+              2115,
+              1325577,
+              90442200,
+              434634,
+              0,
+              4521,
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      },
+      "model": {
+        "before": {
+          "rowSha256": "841d673e1d30d90578703632067cbe283d0d6993d86e466076bf7bb86d45bff8",
+          "primary": {
+            "count": 152100316,
+            "scores": 57598,
+            "weightsSha256": "829d961e259c7526b0a48c88d23df4b93e0281f62fc25d497bab07ef09f50f2b"
+          },
+          "secondary": {
+            "count": 194846142,
+            "scores": 60635,
+            "weightsSha256": "89484aa8d9f8598df42502939d0413b701c577e0cfb75a396f42e82a8ce27a84"
+          }
+        },
+        "after": {
+          "rowSha256": "77ee0660830c14249011c6cf33abb46d130186a431f9ff15a88694dc280b3875",
+          "primary": {
+            "count": 152448726,
+            "scores": 57669,
+            "weightsSha256": "40994a76531cde57eaea5543035cc7c10340d78bded1c59e4046e4c1c855369a"
+          },
+          "secondary": {
+            "count": 195403071,
+            "scores": 60639,
+            "weightsSha256": "6938267fbb76d52807fb8bb67ad9d10b159dfbc13d1c35534299bdf34e788e9b"
+          }
+        }
+      }
+    }
+  ],
+  "pairedBlocks": [
+    {
+      "block": 1,
+      "ratios": {
+        "session": 0.554667,
+        "boot": 0.892815,
+        "cargo": 0.428728,
+        "shaReaders": 0.973734,
+        "sort": 0.811654
+      }
+    },
+    {
+      "block": 2,
+      "ratios": {
+        "session": 0.9798,
+        "boot": 1.165493,
+        "cargo": 0.895473,
+        "shaReaders": 0.995273,
+        "sort": 1.059687
+      }
+    },
+    {
+      "block": 3,
+      "ratios": {
+        "session": 0.964564,
+        "boot": 0.92794,
+        "cargo": 0.938455,
+        "shaReaders": 1.403109,
+        "sort": 1.130067
+      }
+    },
+    {
+      "block": 4,
+      "ratios": {
+        "session": 0.805365,
+        "boot": 1.068208,
+        "cargo": 0.694724,
+        "shaReaders": 1.394289,
+        "sort": 0.86891
+      }
+    }
+  ],
+  "medianPairedRatio": {
+    "session": 0.8849644999999999,
+    "boot": 0.998074,
+    "cargo": 0.7950984999999999,
+    "shaReaders": 1.1947809999999999,
+    "sort": 0.9642985
+  },
+  "armMedians": {
+    "disabled": {
+      "boot": {
+        "seconds": 3.131914,
+        "payloadGB": 1.968309,
+        "waited": 52372.0,
+        "meanWaitUs": 37.0225,
+        "prefetched": 0.0
+      },
+      "cargo": {
+        "seconds": 62.29205,
+        "payloadGB": 103.091175,
+        "waited": 2898163.5,
+        "meanWaitUs": 58.5725,
+        "prefetched": 0.0
+      },
+      "shaReaders": {
+        "seconds": 3.911415,
+        "payloadGB": 10.912727,
+        "waited": 280461.5,
+        "meanWaitUs": 91.981,
+        "prefetched": 0.0
+      },
+      "sort": {
+        "seconds": 2.30809,
+        "payloadGB": 1.119682,
+        "waited": 31818.0,
+        "meanWaitUs": 44.035,
+        "prefetched": 0.0
+      }
+    },
+    "trained": {
+      "boot": {
+        "seconds": 3.154699,
+        "payloadGB": 2.171601,
+        "waited": 49978.0,
+        "meanWaitUs": 41.947,
+        "prefetched": 0.0
+      },
+      "cargo": {
+        "seconds": 48.805609,
+        "payloadGB": 70.93905,
+        "waited": 1813096.0,
+        "meanWaitUs": 58.662,
+        "prefetched": 0.0
+      },
+      "shaReaders": {
+        "seconds": 4.367224,
+        "payloadGB": 12.784206,
+        "waited": 287509.5,
+        "meanWaitUs": 113.0755,
+        "prefetched": 0.0
+      },
+      "sort": {
+        "seconds": 2.265069,
+        "payloadGB": 1.526956,
+        "waited": 38437.5,
+        "meanWaitUs": 48.8555,
+        "prefetched": 0.0
+      }
+    }
+  }
+}
