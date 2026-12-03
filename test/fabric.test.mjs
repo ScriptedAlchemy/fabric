@@ -1,3 +1,4 @@
+import { fork } from "node:child_process";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -355,4 +356,46 @@ test("a page hold is validated and reaches the pager after the poll slot", () =>
   assert.equal(pagerArguments(normalizePolicy({ holdUs: 0 })).length, 6);
   assert.throws(() => normalizePolicy({ hold: "adaptive" }), /needs holdUs as its ceiling/);
   assert.throws(() => normalizePolicy({ holdUs: 9000 }), /holdUs must be 0\.\.5000/);
+});
+
+test("TLS delivers a faulted page while the entire secondary guest process is suspended", { skip: process.platform === "win32" }, async t => {
+  const [a, b] = await privateDirs(t, 2);
+  const [toSecondary, toPrimary] = exchangePair();
+  const guest = fork(new URL("./fixtures/tls-guest-process.mjs", import.meta.url), [b], {
+    stdio: ["ignore", "ignore", "inherit", "ipc"], serialization: "advanced",
+  });
+  const exited = once(guest, "exit");
+  const ready = Promise.withResolvers();
+  exited.then(([code, signal]) => ready.reject(new Error(`Test guest exited (${code ?? signal})`)), ready.reject);
+  guest.on("message", async (message, socket) => {
+    if (message.ready) ready.resolve(socket);
+    else guest.send({ channel: message.channel, value: await toPrimary(message.channel, message.value) });
+  });
+  let primary, secondaryPaging;
+  try {
+    [primary, secondaryPaging] = await Promise.all([openPeer("primary", {
+      kind: "auto", directory: a, rdma: false, exchange: toSecondary,
+    }), ready.promise]);
+    assert.equal(primary.kind, "tls");
+    assert.ok(guest.kill("SIGSTOP"));
+    const bytes = Buffer.alloc(65536, 173);
+    primary.paging.write(bytes);
+    const chunks = [];
+    let received = 0;
+    const stop = AbortSignal.timeout(5000);
+    while (received < bytes.length) {
+      const chunk = secondaryPaging.read();
+      if (chunk) { chunks.push(chunk); received += chunk.length; }
+      else await once(secondaryPaging, "readable", { signal: stop });
+    }
+    assert.deepEqual(Buffer.concat(chunks), bytes);
+  } finally {
+    guest.kill("SIGCONT");
+    secondaryPaging?.destroy();
+    if (primary) {
+      guest.send({ close: true });
+      await primary.close();
+    } else guest.kill();
+    await exited;
+  }
 });
