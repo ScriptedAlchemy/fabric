@@ -1,0 +1,140 @@
+{
+  "modelCommit": "ebc2d94",
+  "kernel": "unkernel-fabric-group",
+  "parameters": 1307,
+  "restart": {
+    "layout": "Two Sparks and a Mac, one vCPU each. Fresh guest on each boot. All three update the same heap counter.",
+    "runs": [
+      {
+        "boot": "cold",
+        "bootMs": 117549.306987,
+        "counter": 3072,
+        "endpoints": {
+          "spark_a": {
+            "startLabels": 0,
+            "newLabels": 37869,
+            "endLabels": 37869,
+            "brierSum": 5455.061357734694,
+            "wireBytesSent": 539210000
+          },
+          "mac": {
+            "startLabels": 0,
+            "newLabels": 55573,
+            "endLabels": 55573,
+            "brierSum": 5310.941864516887,
+            "wireBytesSent": 201668761
+          },
+          "spark_b": {
+            "startLabels": 0,
+            "newLabels": 45242,
+            "endLabels": 45242,
+            "brierSum": 5349.915170525578,
+            "wireBytesSent": 332023796
+          }
+        }
+      },
+      {
+        "boot": "warm",
+        "bootMs": 164258.756558,
+        "counter": 3072,
+        "endpoints": {
+          "spark_a": {
+            "startLabels": 37869,
+            "newLabels": 49706,
+            "endLabels": 87575,
+            "brierSum": 6031.884515027578,
+            "wireBytesSent": 659271377
+          },
+          "mac": {
+            "startLabels": 55573,
+            "newLabels": 68740,
+            "endLabels": 124313,
+            "brierSum": 6234.834290594216,
+            "wireBytesSent": 269846964
+          },
+          "spark_b": {
+            "startLabels": 45242,
+            "newLabels": 51270,
+            "endLabels": 96512,
+            "brierSum": 6191.335533304167,
+            "wireBytesSent": 449905379
+          }
+        }
+      }
+    ],
+    "singleSparkUnix": {
+      "parametersCompared": 1307,
+      "endLabels": 264282,
+      "restoredWeightsExact": true,
+      "restoredTrainingCountExact": true
+    }
+  },
+  "thresholdTrial": {
+    "layout": "Two Sparks and a Mac, 20 vCPUs each, 2048 MiB. Spark-to-Spark RDMA bridge and wired 2.5 GbE to the Mac. Each trial started with an empty model. Other host workloads remained active.",
+    "order": [
+      "fixed",
+      "adaptive",
+      "adaptive",
+      "fixed"
+    ],
+    "runs": [
+      {
+        "threshold": "fixed",
+        "bootMs": 87785,
+        "totalMs": 100885,
+        "allLeasesReleased": true,
+        "labels": 194547,
+        "grantsTimed": 389999,
+        "decisionsChanged": 0,
+        "wireBytesSent": 742166057,
+        "totalPageWaitNs": 366941724312,
+        "audited": 2647,
+        "auditedWrites": 2104,
+        "brierSum": 15823.95068347954
+      },
+      {
+        "threshold": "adaptive",
+        "bootMs": 101118,
+        "totalMs": 111330,
+        "allLeasesReleased": true,
+        "labels": 212351,
+        "grantsTimed": 428014,
+        "decisionsChanged": 3316,
+        "wireBytesSent": 804611118,
+        "totalPageWaitNs": 428786281046,
+        "audited": 3427,
+        "auditedWrites": 2700,
+        "brierSum": 17939.585210215595
+      },
+      {
+        "threshold": "adaptive",
+        "bootMs": 100319,
+        "totalMs": 114135,
+        "allLeasesReleased": true,
+        "labels": 267072,
+        "grantsTimed": 532943,
+        "decisionsChanged": 3833,
+        "wireBytesSent": 1005255168,
+        "totalPageWaitNs": 493758105975,
+        "audited": 4064,
+        "auditedWrites": 3194,
+        "brierSum": 22691.24508687047
+      },
+      {
+        "threshold": "fixed",
+        "bootMs": 87346,
+        "totalMs": 97416,
+        "allLeasesReleased": true,
+        "labels": 211983,
+        "grantsTimed": 428605,
+        "decisionsChanged": 0,
+        "wireBytesSent": 807109774,
+        "totalPageWaitNs": 393960083480,
+        "audited": 3294,
+        "auditedWrites": 2627,
+        "brierSum": 17501.52082912835
+      }
+    ],
+    "concurrentWork": "The long-running Spark build continued across trials. A separate four-vCPU pager restart check ran briefly on Spark B during the first adaptive trial."
+  }
+}
