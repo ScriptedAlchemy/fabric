@@ -122,6 +122,7 @@ struct OwnershipObservation {
   uint8_t context = 0;
   float probability = 0;
   int8_t score = 0;
+  bool earlyExclusive = false, timingAuditUpgrade = false;
 };
 
 struct Header { uint32_t op, page; };
@@ -201,6 +202,7 @@ class Pager {
   std::atomic<uint64_t> ownershipPredictions{0}, ownershipAudited{0}, ownershipCorrect{0};
   std::atomic<uint64_t> ownershipMlObserved{0}, ownershipMlEvaluated{0};
   std::atomic<double> ownershipMlBrierSum{0};
+  std::atomic<uint64_t> auditedUpgrades{0}, auditedUpgradeNs{0}, earlyReadRecalls{0}, earlyWriteRecalls{0};
   uint64_t initialTrainingCount = 0;
   std::array<float, OwnershipLogistic::count> initialWeights{};
   uint32_t modelRestored = 0;
@@ -574,6 +576,10 @@ class Pager {
 #endif
     protect(page, true);
     queue(reply, page, reinterpret_cast<void*>(range(page).start), pageSize);
+    if (ownershipModel && observations[page].earlyExclusive) {
+      (keepCopy ? earlyReadRecalls : earlyWriteRecalls).fetch_add(1, std::memory_order_relaxed);
+      observations[page].earlyExclusive = false;
+    }
     if (!keepCopy) discard(page);
     ++sent;
   }
@@ -719,7 +725,16 @@ class Pager {
       if (ownershipModel) {
         const float micros = std::clamp(float(elapsed) / 1000, 1.0f, 1'000'000.0f);
         recentGrantUs += (micros - recentGrantUs) / 32;
-        logistic.trainGrant(sample.context, sample.upgrade, micros);
+        auto& observed = observations[page];
+        if (observed.timingAuditUpgrade && writable) {
+          // Price the upgrade in the context where we originally chose shared access.
+          logistic.trainGrant(observed.context, true, micros);
+          auditedUpgrades.fetch_add(1, std::memory_order_relaxed);
+          auditedUpgradeNs.fetch_add(elapsed, std::memory_order_relaxed);
+          observed.timingAuditUpgrade = false;
+        } else {
+          logistic.trainGrant(sample.context, sample.upgrade, micros);
+        }
         ++grantSamples;
       }
       ++waited;
@@ -769,9 +784,11 @@ class Pager {
         // Normal exclusive acquisition on an actual read fault. The owner must
         // still revoke its copy before this host can access the page.
         request = WRITE;
+        sample.earlyExclusive = true;
         ++ownershipPredictions;
       }
     } else if (ownershipModel && p.owner == SHARED && access == WRITE) {
+      if (p.auditUpgrade && !profile[page].started) observations[page].timingAuditUpgrade = true;
       observeUpgrade(page, true);
     }
     if (windowLimit > 2 && (access == WRITE || p.writeCooldown)) {
@@ -1161,6 +1178,10 @@ void attach(const FunctionCallbackInfo<Value>& args) {
       result->Set(c, String::NewFromUtf8Literal(i, "modelRestored"), Number::New(i, p->modelRestored)).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "ownershipAudited"), Number::New(i, p->ownershipAudited.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "ownershipCorrect"), Number::New(i, p->ownershipCorrect.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "ownershipAuditedUpgrades"), Number::New(i, p->auditedUpgrades.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "ownershipAuditedUpgradeNs"), Number::New(i, p->auditedUpgradeNs.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "ownershipEarlyReadRecalls"), Number::New(i, p->earlyReadRecalls.load())).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "ownershipEarlyWriteRecalls"), Number::New(i, p->earlyWriteRecalls.load())).Check();
       auto evaluated = p->ownershipMlEvaluated.load();
       result->Set(c, String::NewFromUtf8Literal(i, "ownershipMlObserved"), Number::New(i, p->ownershipMlObserved.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "ownershipMlEvaluated"), Number::New(i, evaluated)).Check();
