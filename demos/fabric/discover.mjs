@@ -35,10 +35,14 @@ async function run(names) {
   if (peers.length && typeof primary.advert !== "function") throw new Error("Rebuild the primary remote with explicit peer selection support");
   const requested = process.env.FABRIC_TRIAL_CPUS ? { cpus: Number(process.env.FABRIC_TRIAL_CPUS) } : {};
   if (process.env.FABRIC_TRIAL_LATENCY_AWARE === "1") requested.policy = { ownership: "logistic", latencyAware: true };
-  const result = await primary.run("cat", ["/sys/devices/system/cpu/online"],
-    { ...requested, hosts: clients.length, ...(peers.length && { peers }) });
-  if (result.exitCode !== 0 || result.placement.hosts.length !== clients.length) throw new Error("Unexpected placement");
-  console.log(JSON.stringify({ selected: names, online: result.stdout.trim(), placement: result.placement, timing: result.timing, fabric: result.fabric }));
+  const options = { ...requested, hosts: clients.length, ...(peers.length && { peers }) };
+  const script = process.env.FABRIC_TRIAL_SCRIPT;
+  const result = script
+    ? await primary.run("sh", ["-ec", "cat /sys/devices/system/cpu/online\n" + await readFile(script, "utf8")], options)
+    : await primary.run("cat", ["/sys/devices/system/cpu/online"], options);
+  if (result.exitCode !== 0 || result.placement.hosts.length !== clients.length) throw new Error("Guest trial failed or returned an unexpected placement: " + (result.stderr ?? ""));
+  const [online, ...output] = result.stdout.trim().split("\n");
+  console.log(JSON.stringify({ selected: names, online, ...(script && { output }), placement: result.placement, timing: result.timing, fabric: result.fabric }));
 }
 if (selection[0] === "--batch") {
   const { runIndependent } = await federation.loadRemote(remotes[0].name + "/machine");
