@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { crc32 } from "node:zlib";
-import { createPlacement, decodePlacement, defaultCoefficients, describeStratum, encodePlacement, maxMembers, memberIdentities, placementLoop, priceWake, readDecisions, strataCount, stratumOf, writePolicy } from "../federation/fabric/placement.mjs";
+import { createPlacement, decodePlacement, defaultCoefficients, describeStratum, encodePlacement, legacyPolicyStride as maxMembers, placementLayout, memberIdentities, placementLoop, priceWake, readDecisions, strataCount, stratumOf, writePolicy } from "../federation/fabric/placement.mjs";
 import { checkGroupOwners, combineOwners, ownerSampler } from "../federation/fabric/region-owners.mjs";
 import { openPageModel } from "../federation/page-model.mjs";
 
@@ -242,7 +242,7 @@ test("old outcomes fade until an override lapses", () => {
   assert.throws(() => createPlacement({ pairs: [{ from: "primary", to: "secondary", counts: [1, 2] }] }), /384 placement counts/);
   assert.throws(() => createPlacement({ coefficients: { ...defaultCoefficients, margin: -1 } }), /unsigned 32-bit placement margin/);
   assert.throws(() => createPlacement({ identities: ["a", "a"] }), /distinct member identities/);
-  assert.throws(() => createPlacement({ identities: Array.from({ length: 9 }, (_, i) => String(i)) }), /2 to 8/);
+  assert.throws(() => createPlacement({ identities: Array.from({ length: 257 }, (_, i) => String(i)) }), /2 to 256/);
 });
 
 test("the policy table is written in the kernel's layout and only where it changed", () => {
@@ -345,7 +345,7 @@ test("placement state survives encoding, reads versions 1 and 2 and rejects dama
   calibration.decay();
   const bytes = encodePlacement(calibration.state());
   assert.deepEqual(decodePlacement(bytes), calibration.state());
-  assert.equal(decodePlacement(bytes).pairs.length, 6);
+  assert.equal(decodePlacement(bytes).pairs.length, 2, "only observed directions consume storage");
   const restored = createPlacement({ ...decodePlacement(bytes), identities: ["mac", "linux-a", "linux-b"] });
   assert.deepEqual([restored.strata(), restored.coefficients.margin, restored.stats().examples], [calibration.strata(), 77, 3]);
 
@@ -395,7 +395,7 @@ test("restored calibration follows member identities across a changed layout", (
   assert.deepEqual([table[at(1, 0, 6)], table[at(2, 0, 9)]], [1, 1], "linux-a to linux-b and mac to linux-b at their new indices");
   assert.equal(Array.from(table).filter(Boolean).length, 2);
   assert.deepEqual(back.strata().map(row => [row.from, row.to, row.stratum]), [["linux-a", "linux-b", 6], ["mac", "linux-b", 9]]);
-  assert.equal(back.state().pairs.length, 6 + 4, "pairs with linux-c stay in the state while it is away");
+  assert.equal(back.state().pairs.length, 2, "observed pairs survive moving away and returning");
 });
 
 test("member identities stay distinct when hosts share a name", () => {
@@ -581,4 +581,35 @@ test("a model file from before placement gains the state and stays readable by t
     assert.deepEqual(after.seed, { primary: pageWeights(6), secondary: pageWeights(7) });
     assert.equal(after.placement, undefined);
   } finally { after.close(); }
+});
+
+test("a wide policy prices every eligible member and restores its ordered pair", () => {
+  const members = 32, words = 3, ring = 65536, policy = ring, decisions = 2 * ring;
+  const memory = new WebAssembly.Memory({ initial: members + 2, maximum: members + 2, shared: true });
+  const descriptor = new Uint32Array(memory.buffer, 0, 5);
+  descriptor.set([256, 2, members, policy, decisions]);
+  const exported = { kw_fabric_members: { value: 0 }, kw_fabric_layout: { value: 4 } };
+  const layout = placementLayout(memory, exported, members);
+  const identities = Array.from({ length: members }, (_, i) => "member-" + i);
+  const loop = placementLoop({ memory, ...layout, identities });
+  for (let m = 0; m < members; m++) loop.wait(m, { waited: 1, waitNs: 400000 });
+  const words32 = new Uint32Array(memory.buffer, decisions + 31 * ring, ring / 4);
+  const from = 16, to = 31, action = (1 << 16), outcome = (1 << 18);
+  words32.set([0x80000000 | 5 | action | outcome, 12, (from << 16) | to]);
+  words32[4096 * words] = 1;
+  loop.tick();
+  assert.equal(loop.stats().examples, 1);
+  assert.deepEqual(loop.strata().map(r => [r.from,r.to]), [["member-16","member-31"]]);
+  const wait = new Uint32Array(memory.buffer, policy + 28, members * members);
+  assert.equal(wait[16 * members + 31], 400);
+  const score = new Array(members).fill(0);
+  score[31] = 9;
+  const waitUs = Array.from({ length: members }, (_, i) => wait.subarray(i * members, (i + 1) * members));
+  assert.equal(priceWake({ ...defaultCoefficients, waitUs }, { score, chosen: 16 }).target, 31);
+  const restored = createPlacement({ ...decodePlacement(loop.bytes()), identities });
+  assert.equal(restored.state().pairs.length, 1);
+  assert.equal(restored.strata()[0].to, "member-31");
+  assert.throws(() => placementLayout(memory, exported, members + 1), /Invalid runtime/);
+  const fresh = createPlacement({ identities: Array.from({ length: 256 }, (_, i) => "n" + i) });
+  assert.equal(fresh.state().pairs.length, 0);
 });

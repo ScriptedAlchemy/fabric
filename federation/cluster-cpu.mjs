@@ -13,7 +13,7 @@ import { ConsoleRing, ConsoleRingReader } from "../third_party/unkernel/js/core/
 
 import { checkCpuRequest, negotiateCpus } from "./fabric/cpus.mjs";
 import { decodePageModel, openPageModel } from "./page-model.mjs";
-import { maxMembers, memberIdentities, placementLoop } from "./fabric/placement.mjs";
+import { legacyPolicyStride, memberIdentities, placementLayout, placementLoop } from "./fabric/placement.mjs";
 import { combineOwners, ownerSampler } from "./fabric/region-owners.mjs";
 
 const platform = nodePlatform(bundledKernelUrl);
@@ -189,7 +189,7 @@ export async function bootClusterKernel(kernel, {
     // One memory node per member. Without kw_fabric_members the kernel's owner
     // table has two signed nodes and every leaf shares node 1.
     const nway = globals.has("kw_fabric_members"), members = 1 + (hello.members?.length ?? 1);
-    if (numa && members > maxMembers) throw new RangeError(`A fabric NUMA guest has at most ${maxMembers} members, the primary and ${maxMembers - 1} leaves; this layout has ${members}`);
+    if (numa && nway && !globals.has("kw_fabric_layout") && members > legacyPolicyStride) throw new RangeError(`This kernel supports at most ${legacyPolicyStride} NUMA members`);
     if (residencyAffinity && (!numa || memoryMiB > 4096 || moduleIsMemory64(module) ||
         !["kw_fabric_residency", "kw_fabric_epoch"].every(name => globals.has(name)))) {
       throw new Error("Residency affinity needs the two-node wasm32 residency kernel");
@@ -259,13 +259,10 @@ export async function bootClusterKernel(kernel, {
               const address = Number(vm.kernel.exports.kw_fabric_residency.value);
               const table = nway ? new Uint16Array(init.memory.buffer, address, memoryMiB * 16) : new Uint8Array(init.memory.buffer, address, memoryMiB * 16);
               const epoch = new Uint32Array(init.memory.buffer, Number(vm.kernel.exports.kw_fabric_epoch.value), 1);
-              if (nway && new DataView(init.memory.buffer).getUint32(Number(vm.kernel.exports.kw_fabric_members.value), true) !== maxMembers) {
-                throw new Error(`The kernel's member limit differs from this host's ${maxMembers}`);
-              }
+              const layout = nway ? placementLayout(init.memory, vm.kernel.exports, members) : undefined;
               if (nway && hello.members) owners = ownerSampler({ regionOwners: peer.regionOwners, leaves: hello.members.length, layout: JSON.stringify(hello.members) });
               if (placement) {
-                learner = placementLoop({ memory: init.memory, policy: Number(vm.kernel.exports.kw_fabric_policy.value),
-                  decisions: Number(vm.kernel.exports.kw_fabric_decisions.value), seed: store?.placement,
+                learner = placementLoop({ memory: init.memory, ...layout, seed: store?.placement,
                   identities: memberIdentities([hostname(), ...(hello.members?.map(m => m.host) ?? [hello.host])]) });
               }
               residencyTimer = setInterval(() => {
@@ -338,7 +335,7 @@ export async function bootClusterKernel(kernel, {
       ]);
       if (bootError) throw bootError;
       if (numa) {
-        const membership = await vm.exec("sh", ["-ec", "cat /sys/devices/system/node/node[0-9]/cpulist"],
+        const membership = await vm.exec("sh", ["-ec", "i=0; while [ -r /sys/devices/system/node/node$i/cpulist ]; do cat /sys/devices/system/node/node$i/cpulist; i=$((i+1)); done"],
           { signal, timeout: bootTimeoutMs });
         const range = (first, last) => first === last ? String(first) : `${first}-${last}`;
         // A group gets one node per member; a kernel without kw_fabric_members
