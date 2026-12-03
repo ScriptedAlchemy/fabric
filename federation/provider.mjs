@@ -13,7 +13,8 @@ import { readAsset } from "./fabric/assets.mjs";
 import { rdma } from "./fabric/capabilities.mjs";
 import { FabricUnavailableError } from "./fabric/errors.mjs";
 import { discoverLinks } from "./fabric/links.mjs";
-import { kernelCpuLimit } from "./fabric/kernel-info.mjs";
+import { moduleIsMemory64 } from "#unkernel-core";
+import { hasPlacementGlobals, kernelCpuLimit } from "./fabric/kernel-info.mjs";
 import { createComputeServer, serialize } from "./fabric/provider-http.mjs";
 import * as machine from "./machine.mjs";
 
@@ -257,7 +258,9 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
   const preferred = (await links()).find(link => link.kind === "rdma");
   const [local, bytes] = await Promise.all([machine.capabilities({ rdma: preferred ?? transport, base }), readAsset("unkernel.wasm", base)]);
   const cpuLimit = kernelCpuLimit(bytes);
-  const kernel = { digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`, cpuLimit };
+  const module = await WebAssembly.compile(bytes);
+  const globals = new Set(WebAssembly.Module.exports(module).filter(e => e.kind === "global").map(e => e.name));
+  const kernel = { ...(hasPlacementGlobals(globals) && !moduleIsMemory64(module) && { learnedPlacement: true }), digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`, cpuLimit };
   const maxCpus = Math.min(limits.maxCpus ?? cpuLimit, cpuLimit);
   const maxMemoryMiB = Math.min(limits.maxMemoryMiB ?? 2048, local.memoryMiB, local.sharedMemory64LimitMiB);
   const host = hostname();

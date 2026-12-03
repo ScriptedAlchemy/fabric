@@ -10,7 +10,21 @@ export const defaultPolicy = Object.freeze({
   predictor: "window", window: 2, ownership: "off", compression: "off", measure: true,
 });
 
+export const maxPlacementMembers = 8;
+
+export function learnedPlacement(policy, { hosts, cpus, memoryMiB } = {}) {
+  if (policy?.placement === undefined) return false;
+  if (policy.placement !== "learned") throw new RangeError('placement must be "learned" or omitted');
+  if ((hosts !== undefined && hosts !== "auto" && (hosts < 2 || hosts > maxPlacementMembers)) || cpus === 1) {
+    throw new RangeError(`Learned wake-up placement needs 2 to ${maxPlacementMembers} fabric members, each with a vCPU`);
+  }
+  if (policy.measure === false) throw new RangeError("Learned wake-up placement requires page wait measurements");
+  if (memoryMiB > 4096) throw new RangeError("Learned wake-up placement needs a wasm32 guest with at most 4096 MiB");
+  return true;
+}
+
 export function normalizePolicy(policy = {}) {
+  learnedPlacement(policy);
   const p = { ...defaultPolicy, ...policy };
   if (p.predictor === "first-order" || p.predictor === "contextual")
     throw new RangeError(`Page predictor "${p.predictor}" was retired. Use "window" for sequential read-ahead or "off" for demand paging.`);

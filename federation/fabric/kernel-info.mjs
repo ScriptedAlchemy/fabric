@@ -59,3 +59,8 @@ export function parseGuestProbe(stdout) {
   const kib = Number(/MemTotal:\s+(\d+)/.exec(memory)?.[1]);
   return { online: online.trim(), onlineCpus: countCpuList(online), linuxMemTotalMiB: Number.isFinite(kib) ? Math.round(kib / 1024) : undefined };
 }
+
+export function hasPlacementGlobals(globals) {
+  return ["kw_fabric_residency", "kw_fabric_epoch", "kw_fabric_members", "kw_fabric_decisions", "kw_fabric_policy"]
+    .every(name => globals.has(name));
+}

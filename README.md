@@ -245,6 +245,18 @@ console.log(await vm.fabric.stats());       // both endpoints' pager counters
 
 With the residency kernel, `residencyAffinity: true` lets Linux wake a task on the host that owns its memory. Adding the experimental `placement: "learned"` prices staying against moving from the measured page wait and calibrates that decision from its outcomes while the guest runs. `vm.fabric.placement` reports the statistics and the strata table ([details](demos/cluster/BENCHMARKS.md#cost-based-wake-up-placement)).
 
+For a command submitted through Federation, request the wake-up policy when selecting the guest. The primary and peers must serve the same wasm32 N-way residency kernel (build with `scripts/build-kernel.sh --fabric-group` and set `UNKERNEL_KERNEL_FILE=build/unkernel-fabric-group.wasm` when bundling each Node remote).
+
+```js
+const options = { hosts: 3, cpus: 6, memoryMiB: 768, policy: { placement: "learned" } };
+const result = await pool.run("sh", ["-ec", "cat /sys/devices/system/node/node*/cpulist"], options);
+// With explicitly selected providers, pass { ...options, peers: [peerB, peerC] } to primary.run().
+console.log(result.fabric.placement.kwmove, result.fabric.placement.members);
+```
+
+This policy requests one NUMA node per member and requires 2–8 members and at most 4096 MiB of guest RAM. With `hosts: "auto"` the pool chooses an eligible group. `result.fabric.placement` includes the kernel's wake-up decision and redirect counts, sampled page waits by member, calibration outcomes by member pair in `strata`, and owner-table sampling counts for groups. Short commands can finish before a sample. Omit the policy to use normal scheduling.
+
+
 `transport` selects how the two fabric streams, guest control and guest paging, travel:
 
 - `{ kind: "auto", directory, exchange, address, device, port, gidIndex, peerAddress }` negotiates before any fabric state exists. Each host offers RDMA only when its verbs port is active, it has a GID, and the remote ships an `rdma-link` for it. If both hosts offer RDMA, they open one reliable-connected queue pair per stream and send a check through each. Both hosts must report success to keep RDMA. Otherwise both use TLS 1.2 (`PSK-AES256-GCM-SHA384`) on two TCP connections to the secondary's `address`, keyed by a random 32-byte session key from the primary. Each stream authenticates as `<session>:<channel>`, so a client without the key cannot connect, and no connection can take the other stream's slot.

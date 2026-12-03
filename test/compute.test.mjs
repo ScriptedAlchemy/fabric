@@ -26,7 +26,7 @@ function fakeBoot({ exec, fabric } = {}) {
           return { stdout: `0-${Math.min(options.cpus ?? 8, 3) - 1}\nMemTotal:        1800000 kB\n`, stderr: "", exitCode: 0, signal: null };
         }
         calls.push(["exec", command, ...args]);
-        return exec ? exec(signal) : { stdout: "ok\n", stderr: "", exitCode: 0, signal: null };
+        return exec ? exec(signal, command, args) : { stdout: "ok\n", stderr: "", exitCode: 0, signal: null };
       },
       stop: async () => { calls.push(["stop"]); },
       ...(fabric && { fabric }),
@@ -430,4 +430,29 @@ test("fixed peer CPU grants reach live leases on differently sized providers", a
     { hosts: 2, cpus: 3, peers: [{ provider: wide.url, cpus: 1.5 }] },
   ]) await assertError(await postRun(primary, options), 400, "BadRequest");
   for (const url of [primary, wide.url, narrow.url]) assert.equal((await advert(url)).active, 0);
+});
+
+test("provider admission rejects an unsupported wake-up policy before executing", async t => {
+  const root = await provider({ startJob: () => assert.fail("unsupported placement reached execution") });
+  t.after(root.close);
+  const peer = "http://peer.test";
+  const request = { hosts: 2, cpus: 2, peers: [{ provider: peer }] };
+  await assertError(await postRun(root.url, { ...request, policy: { placement: "missing" } }), 400, "BadRequest");
+  await assertError(await postRun(root.url, { ...request, policy: { placement: "learned" } }), 503, "FabricUnavailableError");
+  await assert.rejects(connect(root.url, { token }).run("true", [], {
+    hosts: 2, cpus: 2, peers: [peer], policy: { placement: "learned" },
+  }), { capability: "learnedPlacement" });
+});
+
+test("run returns wake-up counters, measured waits and pair calibration before stopping the guest", async () => {
+  const fabric = { hosts: { primary: "a", secondary: "b" }, cpus: { primary: [0, 0], secondary: [1, 1] },
+    policy: { placement: "learned" }, transport: { kind: "tls" }, stats: async () => ({}),
+    placement: { stats: () => ({ members: ["a", "b"], waitUs: [23, 34] }), strata: () => [{ from: "b", to: "a" }] } };
+  const { boot, calls } = fakeBoot({ fabric, exec: (_signal, cmd, args) => ({ exitCode: 0,
+    stdout: cmd === "cat" && args[0] === "/proc/kwmove" ? "policy_decisions 7 policy_redirects 1\nmoved_to_0 1 moved_to_1 0\n" : "hello" }) });
+  const result = await runCommand(boot, "a", "echo", ["hello"], { cpus: 2, fabric: {} });
+  assert.equal(result.stdout, "hello");
+  assert.deepEqual(result.fabric.placement, { members: ["a", "b"], waitUs: [23, 34], strata: [{ from: "b", to: "a" }],
+    kwmove: { policy_decisions: 7, policy_redirects: 1, moved_to_0: 1, moved_to_1: 0 } });
+  assert.deepEqual(calls.slice(-2), [["exec", "cat", "/proc/kwmove"], ["stop"]]);
 });
