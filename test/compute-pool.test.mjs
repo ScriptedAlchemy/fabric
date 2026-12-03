@@ -429,3 +429,47 @@ test("NUMA and learned placement select N-way providers and send the chosen poli
   await assert.rejects(pool.run("true", [], { cpus: 3, policy }), { capability: "learnedPlacement" });
   assert.equal(posts.length, 2);
 });
+
+test("reserved pool slots admit a newly registered remote after Linux boots", async () => {
+  const { pool, add } = setup();
+  const id = "11111111-2222-4333-8444-555555555555";
+  const booted = Promise.withResolvers(), joined = Promise.withResolvers(), posts = [];
+  let stream;
+  const names = ["leader", "initial", "late"];
+  const publish = (name, index) => {
+    const member = add(name, 1);
+    member.url = "https://" + name;
+    const advert = { api: 1, memberGroups: true, peerCpuGrants: true, freeCores: 1, maxGuestMemoryMiB: 256,
+      kernel: { cpuLimit: 3, digest: "same", cpuHotplug: true, learnedPlacement: true },
+      roles: index === 0 ? ["primary", "secondary"] : ["secondary"],
+      trustedPeers: names.filter(n => n !== name).map(n => "https://" + n),
+      links: [{ kind: "tcp", address: "10.0.1." + (index + 1), prefix: 24 }] };
+    member.fetch = async (url, init) => {
+      if (url.pathname === "/v1/advert") return Response.json(advert);
+      const body = JSON.parse(init.body);
+      posts.push([name, url.pathname, body]);
+      if (url.pathname.endsWith("/members")) return Response.json({ online: "0-2" });
+      return new Response(new ReadableStream({ start(controller) {
+        stream = controller;
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ type: "accepted", id }) + '\n{"type":"booted"}\n'));
+      } }));
+    };
+  };
+  publish("leader", 0); publish("initial", 1);
+  const reserve = [{ slot: "expansion", cpus: 1 }];
+  const run = pool.run("sh", [], { cpus: 3, hosts: 2, memoryMiB: 128, reserve, onEvent(event) {
+    if (event.type === "booted") booted.resolve();
+    if (event.type === "member-online") joined.resolve(event);
+    if (event.type === "member-error") joined.reject(event.error);
+  } });
+  await booted.promise;
+  publish("late", 2);
+  assert.equal((await joined.promise).member.online, "0-2");
+  stream.enqueue(new TextEncoder().encode('{"type":"result","result":{"exitCode":0}}\n'));
+  stream.close();
+  assert.equal((await run).exitCode, 0);
+  assert.equal(posts.length, 2);
+  assert.deepEqual(posts[0][2].peers, [{ provider: "https://initial", cpus: 1 }]);
+  assert.deepEqual(posts[0][2].reserve, reserve);
+  assert.deepEqual(posts[1], ["leader", "/v1/runs/" + id + "/members", { slot: "expansion", provider: "https://late" }]);
+});

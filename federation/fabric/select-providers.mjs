@@ -69,17 +69,24 @@ function choosePeers(edges, count, required) {
   return selected.sort(byLink);
 }
 
-export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", policy } = {}) {
+export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", policy, reserve } = {}) {
+  const presentCpus = cpus;
+  if (reserve !== undefined) {
+    if (!Array.isArray(reserve) || !reserve.length || reserve.some(r => !positive(r?.cpus) || typeof r.slot !== "string" || !r.slot.length || r.slot.length > 128) ||
+        new Set(reserve.map(r => r.slot)).size !== reserve.length || !positive(cpus)) throw new RangeError("CPU reservations need distinct named slots and an explicit total CPU count");
+    cpus -= reserve.reduce((sum, r) => sum + r.cpus, 0);
+    if (cpus < 2 || hosts === 1) throw new RangeError("A reserved guest needs an initial primary and secondary CPU");
+  }
   if (hosts !== "auto" && !positive(hosts)) throw new RangeError("hosts must be a positive integer or auto");
   if (cpus !== undefined && (!positive(cpus) || (hosts !== "auto" && cpus < hosts))) {
     throw new RangeError("Allow at least one vCPU per host");
   }
   if (memoryMiB !== undefined && (!positive(memoryMiB) || memoryMiB < 64)) throw new RangeError("Allow at least 64 MiB of guest RAM");
-  const numa = needsNumaPlacement(policy, { hosts, cpus, memoryMiB });
+  const numa = needsNumaPlacement(reserve && policy?.placement === undefined ? { ...policy, placement: "numa" } : policy, { hosts, cpus, memoryMiB });
   const online = new Map();
   const ordered = offers.filter(offer => offer?.advert?.api === 1 && positive(offer.advert.freeCores) &&
     positive(offer.advert.maxGuestMemoryMiB) && offer.advert.maxGuestMemoryMiB >= (memoryMiB ?? 64) &&
-    (!numa || offer.advert.kernel?.learnedPlacement === true) && Array.isArray(offer.advert.roles)).map(offer => ({ ...offer, origin: httpOrigin(offer.origin) }))
+    (!numa || offer.advert.kernel?.learnedPlacement === true) && (!reserve || offer.advert.kernel?.cpuHotplug === true) && Array.isArray(offer.advert.roles)).map(offer => ({ ...offer, origin: httpOrigin(offer.origin) }))
     .filter(offer => offer.origin).sort(byOrigin);
   for (const offer of ordered) {
     if (online.has(offer.origin)) continue;
@@ -121,9 +128,9 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
   for (const primary of online.values()) {
     const a = primary.offer.advert, limit = primary.limit;
     const guestMiB = memoryMiB ?? Math.min(2048, a.maxGuestMemoryMiB);
-    const width = numa ? placementCapacity(a.kernel, guestMiB) : Infinity;
+    const width = numa ? placementCapacity(a.kernel, guestMiB) - (reserve?.length ?? 0) : Infinity;
     if (width < (hosts === "auto" ? 2 : hosts)) continue;
-    if (hosts === 1 || !a.roles.includes("primary") || !positive(limit) || (cpus !== undefined && cpus > limit) ||
+    if ((reserve && (!a.peerCpuGrants || !a.memberGroups || presentCpus > limit)) || hosts === 1 || !a.roles.includes("primary") || !positive(limit) || (cpus !== undefined && cpus > limit) ||
         !a.kernel.digest || !Array.isArray(a.links) || !a.roles.includes("secondary") ||
         (policy?.compression === "lz4" && a.lz4 === false)) continue;
     const edges = [];
@@ -135,7 +142,7 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
           b.maxGuestMemoryMiB < guestMiB ||
           (policy?.compression === "lz4" && b.lz4 === false) || !Array.isArray(b.links)) continue;
       const pair = pairLinks(a.links, b.links);
-      if (pair) edges.push({ ...secondary, width: numa ? placementCapacity(b.kernel, guestMiB) : Infinity, rank: pair.local.kind === "tcp" ? 1 : pair.local.direct && pair.peer.direct ? 3 : 2 });
+      if (pair) edges.push({ ...secondary, width: numa ? placementCapacity(b.kernel, guestMiB) - (reserve?.length ?? 0) : Infinity, rank: pair.local.kind === "tcp" ? 1 : pair.local.direct && pair.peer.direct ? 3 : 2 });
     }
     edges.sort(byLink);
     const capacities = edges.map(p => p.capacity).sort((a, b) => b - a);
@@ -162,7 +169,7 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
         grants = split([primary.capacity, ...peers.map(p => p.capacity)], total);
       }
       if (numa && a.kernel.memoryShape) {
-        try { if (minimumFabricMemoryMiB(a.kernel.memoryShape, grants) > guestMiB) continue; }
+        try { if (minimumFabricMemoryMiB(a.kernel.memoryShape, reserve ? [...grants, ...reserve.map(r => r.cpus)] : grants) > guestMiB) continue; }
         catch { continue; }
       }
       consider(primary, peers, grants);
