@@ -1,0 +1,126 @@
+{
+  "dateLocal": "2026-12-02",
+  "runtimeSource": "db0d059ca9ff5ecd4fa60b426ea4022d8db60549",
+  "kernelSha256": "b116e5c2b5c266dd511b190126b8c52573b7b1bee2c165d80304254cc4344f89",
+  "machine": "One Apple silicon Mac. Nine independent Node guest endpoints, with a separate directory process.",
+  "route": "Module Federation Node disk remote, one primary and eight one-vCPU leaves over private Unix sockets.",
+  "guest": {
+    "cpus": 9,
+    "memoryMiB": 288,
+    "numaNodes": 1,
+    "cmdline": "console=hvc0 rdinit=/init",
+    "jit": false,
+    "compression": "off",
+    "predictor": "off",
+    "ownership": "off",
+    "onlineCpuList": "0-8"
+  },
+  "checkpoint": "Each arm first ran the counter with nine local vCPUs, captured RAM and CPU state in memory with snapshot({stop:true}), then restored onto nine one-vCPU endpoints. Each restored guest was checked against its own source boot ID, online CPUs, command line and NUMA node list.",
+  "workload": "demos/cluster/threads.c all, built as a static Linux/AArch64 executable. Nine threads verify CPU affinity and each perform 1024 atomic increments on the same heap counter.",
+  "deadlineSec": 600,
+  "parameterPath": "/sys/module/kernel/parameters/kw_spin_sleep_us",
+  "instrumentation": {
+    "scope": "During restored kernel boot, the primary sampled the native resettable per-page table using pager.stats(true) and retained the five pages with the most read plus write faults per interval. No post-boot page-rate samples.",
+    "inventory": "Both runs used byte-identical Node JS, native addons and kernel. The temporary remote differed from the normal bundle only in the existing boot diagnostic.",
+    "filesCompared": 15,
+    "symbol": "kw_lock_sleepers",
+    "guestAddress": "0x2a30000",
+    "symbolBytes": 1048576,
+    "coherencePageBytes": 65536,
+    "firstPage": 675,
+    "lastPage": 690,
+    "attribution": "Exact kernel link map attributes all sixteen pages to kw_lock_sleepers. fabric-member-pages.patch hashes lock addresses to 16 counters. The kernel increments the selected count when blocking, decrements it when exiting the wait, and bounds each sleep using kw_spin_sleep_us.",
+    "rateDefinition": "Sum only reported top-five faults on pages 675 through 690, divided by the wall interval from checkpoint capture to the last boot sample. The first sample also bounds each omitted lock page by the fault count of the fifth-ranked page. A zero observed lower bound does not mean zero faults. Varying sample windows, top-five filtering and a single run per setting limit comparisons."
+  },
+  "arms": [
+    {
+      "spinSleepUs": 100,
+      "sourceBootId": "9bde0c68-5d8a-41bc-b4e3-e651d21734de",
+      "sourceCounter": "9 CPUs updated one heap counter to 9216",
+      "checkpointBytes": 301989888,
+      "capturedSec": 1.64,
+      "restoredIdentityVerifiedSec": 242.79,
+      "counterVerifiedSec": 386.15,
+      "secondsFromCaptureToCounter": 384.51,
+      "workloadAfterIdentitySec": 143.36,
+      "restoredCounter": "9 CPUs updated one heap counter to 9216",
+      "guestRcuStallWarnings": 8,
+      "firstRcuStallSec": 25.13,
+      "primaryBootDiagnostics": {
+        "samples": 17,
+        "lastSampleSec": 123.56,
+        "afterCaptureSec": 121.92,
+        "observedLockPageReadFaults": 41146,
+        "observedLockPageWriteFaults": 10773,
+        "observedLockPageFaultsPerSec": 425.84,
+        "firstSample": {
+          "afterCaptureSec": 5.56,
+          "lockPageFaultsMin": 261,
+          "lockPageFaultsMax": 3231
+        },
+        "completedWaits": 103975,
+        "waitNs": 39253928960,
+        "sent": 32120,
+        "received": 79720
+      },
+      "exitOrCutoffSec": 386.47,
+      "endpointExitCodesAtCutoff": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "spinSleepUs": 3000,
+      "sourceBootId": "f57badd0-b288-4b45-87de-a7086e1024a9",
+      "sourceCounter": "9 CPUs updated one heap counter to 9216",
+      "checkpointBytes": 301989888,
+      "capturedSec": 1.36,
+      "restoredIdentityVerifiedSec": 119.01,
+      "counterVerifiedSec": 586.68,
+      "secondsFromCaptureToCounter": 585.32,
+      "workloadAfterIdentitySec": 467.67,
+      "restoredCounter": "9 CPUs updated one heap counter to 9216",
+      "guestRcuStallWarnings": 8,
+      "firstRcuStallSec": 54.73,
+      "primaryBootDiagnostics": {
+        "samples": 1,
+        "lastSampleSec": 6.74,
+        "afterCaptureSec": 5.38,
+        "observedLockPageReadFaults": 0,
+        "observedLockPageWriteFaults": 0,
+        "observedLockPageFaultsPerSec": 0.0,
+        "firstSample": {
+          "afterCaptureSec": 5.38,
+          "lockPageFaultsMin": 0,
+          "lockPageFaultsMax": 528
+        },
+        "completedWaits": 1620,
+        "waitNs": 980757145,
+        "sent": 1376,
+        "received": 934
+      },
+      "exitOrCutoffSec": 587.24,
+      "endpointExitCodesAtCutoff": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "comparisonLimits": "One independently booted source checkpoint per setting on the same Mac. The 3000µs arm additionally read back the parameter inside the restored guest before checking guest identity. Endpoint timings include local scheduler and coherence delays.",
+  "sharedCounterVerifiedInBothArms": true,
+  "observation": "The 3000µs arm reached the identity check earlier, but took 200.81s longer from capture to the verified counter. Both guests emitted RCU stall warnings. The first 100µs-arm warning named all eight leaves; a later 3000µs-arm dump showed the threads program runnable. The fault sampling windows do not establish an end-to-end lock-page effect."
+}
