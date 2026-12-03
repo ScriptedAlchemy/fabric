@@ -525,5 +525,8 @@ Two sequential jobs used the same kernel, three HTTP compute providers, 60 onlin
 | --- | --- | ---: | ---: | ---: | ---: |
 | 1 | Learned | 3 | 324.94 | 302.53 | 2815.7 |
 | 2 | Stock Linux | 1 | 93.59 | 34.20 | 952.8 |
+| 3 | Linux, per-member NUMA | 3 | 391.84 | 293.33 | 3185.0 |
 
 The learned configuration took 8.85 times as long to run the command and sent 2.96 times as much page payload. It priced 62 wake-ups during the workload and redirected 19 to each Spark. The Mac received zero redirects. The final published table attributed 4,837 exclusive regions to Spark A, 3,167 to Spark B and 3,154 to the Mac. Two later locality observations reached the calibration ring, both on Spark A. The workload produced too few labeled outcomes to establish per-member accuracy. The two arms also differed in guest NUMA topology and background residency work. This single pair on shared machines measures the public configurations together.
+
+A third run used the same three-node map and allowed Linux to place every wake-up without residency sampling. Its node memory totals matched the learned run exactly, all nine hashes matched, and all three leases released. The guest recorded zero residency samples and zero priced wake-ups. The command took 8.58 times as long as stock with 3.34 times its payload. At matched topology, learned placement took 3.1% longer and sent 11.6% fewer page bytes than Linux alone. The three-node layout reproduced most of the elapsed-time gap. The third run used fresh providers, and unrelated system load was uncontrolled. [NUMA-only receipt](./results/physical-numa-control.json)
