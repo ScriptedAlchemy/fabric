@@ -451,7 +451,7 @@ An 8-vCPU guest (four vCPUs on each Spark, 2 GiB) ran three unpinned shell workl
 
 No arm differs measurably from Linux alone. The two cost-based arms run the same policy and still differ by 8 s on the CPU jobs, which bounds the noise, and every other difference is inside it. The cost-based policy made 187–376 priced decisions per run and almost never moved a task by price: page waits were 45–133 µs, far below the default 1,200 µs migration price. The restored runs loaded the saved calibration and continued it (16, 30, then 39 logged outcomes). Each run logged only 9–16 outcomes, too few for any stratum to override the prices.
 
-Both residency policies therefore stay opt-in. The cost model's prices are untested where they matter: on links slow enough for a move to pay.
+Both residency policies stay opt-in. The next series tests the same workloads over the slower link.
 
 ### Two Sparks over TLS: the cost-based policy acts, the comparison is inconclusive
 
