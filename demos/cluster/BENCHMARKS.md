@@ -150,6 +150,23 @@ The same 4-vCPU guest booted across both Sparks on every transport the provider 
 
 Peer loss: with the primary killed by `SIGKILL`, the secondary's pager ended its process with `page peer lost: RDMA transport retry counter exceeded` 5.1 s later when idle and 5.4 s later mid-request. On TCP it ended within 0.2 s.
 
+## LZ4 encoding under guest page churn
+
+On two DGX Sparks, reusing already compressed pages made a two-vCPU Linux guest slower even though the encoder hit its cache on 96% of command-phase page grants. The trial gave each host one guest CPU, with 256 MiB of coherent RAM and direct RDMA for paging. Eight unpinned guest pipelines each compressed and decompressed the first 65,536 bytes of BusyBox. Every pipeline reproduced SHA-256 `7e5a09d62794bf035ec4b3d03bd1d39c563e984b3f249e330a0b528cf914a221`. Kernel SHA-256 was `fab85faf9d6d49ea619fba6b5a35b609763fdb1ca2079a7507ce6b1d1036c54c`. [Guest workload](../fabric/gzip-page-traffic.mjs) · [All guest timings and paging receipts](results/page-encoding-guest.csv)
+
+| Spark trial, in order | Boot (s) | Gzip (s) | Launch through exit (s) | Command page sends | Command page payload (GB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock | 4.70 | 9.94 | 15.00 | 301,813 | 1.51 |
+| Cache | 7.11 | 12.02 | 19.51 | 490,309 | 3.18 |
+| Cache | 6.09 | 13.18 | 19.61 | 555,940 | 3.82 |
+| Stock | 5.56 | 12.02 | 17.94 | 333,922 | 2.25 |
+
+The prototype kept the most recent raw page and LZ4 block in each of 32 direct-mapped slots, admitting pages on a repeat visit. A hit required an exact 64 KiB comparison after write protection. Every hit still sent a compressed grant. The same workload on two processes connected by Unix sockets on an M1 Ultra showed the opposite result. Boot plus command took 27.80/22.46 s on stock and 12.91/12.82 s with the cache. The guest scheduler and number of page transfers varied across fresh boots. Both platforms keep the stock encoder. A separate Apple scratch-buffer and frame-sizing experiment also showed overlapping guest times.
+
+The cold control runs used a fixed shuffled page order, whole-memory SHA-256 before and after the writes, and matching control and paging receipts in both directions. A second prototype used `LZ4_compress_fast` at acceleration 8 and a reusable output buffer on direct RDMA. On Node executable text, median read/recall mean fault time across four trials per build dropped from 216.2 to 101.7 µs, while encoded traffic rose from 34,928 to 42,850 bytes per page. On 512 sampled pages from the running gzip guest, the same change raised mean fault time from 52.0 to 68.2 µs and median launcher wall from 455 to 487 ms. The two mixed-version runs also passed both digests. [Cold controls and per-trial hashes](results/page-encoding-controls.csv)
+
+To repeat the guest measurement, pass `--program demos/fabric/gzip-page-traffic.mjs` to `scripts/fabric-launch.mjs` with two staged distributions and a direct RDMA transport spec. For cold reads and write recalls, use `--program demos/fabric/wire-latency.mjs` with `pages`, `compression`, and `payload` set to `random`, `compressible`, `code` (the running Node binary), or `file`. File mode reads from `payloadFile` on the primary, starting at optional byte offset `fileOffset`. The bench overwrites the first word in each page with a checked marker. The recorded baseline uses pager source from `546b8ab`. The captured guest memory was discarded after verification.
+
 ## Holding a page after winning it
 
 Cheaper round trips let a contended page change hands more often, so neither host gets work done with it. With `policy.holdUs`, a host that has just won a page exclusively keeps it for that long before surrendering it. Both series ran 4-vCPU guests, two vCPUs per Spark, on direct RDMA through `connect().run()`, with arms rotated and other builds loading both hosts. Output hashes matched in every run. Medians with ranges; three runs per arm for the pipelines, five for shared writes. [All rows](results/page-hold.csv)

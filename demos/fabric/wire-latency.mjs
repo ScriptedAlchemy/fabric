@@ -4,13 +4,13 @@
 //   upgrade  a write to a page both hold: invalidate round trip, no payload
 //   recall   (primary) read back pages the secondary now owns exclusively
 // Run through scripts/fabric-launch.mjs --program demos/fabric/wire-latency.mjs.
-// spec: { trial, pages, payload: "random" | "compressible", compression,
+// spec: { trial, pages, payload: "random" | "compressible" | "code" | "file", compression,
 //         pollUs, loseAfterMs, touchAfterMs, lossLog, transport: { kind: "rdma", paging: "direct" | "bridge", ... }
 //                         or { kind: "auto", rdma: false, encryption: "off", address } }
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, openSync, readSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
@@ -39,14 +39,36 @@ for (let i = count - 1; i > 0; i--) {
   const j = seed % (i + 1);
   [order[i], order[j]] = [order[j], order[i]];
 }
+const payload = spec.payload ?? "random";
+assert.ok(["random", "compressible", "code", "file"].includes(payload));
 if (primary) {
-  if ((spec.payload ?? "random") === "random") {
+  if (payload === "code" || payload === "file") {
+    const offset = spec.fileOffset ?? 0;
+    assert.ok(Number.isSafeInteger(offset) && offset >= 0);
+    const fd = openSync(payload === "code" ? process.execPath : spec.payloadFile, "r");
+    const bytes = new Uint8Array(memory.buffer);
+    try {
+      let pos = 0;
+      while (pos < bytes.length) {
+        const read = readSync(fd, bytes, pos, bytes.length - pos, offset + pos);
+        assert.ok(read, "Input file ended before the requested pages");
+        pos += read;
+      }
+    } finally { closeSync(fd); }
+  }
+  if (payload === "random") {
     for (let i = 0; i < words.length; ++i) { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; words[i] = seed; }
   }
   for (const page of order) words[page * stride] = page + 1;
 }
 const digest = () => createHash("sha256").update(new Uint8Array(memory.buffer)).digest("hex");
 const original = primary ? digest() : undefined;
+let updated;
+if (primary) {
+  for (const page of order) words[page * stride] = ~page;
+  updated = digest();
+  for (const page of order) words[page * stride] = page + 1;
+}
 
 const peer = await openPeer(role, { ...spec.transport, exchange: stdioExchange() }, { base });
 let handle = peer.paging.wire;
@@ -79,8 +101,10 @@ parentPort.postMessage(samples);`;
 let pager;
 async function measure(phase) {
   const before = pager.stats();
+  const started = performance.now();
   const worker = new Worker(toucher, { eval: true, workerData: { buffer: memory.buffer, order, stride, phase } });
   const [samples] = await once(worker, "message");
+  const elapsedMs = performance.now() - started;
   const after = pager.stats();
   const waited = after.waited - before.waited;
   assert.equal(waited, count, `${phase}: expected one round trip per page`);
@@ -88,7 +112,9 @@ async function measure(phase) {
   const at = q => Math.round(samples[Math.min(count - 1, Math.ceil(count * q) - 1)] * 10) / 10;
   console.log("RESULT " + JSON.stringify({ phase, trial: spec.trial, role, kind: peer.kind, paging: peer.pagingPath ?? "socket",
     transport: after.transport, pollUs: after.pollUs, pageBytes, payload: spec.payload ?? "random", compression: Boolean(spec.compression),
-    pages: count, pagerMeanUs: Math.round((after.waitNs - before.waitNs) / waited / 100) / 10,
+    pages: count, elapsedMs, wireBytesReceived: after.wireBytesReceived - before.wireBytesReceived,
+    rawReceived: after.rawReceived - before.rawReceived, compressedReceived: after.compressedReceived - before.compressedReceived,
+    pagerMeanUs: Math.round((after.waitNs - before.waitNs) / waited / 100) / 10,
     meanUs: Math.round(samples.reduce((a, b) => a + b, 0) / count * 10) / 10,
     p50Us: at(0.50), p95Us: at(0.95), p99Us: at(0.99), maxUs: at(1) }));
 }
@@ -119,10 +145,13 @@ if (!primary) {
   assert.equal((await lines.next()).value, original, "the secondary read different bytes");
 }
 await barrier("written");
-if (primary) await measure("recall");
+if (primary) {
+  await measure("recall");
+  assert.equal(digest(), updated, "recalled pages differ from the expected writes");
+}
 await barrier("done");
 await pager.close();
 const receipts = await peer.close();
-console.log("RESULT " + JSON.stringify({ phase: "closed", trial: spec.trial, role, reason: peer.reason,
+console.log("RESULT " + JSON.stringify({ phase: "closed", trial: spec.trial, role, sha256: original, updatedSha256: updated, reason: peer.reason,
   receipts: receipts.map(({ channel, sent, received, exitCode }) => ({ channel, sent, received, exitCode })) }));
 process.exit(0);
