@@ -1,6 +1,7 @@
 // One host of a two-host fabric trial. Imports the federated machine with the
 // standard runtime and runs boot, setup, an unpinned compiler workload and the
 // pinned shared-counter proof. Every phase prints both endpoints' counters.
+// spec.commands adds one phase per shell command, run in order in the guest.
 //   node demos/fabric/host.mjs primary|secondary <base64 JSON spec>
 // RDMA queue coordinates travel over this process's stdio (FABRIC-RDMA lines),
 // which scripts/fabric-launch.mjs relays between hosts. Payload uses verbs only.
@@ -64,7 +65,7 @@ async function cpuTimes(vm) {
 
 const bootStart = performance.now();
 const vm = await machine.boot({ kernel, cpus: spec.cpus, memoryMiB: spec.memoryMiB, fabric: {
-  transport, policy: spec.policy, numa: spec.numa, residencyAffinity: spec.residencyAffinity, primaryCpus: spec.primaryCpus, jit: spec.jit ?? false,
+  transport, policy: spec.policy, numa: spec.numa, residencyAffinity: spec.residencyAffinity, placement: spec.placement, modelPath: spec.modelPath, primaryCpus: spec.primaryCpus, jit: spec.jit ?? false,
   bootTimeoutMs: spec.bootTimeoutMs ?? 900_000, log, onOutput: bytes => process.stderr.write(bytes) } });
 try {
   const split = vm.fabric.cpus.secondary[0];
@@ -75,7 +76,10 @@ try {
     const cpu = await cpuTimes(vm);
     const jiffies = cpu.map((v, i) => v - (cpuBefore[i] ?? 0));
     const sum = (from, to) => jiffies.slice(from, to).reduce((s, v) => s + v, 0);
-    emit("RESULT", { phase: name, wallMs, ...extra,
+    // Scheduler placement counters since boot, on kernels that report them.
+    const kwmove = spec.residencyAffinity ? Object.fromEntries([...(await vm.exec("cat", ["/proc/kwmove"])).stdout
+      .matchAll(/((?:residency|policy)_\w+) (\d+)/g)].map(([, key, value]) => [key, Number(value)])) : undefined;
+    emit("RESULT", { phase: name, wallMs, ...extra, kwmove, placement: vm.fabric.placement?.stats(),
       guestBusyJiffies: { primaryHost: sum(0, split), secondaryHost: sum(split, jiffies.length), perCpu: jiffies },
       primary: delta(stats.primary, previous.primary), secondary: delta(stats.secondary, previous.secondary) });
     previous = stats;
@@ -145,6 +149,15 @@ try {
     assert.equal(proof.exitCode, 0, JSON.stringify(proof));
     assert.match(proof.stdout, new RegExp(`CPUs 0 and ${spec.cpus - 1} updated one heap counter to 2048`));
     await phase("pinned", { output: proof.stdout.trim() });
+  }
+
+  for (const [index, command] of (spec.commands ?? []).entries()) {
+    const started = performance.now();
+    const run = await vm.exec("sh", ["-ec", command], { timeout: spec.commandTimeoutMs ?? 3_600_000 });
+    const commandMs = performance.now() - started;
+    assert.equal(run.exitCode, 0, JSON.stringify(run));
+    await phase(`command-${index}`, { command, commandMs, stdoutBytes: Buffer.byteLength(run.stdout),
+      stdoutSha256: createHash("sha256").update(run.stdout).digest("hex") });
   }
 } finally {
   await vm.stop();

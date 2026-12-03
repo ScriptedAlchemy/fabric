@@ -62,7 +62,7 @@ export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fab
     memoryMiB = savedMiB;
   }
   memoryMiB ??= 256;
-  const { transport, assetBase: base, primaryCpus, numa, residencyAffinity, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress } = fabric;
+  const { transport, assetBase: base, primaryCpus, numa, residencyAffinity, placement, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress } = fabric;
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
   const { policy, capabilities, attach } = await prepare(fabric);
   const [bytes, workerSource] = await Promise.all([kernelBytes(kernel, base), readTextAsset("worker/cluster-cpu-worker.js", base)]);
@@ -71,7 +71,7 @@ export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fab
   let vm;
   try {
     vm = await bootClusterKernel(bytes, {
-      cpus, primaryCpus, memoryMiB, restore, signal, numa, residencyAffinity, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress,
+      cpus, primaryCpus, memoryMiB, restore, signal, numa, residencyAffinity, placement, disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress,
       bundledCpuLimit: kernel === undefined && base === undefined ? __UNKERNEL_BUNDLED_CPU_LIMIT__ : undefined,
       peer: { control: peer.control, paging: peer.paging }, attach, workerSource, policy, capabilities,
     });
@@ -92,6 +92,7 @@ export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fab
     cpus: { primary: [0, vm.cluster.primaryCpus - 1], secondary: [vm.cluster.primaryCpus, vm.cluster.primaryCpus + vm.cluster.remoteCpus - 1] },
     stats: vm.cluster.stats,
     ownership: fabricOwnership(vm.cluster.pager, policy, vm.cluster.model),
+    ...(vm.cluster.placement && { placement: vm.cluster.placement }),
     get receipts() { return receipts; },
   };
   return vm;

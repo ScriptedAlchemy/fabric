@@ -306,6 +306,27 @@ One distributed Linux guest compiled Rspack's `css-module-lexer` and four depend
 
 The enabled runs made 121 and 270 residency-based scheduling choices during compilation. The disabled run made zero. The first three residency-kernel comparisons used the same pager and bridge build. The optimized RDMA build booted 60–65% faster than the two earlier affinity runs but took 59–66% longer in Cargo. Mean grant time improved slightly while the number of waits increased about 2.8-fold. The hosts ran concurrent work, so one run cannot establish which change caused the different access pattern. The 20-vCPU single-Spark guest took 8.83 seconds on the same package. This small build still benefits most from staying within one host's memory.
 
+### Learned wake-up placement
+
+The residency kernel moves a waking task to the host that owns its memory once its residency score reaches 4. `placement: "learned"` replaces that fixed threshold with a policy trained while the guest runs. It needs `residencyAffinity: true` and a kernel that exports `kw_fabric_policy` and `kw_fabric_decisions`. Without the option the same kernel applies the fixed threshold.
+
+The kernel decides each wake-up for which an allowed, active, idle CPU exists on the host its score favours. It sums integer weights for the features of that wake-up: the size of the score, whether the task last ran on the favoured host, whether that CPU is the idle one, synchronous and waker-CPU wake-ups, and how often the task was redirected recently. The task moves when the sum exceeds a threshold. One decision in 32 takes the opposite action so that both actions keep producing outcomes. The policy only chooses between Linux's own CPU and that idle CPU, so affinity masks and pinned tasks are obeyed as before.
+
+At the task's next residency sample the kernel logs the decision and whether the task's memory then lay on the host it ran on. Every two seconds the primary reads the log, takes one logistic regression step per record and writes the weights back. A record whose task has since left the chosen host is counted as displaced and skipped. The threshold is `ln(400 µs / mean page wait)` in logits, clamped to ±2. A redirect that turns out wrong costs one migration and a wrong stay costs page waits, so slower pages make the policy redirect sooner. Untrained weights reproduce the fixed threshold.
+
+With `fabric.modelPath` the weights are saved in the page model's row and restored on the next boot of the same kernel and machine shape. That file requires `ownership: "logistic"` on both hosts. `vm.fabric.placement.stats()` reports the examples, the outcomes of greedy and explored decisions per action, the mean page wait and the threshold. `/proc/kwmove` adds `policy_decisions`, `policy_redirects` and `policy_explored`.
+
+To compare the two arms, run `scripts/fabric-launch.mjs` twice with the same kernel. Add these fields to the trial spec of the learned arm, and drop `placement` for the fixed threshold:
+
+```json
+{ "numa": true, "residencyAffinity": true, "placement": "learned",
+  "policy": { "predictor": "off", "compression": "lz4", "ownership": "logistic" },
+  "primary": { "modelPath": "/private/directory/learned.model" },
+  "phases": [], "commands": ["nproc", "cd /tmp/build && ./threads"] }
+```
+
+Each string in `commands` runs in the guest as one timed phase. Its result line carries the command's wall time, a SHA-256 of its output, the `/proc/kwmove` counters and the placement statistics. Give each arm its own `modelPath`, and repeat the learned arm with the same file to measure a restored policy.
+
 ### Interrupt and profiler page placement
 
 The residency kernel aligns the profiler header and separates the two hosts' interrupt words at 64 KiB page boundaries. The Node wake relay checks for pending interrupts before waking local vCPUs. In the first control the secondary recorded 1,108,340 compiler-phase faults on the page containing the disabled profiler header, Linux tick counter and locks. In both retained runs the profiler header dropped out of the five hottest pages. The guest exported all 40 IRQ word addresses, confirming that the two hosts polled disjoint pages.

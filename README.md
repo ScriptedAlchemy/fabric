@@ -243,6 +243,8 @@ await vm.exec("nproc");                     // 40
 console.log(await vm.fabric.stats());       // both endpoints' pager counters
 ```
 
+With the residency kernel, `residencyAffinity: true` lets Linux wake a task on the host that owns its memory. Adding `placement: "learned"` trains that decision from its outcomes while the guest runs, and `vm.fabric.placement` reports the weights and statistics ([details](demos/cluster/BENCHMARKS.md#learned-wake-up-placement)).
+
 `transport` selects how the two fabric streams, guest control and guest paging, travel:
 
 - `{ kind: "auto", directory, exchange, address, device, port, gidIndex, peerAddress }` negotiates before any fabric state exists. Each host offers RDMA only when its verbs port is active, it has a GID, and the remote ships an `rdma-link` for it. If both hosts offer RDMA, they open one reliable-connected queue pair per stream and send a check through each. Both hosts must report success to keep RDMA. Otherwise both use TLS 1.2 (`PSK-AES256-GCM-SHA384`) on two TCP connections to the secondary's `address`, keyed by a random 32-byte session key from the primary. Each stream authenticates as `<session>:<channel>`, so a client without the key cannot connect, and no connection can take the other stream's slot.

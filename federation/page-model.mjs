@@ -55,7 +55,12 @@ export function openPageModel(path, { kernel, cpus, primaryCpus, memoryMiB, numa
     } else if (id !== applicationId) {
       throw new Error("Unrecognized page model file");
     }
-    const row = db.prepare("SELECT identity, p, s, digest FROM model WHERE id=1").get();
+    // Files written before placement learning gain the column here. Earlier
+    // readers name their columns, so they still open the result.
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('model') WHERE name='placement'").get()) {
+      db.exec("ALTER TABLE model ADD COLUMN placement BLOB");
+    }
+    const row = db.prepare("SELECT identity, p, s, digest, placement FROM model WHERE id=1").get();
     let seed;
     if (row) {
       if (identity !== row.identity) throw new Error("Page model belongs to a different kernel or machine shape");
@@ -65,12 +70,17 @@ export function openPageModel(path, { kernel, cpus, primaryCpus, memoryMiB, numa
       seed = { primary, secondary };
     }
     db.exec("COMMIT");
-    const put = db.prepare("INSERT OR REPLACE INTO model(id,identity,p,s,digest) VALUES (1,?,?,?,?)");
+    // A session without a placement learner keeps the stored placement state.
+    const put = db.prepare(`INSERT INTO model(id,identity,p,s,digest,placement) VALUES (1,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET identity=excluded.identity, p=excluded.p, s=excluded.s, digest=excluded.digest,
+        placement=COALESCE(excluded.placement, placement)`);
     return {
       seed,
-      save(primary, secondary) {
+      // Opaque bytes of federation/fabric/placement.mjs, which carry their own version and checksum.
+      placement: row?.placement ? Buffer.from(row.placement) : undefined,
+      save(primary, secondary, placement) {
         validate(primary, secondary, memoryMiB, members);
-        put.run(identity, primary, secondary, checksum(identity, primary, secondary));
+        put.run(identity, primary, secondary, checksum(identity, primary, secondary), placement ?? null);
       },
       close() { db.close(); },
     };

@@ -12,6 +12,7 @@ import { ConsoleRing, ConsoleRingReader } from "../third_party/unkernel/js/core/
 
 import { checkCpuRequest, negotiateCpus } from "./fabric/cpus.mjs";
 import { decodePageModel, openPageModel } from "./page-model.mjs";
+import { placementLoop } from "./fabric/placement.mjs";
 
 const platform = nodePlatform(bundledKernelUrl);
 const now = () => performance.timeOrigin + performance.now();
@@ -100,11 +101,12 @@ function startWorker(source, init, onMessage, onError) {
 }
 
 export async function bootClusterKernel(kernel, {
-  cpus, primaryCpus, memoryMiB, restore, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, disks, modelPath, jit: requestedJit,
+  cpus, primaryCpus, memoryMiB, restore, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, placement, disks, modelPath, jit: requestedJit,
   policy, capabilities, log = console.error, onOutput, onProgress, bootTimeoutMs = 120_000,
 }) {
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
   if (typeof residencyAffinity !== "boolean") throw new TypeError("Expected a boolean residency affinity option");
+  if (placement !== undefined && (placement !== "learned" || !residencyAffinity)) throw new TypeError('Expected placement "learned" together with residencyAffinity');
   if (requestedJit !== undefined && typeof requestedJit !== "boolean") throw new TypeError("Expected a boolean guest JIT option");
   if (typeof workerSource !== "string" || !workerSource) throw new TypeError("Missing cluster CPU worker source");
   if (primaryCpus > availableParallelism()) throw new RangeError("Primary host lacks the requested available cores");
@@ -114,13 +116,13 @@ export async function bootClusterKernel(kernel, {
   const handlers = new Map();
   let vm, pager, stopWaking, closed, bootError;
   let stopping = false;
-  let store, modelTimer, residencyTimer, receiver, modelPending = false, bootReady = false;
+  let store, modelTimer, residencyTimer, learner, receiver, modelPending = false, bootReady = false;
   const modelStatus = { restored: false, checkpoints: 0 };
   const statsWaiters = new Map();
   let statsId = 0;
 
   function saveModel(secondary) {
-    store.save(pager.exportModel(), secondary);
+    store.save(pager.exportModel(), secondary, learner?.bytes());
     modelStatus.checkpoints++;
   }
 
@@ -185,6 +187,10 @@ export async function bootClusterKernel(kernel, {
           WebAssembly.Module.exports(module).some(e => e.kind === "global" && e.name === name)))) {
       throw new Error("Residency affinity needs the two-node wasm32 residency kernel");
     }
+    if (placement && !["kw_fabric_policy", "kw_fabric_decisions"].every(name =>
+      WebAssembly.Module.exports(module).some(e => e.kind === "global" && e.name === name))) {
+      throw new Error("Learned placement needs a residency kernel that exports kw_fabric_policy and kw_fabric_decisions");
+    }
     if (!moduleIsMemory64(module) && memoryMiB > 4096) throw new RangeError("More than 4 GiB requires a memory64 SMP kernel");
 
     async function receiveCpuEvents() {
@@ -245,10 +251,23 @@ export async function bootClusterKernel(kernel, {
               if (typeof pager.residency !== "function") throw new Error("The primary pager lacks residency sampling");
               const table = new Uint8Array(init.memory.buffer, Number(vm.kernel.exports.kw_fabric_residency.value), memoryMiB * 16);
               const epoch = new Uint32Array(init.memory.buffer, Number(vm.kernel.exports.kw_fabric_epoch.value), 1);
+              if (placement) {
+                learner = placementLoop({ memory: init.memory, policy: Number(vm.kernel.exports.kw_fabric_policy.value),
+                  decisions: Number(vm.kernel.exports.kw_fabric_decisions.value), seed: store?.placement });
+              }
               residencyTimer = setInterval(() => {
                 try {
                   table.set(pager.residency());
                   Atomics.add(epoch, 0, 1);
+                  if (learner && !stopping) {
+                    learner.wait("primary", pager.stats());
+                    learner.tick();
+                    // The secondary's counters arrive before the next tick. A group's members are not asked.
+                    if (!hello.members) {
+                      statsWaiters.set(++statsId, counters => { if (counters) learner.wait("secondary", counters); });
+                      channel.send({ type: "stats-request", id: statsId, counters: true });
+                    }
+                  }
                 } catch (error) {
                   clearInterval(residencyTimer);
                   Atomics.store(epoch, 0, 0);
@@ -338,7 +357,7 @@ export async function bootClusterKernel(kernel, {
       if (options.stop) await vm.stop();
       return captured;
     };
-    vm.cluster = { ...(store && { model: modelStatus }), primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus,
+    vm.cluster = { ...(store && { model: modelStatus }), ...(learner && { placement: { stats: learner.stats, weights: learner.weights } }), primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus,
       remoteCapabilities: hello.capabilities, members: hello.members?.map(m => ({ ...m, first: m.first + primaryCpus })), policy, pager, stats, closed };
     const stop = vm.stop.bind(vm);
     vm.stop = async (...args) => { const exit = await stop(...args); await closed; return exit; };
@@ -376,7 +395,8 @@ export async function runClusterSecondary(kernel, {
         break;
       }
       if (start.type === "stats-request") {
-        channel.send({ type: "stats", id: start.id, stats: pager ? endpointStats(pager) : null });
+        // A counters request leaves the per-phase fault profile unread.
+        channel.send({ type: "stats", id: start.id, stats: !pager ? null : start.counters ? pager.stats() : endpointStats(pager) });
         continue;
       }
       if (start.type === "page-model-request" && modelEnabled) {
