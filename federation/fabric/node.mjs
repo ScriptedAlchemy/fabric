@@ -66,16 +66,17 @@ export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fab
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
   const { policy, capabilities, attach } = await prepare(fabric);
   const [bytes, workerSource] = await Promise.all([kernelBytes(kernel, base), readTextAsset("worker/cluster-cpu-worker.js", base)]);
+  if (fabric.reserve !== undefined && (!fabric.members || !Array.isArray(fabric.reserve) || !fabric.reserve.length)) throw new TypeError("CPU reservations need initial group members and at least one named slot");
   if (fabric.members && transport) throw new TypeError("Set the transport on each group member");
-  const peer = fabric.members ? await openGroupPeer(fabric.members, { base, signal }) : await openPeer("primary", transport, { base, signal });
+  const peer = fabric.members ? await openGroupPeer(fabric.members, { base, signal, reserve: fabric.reserve }) : await openPeer("primary", transport, { base, signal });
   let vm;
   try {
     vm = await bootClusterKernel(bytes, {
-      cpus, primaryCpus, memoryMiB, restore, signal, numa: policy.placement === "learned" || numa,
+      cpus, primaryCpus, memoryMiB, restore, signal, numa: Boolean(fabric.reserve) || policy.placement === "learned" || numa,
       residencyAffinity: policy.placement === "learned" || residencyAffinity, placement: policy.placement ?? placement,
       disks, modelPath, jit, bootTimeoutMs, log, onOutput, onProgress,
       bundledCpuLimit: kernel === undefined && base === undefined ? __UNKERNEL_BUNDLED_CPU_LIMIT__ : undefined,
-      peer: { control: peer.control, paging: peer.paging, regionOwners: peer.regionOwners }, attach, workerSource, policy, capabilities,
+      peer: { control: peer.control, paging: peer.paging, regionOwners: peer.regionOwners, addLeaf: peer.addLeaf, abortLeaf: peer.abortLeaf }, attach, workerSource, policy, capabilities,
     });
   } catch (error) {
     await peer.close(error).catch(() => {});
@@ -90,8 +91,18 @@ export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fab
     role: "primary", policy, capabilities, remoteCapabilities: vm.cluster.remoteCapabilities,
     transport: { kind: peer.kind, paging: peer.pagingPath, reason: peer.reason, offers: peer.offers, attempts: peer.attempts },
     ...(vm.cluster.members && { members: vm.cluster.members }),
-    hosts: { primary: vm.cluster.primaryHost, secondary: vm.cluster.remoteHost },
-    cpus: { primary: [0, vm.cluster.primaryCpus - 1], secondary: [vm.cluster.primaryCpus, vm.cluster.primaryCpus + vm.cluster.remoteCpus - 1] },
+    get hosts() { return { primary: vm.cluster.primaryHost, secondary: vm.cluster.remoteHost }; },
+    get cpus() {
+      const primary = [0, vm.cluster.primaryCpus - 1];
+      const limit = vm.cluster.primaryCpus + vm.cluster.remoteCpus;
+      if (!vm.cluster.addLeaf) return { primary, secondary: [vm.cluster.primaryCpus, limit - 1] };
+      const ranges = vm.cluster.members.map(m => [m.first, m.first + m.count - 1]);
+      return { primary, ranges, ...(ranges.at(-1)[1] === limit - 1 && { secondary: [vm.cluster.primaryCpus, limit - 1] }) };
+    },
+    ...(vm.cluster.addLeaf && {
+      addLeaf: vm.cluster.addLeaf, onlineLeaf: vm.cluster.onlineLeaf,
+      reserved: fabric.reserve.map(({ slot, cpus }) => ({ slot, cpus })),
+    }),
     stats: vm.cluster.stats,
     ownership: fabricOwnership(vm.cluster.pager, policy, vm.cluster.model),
     ...(vm.cluster.placement && { placement: vm.cluster.placement }),

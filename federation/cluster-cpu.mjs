@@ -11,6 +11,7 @@ import { bundledBoot, createKernelOn, loadKernelModule, moduleIsMemory64 } from 
 import { nodePlatform } from "#unkernel-platform";
 import { ConsoleRing, ConsoleRingReader } from "../third_party/unkernel/js/core/console-ring.ts";
 
+import { reservedCpuSlots } from "./fabric/cpu-slots.mjs";
 import { checkCpuRequest, negotiateCpus } from "./fabric/cpus.mjs";
 import { decodePageModel, openPageModel } from "./page-model.mjs";
 import { legacyPolicyStride, memberIdentities, placementLayout, placementLoop } from "./fabric/placement.mjs";
@@ -167,6 +168,7 @@ export async function bootClusterKernel(kernel, {
     const layoutMembers = hello.members && [...hello.members, ...reserved];
     const capacity = hello.cores + reserved.reduce((sum, m) => sum + m.count, 0);
     ({ cpus, primaryCpus } = negotiateCpus(cpus, primaryCpus ?? (hello.members && cpus !== undefined ? cpus - capacity : undefined), availableParallelism(), capacity));
+    checkCpuRequest(cpus, primaryCpus, memoryMiB);
     const bootCpus = primaryCpus + (hello.members ? hello.cores : cpus - primaryCpus);
     if (reserved.length && (restore || !numa)) throw new Error("Reserved CPU slots require a fresh NUMA boot");
     if (hello.members && cpus - primaryCpus !== capacity) throw new RangeError("Requested vCPUs differ from the admitted member layout");
@@ -393,8 +395,11 @@ export async function bootClusterKernel(kernel, {
       if (options.stop) await vm.stop();
       return captured;
     };
-    vm.cluster = { ...(store && { model: modelStatus }), ...(learner && { placement: { stats: () => ({ ...learner.stats(), publication: publisher.stats(), ...(owners && { owners: owners.stats() }) }), strata: learner.strata } }), primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus,
-      remoteCapabilities: hello.capabilities, members: hello.members?.map(m => ({ ...m, first: m.first + primaryCpus })), policy, pager, stats, closed };
+    const active = hello.members?.map(m => ({ ...m, first: m.first + primaryCpus }));
+    vm.cluster = { ...(reserved.length && reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, hasWorker: cpu => handlers.has(cpu), bootTimeoutMs })),
+      ...(store && { model: modelStatus }), ...(learner && { placement: { stats: () => ({ ...learner.stats(), publication: publisher.stats(), ...(owners && { owners: owners.stats() }) }), strata: learner.strata } }), primaryHost: hostname(), get remoteHost() { return active ? active.map(m => m.host).join(", ") : hello.host; }, primaryCpus,
+      get remoteCpus() { return active ? active.reduce((sum, m) => sum + m.count, 0) : cpus - primaryCpus; },
+      remoteCapabilities: hello.capabilities, members: active, policy, pager, stats, closed };
     const stop = vm.stop.bind(vm);
     vm.stop = async (...args) => { const exit = await stop(...args); await closed; return exit; };
     return vm;
@@ -436,7 +441,9 @@ export async function runClusterSecondary(kernel, {
         if (pager && start.counters) {
           const { waitNs, waited } = pager.stats();
           stats = { waitNs, waited };
-        } else if (pager) stats = endpointStats(pager);
+        } else if (pager) {
+          stats = { ...endpointStats(pager), workerCpus: workers.map((_, i) => memberFirst + i) };
+        }
         channel.send({ type: "stats", id: start.id, stats });
         continue;
       }
