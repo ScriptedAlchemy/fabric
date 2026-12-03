@@ -79,10 +79,12 @@ export async function runCommand(boot, hostName, command, args = [], options = {
     emit("booted", { bootMs, placement: where });
     signal?.throwIfAborted();
     emit("exec", { command, args });
+    const beforeExec = vm.fabric?.policy?.measurePhases ? await vm.fabric.stats() : undefined;
     const execStarted = performance.now();
     const result = await exec(command, args, { input, env, cwd, user });
     const execMs = ms(execStarted);
-    const fabricInfo = vm.fabric && { policy: vm.fabric.policy, stats: await vm.fabric.stats().catch(() => undefined) };
+    const fabricInfo = vm.fabric && { policy: vm.fabric.policy, ...(beforeExec && { beforeExec }),
+      stats: await vm.fabric.stats().catch(() => undefined) };
     const stopMs = await stop();
     return { command, args, exitCode: result.exitCode, signal: result.signal, stdout: result.stdout, stderr: result.stderr,
       placement: where, timing: { bootMs, execMs, stopMs, totalMs: ms(started) },

@@ -67,6 +67,14 @@ test("run() names both hosts and the negotiated transport of a fabric guest", as
   assert.deepEqual(result.placement.hosts, [{ name: "a", role: "primary", cpus: [0, 1] }, { name: "b", role: "secondary", cpus: [2, 3] }]);
   assert.deepEqual(result.placement.transport, { kind: "rdma", reason: "both offered" });
   assert.deepEqual(result.fabric.stats, { primary: { sent: 1 }, secondary: { sent: 2 } });
+  assert.equal(result.fabric.beforeExec, undefined);
+  fabric.policy.measurePhases = true;
+  let ran = false;
+  fabric.stats = async () => ({ primary: { sent: ran ? 9 : 2 } });
+  const profiled = fakeBoot({ fabric, exec: async () => { ran = true; return { exitCode: 0 }; } });
+  const phases = await runCommand(profiled.boot, "a", "true", [], { cpus: 4, fabric: {} });
+  assert.equal(phases.fabric.beforeExec.primary.sent, 2);
+  assert.equal(phases.fabric.stats.primary.sent, 9);
 });
 
 test("run() releases the guest when the command fails or is aborted", async () => {

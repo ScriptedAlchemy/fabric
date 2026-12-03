@@ -24,6 +24,7 @@ export function normalizePolicy(policy = {}) {
   if (p.speculativeOwnership !== undefined && typeof p.speculativeOwnership !== "boolean") throw new TypeError("speculativeOwnership must be a boolean");
   if (p.latencyAware !== undefined && typeof p.latencyAware !== "boolean") throw new TypeError("latencyAware must be a boolean");
   if (p.latencyAware && p.ownership !== "logistic") throw new RangeError("Latency-aware ownership requires online learning");
+  if (p.measurePhases !== undefined && typeof p.measurePhases !== "boolean") throw new TypeError("measurePhases must be a boolean");
   if (typeof p.measure !== "boolean") throw new TypeError("measure must be a boolean");
   if (p.hold !== undefined && p.hold !== "fixed" && p.hold !== "adaptive") throw new RangeError('hold must be "fixed" or "adaptive"');
   if (p.hold === "adaptive" && !p.holdUs) throw new RangeError("An adaptive hold needs holdUs as its ceiling");
