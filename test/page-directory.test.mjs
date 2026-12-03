@@ -197,7 +197,7 @@ test("sampling a memory64-sized directory rejects without allocating a region ta
   await routing;
 });
 
-test("group peer samples the directory worker over its parent port and cancels pending reads on close", { timeout: 5000 }, async t => {
+test("group peer samples the directory process over IPC and cancels pending reads on close", { timeout: 5000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), "uk-hint-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const worker = new URL("../federation/fabric/group-worker.mjs", import.meta.url);

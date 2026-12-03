@@ -1,23 +1,31 @@
-import { parentPort, workerData } from "node:worker_threads";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { joinGroup } from "./group.mjs";
 
 const pending = new Map(), controller = new AbortController();
 let nextId = 0, regionOwners;
-parentPort.on("message", ({ id, value, error, abort, type }) => {
+function abortPending(reason) {
+  controller.abort(reason);
+  for (const job of pending.values()) job.reject(controller.signal.reason);
+  pending.clear();
+}
+process.on("disconnect", () => abortPending(new Error("Fabric directory parent disconnected")));
+process.on("message", ({ id, value, error, abort, type, options }) => {
+  if (type === "start") {
+    run(options).then(result => send({ result }), error => send({ error: error.message }))
+      .finally(() => { if (process.connected) process.disconnect(); });
+    return;
+  }
   if (type === "regionOwners") {
     try {
       if (!regionOwners) throw new Error("Page directory is unavailable for residency sampling");
       const owners = regionOwners();
-      parentPort.postMessage({ type, owners }, [owners.buffer]);
-    } catch (cause) { parentPort.postMessage({ type, error: cause.message }); }
+      send({ type, owners });
+    } catch (cause) { send({ type, error: cause.message }); }
     return;
   }
   if (abort) {
-    controller.abort();
-    for (const job of pending.values()) job.reject(controller.signal.reason);
-    pending.clear();
+    abortPending();
     return;
   }
   const job = pending.get(id);
@@ -27,8 +35,11 @@ parentPort.on("message", ({ id, value, error, abort, type }) => {
   else job.resolve(value);
 });
 
-async function run() {
-  const { directory, members, assetBase } = workerData;
+function send(message) {
+  if (process.connected) process.send(message);
+}
+
+async function run({ directory, members, assetBase }) {
   for (const [index, member] of members.entries()) {
     const transport = member.transport;
     if (!transport.directory && transport.kind !== "unix") {
@@ -38,11 +49,9 @@ async function run() {
     transport.exchange = (channel, coordinates) => new Promise((resolve, reject) => {
       const id = nextId++;
       pending.set(id, { resolve, reject });
-      parentPort.postMessage({ id, index, channel, coordinates });
+      send({ id, index, channel, coordinates });
     });
   }
   return joinGroup({ transport: { kind: "unix", directory }, members, assetBase,
     onRegionOwners(sample) { regionOwners = sample; } }, controller.signal);
 }
-run().then(result => parentPort.postMessage({ result }), error => parentPort.postMessage({ error: error.message }))
-  .finally(() => parentPort.close());
