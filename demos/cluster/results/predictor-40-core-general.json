@@ -1,0 +1,599 @@
+{
+  "runtimeCommit": "1f7ad48484cf97bef7fe52b90ea6b7450f55751a",
+  "scope": "Window-two read-ahead versus demand-only on dynamic two-node fixed residency",
+  "hardware": "Two ASUS GX10 systems (NVIDIA GB10), 20 physical cores per host and 64KiB host page granules. One guest with 40 vCPUs and 16GiB. Direct RoCE RDMA, raw paging, fixed 200\u00b5s hold, no ownership model or model checkpoint.",
+  "method": [
+    "Four sequential fresh boots in window/demand/demand/window order. A single timing observation is one boot and workload run. All inputs, kernel, hardware and verified outputs were identical.",
+    "The completed build disk remained read-only. Cargo built CSS module lexer and its four dependencies, offline with automatic parallelism, in an empty tmpfs target on each boot. Each Cargo-provided .rlib was independently hashed.",
+    "Forty unpinned processes read and hash the same 16MiB file, all processes must succeed. GNU sort used unrestricted affinity and --parallel=40 -S 192M on 262144 deterministically scrambled 56-byte text records, then verified the sorted output against an independently generated digest. Input generation and mount time are excluded from individual workload times.",
+    "Payload sums the bytes sent by both pagers. Mean wait is summed wait time divided by wait count; multiple threads can wait concurrently."
+  ],
+  "runs": [
+    {
+      "id": "mem64-1-window",
+      "mode": "window",
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 2.892907,
+          "payloadGB": 1.715536,
+          "waitsPerSecond": 15910.986,
+          "meanWaitUs": 36.91,
+          "hostLoad1m": [
+            0.59,
+            1.16
+          ],
+          "busyJiffies": [
+            29,
+            31
+          ],
+          "wireBytesSent": 1715535872,
+          "waitNs": 1698913233,
+          "waited": 46029,
+          "prefetched": 24,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 29.847658,
+          "payloadGB": 18.525323,
+          "waitsPerSecond": 17827.663,
+          "meanWaitUs": 47.554,
+          "hostLoad1m": [
+            1.05,
+            1.57
+          ],
+          "busyJiffies": [
+            471,
+            6691
+          ],
+          "wireBytesSent": 18525323264,
+          "waitNs": 25304011588,
+          "waited": 532114,
+          "prefetched": 453,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 3.307543,
+          "payloadGB": 9.3725,
+          "waitsPerSecond": 77167.85,
+          "meanWaitUs": 102.757,
+          "hostLoad1m": [
+            1.92,
+            2.17
+          ],
+          "busyJiffies": [
+            3484,
+            3058
+          ],
+          "wireBytesSent": 9372499968,
+          "waitNs": 26227277969,
+          "waited": 255236,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 1.09222,
+          "payloadGB": 0.289604,
+          "waitsPerSecond": 9647.32,
+          "meanWaitUs": 46.641,
+          "hostLoad1m": [
+            1.71,
+            2.3
+          ],
+          "busyJiffies": [
+            0,
+            152
+          ],
+          "wireBytesSent": 289603584,
+          "waitNs": 491459657,
+          "waited": 10537,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      }
+    },
+    {
+      "id": "mem64-2-demand",
+      "mode": "demand",
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "policy": {
+        "predictor": "off",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 3.00156,
+          "payloadGB": 1.710096,
+          "waitsPerSecond": 15358.348,
+          "meanWaitUs": 36.487,
+          "hostLoad1m": [
+            1.65,
+            2.3
+          ],
+          "busyJiffies": [
+            20,
+            20
+          ],
+          "wireBytesSent": 1710096384,
+          "waitNs": 1682003709,
+          "waited": 46099,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 32.203452,
+          "payloadGB": 28.580512,
+          "waitsPerSecond": 25388.241,
+          "meanWaitUs": 54.775,
+          "hostLoad1m": [
+            1.38,
+            3.16
+          ],
+          "busyJiffies": [
+            1117,
+            7298
+          ],
+          "wireBytesSent": 28580511744,
+          "waitNs": 44783553861,
+          "waited": 817589,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 2.152343,
+          "payloadGB": 5.615124,
+          "waitsPerSecond": 70267.621,
+          "meanWaitUs": 99.29,
+          "hostLoad1m": [
+            1.91,
+            3.16
+          ],
+          "busyJiffies": [
+            2060,
+            2032
+          ],
+          "wireBytesSent": 5615124480,
+          "waitNs": 15016604937,
+          "waited": 151240,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 2.922659,
+          "payloadGB": 1.440612,
+          "waitsPerSecond": 14387.243,
+          "meanWaitUs": 49.756,
+          "hostLoad1m": [
+            1.69,
+            3.28
+          ],
+          "busyJiffies": [
+            159,
+            188
+          ],
+          "wireBytesSent": 1440612352,
+          "waitNs": 2092192334,
+          "waited": 42049,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      }
+    },
+    {
+      "id": "mem64-3-demand",
+      "mode": "demand",
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "policy": {
+        "predictor": "off",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 2.95998,
+          "payloadGB": 1.729102,
+          "waitsPerSecond": 15733.554,
+          "meanWaitUs": 32.396,
+          "hostLoad1m": [
+            1.69,
+            3.18
+          ],
+          "busyJiffies": [
+            31,
+            19
+          ],
+          "wireBytesSent": 1729101824,
+          "waitNs": 1508697030,
+          "waited": 46571,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 26.652402,
+          "payloadGB": 15.441461,
+          "waitsPerSecond": 16637.112,
+          "meanWaitUs": 42.837,
+          "hostLoad1m": [
+            1.98,
+            4.1
+          ],
+          "busyJiffies": [
+            504,
+            5787
+          ],
+          "wireBytesSent": 15441461248,
+          "waitNs": 18994752688,
+          "waited": 443419,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 2.090879,
+          "payloadGB": 5.724635,
+          "waitsPerSecond": 73265.355,
+          "meanWaitUs": 90.578,
+          "hostLoad1m": [
+            1.98,
+            4.1
+          ],
+          "busyJiffies": [
+            2243,
+            1953
+          ],
+          "wireBytesSent": 5724635136,
+          "waitNs": 13875481250,
+          "waited": 153189,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 2.503853,
+          "payloadGB": 1.270874,
+          "waitsPerSecond": 15012.862,
+          "meanWaitUs": 45.602,
+          "hostLoad1m": [
+            1.67,
+            3.79
+          ],
+          "busyJiffies": [
+            120,
+            188
+          ],
+          "wireBytesSent": 1270874112,
+          "waitNs": 1714176734,
+          "waited": 37590,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      }
+    },
+    {
+      "id": "mem64-4-window",
+      "mode": "window",
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "policy": {
+        "predictor": "window",
+        "window": 2,
+        "ownership": "off",
+        "compression": "off",
+        "measure": true,
+        "placement": "residency",
+        "holdUs": 200
+      },
+      "cpus": {
+        "primary": [
+          0,
+          19
+        ],
+        "secondary": [
+          20,
+          39
+        ]
+      },
+      "coldLibrarySHA256": {
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "shaReadersOutputSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37",
+      "sortOutputSha256": "28e200efeaf834b22e0d494d2c8c37fac8845f11e00ec4f8d922a826458b9b9e",
+      "phases": {
+        "boot": {
+          "seconds": 2.907675,
+          "payloadGB": 1.670644,
+          "waitsPerSecond": 15369.669,
+          "meanWaitUs": 35.665,
+          "hostLoad1m": [
+            1.78,
+            3.56
+          ],
+          "busyJiffies": [
+            25,
+            12
+          ],
+          "wireBytesSent": 1670643712,
+          "waitNs": 1593884947,
+          "waited": 44690,
+          "prefetched": 22,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "cargo": {
+          "seconds": 30.700552,
+          "payloadGB": 18.167431,
+          "waitsPerSecond": 17032.3,
+          "meanWaitUs": 45.83,
+          "hostLoad1m": [
+            1.45,
+            2.85
+          ],
+          "busyJiffies": [
+            553,
+            6438
+          ],
+          "wireBytesSent": 18167431168,
+          "waitNs": 23964785381,
+          "waited": 522901,
+          "prefetched": 453,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "shaReaders": {
+          "seconds": 2.656511,
+          "payloadGB": 6.689063,
+          "waitsPerSecond": 72415.655,
+          "meanWaitUs": 89.625,
+          "hostLoad1m": [
+            1.41,
+            3.34
+          ],
+          "busyJiffies": [
+            2209,
+            2540
+          ],
+          "wireBytesSent": 6689062912,
+          "waitNs": 17241511672,
+          "waited": 192373,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        },
+        "sort": {
+          "seconds": 1.04841,
+          "payloadGB": 0.265159,
+          "waitsPerSecond": 8427.047,
+          "meanWaitUs": 55.814,
+          "hostLoad1m": [
+            1.28,
+            3.23
+          ],
+          "busyJiffies": [
+            3,
+            132
+          ],
+          "wireBytesSent": 265158656,
+          "waitNs": 493113184,
+          "waited": 8835,
+          "prefetched": 0,
+          "ownershipPredictions": 0,
+          "ownershipAudited": 0,
+          "ownershipCorrect": 0,
+          "ownershipMlObserved": 0,
+          "ownershipMlEvaluated": 0,
+          "ownershipMlBrierSum": 0
+        }
+      }
+    }
+  ],
+  "medians": {
+    "demand": {
+      "boot": {
+        "seconds": 2.98077,
+        "payloadGB": 1.719599,
+        "waited": 46335.0,
+        "meanWaitUs": 34.4415,
+        "prefetched": 0.0
+      },
+      "cargo": {
+        "seconds": 29.427927,
+        "payloadGB": 22.010987,
+        "waited": 630504.0,
+        "meanWaitUs": 48.806,
+        "prefetched": 0.0
+      },
+      "shaReaders": {
+        "seconds": 2.121611,
+        "payloadGB": 5.66988,
+        "waited": 152214.5,
+        "meanWaitUs": 94.934,
+        "prefetched": 0.0
+      },
+      "sort": {
+        "seconds": 2.713256,
+        "payloadGB": 1.355743,
+        "waited": 39819.5,
+        "meanWaitUs": 47.679,
+        "prefetched": 0.0
+      }
+    },
+    "window": {
+      "boot": {
+        "seconds": 2.900291,
+        "payloadGB": 1.69309,
+        "waited": 45359.5,
+        "meanWaitUs": 36.2875,
+        "prefetched": 23.0
+      },
+      "cargo": {
+        "seconds": 30.274105,
+        "payloadGB": 18.346377,
+        "waited": 527507.5,
+        "meanWaitUs": 46.692,
+        "prefetched": 453.0
+      },
+      "shaReaders": {
+        "seconds": 2.982027,
+        "payloadGB": 8.030781,
+        "waited": 223804.5,
+        "meanWaitUs": 96.191,
+        "prefetched": 0.0
+      },
+      "sort": {
+        "seconds": 1.070315,
+        "payloadGB": 0.277381,
+        "waited": 9686.0,
+        "meanWaitUs": 51.2275,
+        "prefetched": 0.0
+      }
+    }
+  }
+}
