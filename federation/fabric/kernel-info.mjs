@@ -55,15 +55,17 @@ function sectionOf(kernel, name) {
 
 /**
  * Whether a kernel bundle carries the late CPU bring-up trigger
- * (/proc/kw_cpu_online): its `unkernel.cpu-online` section holds version 1.
+ * (/proc/kw_cpu_online). Version 2 also handles a cold CPU entering through
+ * the resume entry of a restored SDK worker.
  * Only a `--cpu-online` build writes it. This says the kernel can bring a
  * reserved CPU online, not that a given guest booted with any in reserve.
  */
-export function kernelSupportsCpuOnline(kernel) {
+export function kernelSupportsCpuOnline(kernel, { afterRestore = false } = {}) {
   const section = sectionOf(kernel, "unkernel.cpu-online");
   if (!section) return false;
   if (section.byteLength !== 4) throw new Error("Invalid CPU online marker in kernel bundle");
-  return new DataView(section.buffer, section.byteOffset, 4).getUint32(0, true) === 1;
+  const version = new DataView(section.buffer, section.byteOffset, 4).getUint32(0, true);
+  return version === 2 || (!afterRestore && version === 1);
 }
 
 /** The kernel command line bundled with a kernel (its `unkernel.cmdline` section), if any. */

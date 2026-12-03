@@ -3,7 +3,8 @@ import { createKernel, loadBytes } from "unkernel";
 import { bootClusterKernel, endpointStats, runClusterSecondary } from "../cluster-cpu.mjs";
 import { readAsset, readTextAsset } from "./assets.mjs";
 import { probeCapabilities, requireCapabilities } from "./capabilities.mjs";
-import { onlineCpu, onlineCpusCmdline } from "./cpu-online.mjs";
+import { kernelSupportsCpuOnline } from "./kernel-info.mjs";
+import { CpuOnlineError, onlineCpu, onlineCpusCmdline } from "./cpu-online.mjs";
 import { checkCpuRequest } from "./cpus.mjs";
 import { FabricUnavailableError } from "./errors.mjs";
 import { loadAddon } from "./native.mjs";
@@ -52,8 +53,14 @@ export async function boot(kernel, { cpus, onlineCpus, ...options } = {}) {
   }
   kernel ??= await readAsset("unkernel.wasm");
   if (onlineCpus === undefined) {
+    if (!options.restore) return createKernel({ ...options, kernel, worker: true, cpus });
+    if (!(kernel instanceof WebAssembly.Module)) kernel = await loadBytes(kernel);
+    const supportsColdStart = kernelSupportsCpuOnline(kernel, { afterRestore: true });
     const vm = await createKernel({ ...options, kernel, worker: true, cpus });
-    if (options.restore) vm.onlineCpu = cpu => onlineCpu(vm, cpu);
+    vm.onlineCpu = async cpu => {
+      if (!supportsColdStart) throw new CpuOnlineError("unsupported", cpu, "adding an offline CPU after local restore needs a version-2 CPU-online kernel");
+      return onlineCpu(vm, cpu);
+    };
     return vm;
   }
   if (!(kernel instanceof WebAssembly.Module)) kernel = await loadBytes(kernel);

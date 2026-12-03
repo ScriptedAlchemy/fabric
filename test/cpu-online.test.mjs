@@ -78,8 +78,12 @@ test("a kernel's cpu-online marker is read from bytes or a module, by version", 
   assert.equal(kernelSupportsCpuOnline(marked), true);
   assert.equal(kernelSupportsCpuOnline(new WebAssembly.Module(marked)), true);
   assert.equal(kernelSupportsCpuOnline(new WebAssembly.Module(plain)), false);
-  // A later, incompatible trigger would carry another version.
-  assert.equal(kernelSupportsCpuOnline(new Uint8Array([...plain, ...section("unkernel.cpu-online", [2, 0, 0, 0])])), false);
+  const guarded = new Uint8Array([...plain, ...section("unkernel.cpu-online", [2, 0, 0, 0])]);
+  assert.equal(kernelSupportsCpuOnline(guarded), true);
+  assert.equal(kernelSupportsCpuOnline(new WebAssembly.Module(guarded), { afterRestore: true }), true);
+  assert.equal(kernelSupportsCpuOnline(marked, { afterRestore: true }), false);
+  assert.equal(kernelSupportsCpuOnline(plain, { afterRestore: true }), false);
+  assert.equal(kernelSupportsCpuOnline(new Uint8Array([...plain, ...section("unkernel.cpu-online", [3, 0, 0, 0])])), false);
   assert.throws(() => kernelSupportsCpuOnline(new Uint8Array([...plain, ...section("unkernel.cpu-online", [1, 0])])), /Invalid CPU online marker/);
   assert.equal(kernelSupportsCpuOnline(new URL("http://x/unkernel.wasm")), false);
 });
