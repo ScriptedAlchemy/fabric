@@ -36,6 +36,10 @@ assert.equal(nodes.length, count);
 const regions = calibrated.owners.regionsByOwner;
 assert.equal(regions.length, count + 1);
 assert.equal(regions.reduce((sum, value) => sum + value, 0), placement.memoryMiB * 16);
+const endpoints = snapshot => [snapshot.primary, ...snapshot.secondary.members.map(peer => peer.stats)];
+const beforeExec = endpoints(fabric.beforeExec), afterExec = endpoints(fabric.stats);
+assert.equal(beforeExec.length, count);
+assert.equal(afterExec.length, count);
 const members = selected.map((member, i) => {
   const { role, cpus, link, paging } = placement.hosts[i];
   assert.equal(nodes[i].id, i);
@@ -47,7 +51,12 @@ const members = selected.map((member, i) => {
     return { channel, sent, received, exitCode };
   });
   if (i > 0) assert.ok(traffic.some(row => row.channel === "paging"));
-  return { member, role, cpus, linuxMemoryKiB: nodes[i].memoryKiB, link, paging, traffic,
+  const pagerDelta = Object.fromEntries(["wireBytesSent", "waitNs", "waited"].map(key => {
+    const value = afterExec[i][key] - beforeExec[i][key];
+    assert.ok(Number.isSafeInteger(value) && value >= 0);
+    return [key, value];
+  }));
+  return { member, role, cpus, pagerDelta, linuxMemoryKiB: nodes[i].memoryKiB, link, paging, traffic,
     faultWaitUs: calibrated.waitUs[i], exclusiveRegions: regions[i + 1], outcomeScore: calibrated.outcomeScores[i] };
 });
 const onlineCpus = members.reduce((sum, { cpus }) => sum + cpus[1] - cpus[0] + 1, 0);
