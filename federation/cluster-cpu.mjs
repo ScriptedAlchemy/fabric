@@ -191,6 +191,7 @@ export async function bootClusterKernel(kernel, {
       WebAssembly.Module.exports(module).some(e => e.kind === "global" && e.name === name))) {
       throw new Error("Learned placement needs a residency kernel that exports kw_fabric_policy and kw_fabric_decisions");
     }
+    if (placement && hello.members) throw new Error("Learned placement prices two hosts and does not support a member group");
     if (!moduleIsMemory64(module) && memoryMiB > 4096) throw new RangeError("More than 4 GiB requires a memory64 SMP kernel");
 
     async function receiveCpuEvents() {
@@ -262,11 +263,9 @@ export async function bootClusterKernel(kernel, {
                   if (learner && !stopping) {
                     learner.wait("primary", pager.stats());
                     learner.tick();
-                    // The secondary's counters arrive before the next tick. A group's members are not asked.
-                    if (!hello.members) {
-                      statsWaiters.set(++statsId, counters => { if (counters) learner.wait("secondary", counters); });
-                      channel.send({ type: "stats-request", id: statsId, counters: true });
-                    }
+                    // The secondary's counters arrive before the next tick.
+                    statsWaiters.set(++statsId, counters => { if (counters) learner.wait("secondary", counters); });
+                    channel.send({ type: "stats-request", id: statsId, counters: true });
                   }
                 } catch (error) {
                   clearInterval(residencyTimer);
@@ -357,7 +356,7 @@ export async function bootClusterKernel(kernel, {
       if (options.stop) await vm.stop();
       return captured;
     };
-    vm.cluster = { ...(store && { model: modelStatus }), ...(learner && { placement: { stats: learner.stats, weights: learner.weights } }), primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus,
+    vm.cluster = { ...(store && { model: modelStatus }), ...(learner && { placement: { stats: learner.stats, strata: learner.strata } }), primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus,
       remoteCapabilities: hello.capabilities, members: hello.members?.map(m => ({ ...m, first: m.first + primaryCpus })), policy, pager, stats, closed };
     const stop = vm.stop.bind(vm);
     vm.stop = async (...args) => { const exit = await stop(...args); await closed; return exit; };

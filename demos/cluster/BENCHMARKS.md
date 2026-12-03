@@ -306,26 +306,72 @@ One distributed Linux guest compiled Rspack's `css-module-lexer` and four depend
 
 The enabled runs made 121 and 270 residency-based scheduling choices during compilation. The disabled run made zero. The first three residency-kernel comparisons used the same pager and bridge build. The optimized RDMA build booted 60–65% faster than the two earlier affinity runs but took 59–66% longer in Cargo. Mean grant time improved slightly while the number of waits increased about 2.8-fold. The hosts ran concurrent work, so one run cannot establish which change caused the different access pattern. The 20-vCPU single-Spark guest took 8.83 seconds on the same package. This small build still benefits most from staying within one host's memory.
 
-### Learned wake-up placement
+### Cost-based wake-up placement
 
-The residency kernel moves a waking task to the host that owns its memory once its residency score reaches 4. `placement: "learned"` replaces that fixed threshold with a policy trained while the guest runs. It needs `residencyAffinity: true` and a kernel that exports `kw_fabric_policy` and `kw_fabric_decisions`. Without the option the same kernel applies the fixed threshold.
+The residency kernel moves a waking task to the host that owns its memory once its residency score reaches 4. `placement: "learned"` replaces that fixed threshold with prices. This option is experimental and this section reports no measurements. It needs `residencyAffinity: true`, exactly two hosts, and a kernel that exports `kw_fabric_policy` and `kw_fabric_decisions`. Without the option the same kernel applies the fixed threshold.
 
-The kernel decides each wake-up for which an allowed, active, idle CPU exists on the host its score favours. It sums integer weights for the features of that wake-up: the size of the score, whether the task last ran on the favoured host, whether that CPU is the idle one, synchronous and waker-CPU wake-ups, and how often the task was redirected recently. The task moves when the sum exceeds a threshold. One decision in 32 takes the opposite action so that both actions keep producing outcomes. The policy only chooses between Linux's own CPU and that idle CPU, so affinity masks and pinned tasks are obeyed as before.
+The kernel prices a wake-up only when Linux chose a CPU on one host, the task's score favours the other host, and an allowed, active, idle CPU exists there. Affinity masks and pinned tasks are obeyed as before. Each price is an integer number of microseconds.
 
-At the task's next residency sample the kernel logs the decision and whether the task's memory then lay on the host it ran on. Every two seconds the primary reads the log, takes one logistic regression step per record and writes the weights back. A record whose task has since left the chosen host is counted as displaced and skipped. The threshold is `ln(400 µs / mean page wait)` in logits, clamped to ±2. A redirect that turns out wrong costs one migration and a wrong stay costs page waits, so slower pages make the policy redirect sooner. Untrained weights reproduce the fixed threshold.
+```text
+stay = |score| × fault_weight / 256 × wait_us[memory's host][chosen host] + rq_weight × runnable tasks on the chosen CPU
+move = migrate_cost + hysteresis
+```
 
-With `fabric.modelPath` the weights are saved in the page model's row and restored on the next boot of the same kernel and machine shape. That file requires `ownership: "logistic"` on both hosts. `vm.fabric.placement.stats()` reports the examples, the outcomes of greedy and explored decisions per action, the mean page wait and the threshold. `/proc/kwmove` adds `policy_decisions`, `policy_redirects` and `policy_explored`.
+The task moves when `stay > move + margin`. The inputs are these:
 
-To compare the two arms, run `scripts/fabric-launch.mjs` twice with the same kernel. Add these fields to the trial spec of the learned arm, and drop `placement` for the fixed threshold:
+| Input | Source | Default |
+| --- | --- | --- |
+| `score` | The task's decaying residency score. One unit is one sampled 64 KiB region that the other host owns exclusively. A writable region counts twice. | |
+| `wait_us` | Mean demand-to-grant time of the faulting host's pager since the previous two-second tick, per direction. The primary's waits price memory on the secondary and the reverse. | 0 until measured |
+| `fault_weight` | Page waits expected per unit of score, in 1/256. | 256 |
+| `migrate_cost` | Cost of starting the task on the other host: three page waits at 400 µs for the kernel state that follows it. | 1,200 µs |
+| `margin` | How much more staying must cost. | 300 µs |
+| `rq_weight` | Delay behind each task that is runnable on the chosen CPU: Linux's 0.7 ms base slice. | 700 µs |
+| `dwell_jiffies` | Time after a move during which `hysteresis` applies. The default is one residency sampling period at the guest's 100 Hz tick. | 200 |
+
+The defaults are uncalibrated. At a 400 µs page wait they move a task at a score of 4, as the fixed rule does. A slower link moves a task at a lower score and a faster link at a higher one.
+
+A missing input keeps Linux's choice. The kernel does not price a wake-up whose score is 0 or whose direction has no measured wait. Page latency alone never moves a task, because a score of 0 means no memory of the task was sampled on either host. `hysteresis` is larger than any `stay` price, so a task that moved within the dwell is held.
+
+The score has one sign. It cannot count memory on the chosen host that a move would leave behind, so `move` has no page-wait term.
+
+#### Calibration by stratum
+
+The kernel assigns each priced wake-up to one of 48 strata. A stratum combines three things: the sign and size of `stay − migrate_cost − margin` (below 64 µs, then from 64, 256, 1,024, 4,096 and 16,384 µs), whether the chosen CPU has runnable tasks, and whether the task moved within the dwell. One decision in 32 takes the opposite action, so each stratum collects outcomes of both actions.
+
+At the task's next residency sample the kernel logs the stratum, the action, whether the action was explored, and an outcome bit. The bit says whether the sample favoured the host the task then ran on. This label is a proxy for locality. It does not measure the time the task waited for pages, and a task that stayed and pulled its memory over also scores as good. Samples with a score of 0 are not logged. The primary skips a record whose task has since left the chosen host.
+
+Every two seconds the primary reads the log and updates decayed counts of good and total outcomes per stratum and action. Counts decay by 0.1% per tick. The primary overrides the prices in a stratum only when both actions have at least 20 outcomes there and the 95% Wilson intervals of the two rates do not overlap. The action with the higher rate then applies to that stratum, including a stratum inside the dwell. The override lapses when the evidence fades.
+
+Accept or reject the policy by wall time and page wait on hardware. The outcome label cannot show a speedup.
+
+#### Reports and state
+
+`vm.fabric.placement.stats()` reports the logged outcomes, the mean wait that each host's faults saw (`waitUs.primary`, `waitUs.secondary`), and the coefficients. `vm.fabric.placement.strata()` lists each stratum that has outcomes, with greedy and explored counts per action and the override. `/proc/kwmove` reports `policy_decisions`, `policy_redirects`, `policy_explored` and `policy_hysteresis`. The last one counts decisions that the prices favoured and the dwell held.
+
+With `fabric.modelPath` the counts and coefficients are saved in the page model's row. The next boot of the same kernel and machine shape restores them. That file requires `ownership: "logistic"` on both hosts. A row written by the earlier learned policy still opens and starts with empty strata. The page waits are measured again on every boot.
+
+#### Run the four arms
+
+Run `scripts/fabric-launch.mjs` once per arm with the same kernel, transport and commands. Each arm adds these fields to the trial spec:
+
+| Arm | Trial spec fields |
+| --- | --- |
+| Linux only | `"numa": true, "residencyAffinity": false` |
+| Fixed locality | `"numa": true, "residencyAffinity": true` |
+| Cost-based, cold | `"numa": true, "residencyAffinity": true, "placement": "learned"`, and a new `modelPath` |
+| Cost-based, restored | The same fields as the cold arm, with the `modelPath` file that the cold arm wrote |
+
+The cost-based arms use this form:
 
 ```json
 { "numa": true, "residencyAffinity": true, "placement": "learned",
   "policy": { "predictor": "off", "compression": "lz4", "ownership": "logistic" },
-  "primary": { "modelPath": "/private/directory/learned.model" },
+  "primary": { "modelPath": "/private/directory/placement.model" },
   "phases": [], "commands": ["nproc", "cd /tmp/build && ./threads"] }
 ```
 
-Each string in `commands` runs in the guest as one timed phase. Its result line carries the command's wall time, a SHA-256 of its output, the `/proc/kwmove` counters and the placement statistics. Give each arm its own `modelPath`, and repeat the learned arm with the same file to measure a restored policy.
+Keep `policy` identical across the four arms, because `ownership: "logistic"` changes paging by itself. Each string in `commands` runs in the guest as one timed phase. The result line of a phase carries the command's wall time, a SHA-256 of its output, both hosts' pager counters and the `/proc/kwmove` counters. In the cost-based arms the line also carries the placement statistics, the waits per direction and the strata table. Compare `commandMs`, `waited` and `waitNs` across arms.
 
 ### Interrupt and profiler page placement
 

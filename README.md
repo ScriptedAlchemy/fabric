@@ -243,7 +243,7 @@ await vm.exec("nproc");                     // 40
 console.log(await vm.fabric.stats());       // both endpoints' pager counters
 ```
 
-With the residency kernel, `residencyAffinity: true` lets Linux wake a task on the host that owns its memory. Adding `placement: "learned"` trains that decision from its outcomes while the guest runs, and `vm.fabric.placement` reports the weights and statistics ([details](demos/cluster/BENCHMARKS.md#learned-wake-up-placement)).
+With the residency kernel, `residencyAffinity: true` lets Linux wake a task on the host that owns its memory. Adding the experimental `placement: "learned"` prices staying against moving from the measured page wait and calibrates that decision from its outcomes while the guest runs. `vm.fabric.placement` reports the statistics and the strata table ([details](demos/cluster/BENCHMARKS.md#cost-based-wake-up-placement)).
 
 `transport` selects how the two fabric streams, guest control and guest paging, travel:
 

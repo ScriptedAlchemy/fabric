@@ -79,7 +79,7 @@ try {
     // Scheduler placement counters since boot, on kernels that report them.
     const kwmove = spec.residencyAffinity ? Object.fromEntries([...(await vm.exec("cat", ["/proc/kwmove"])).stdout
       .matchAll(/((?:residency|policy)_\w+) (\d+)/g)].map(([, key, value]) => [key, Number(value)])) : undefined;
-    emit("RESULT", { phase: name, wallMs, ...extra, kwmove, placement: vm.fabric.placement?.stats(),
+    emit("RESULT", { phase: name, wallMs, ...extra, kwmove, placement: vm.fabric.placement && { ...vm.fabric.placement.stats(), strata: vm.fabric.placement.strata() },
       guestBusyJiffies: { primaryHost: sum(0, split), secondaryHost: sum(split, jiffies.length), perCpu: jiffies },
       primary: delta(stats.primary, previous.primary), secondary: delta(stats.secondary, previous.secondary) });
     previous = stats;

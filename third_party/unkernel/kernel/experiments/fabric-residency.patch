@@ -11,7 +11,7 @@
  LDFLAGS_vmlinux += --export-if-defined=kw_secondary_resume
 --- a/arch/wasm/include/asm/processor.h
 +++ b/arch/wasm/include/asm/processor.h
-@@ -26,6 +26,36 @@
+@@ -26,6 +26,43 @@
  #ifndef __ASSEMBLER__
  
  struct task_struct;
@@ -21,19 +21,26 @@
 +extern u32 kw_fabric_epoch;
 +
 +/*
-+ * The learned placement policy. Only the host writes it; while enabled is 0
-+ * the fixed residency threshold decides. Weights and threshold are Q8 logits
-+ * that redirecting a waking task to the node owning its memory is right.
++ * Prices for cost-based wake-up placement (fabric_idle_cpu()), in
++ * microseconds. Only the host writes them; while enabled is 0 the fixed
++ * residency threshold decides.
 + */
++#define KW_FABRIC_STRATA	48
 +struct kw_fabric_policy {
 +	u32 enabled;
-+	s32 threshold;
 +	u32 explore_shift;	/* 1 decision in 2^shift takes the other action */
-+	s16 weight[16];		/* one per feature bit of a decision */
++	u32 migrate_cost;	/* starting the task on the other node */
++	u32 fault_weight;	/* Q8 page waits per unit of residency score */
++	u32 rq_weight;		/* each task runnable on the CPU Linux chose */
++	u32 margin;		/* staying must cost this much more than moving */
++	u32 dwell_jiffies;	/* a task that moved is held this long */
++	u32 wait_us[2][2];	/* mean page wait [data node][faulting node], 0 unknown */
++	u8 override[KW_FABRIC_STRATA];	/* 0 the prices decide, 1 move, 2 stay */
 +} __aligned(65536);
 +extern struct kw_fabric_policy kw_fabric_policy;
 +
-+/* thread.fabric_decision: feature bits 0-15, then the action taken. */
++/* thread.fabric_decision: the stratum in bits 0-5, then the action taken. */
++#define KW_FABRIC_STRATUM_MASK	0x3fu
 +#define KW_FABRIC_REDIRECT	(1u << 16)
 +#define KW_FABRIC_EXPLORED	(1u << 17)
 +#define KW_FABRIC_OUTCOME	(1u << 18)	/* log only: memory is where the task runs */
@@ -43,20 +50,20 @@
 +#define KW_FABRIC_PENDING	(1u << 31)	/* task: outcome awaited; log: record published */
 +
 +bool kw_fabric_explore(u32 shift);
-+void kw_record_policy(bool redirect, bool explored);
++void kw_record_policy(bool redirect, bool explored, bool held);
 +#endif
  struct pt_regs;
  
  #ifdef CONFIG_SMP
-@@ -57,6 +87,12 @@ struct thread_struct {
+@@ -57,6 +94,12 @@ struct thread_struct {
  #ifdef CONFIG_SMP
  	/* The CPU whose host thread holds the task's wasm stack (process.c). */
  	int stack_cpu;
 +#ifdef CONFIG_NUMA
 +	u32 fabric_epoch;
 +	int fabric_score;
-+	u32 fabric_decision;	/* the last learned placement, until its outcome is logged */
-+	u32 fabric_moves;	/* learned redirects, halved at every residency sample */
++	u32 fabric_decision;	/* the last priced placement, until its outcome is logged */
++	unsigned long fabric_moved;	/* jiffies of the last priced move, 0 before one */
 +#endif
  	/*
  	 * Switched in on another CPU than stack_cpu, the task starts there on
@@ -79,7 +86,7 @@
 +struct kw_fabric_policy kw_fabric_policy;
 +
 +/*
-+ * Outcomes of learned placements, one ring per node so that each host only
++ * Outcomes of priced placements, one ring per node so that each host only
 + * writes its own page. The host reads records below head whose lap tag
 + * matches their index; a slot still being written keeps its old tag.
 + */
@@ -95,7 +102,8 @@
 +
 +/*
 + * The task's first sample from a residency table published after its last
-+ * learned placement: was its memory on the node it runs on now?
++ * priced placement: was its memory on the node it runs on now? That is a
++ * proxy for locality. It does not measure the time the task stalled on pages.
 + */
 +static void kw_fabric_outcome(u32 epoch, int score)
 +{
@@ -103,12 +111,11 @@
 +	int node = cpu_to_node(raw_smp_processor_id()) & 1;
 +	struct kw_fabric_ring *ring = &kw_fabric_decisions[node];
 +
-+	current->thread.fabric_moves >>= 1;
 +	if (!(decision & KW_FABRIC_PENDING) ||
 +	    ((decision >> KW_FABRIC_TAG_SHIFT) & KW_FABRIC_TAG_MASK) == (epoch & KW_FABRIC_TAG_MASK))
 +		return;
 +	current->thread.fabric_decision = 0;
-+	decision &= 0xffff | KW_FABRIC_REDIRECT | KW_FABRIC_EXPLORED | KW_FABRIC_NODE;
++	decision &= KW_FABRIC_STRATUM_MASK | KW_FABRIC_REDIRECT | KW_FABRIC_EXPLORED | KW_FABRIC_NODE;
 +	/* No exclusively owned memory was sampled: no evidence for either action. */
 +	if (!score)
 +		return;
@@ -141,7 +148,7 @@
  /*
   * Instructions per slice; timers, host IRQs and the host yield are checked
   * between slices. The slice belongs to the CPU, not to one kw_run() call:
-@@ -199,6 +266,10 @@ resume:
+@@ -199,6 +270,10 @@ resume:
  #endif
  		ev = kw_run(cpu, &regs->user);
  		local_irq_disable();
@@ -165,17 +172,48 @@
 +}
 --- a/kernel/sched/core.c
 +++ b/kernel/sched/core.c
-@@ -3762,6 +3762,83 @@ out:
+@@ -3762,6 +3762,122 @@ out:
  	return dest_cpu;
  }
  
++#if defined(CONFIG_WASM) && defined(CONFIG_NUMA)
++/* The largest price of one term, and a dwell penalty no price outweighs. */
++#define KW_FABRIC_COST_MAX	(1 << 28)
++#define KW_FABRIC_HYSTERESIS	(1 << 30)
++
++/*
++ * Decisions with a like price difference and situation, for the host to
++ * compare what moving and staying led to: six sizes of @gain on either side
++ * of zero, by whether the chosen CPU has work and whether the task moved
++ * within the dwell.
++ */
++static inline u32 fabric_stratum(s64 gain, bool busy, bool recent)
++{
++	u64 size = gain > 0 ? gain : -gain;
++	u32 bucket = size < 64 ? 0 : min(ilog2(size) / 2 - 2, 5);
++
++	return ((gain > 0 ? 6 : 0) + bucket) << 2 | busy << 1 | recent;
++}
++#endif
++
 +/*
 + * A waking task whose memory mostly lives on the other node than @chosen may
 + * wake on an idle CPU there instead. The fixed rule moves it once its
-+ * residency score reaches 4. A policy the host trains (kw_fabric_policy)
-+ * instead weighs what this wake-up looks like, takes the other action for a
-+ * few decisions to learn what that leads to, and leaves the decision in the
-+ * task for kw_fabric_outcome() to log.
++ * residency score reaches 4. With kw_fabric_policy enabled the host's prices
++ * decide, in microseconds:
++ *
++ *   stay = |score| * fault_weight / 256 * wait_us[memory's node][chosen's node]
++ *          + rq_weight * tasks runnable on @chosen
++ *   move = migrate_cost + KW_FABRIC_HYSTERESIS within dwell_jiffies of the
++ *          task's last move
++ *
++ * The task moves when stay > move + margin. The score has one sign, so it
++ * never counts memory on @chosen's node that moving would leave behind.
++ * A zero score or an unknown wait keeps Linux's choice: page latency without
++ * evidence of where the task's memory lies never moves a task. The host may
++ * override the prices per stratum, one decision in 2^explore_shift takes the
++ * other action, and the decision stays in the task for kw_fabric_outcome() to
++ * log. This kernel has two memory nodes.
 + */
 +static inline int fabric_idle_cpu(struct task_struct *p, int chosen, int prev_cpu,
 +				 const struct cpumask *allowed, int wake_flags, bool select)
@@ -183,14 +221,16 @@
 +#if defined(CONFIG_WASM) && defined(CONFIG_NUMA)
 +	int score = READ_ONCE(p->thread.fabric_score);
 +	u32 epoch = READ_ONCE(kw_fabric_epoch);
-+	bool learned = READ_ONCE(kw_fabric_policy.enabled);
-+	u32 moves, x, bits;
-+	int cpu, node, target = -1, dot = 0;
-+	bool redirect, explored;
++	bool priced = READ_ONCE(kw_fabric_policy.enabled);
++	u32 wait, runnable, override, x;
++	unsigned long moved;
++	int cpu, node, target = -1;
++	bool recent, held, redirect, explored;
++	s64 stay, gain;
 +
 +	if (!epoch || !score)
 +		return chosen;
-+	if (!learned && ((score > -4 && score < 4) ||
++	if (!priced && ((score > -4 && score < 4) ||
 +			 (select && (wake_flags & (WF_SYNC | WF_CURRENT_CPU)))))
 +		return chosen;
 +	node = score > 0;
@@ -210,25 +250,31 @@
 +	}
 +	if (target < 0)
 +		return chosen;
-+	if (!learned)
++	if (!priced)
 +		return kw_record_residency_redirect(target);
 +
-+	/*
-+	 * Feature bits: 0 bias; 1-5 |score| of 1, 2-3, 4-7, 8-15, 16 or more;
-+	 * 6 the task last ran on the favoured node; 7 and that CPU is the
-+	 * target; 8 WF_SYNC; 9 WF_CURRENT_CPU; 10-12 recent redirects of 1,
-+	 * 2-3, 4 or more.
-+	 */
-+	moves = READ_ONCE(p->thread.fabric_moves);
-+	x = 1 | 2u << min(ilog2(abs(score)), 4);
-+	x |= (cpu_to_node(prev_cpu) == node) << 6 | (target == prev_cpu) << 7;
-+	x |= !!(wake_flags & WF_SYNC) << 8 | !!(wake_flags & WF_CURRENT_CPU) << 9;
-+	if (moves)
-+		x |= 0x400u << min(ilog2(moves), 2);
-+	for (bits = x; bits; bits &= bits - 1)
-+		dot += READ_ONCE(kw_fabric_policy.weight[__ffs(bits)]);
++	if (cpu_to_node(chosen) != !node)
++		return chosen;
++	wait = READ_ONCE(kw_fabric_policy.wait_us[node][!node]);
++	if (!wait)
++		return chosen;
++	runnable = READ_ONCE(cpu_rq(chosen)->nr_running);
++	moved = READ_ONCE(p->thread.fabric_moved);
++	recent = moved && jiffies - moved < READ_ONCE(kw_fabric_policy.dwell_jiffies);
++	/* Each factor is clamped so that the product fits 52 bits. */
++	stay = min_t(u64, (u64)min_t(s64, abs((s64)score), 4095) *
++		     min(READ_ONCE(kw_fabric_policy.fault_weight), 0xffffu) *
++		     min(wait, 0xffffffu) >> 8, KW_FABRIC_COST_MAX);
++	stay += (u64)min(READ_ONCE(kw_fabric_policy.rq_weight), 0xfffffu) * min(runnable, 255u);
++	gain = stay - min_t(u32, READ_ONCE(kw_fabric_policy.migrate_cost), KW_FABRIC_COST_MAX) -
++	       min_t(u32, READ_ONCE(kw_fabric_policy.margin), KW_FABRIC_COST_MAX);
++	x = fabric_stratum(gain, runnable, recent);
++	override = READ_ONCE(kw_fabric_policy.override[x]);
++	held = !override && recent && gain > 0;
++	redirect = override ? override == 1 : gain > (recent ? KW_FABRIC_HYSTERESIS : 0);
 +	explored = kw_fabric_explore(READ_ONCE(kw_fabric_policy.explore_shift));
-+	redirect = (dot > READ_ONCE(kw_fabric_policy.threshold)) != explored;
++	if (explored)
++		redirect = !redirect;
 +	if (redirect)
 +		x |= KW_FABRIC_REDIRECT;
 +	if (explored)
@@ -237,9 +283,9 @@
 +		x |= KW_FABRIC_NODE;
 +	WRITE_ONCE(p->thread.fabric_decision, x | KW_FABRIC_PENDING |
 +		   (epoch & KW_FABRIC_TAG_MASK) << KW_FABRIC_TAG_SHIFT);
-+	kw_record_policy(redirect, explored);
++	kw_record_policy(redirect, explored, held && !redirect);
 +	if (redirect) {
-+		WRITE_ONCE(p->thread.fabric_moves, min(moves + 1, 255u));
++		WRITE_ONCE(p->thread.fabric_moved, jiffies ?: 1);
 +		return target;
 +	}
 +#endif
@@ -249,7 +295,7 @@
  #ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
  /*
   * @p, held on @cpu by its stack (sched_stay_release()), wakes there. If
-@@ -3791,7 +3868,7 @@ static void stay_wake_target(struct task_struct *p, int cpu, int wake_flags)
+@@ -3791,7 +3907,7 @@ static void stay_wake_target(struct task_struct *p, int cpu, int wake_flags)
  	}
  	for_each_cpu_wrap(dest, &p->cpus_mask, cpu) {
  		if (dest != cpu && available_idle_cpu(dest) && cpu_active(dest)) {
@@ -258,7 +304,7 @@
  			return;
  		}
  	}
-@@ -3807,7 +3884,11 @@ int select_task_rq(struct task_struct *p, int cpu, int *wake_flags)
+@@ -3807,7 +3923,11 @@ int select_task_rq(struct task_struct *p, int cpu, int *wake_flags)
  	lockdep_assert_held(&p->pi_lock);
  
  	if (p->nr_cpus_allowed > 1 && !is_migration_disabled(p)) {
@@ -277,11 +323,11 @@
  /* /proc/kwmove */
  struct kw_move_stats {
 +	unsigned long residency_samples, residency_redirects;
-+	unsigned long policy_decisions, policy_redirects, policy_explored;
++	unsigned long policy_decisions, policy_redirects, policy_explored, policy_hysteresis;
  	unsigned long released;		/* user tasks switched out where they may move */
  	unsigned long resumed;		/* ... and switched in on their stack's CPU */
  	unsigned long moved;		/* ... and started on another CPU */
-@@ -81,6 +83,41 @@ struct kw_move_stats {
+@@ -81,6 +83,44 @@ struct kw_move_stats {
  };
  
  static DEFINE_PER_CPU(struct kw_move_stats, kw_move_stats);
@@ -297,13 +343,16 @@
 +	return cpu;
 +}
 +
-+void kw_record_policy(bool redirect, bool explored)
++/* @held: the prices favoured a move that the task's dwell refused. */
++void kw_record_policy(bool redirect, bool explored, bool held)
 +{
 +	this_cpu_inc(kw_move_stats.policy_decisions);
 +	if (redirect)
 +		this_cpu_inc(kw_move_stats.policy_redirects);
 +	if (explored)
 +		this_cpu_inc(kw_move_stats.policy_explored);
++	if (held)
++		this_cpu_inc(kw_move_stats.policy_hysteresis);
 +}
 +
 +/* True once in 2^shift calls on average. Wake-ups call it with interrupts off. */
@@ -323,7 +372,7 @@
  
  /* @t started on a fresh stack here: @cpu's host must drop its old one. */
  static void kw_stack_drop(int cpu, struct task_struct *t)
-@@ -140,6 +177,11 @@ static int kw_move_show(struct seq_file *m, void *v)
+@@ -140,6 +180,12 @@ static int kw_move_show(struct seq_file *m, void *v)
  	for_each_possible_cpu(cpu) {
  		struct kw_move_stats *c = per_cpu_ptr(&kw_move_stats, cpu);
  
@@ -332,27 +381,28 @@
 +		s.policy_decisions += READ_ONCE(c->policy_decisions);
 +		s.policy_redirects += READ_ONCE(c->policy_redirects);
 +		s.policy_explored += READ_ONCE(c->policy_explored);
++		s.policy_hysteresis += READ_ONCE(c->policy_hysteresis);
  		s.released += READ_ONCE(c->released);
  		s.resumed += READ_ONCE(c->resumed);
  		s.moved += READ_ONCE(c->moved);
-@@ -151,6 +193,9 @@ static int kw_move_show(struct seq_file *m, void *v)
+@@ -151,6 +197,9 @@ static int kw_move_show(struct seq_file *m, void *v)
  	}
  	seq_printf(m, "released %lu resumed %lu moved %lu restarted %lu dropped %lu lost %lu hinted %lu followed %lu\n",
  		   s.released, s.resumed, s.moved, s.restarted, s.dropped, s.lost, s.hinted, s.followed);
 +	seq_printf(m, "residency_samples %lu residency_redirects %lu\n", s.residency_samples, s.residency_redirects);
-+	seq_printf(m, "policy_decisions %lu policy_redirects %lu policy_explored %lu\n",
-+		   s.policy_decisions, s.policy_redirects, s.policy_explored);
++	seq_printf(m, "policy_decisions %lu policy_redirects %lu policy_explored %lu policy_hysteresis %lu\n",
++		   s.policy_decisions, s.policy_redirects, s.policy_explored, s.policy_hysteresis);
  	return 0;
  }
  
-@@ -418,6 +463,11 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
+@@ -418,6 +467,11 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
  	struct pt_regs *childregs = task_pt_regs(p);
  
  	task_thread_info(p)->flags |= _TIF_NEVER_RUN;
 +#ifdef CONFIG_NUMA
-+	/* The parent's pending placement and moves are not the child's. */
++	/* The parent's pending placement and last move are not the child's. */
 +	p->thread.fabric_decision = 0;
-+	p->thread.fabric_moves = 0;
++	p->thread.fabric_moved = 0;
 +#endif
  
  	if (unlikely(args->fn)) {
