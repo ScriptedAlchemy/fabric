@@ -316,7 +316,7 @@ The guest gives each member a NUMA node, starting with the primary at node 0. Ea
 
 A kernel without `kw_fabric_members` ignores the member map and puts every leaf on node 1. Such a kernel still runs the fixed threshold for two members. It cannot run learned placement, and it cannot run residency affinity for a group.
 
-Members are fixed at boot. The guest cannot gain vCPUs or RAM while it runs. A provider that joins the pool becomes a candidate only for the next guest.
+Guest RAM, present vCPUs and their possible NUMA nodes are declared at boot. A marked CPU-online kernel can leave named CPU slots offline until another provider registers. Linux then brings up the reserved CPUs in the running guest. The three-provider admission trial verified the guest PID, boot ID, resident process state and a shared counter across the change. [Trial receipt](results/provider-hot-add.json)
 
 Three successive local Unix-domain guest boots shared one SQLite model file. Boot one had three members and recorded six placement outcomes. Boot two used two members, restored the pair calibration, discarded the old native page histories, and recorded a seventh outcome. Boot three kept the two-member layout and restored both models. To repeat, set `PLACEMENT_MODEL` to the same file for three invocations of `demos/fabric/placement-local.mjs` with member counts 3, 2 and 2. [Guest counters and checkpoint restores](results/placement-layout-restart.json)
 
