@@ -23,16 +23,16 @@ index e6a389f92..d6caf6fea 100644
  void __init wasm_load_initrd(void);
  
 diff --git a/arch/wasm/kernel/setup.c b/arch/wasm/kernel/setup.c
-index 823dc1224..a05ff1b3a 100644
+index acb98d407..364597d0a 100644
 --- a/arch/wasm/kernel/setup.c
 +++ b/arch/wasm/kernel/setup.c
-@@ -60,6 +60,7 @@ static void __init kw_numa_setup(void)
+@@ -115,6 +115,7 @@ static void __init kw_numa_setup(void)
  
  	if (!kw_split_cpu || numa_off || numa_init_nodes(kw_numa_init))
  		arch_numa_init();
 +	kw_wasi_init_cpu_bufs(n, node_online(1) ? kw_split_cpu : n);
  	for (cpu = 0; cpu < n; cpu++)
- 		early_map_cpu_to_node(cpu, node_online(1) && cpu >= kw_split_cpu);
+ 		early_map_cpu_to_node(cpu, kw_member_of(cpu));
  }
 diff --git a/arch/wasm/kernel/wasi.c b/arch/wasm/kernel/wasi.c
 index 62c43ddb4..6e32de150 100644

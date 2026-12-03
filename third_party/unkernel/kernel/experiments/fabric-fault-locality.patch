@@ -79,7 +79,7 @@
  #include <linux/mm.h>
  #include <linux/sched/task.h>
  #include <asm/processor.h>
-@@ -60,7 +61,8 @@
+@@ -115,7 +116,8 @@
  
  	if (!kw_split_cpu || numa_off || numa_init_nodes(kw_numa_init))
  		arch_numa_init();
@@ -87,7 +87,7 @@
 +	kw_irq_split_cpu = node_online(1) ? kw_split_cpu : n;
 +	kw_wasi_init_cpu_bufs(n, kw_irq_split_cpu);
  	for (cpu = 0; cpu < n; cpu++)
- 		early_map_cpu_to_node(cpu, node_online(1) && cpu >= kw_split_cpu);
+ 		early_map_cpu_to_node(cpu, kw_member_of(cpu));
  }
 --- a/arch/wasm/include/asm/irq.h
 +++ b/arch/wasm/include/asm/irq.h

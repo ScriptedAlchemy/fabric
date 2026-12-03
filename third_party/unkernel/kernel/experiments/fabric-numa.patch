@@ -1,23 +1,24 @@
 diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
-index 1c29ccd48..ed222578e 100644
+index 1c29ccd48..f4a98c66a 100644
 --- a/arch/wasm/Kconfig
 +++ b/arch/wasm/Kconfig
-@@ -89,6 +89,22 @@ config NR_CPUS
+@@ -89,6 +89,23 @@ config NR_CPUS
  	default 16 if SMP
  	default 1
  
 +config NUMA
-+	bool "Two-node fabric NUMA topology"
++	bool "Fabric NUMA topology, one node per member"
 +	depends on SMP
 +	select GENERIC_ARCH_NUMA
 +	select USE_PERCPU_NUMA_NODE_ID
 +	help
-+	  kw.numa_split_cpu=N places CPUs N and above on a second NUMA
-+	  node with the upper half of the guest physical address space.
++	  kw.fabric_members=A,B,... starts a NUMA node at each listed CPU,
++	  up to 8 nodes, and splits guest memory into equal parts in the
++	  same order. kw.numa_split_cpu=N is the two-node form.
 +
 +config NODES_SHIFT
 +	int
-+	default 1 if NUMA
++	default 3 if NUMA
 +
 +config ARCH_SPARSEMEM_ENABLE
 +	def_bool NUMA
@@ -94,7 +95,7 @@ index 000000000..1de29f3b3
 +
 +#endif
 diff --git a/arch/wasm/kernel/setup.c b/arch/wasm/kernel/setup.c
-index 6b58421e0..823dc1224 100644
+index 6b58421e0..acb98d407 100644
 --- a/arch/wasm/kernel/setup.c
 +++ b/arch/wasm/kernel/setup.c
 @@ -4,6 +4,7 @@
@@ -105,11 +106,20 @@ index 6b58421e0..823dc1224 100644
  #include <linux/mm.h>
  #include <linux/sched/task.h>
  #include <asm/processor.h>
-@@ -28,6 +29,42 @@ __visible unsigned long wasm_memory_grow(unsigned long delta_pages)
+@@ -28,6 +29,97 @@ __visible unsigned long wasm_memory_grow(unsigned long delta_pages)
  	return __builtin_wasm_memory_grow(0, delta_pages);
  }
  
 +#ifdef CONFIG_NUMA
++/*
++ * One node per fabric member: node 0 is the primary, from CPU 0, and node m
++ * starts at kw_first_cpu[m]. kw.fabric_members lists the first CPU of each
++ * member after the primary; kw.numa_split_cpu=N is the two-member form.
++ * Memory is split into equal parts in the same order.
++ */
++static int kw_members_arg[MAX_NUMNODES] __initdata;
++static unsigned int kw_first_cpu[MAX_NUMNODES] __initdata;
++static unsigned int kw_members __initdata = 1;
 +static unsigned int kw_split_cpu __initdata;
 +
 +static int __init kw_numa_split(char *s)
@@ -118,37 +128,83 @@ index 6b58421e0..823dc1224 100644
 +}
 +early_param("kw.numa_split_cpu", kw_numa_split);
 +
-+static int __init kw_numa_init(void)
++static int __init kw_fabric_members(char *s)
 +{
-+	phys_addr_t start = memblock_start_of_DRAM(), end = memblock_end_of_DRAM();
-+	phys_addr_t mid = round_down(start + (end - start) / 2, 1UL << SECTION_SIZE_BITS);
-+	unsigned int n = min_t(unsigned int, wasm_cpu_count(), nr_cpu_ids);
-+	int ret;
-+
-+	if (kw_split_cpu >= n || mid <= start || mid >= end) {
-+		pr_warn("NUMA: cannot split %u CPUs and %llu bytes at CPU %u\n",
-+			n, (unsigned long long)(end - start), kw_split_cpu);
++	if (!s || *get_options(s, ARRAY_SIZE(kw_members_arg), kw_members_arg)) {
++		pr_err("NUMA: kw.fabric_members takes at most %d CPU numbers\n", MAX_NUMNODES - 1);
++		kw_members_arg[0] = 0;
 +		return -EINVAL;
 +	}
-+	ret = numa_add_memblk(0, start, mid);
-+	return ret ? ret : numa_add_memblk(1, mid, end);
++	return 0;
++}
++early_param("kw.fabric_members", kw_fabric_members);
++
++/* Each member starts after the one before and owns at least one CPU. */
++static void __init kw_numa_members(unsigned int n)
++{
++	unsigned int m, count = kw_members_arg[0] ? kw_members_arg[0] + 1 : kw_split_cpu ? 2 : 1;
++
++	for (m = 1; m < count; m++) {
++		/* A negative number wraps and fails the bound below. */
++		kw_first_cpu[m] = kw_members_arg[0] ? kw_members_arg[m] : kw_split_cpu;
++		if (kw_first_cpu[m] <= kw_first_cpu[m - 1] || kw_first_cpu[m] >= n) {
++			pr_warn("NUMA: member %u cannot start at CPU %u of %u\n", m, kw_first_cpu[m], n);
++			count = 1;
++		}
++	}
++	kw_members = count;
++	kw_split_cpu = count > 1 ? kw_first_cpu[1] : 0;
++}
++
++static int __init kw_numa_init(void)
++{
++	phys_addr_t start = memblock_start_of_DRAM(), end = memblock_end_of_DRAM(), from = start, to;
++	unsigned int m;
++	int ret;
++
++	for (m = 0; m < kw_members; m++, from = to) {
++		to = m + 1 == kw_members ? end :
++		     round_down(start + div_u64((u64)(end - start) * (m + 1), kw_members),
++				1UL << SECTION_SIZE_BITS);
++		if (to <= from) {
++			pr_warn("NUMA: cannot split %llu bytes into %u members\n",
++				(unsigned long long)(end - start), kw_members);
++			return -EINVAL;
++		}
++		ret = numa_add_memblk(m, from, to);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
++/* The member whose range holds @cpu, or 0 without a fabric topology. */
++static int __init kw_member_of(unsigned int cpu)
++{
++	int m = node_online(1) ? kw_members - 1 : 0;
++
++	while (m && cpu < kw_first_cpu[m])
++		m--;
++	return m;
 +}
 +
 +static void __init kw_numa_setup(void)
 +{
 +	unsigned int n = min_t(unsigned int, wasm_cpu_count(), nr_cpu_ids), cpu;
 +
++	kw_numa_members(n);
++
 +	if (!kw_split_cpu || numa_off || numa_init_nodes(kw_numa_init))
 +		arch_numa_init();
 +	for (cpu = 0; cpu < n; cpu++)
-+		early_map_cpu_to_node(cpu, node_online(1) && cpu >= kw_split_cpu);
++		early_map_cpu_to_node(cpu, kw_member_of(cpu));
 +}
 +#endif
 +
  void __init setup_arch(char **cmdline_p)
  {
  	unsigned long kernel_end = PAGE_ALIGN(__pa(_end));
-@@ -64,6 +101,9 @@ void __init setup_arch(char **cmdline_p)
+@@ -64,6 +156,9 @@ void __init setup_arch(char **cmdline_p)
  
  	memblock_dump_all();
  

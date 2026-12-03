@@ -174,11 +174,14 @@ fn kw_run(cpu: *Cpu, regs: *Regs) callconv(.c) u32 {
     return run(cpu, regs);
 }
 /// Sample cached translations of likely live pointers without walking or faulting guest memory.
-fn kw_residency_score(cpu: *Cpu, regs: *const Regs, owners: [*]const volatile i8) callconv(.c) i32 {
+/// `owners` names the member that owns each 64 KiB region of a wasm32 guest
+/// (0 none, member + 1). Each sampled region adds 2 if writable, else 1, to
+/// `counts[member]` for members below `members`. Returns the total added.
+fn kw_residency_score(cpu: *Cpu, regs: *const Regs, owners: [*]const volatile u16, counts: [*]u16, members: u32) callconv(.c) u32 {
     const pointers = regs.x[19..30].* ++ [2]u64{ regs.sp, regs.tpidr_el0 };
     var seen: [pointers.len]u64 = undefined;
     var count: usize = 0;
-    var score: i32 = 0;
+    var total: u32 = 0;
     for (pointers) |va| {
         if (va == 0 or va >> 48 != 0) continue;
         const writable = cpu.writeFast(va, 1);
@@ -187,9 +190,13 @@ fn kw_residency_score(cpu: *Cpu, regs: *const Regs, owners: [*]const volatile i8
         if (region >= 65536 or std.mem.indexOfScalar(u64, seen[0..count], region) != null) continue;
         seen[count] = region;
         count += 1;
-        score += @as(i32, owners[@intCast(region)]) * @as(i32, if (writable != null) 2 else 1);
+        const owner = owners[@intCast(region)];
+        if (owner == 0 or owner > members) continue;
+        const weight: u16 = if (writable != null) 2 else 1;
+        counts[owner - 1] += weight;
+        total += weight;
     }
-    return score;
+    return total;
 }
 
 fn kw_set_pgd(cpu: *Cpu, pgd: u64) callconv(.c) void {

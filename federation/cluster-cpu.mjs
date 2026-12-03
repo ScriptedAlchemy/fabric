@@ -12,7 +12,8 @@ import { ConsoleRing, ConsoleRingReader } from "../third_party/unkernel/js/core/
 
 import { checkCpuRequest, negotiateCpus } from "./fabric/cpus.mjs";
 import { decodePageModel, openPageModel } from "./page-model.mjs";
-import { placementLoop } from "./fabric/placement.mjs";
+import { maxMembers, memberIdentities, placementLoop } from "./fabric/placement.mjs";
+import { combineOwners, ownerSampler } from "./fabric/region-owners.mjs";
 
 const platform = nodePlatform(bundledKernelUrl);
 const now = () => performance.timeOrigin + performance.now();
@@ -116,7 +117,7 @@ export async function bootClusterKernel(kernel, {
   const handlers = new Map();
   let vm, pager, stopWaking, closed, bootError;
   let stopping = false;
-  let store, modelTimer, residencyTimer, learner, receiver, modelPending = false, bootReady = false;
+  let store, modelTimer, residencyTimer, learner, owners, receiver, modelPending = false, bootReady = false;
   const modelStatus = { restored: false, checkpoints: 0 };
   const statsWaiters = new Map();
   let statsId = 0;
@@ -131,6 +132,7 @@ export async function bootClusterKernel(kernel, {
     await stopWaking?.();
     clearInterval(modelTimer);
     clearInterval(residencyTimer);
+    owners?.stop();
     const finalModel = Boolean(store && pager && bootReady &&
       (exit.kind === "stopped" || (exit.kind === "halt" && exit.code === 0)));
     try {
@@ -182,16 +184,19 @@ export async function bootClusterKernel(kernel, {
     expect(sample, "clock");
     const clockOffset = sample.time - (t0 + now()) / 2;
     const module = await loadKernelModule(kernel, { smp: true });
+    const globals = new Set(WebAssembly.Module.exports(module).filter(e => e.kind === "global").map(e => e.name));
+    // One memory node per member. Without kw_fabric_members the kernel's owner
+    // table has two signed nodes and every leaf shares node 1.
+    const nway = globals.has("kw_fabric_members"), members = 1 + (hello.members?.length ?? 1);
+    if (numa && members > maxMembers) throw new RangeError(`A fabric NUMA guest has at most ${maxMembers} members, the primary and ${maxMembers - 1} leaves; this layout has ${members}`);
     if (residencyAffinity && (!numa || memoryMiB > 4096 || moduleIsMemory64(module) ||
-        !["kw_fabric_residency", "kw_fabric_epoch"].every(name =>
-          WebAssembly.Module.exports(module).some(e => e.kind === "global" && e.name === name)))) {
+        !["kw_fabric_residency", "kw_fabric_epoch"].every(name => globals.has(name)))) {
       throw new Error("Residency affinity needs the two-node wasm32 residency kernel");
     }
-    if (placement && !["kw_fabric_policy", "kw_fabric_decisions"].every(name =>
-      WebAssembly.Module.exports(module).some(e => e.kind === "global" && e.name === name))) {
-      throw new Error("Learned placement needs a residency kernel that exports kw_fabric_policy and kw_fabric_decisions");
+    if (residencyAffinity && hello.members && !nway) throw new Error("Residency affinity across a member group needs a kernel that exports kw_fabric_members");
+    if (placement && !["kw_fabric_policy", "kw_fabric_decisions", "kw_fabric_members"].every(name => globals.has(name))) {
+      throw new Error("Learned placement needs a residency kernel that exports kw_fabric_policy, kw_fabric_decisions and kw_fabric_members");
     }
-    if (placement && hello.members) throw new Error("Learned placement prices two hosts and does not support a member group");
     if (!moduleIsMemory64(module) && memoryMiB > 4096) throw new RangeError("More than 4 GiB requires a memory64 SMP kernel");
 
     async function receiveCpuEvents() {
@@ -250,21 +255,31 @@ export async function bootClusterKernel(kernel, {
             pager = store?.seed ? attach(init.memory, channel.fd, true, store.seed.primary) : attach(init.memory, channel.fd, true);
             if (residencyAffinity) {
               if (typeof pager.residency !== "function") throw new Error("The primary pager lacks residency sampling");
-              const table = new Uint8Array(init.memory.buffer, Number(vm.kernel.exports.kw_fabric_residency.value), memoryMiB * 16);
+              const address = Number(vm.kernel.exports.kw_fabric_residency.value);
+              const table = nway ? new Uint16Array(init.memory.buffer, address, memoryMiB * 16) : new Uint8Array(init.memory.buffer, address, memoryMiB * 16);
               const epoch = new Uint32Array(init.memory.buffer, Number(vm.kernel.exports.kw_fabric_epoch.value), 1);
+              if (nway && new DataView(init.memory.buffer).getUint32(Number(vm.kernel.exports.kw_fabric_members.value), true) !== maxMembers) {
+                throw new Error(`The kernel's member limit differs from this host's ${maxMembers}`);
+              }
+              if (nway && hello.members) owners = ownerSampler({ regionOwners: peer.regionOwners, leaves: hello.members.length, layout: JSON.stringify(hello.members) });
               if (placement) {
                 learner = placementLoop({ memory: init.memory, policy: Number(vm.kernel.exports.kw_fabric_policy.value),
-                  decisions: Number(vm.kernel.exports.kw_fabric_decisions.value), seed: store?.placement });
+                  decisions: Number(vm.kernel.exports.kw_fabric_decisions.value), seed: store?.placement,
+                  identities: memberIdentities([hostname(), ...(hello.members?.map(m => m.host) ?? [hello.host])]) });
               }
               residencyTimer = setInterval(() => {
                 try {
-                  table.set(pager.residency());
+                  const native = pager.residency();
+                  table.set(!nway ? native : owners ? owners.tick(native) : combineOwners(native));
                   Atomics.add(epoch, 0, 1);
                   if (learner && !stopping) {
-                    learner.wait("primary", pager.stats());
+                    learner.wait(0, pager.stats());
                     learner.tick();
-                    // The secondary's counters arrive before the next tick.
-                    statsWaiters.set(++statsId, counters => { if (counters) learner.wait("secondary", counters); });
+                    // The other members' counters arrive before the next tick.
+                    statsWaiters.set(++statsId, counters => {
+                      if (counters?.members) counters.members.forEach((m, i) => { if (m.stats) learner.wait(1 + i, m.stats); });
+                      else if (counters) learner.wait(1, counters);
+                    });
                     channel.send({ type: "stats-request", id: statsId, counters: true });
                   }
                 } catch (error) {
@@ -306,7 +321,7 @@ export async function bootClusterKernel(kernel, {
         }
       },
     }, { kernel: module, restore, worker: false, jit, cpus, memoryMiB, memoryFallbackMiB: [], disks, signal, onOutput, onProgress, log,
-      ...(numa && { cmdline: `${bundledBoot(module).cmdline ?? ""} kw.numa_split_cpu=${primaryCpus}`.trim() }),
+      ...(numa && { cmdline: `${bundledBoot(module).cmdline ?? ""} kw.numa_split_cpu=${primaryCpus}${hello.members ? ` kw.fabric_members=${hello.members.map(m => primaryCpus + m.first)}` : ""}`.trim() }),
     });
     closed = vm.exited.then(shutdown);
     closed.catch(() => {});
@@ -322,12 +337,16 @@ export async function bootClusterKernel(kernel, {
       ]);
       if (bootError) throw bootError;
       if (numa) {
-        const membership = await vm.exec("sh", ["-ec", "cat /sys/devices/system/node/node[01]/cpulist"],
+        const membership = await vm.exec("sh", ["-ec", "cat /sys/devices/system/node/node[0-9]/cpulist"],
           { signal, timeout: bootTimeoutMs });
         const range = (first, last) => first === last ? String(first) : `${first}-${last}`;
-        if (membership.exitCode !== 0 || membership.stdout.trim() !==
-            `${range(0, primaryCpus - 1)}\n${range(primaryCpus, cpus - 1)}`) {
-          throw new Error("Requested NUMA topology requires the two-node guest kernel");
+        // A group gets one node per member; a kernel without kw_fabric_members
+        // ignores the map and puts every leaf on node 1.
+        const twoNodes = `${range(0, primaryCpus - 1)}\n${range(primaryCpus, cpus - 1)}`;
+        const perMember = [range(0, primaryCpus - 1), ...(hello.members ?? []).map(m => range(primaryCpus + m.first, primaryCpus + m.first + m.count - 1))].join("\n");
+        const nodes = membership.stdout.trim();
+        if (membership.exitCode !== 0 || !(hello.members ? nodes === perMember || (!nway && nodes === twoNodes) : nodes === twoNodes)) {
+          throw new Error("Requested NUMA topology requires the fabric NUMA guest kernel");
         }
       }
       if (online.exitCode !== 0 || online.stdout.trim() !== `0-${cpus - 1}` ||
@@ -356,7 +375,7 @@ export async function bootClusterKernel(kernel, {
       if (options.stop) await vm.stop();
       return captured;
     };
-    vm.cluster = { ...(store && { model: modelStatus }), ...(learner && { placement: { stats: learner.stats, strata: learner.strata } }), primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus,
+    vm.cluster = { ...(store && { model: modelStatus }), ...(learner && { placement: { stats: () => ({ ...learner.stats(), ...(owners && { owners: owners.stats() }) }), strata: learner.strata } }), primaryHost: hostname(), remoteHost: hello.host, primaryCpus, remoteCpus: cpus - primaryCpus,
       remoteCapabilities: hello.capabilities, members: hello.members?.map(m => ({ ...m, first: m.first + primaryCpus })), policy, pager, stats, closed };
     const stop = vm.stop.bind(vm);
     vm.stop = async (...args) => { const exit = await stop(...args); await closed; return exit; };

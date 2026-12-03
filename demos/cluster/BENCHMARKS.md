@@ -308,48 +308,77 @@ The enabled runs made 121 and 270 residency-based scheduling choices during comp
 
 ### Cost-based wake-up placement
 
-The residency kernel moves a waking task to the host that owns its memory once its residency score reaches 4. `placement: "learned"` replaces that fixed threshold with prices. This option is experimental and this section reports no measurements. It needs `residencyAffinity: true`, exactly two hosts, and a kernel that exports `kw_fabric_policy` and `kw_fabric_decisions`. Without the option the same kernel applies the fixed threshold.
+The residency kernel moves a waking task toward the member that holds most of its memory. A member is one host of the guest: the primary or one leaf of a member group. `placement: "learned"` replaces the fixed threshold with prices. This option is experimental and this section reports no measurements. It needs `numa: true`, `residencyAffinity: true`, and a kernel that exports `kw_fabric_policy`, `kw_fabric_decisions` and `kw_fabric_members` (`scripts/build-kernel.sh --fabric-group` or `--numa-residency`). Without the option the same kernel applies the fixed threshold.
 
-The kernel prices a wake-up only when Linux chose a CPU on one host, the task's score favours the other host, and an allowed, active, idle CPU exists there. Affinity masks and pinned tasks are obeyed as before. Each price is an integer number of microseconds.
+#### Topology
+
+The guest has one memory node per member, up to 8 members: the primary and 7 leaves. Node `m` is member `m`, and node 0 is the primary. Guest memory is split into equal parts in member order. The primary passes `kw.numa_split_cpu=<first leaf CPU>` and, for a group, `kw.fabric_members=<first CPU of each leaf>`. A two-member guest gets the same command line as before. The host refuses a NUMA layout with more than 8 members.
+
+A kernel without `kw_fabric_members` ignores the member map and puts every leaf on node 1. Such a kernel still runs the fixed threshold for two members. It cannot run learned placement, and it cannot run residency affinity for a group.
+
+Members are fixed at boot. The guest cannot gain vCPUs or RAM while it runs. A provider that joins the pool becomes a candidate only for the next guest.
+
+#### Owner table
+
+Every two seconds the primary writes one 16-bit owner per 64 KiB guest region. 0 means no exclusive owner, 1 means the primary, and `2 + i` means leaf `i`. The guest must be 4 GiB or less. The primary's pager says whether the primary or its peer owns a region exclusively. With two members the peer is owner 2. With a group the primary asks the group directory which leaf owns each region (`peer.regionOwners()`). A region that the pager gives to the peer and that the directory gives to no single leaf is written as 0.
+
+One directory scan runs at a time, and a tick that finds a scan pending skips. A directory table is used for at most 3 ticks after its scan began. After that the primary writes an all-zero table, so Linux places alone, until a fresh valid table arrives. The primary rejects a table of the wrong length or with a leaf id that does not exist. A leaf that owns nothing may be absent. A scan that completes after the guest stops, or under another membership layout, is discarded. `vm.fabric.placement.stats().owners` counts `tables`, `stale`, `discarded`, `skipped`, `rejected` and `failed`.
+
+#### Prices
+
+Each task keeps a decaying count per member of sampled regions that the member owns. A writable region counts twice. The kernel prices a wake-up when Linux chose a CPU on member H and some other member T has an allowed, active, idle CPU. Affinity masks and pinned tasks are obeyed as before. Each price is an integer number of microseconds.
 
 ```text
-stay = |score| × fault_weight / 256 × wait_us[memory's host][chosen host] + rq_weight × runnable tasks on the chosen CPU
-move = migrate_cost + hysteresis
+stay    = sum over m ≠ H of score[m] × fault_weight / 256 × wait_us[m][H] + rq_weight × runnable tasks on the chosen CPU
+move(T) = migrate_cost + sum over m ≠ T of score[m] × fault_weight / 256 × wait_us[m][T] + hysteresis
 ```
 
-The task moves when `stay > move + margin`. The inputs are these:
+The kernel prices the T with the lowest `move(T)`. The task moves there when `stay > move(T) + margin`. Unlike the two-member model of the previous round, `move(T)` counts the memory that a move leaves behind on H. With all of a task's memory on one other member the two models give the same decision. The tests check this on 20,000 random two-member wake-ups.
 
 | Input | Source | Default |
 | --- | --- | --- |
-| `score` | The task's decaying residency score. One unit is one sampled 64 KiB region that the other host owns exclusively. A writable region counts twice. | |
-| `wait_us` | Mean demand-to-grant time of the faulting host's pager since the previous two-second tick, per direction. The primary's waits price memory on the secondary and the reverse. | 0 until measured |
+| `score[m]` | The task's decaying count of sampled regions that member `m` owns exclusively. | |
+| `wait_us[m][f]` | Mean demand-to-grant time of member `f`'s pager since the previous two-second tick. It prices data on member `m` when member `f` faults. | 0 until measured |
 | `fault_weight` | Page waits expected per unit of score, in 1/256. | 256 |
-| `migrate_cost` | Cost of starting the task on the other host: three page waits at 400 µs for the kernel state that follows it. | 1,200 µs |
+| `migrate_cost` | Cost of starting the task on another member: three page waits at 400 µs for the kernel state that follows it. | 1,200 µs |
 | `margin` | How much more staying must cost. | 300 µs |
 | `rq_weight` | Delay behind each task that is runnable on the chosen CPU: Linux's 0.7 ms base slice. | 700 µs |
 | `dwell_jiffies` | Time after a move during which `hysteresis` applies. The default is one residency sampling period at the guest's 100 Hz tick. | 200 |
 
-The defaults are uncalibrated. At a 400 µs page wait they move a task at a score of 4, as the fixed rule does. A slower link moves a task at a lower score and a faster link at a higher one.
+The defaults are uncalibrated. At a 400 µs page wait they move a task at a score of 4 when all of its memory is on one other member, as the fixed rule does.
 
-A missing input keeps Linux's choice. The kernel does not price a wake-up whose score is 0 or whose direction has no measured wait. Page latency alone never moves a task, because a score of 0 means no memory of the task was sampled on either host. `hysteresis` is larger than any `stay` price, so a task that moved within the dwell is held.
+A missing input keeps Linux's choice. The kernel does not price a wake-up whose `stay` has no term with both a score and a measured wait. Page latency alone never moves a task. A member that holds some of the task's memory but has no measured wait adds nothing to `stay` and rules out every T it would price. `hysteresis` is larger than any `stay` price, so a task that moved within the dwell is held. A move is a preference among the allowed CPUs, and the next wake-up prices the task again.
 
-The score has one sign. It cannot count memory on the chosen host that a move would leave behind, so `move` has no page-wait term.
+The fixed threshold moves a task to the member with the highest count once that count exceeds the count of H by 4.
 
-#### Calibration by stratum
+#### Measured waits
 
-The kernel assigns each priced wake-up to one of 48 strata. A stratum combines three things: the sign and size of `stay − migrate_cost − margin` (below 64 µs, then from 64, 256, 1,024, 4,096 and 16,384 µs), whether the chosen CPU has runnable tasks, and whether the task moved within the dwell. One decision in 32 takes the opposite action, so each stratum collects outcomes of both actions.
+Each member's pager reports its own fault waits. The primary reads its pager every tick and asks the other members for their counters over the control stream. A group returns one set of counters per leaf. A member's mean wait prices data on every other member, because a pager does not record which member held the page. `wait_us[m][f]` is therefore measured per faulting member `f`, not per pair. A member that has not waited yet leaves its column 0, and the primary never copies another member's value into it.
 
-At the task's next residency sample the kernel logs the stratum, the action, whether the action was explored, and an outcome bit. The bit says whether the sample favoured the host the task then ran on. This label is a proxy for locality. It does not measure the time the task waited for pages, and a task that stayed and pulled its memory over also scores as good. Samples with a score of 0 are not logged. The primary skips a record whose task has since left the chosen host.
+| Layout | Measured directions |
+| --- | --- |
+| Two members | Primary faults on leaf data (primary's pager). Leaf faults on primary data (the leaf's pager). |
+| Group | Each member's faults on data held by any other member, from that member's pager. In a group the primary's pager sees the directory as one peer, so its waits cover all leaves together. |
 
-Every two seconds the primary reads the log and updates decayed counts of good and total outcomes per stratum and action. Counts decay by 0.1% per tick. The primary overrides the prices in a stratum only when both actions have at least 20 outcomes there and the 95% Wilson intervals of the two rates do not overlap. The action with the higher rate then applies to that stratum, including a stratum inside the dwell. The override lapses when the evidence fades.
+#### Calibration by pair and stratum
+
+The kernel assigns each priced wake-up to one of 48 strata. A stratum combines three things: the sign and size of `stay − move(T) − margin` without the dwell penalty (below 64 µs, then from 64, 256, 1,024, 4,096 and 16,384 µs), whether the chosen CPU has runnable tasks, and whether the task moved within the dwell. One decision in 32 takes the opposite action, so each stratum collects outcomes of both actions.
+
+At the task's next residency sample the kernel logs H, T, the stratum, the action, whether the action was explored, and an outcome bit. Each member's CPUs write only that member's log. The bit says whether the member the task then ran on held the largest share of its sampled memory. This label is a proxy for locality. It does not measure the time the task waited for pages, and a task that stayed and pulled its memory over also scores as good. A sample with no exclusive owner, or with a tie for the largest share, is not logged. The primary skips a record whose task has since left the member that the decision chose.
+
+Every two seconds the primary reads the logs and updates decayed counts of good and total outcomes per (H, T) pair, stratum and action. Counts decay by 0.1% per tick. The primary overrides the prices for a pair and stratum only when both actions have at least 20 outcomes there and the 95% Wilson intervals of the two rates do not overlap. The action with the higher rate then applies, including inside the dwell. The override lapses when the evidence fades.
 
 Accept or reject the policy by wall time and page wait on hardware. The outcome label cannot show a speedup.
 
 #### Reports and state
 
-`vm.fabric.placement.stats()` reports the logged outcomes, the mean wait that each host's faults saw (`waitUs.primary`, `waitUs.secondary`), and the coefficients. `vm.fabric.placement.strata()` lists each stratum that has outcomes, with greedy and explored counts per action and the override. `/proc/kwmove` reports `policy_decisions`, `policy_redirects`, `policy_explored` and `policy_hysteresis`. The last one counts decisions that the prices favoured and the dwell held.
+`vm.fabric.placement.stats()` reports the logged outcomes, the member identities, the mean wait of each member's faults (`waitUs[f]`, 0 when unknown), the coefficients and the owner-table counters. `vm.fabric.placement.strata()` lists each pair and stratum that has outcomes, with greedy and explored counts per action and the override. `/proc/kwmove` reports `policy_decisions`, `policy_redirects`, `policy_explored`, `policy_hysteresis` and `moved_to_<member>` for each member. `moved_to` counts moves by the fixed threshold and by the prices. `policy_hysteresis` counts decisions that the prices favoured and the dwell held.
 
-With `fabric.modelPath` the counts and coefficients are saved in the page model's row. The next boot of the same kernel and machine shape restores them. That file requires `ownership: "logistic"` on both hosts. A row written by the earlier learned policy still opens and starts with empty strata. The page waits are measured again on every boot.
+Each member's identity is its host name from the members data that the hosts exchange at boot. The hosts negotiate no better stable id. When two members share a host name, the later ones get `#2`, `#3` in member order.
+
+With `fabric.modelPath` the counts and coefficients are saved in the page model's row as state version 3. Version 3 keys each pair by its two member identities, not by index. On the next boot, pairs whose members are both present move to the members' current indices. Pairs with an absent member are kept, unused, and come back when that member does. A new member starts with empty counts. A version 2 row held one table for both directions of two hosts. With two members it seeds both directions, and with more members only its coefficients are restored. A version 1 row opens with empty counts. The page model file requires `ownership: "logistic"` on every host. The page waits are measured again on every boot.
+
+`node demos/fabric/placement-local.mjs <kernel.wasm> [members] [seconds]` boots a guest over local unix endpoints with learned placement and prints the nodes, the command line, `/proc/kwmove` and the placement statistics. All members run on one machine, so its page waits are local and say nothing about speed.
 
 #### Run the four arms
 
@@ -371,7 +400,7 @@ The cost-based arms use this form:
   "phases": [], "commands": ["nproc", "cd /tmp/build && ./threads"] }
 ```
 
-Keep `policy` identical across the four arms, because `ownership: "logistic"` changes paging by itself. Each string in `commands` runs in the guest as one timed phase. The result line of a phase carries the command's wall time, a SHA-256 of its output, both hosts' pager counters and the `/proc/kwmove` counters. In the cost-based arms the line also carries the placement statistics, the waits per direction and the strata table. Compare `commandMs`, `waited` and `waitNs` across arms.
+Keep `policy` identical across the four arms, because `ownership: "logistic"` changes paging by itself. Each string in `commands` runs in the guest as one timed phase. The result line of a phase carries the command's wall time, a SHA-256 of its output, both hosts' pager counters and the `/proc/kwmove` counters. In the cost-based arms the line also carries the placement statistics, the waits per member and the strata table. Compare `commandMs`, `waited` and `waitNs` across arms.
 
 ### Interrupt and profiler page placement
 

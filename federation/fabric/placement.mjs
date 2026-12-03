@@ -1,20 +1,22 @@
 // Host half of cost-based wake-up placement. The residency kernel prices each
 // eligible wake-up as staying on the CPU Linux chose against moving to an idle
-// CPU on the node that owns the task's memory (fabric-residency.patch,
-// fabric_idle_cpu), then logs what the decision led to. This module supplies
-// the prices, measures the page wait in each direction and calibrates the
-// decision per stratum from the log.
+// CPU of the cheapest other member (fabric-residency.patch, fabric_idle_cpu),
+// then logs what the decision led to. This module supplies the prices,
+// measures the page wait of each member and calibrates the decision per pair
+// of members and stratum from the log.
 import { crc32 } from "node:zlib";
 
+// KW_FABRIC_MEMBERS: the kernel's memory nodes, one per member, primary first.
+export const maxMembers = 8;
 const ringRecords = 4096, ringBytes = 65536, headOffset = ringRecords * 8;
-const stratumMask = 0x3f, redirectBit = 1 << 16, exploredBit = 1 << 17, outcomeBit = 1 << 18, nodeBit = 1 << 19, lapShift = 20, lapMask = 0x7ff, publishedBit = 0x80000000;
+const stratumMask = 0x3f, memberMask = 0xf, fromShift = 8, toShift = 12, redirectBit = 1 << 16, exploredBit = 1 << 17, outcomeBit = 1 << 18, lapShift = 20, lapMask = 0x7ff, publishedBit = 0x80000000;
 const costMax = 1 << 28, hysteresis = 1 << 30, maxWaitUs = 0xffffff;
 const gainSizes = [0, 64, 256, 1024, 4096, 16384];
 export const strataCount = gainSizes.length * 2 * 4;
-const policyWords = 11, cellsPerStratum = 8;
+const headerWords = 7, overrideOffset = (headerWords + maxMembers * maxMembers) * 4, cellsPerStratum = 8, cellsPerPair = strataCount * cellsPerStratum;
 const coefficientNames = ["migrateCost", "faultWeight", "rqWeight", "margin", "dwellJiffies"];
-const magic = 0x4c504b55, version = 2, legacyBytes = 12 + 8 + 16 * 8 + 4;
-const stateBytes = 12 + 8 + coefficientNames.length * 4 + strataCount * cellsPerStratum * 8 + 4;
+const magic = 0x4c504b55, version = 3, legacyBytes = 12 + 8 + 16 * 8 + 4;
+const pooledBytes = 12 + 8 + coefficientNames.length * 4 + cellsPerPair * 8 + 4;
 
 // Uncalibrated starting prices in microseconds. At the 400 µs page wait the
 // two-host runs measured they repeat the fixed rule and move at a score of 4.
@@ -38,28 +40,48 @@ export function describeStratum(stratum) {
   return { favours: stratum >= 24 ? "move" : "stay", gainFromUs: gainSizes[(stratum >> 2) % 6], busy: Boolean(stratum & 2), recent: Boolean(stratum & 1) };
 }
 
+// The page waits of running on member `node`, as fabric_page_cost() sums
+// them: each other member's score times its measured wait to `node`. A member
+// that holds some of the task's memory without a measured wait adds nothing
+// and marks the result unknown.
+function pageCost(policy, score, node) {
+  let cost = 0, known = false, unknown = false;
+  score.forEach((units, member) => {
+    if (member === node || !units) return;
+    const wait = policy.waitUs[member]?.[node] ?? 0;
+    if (!wait) { unknown = true; return; }
+    known = true;
+    cost += Math.floor(Math.min(units, 4095) * Math.min(policy.faultWeight, 0xffff) * Math.min(wait, maxWaitUs) / 256);
+  });
+  return { cost: Math.min(cost, costMax), known, unknown };
+}
+
 // The kernel's decision for one wake-up, in the same integer arithmetic.
-// `score` is the task's residency score (positive favours node 1),
-// `chosenNode` the node of Linux's CPU, `runnable` the tasks on that CPU's run
+// `score` holds the task's residency score per member, `chosen` is the member
+// of Linux's CPU, `idle` the members with an allowed, active, idle CPU (every
+// other member when omitted), `runnable` the tasks on the chosen CPU's run
 // queue and `sinceMove` the jiffies since the task's last priced move.
-// Undefined means Linux's choice stands unpriced: no score, memory already on
-// the chosen node, or no measured wait for that direction. A page wait never
-// moves a task without a score, however long it is.
-export function priceWake(policy, { score, chosenNode, runnable = 0, sinceMove }) {
-  const node = score > 0 ? 1 : 0;
-  if (!score || chosenNode === node) return undefined;
-  const wait = policy.waitUs[node][chosenNode];
-  if (!wait) return undefined;
+// Undefined means Linux's choice stands unpriced: no measured page wait in
+// staying, or no other member that is idle and has every wait its price needs.
+// A page wait never moves a task without a score, however long it is.
+export function priceWake(policy, { score, chosen, idle, runnable = 0, sinceMove }) {
+  const here = pageCost(policy, score, chosen);
+  if (!here.known) return undefined;
+  let target, pages = Infinity;
+  for (let node = 0; node < score.length; ++node) {
+    if (node === chosen || (idle && !idle.includes(node))) continue;
+    const there = pageCost(policy, score, node);
+    if (!there.unknown && there.cost < pages) [target, pages] = [node, there.cost];
+  }
+  if (target === undefined) return undefined;
   const recent = sinceMove !== undefined && sinceMove < policy.dwellJiffies;
-  const faults = Math.floor(Math.min(Math.abs(score), 4095) * Math.min(policy.faultWeight, 0xffff) * Math.min(wait, maxWaitUs) / 256);
-  const stay = Math.min(faults, costMax) + Math.min(policy.rqWeight, 0xfffff) * Math.min(runnable, 255);
+  const stay = here.cost + Math.min(policy.rqWeight, 0xfffff) * Math.min(runnable, 255);
   const migrate = Math.min(policy.migrateCost, costMax), margin = Math.min(policy.margin, costMax);
-  const move = migrate + (recent ? hysteresis : 0);
-  const gain = stay - migrate - margin;
+  const gain = stay - pages - migrate - margin;
   const stratum = stratumOf(gain, runnable > 0, recent);
-  const override = policy.override?.[stratum] ?? 0;
-  return { stay, move, stratum, held: !override && recent && gain > 0,
-    action: (override ? override === 1 : stay > move + margin) ? "move" : "stay" };
+  const override = policy.override?.[(chosen * maxMembers + target) * strataCount + stratum] ?? 0;
+  return { stay, move: migrate + pages + (recent ? hysteresis : 0), target, stratum, held: !override && recent && gain > 0,
+    action: (override ? override === 1 : gain > (recent ? hysteresis : 0)) ? "move" : "stay" };
 }
 
 function wilson(good, total, z) {
@@ -68,96 +90,176 @@ function wilson(good, total, z) {
   return [(rate + spread / 2 - half) / (1 + spread), (rate + spread / 2 + half) / (1 + spread)];
 }
 
-// Outcome counts per stratum, action and whether the kernel explored. The
-// outcome says whether the task's next residency sample favoured the node it
-// ran on. That is a proxy for locality, not the time the task stalled on pages.
-export function createPlacement({ coefficients = defaultCoefficients, counts, examples = 0, minSamples = 20, decay = 0.999, confidence = 1.96 } = {}) {
+// A stable identity per member, primary first, from host names. A name seen
+// before gets "#2", "#3" in member order, so hosts that share a name (local
+// trials) still key their calibration apart.
+export function memberIdentities(hosts) {
+  const seen = new Map();
+  return hosts.map(host => {
+    const n = (seen.get(host) ?? 0) + 1;
+    seen.set(host, n);
+    return n === 1 ? host : `${host}#${n}`;
+  });
+}
+
+function checkIdentities(identities) {
+  if (!Array.isArray(identities) || identities.length < 2 || identities.length > maxMembers ||
+      !identities.every(id => typeof id === "string" && id.length > 0 && Buffer.byteLength(id) <= 0xffff) || new Set(identities).size !== identities.length) {
+    throw new RangeError(`Expected 2 to ${maxMembers} distinct member identities`);
+  }
+}
+
+// Outcome counts per (from member, to member) pair, stratum, action and
+// whether the kernel explored. The outcome says whether the task's next
+// residency sample put the largest share of its memory on the member it ran
+// on. That is a proxy for locality, not the time the task stalled on pages.
+// Pairs are keyed by member identity: restored pairs whose members are present
+// take their current indices, the others are kept unused, and new pairs start
+// empty. `pooled` holds version 2 counts, which both directions of a two-member
+// layout share as they shared one table before.
+export function createPlacement({ identities = ["primary", "secondary"], coefficients = defaultCoefficients, pairs = [], pooled, examples = 0, minSamples = 20, decay = 0.999, confidence = 1.96 } = {}) {
+  checkIdentities(identities);
   for (const name of coefficientNames) {
     if (!Number.isInteger(coefficients[name]) || coefficients[name] < 0 || coefficients[name] > 0xffffffff) throw new RangeError(`Expected an unsigned 32-bit placement ${name}`);
   }
-  const cells = new Float64Array(strataCount * cellsPerStratum);
-  if (counts !== undefined) {
-    if (counts.length !== cells.length || !Array.prototype.every.call(counts, n => Number.isFinite(n) && n >= 0)) throw new RangeError(`Expected ${cells.length} placement counts`);
-    cells.set(counts);
-  }
   if (!(minSamples > 0) || !(decay > 0 && decay <= 1) || !(confidence > 0)) throw new RangeError("Expected positive placement calibration settings");
+  const counts = values => {
+    if (values.length !== cellsPerPair || !Array.prototype.every.call(values, n => Number.isFinite(n) && n >= 0)) throw new RangeError(`Expected ${cellsPerPair} placement counts`);
+    return Float64Array.from(values);
+  };
+  const members = identities.length, index = new Map(identities.map((id, i) => [id, i]));
+  const tables = Array.from({ length: members * members }, (_, i) => Math.floor(i / members) === i % members ? undefined : new Float64Array(cellsPerPair));
+  const kept = [];
+  for (const pair of pairs) {
+    const from = index.get(pair.from), to = index.get(pair.to), cells = counts(pair.counts);
+    if (from === undefined || to === undefined || from === to) kept.push({ from: pair.from, to: pair.to, counts: cells });
+    else tables[from * members + to] = cells;
+  }
+  if (pooled !== undefined) {
+    const cells = counts(pooled);
+    if (members === 2) { tables[1] = Float64Array.from(cells); tables[2] = Float64Array.from(cells); }
+  }
   let displaced = 0;
   const cell = (stratum, action, explored) => stratum * cellsPerStratum + (action ? 4 : 0) + (explored ? 2 : 0);
-  const pooled = (stratum, action) => {
+  const pooledCounts = (cells, stratum, action) => {
     const greedy = cell(stratum, action, false), explored = cell(stratum, action, true);
     return [cells[greedy] + cells[explored], cells[greedy + 1] + cells[explored + 1]];
   };
-  // An action overrides the prices in a stratum only when both actions have at
-  // least minSamples outcomes there and the lower end of its 95% Wilson
-  // interval lies above the upper end of the other action's. 1 moves, 2 stays.
-  function override(stratum) {
-    const [moveGood, moves] = pooled(stratum, 1), [stayGood, stays] = pooled(stratum, 0);
+  // An action overrides the prices for a pair in a stratum only when both
+  // actions have at least minSamples outcomes there and the lower end of its
+  // 95% Wilson interval lies above the upper end of the other action's.
+  // 1 moves, 2 stays.
+  function override(cells, stratum) {
+    const [moveGood, moves] = pooledCounts(cells, stratum, 1), [stayGood, stays] = pooledCounts(cells, stratum, 0);
     if (moves < minSamples || stays < minSamples) return 0;
     const move = wilson(moveGood, moves, confidence), stay = wilson(stayGood, stays, confidence);
     return move[0] > stay[1] ? 1 : stay[0] > move[1] ? 2 : 0;
   }
-  const rounded = index => ({ good: Math.round(cells[index] * 1000) / 1000, total: Math.round(cells[index + 1] * 1000) / 1000 });
+  const rounded = (cells, i) => ({ good: Math.round(cells[i] * 1000) / 1000, total: Math.round(cells[i + 1] * 1000) / 1000 });
+  const current = () => tables.flatMap((cells, i) => cells ? [{ from: Math.floor(i / members), to: i % members, cells }] : []);
   return {
     coefficients: { ...coefficients },
     // A task that no longer runs where the decision put it says nothing about
     // that decision.
     observe(records) {
-      for (const { node, target, stratum, action, explored, y } of records) {
-        if (node !== target) { displaced++; continue; }
-        const index = cell(stratum, action, explored);
-        cells[index] += y;
-        cells[index + 1]++;
+      for (const { node, from, to, stratum, action, explored, y } of records) {
+        const cells = from < members && to < members ? tables[from * members + to] : undefined;
+        if (!cells || node !== (action ? to : from)) { displaced++; continue; }
+        const i = cell(stratum, action, explored);
+        cells[i] += y;
+        cells[i + 1]++;
         examples++;
       }
     },
-    // Once per training interval, so that old outcomes fade.
-    decay() { for (let i = 0; i < cells.length; ++i) cells[i] *= decay; },
-    overrides: () => Uint8Array.from({ length: strataCount }, (_, stratum) => override(stratum)),
-    // Every stratum that has outcomes, for reports.
+    // Once per training interval, so that old outcomes fade. Kept pairs of
+    // absent members do not fade.
+    decay() { for (const { cells } of current()) for (let i = 0; i < cells.length; ++i) cells[i] *= decay; },
+    // The kernel's override[from][to][stratum].
+    overrides() {
+      const table = new Uint8Array(maxMembers * maxMembers * strataCount);
+      for (const { from, to, cells } of current()) {
+        for (let stratum = 0; stratum < strataCount; ++stratum) table[(from * maxMembers + to) * strataCount + stratum] = override(cells, stratum);
+      }
+      return table;
+    },
+    // Every pair and stratum that has outcomes, for reports.
     strata() {
       const rows = [];
-      for (let stratum = 0; stratum < strataCount; ++stratum) {
-        if (pooled(stratum, 0)[1] + pooled(stratum, 1)[1] === 0) continue;
-        const side = action => ({ greedy: rounded(cell(stratum, action, false)), explored: rounded(cell(stratum, action, true)) });
-        rows.push({ stratum, ...describeStratum(stratum), move: side(1), stay: side(0), override: ["prices", "move", "stay"][override(stratum)] });
+      for (const { from, to, cells } of current()) {
+        for (let stratum = 0; stratum < strataCount; ++stratum) {
+          if (pooledCounts(cells, stratum, 0)[1] + pooledCounts(cells, stratum, 1)[1] === 0) continue;
+          const side = action => ({ greedy: rounded(cells, cell(stratum, action, false)), explored: rounded(cells, cell(stratum, action, true)) });
+          rows.push({ from: identities[from], to: identities[to], stratum, ...describeStratum(stratum), move: side(1), stay: side(0), override: ["prices", "move", "stay"][override(cells, stratum)] });
+        }
       }
       return rows;
     },
-    state: () => ({ coefficients: { ...coefficients }, counts: Array.from(cells), examples }),
+    state: () => ({ coefficients: { ...coefficients }, examples,
+      pairs: [...current().map(({ from, to, cells }) => ({ from: identities[from], to: identities[to], counts: Array.from(cells) })),
+        ...kept.map(({ from, to, counts }) => ({ from, to, counts: Array.from(counts) }))] }),
     stats: () => ({ examples, displaced }),
   };
 }
 
-export function encodePlacement({ coefficients, counts, examples }) {
-  const bytes = Buffer.alloc(stateBytes);
+// Version 3: the coefficients, then each pair's counts under its two member
+// identities.
+export function encodePlacement({ coefficients, pairs, examples }) {
+  const names = pairs.map(({ from, to }) => [Buffer.from(from), Buffer.from(to)]);
+  const length = 44 + names.reduce((sum, [from, to]) => sum + 4 + from.length + to.length + cellsPerPair * 8, 0) + 4;
+  const bytes = Buffer.alloc(length);
   bytes.writeUInt32LE(magic, 0);
   bytes.writeUInt32LE(version, 4);
   bytes.writeUInt32LE(strataCount, 8);
   bytes.writeDoubleLE(examples, 12);
   coefficientNames.forEach((name, i) => bytes.writeUInt32LE(coefficients[name], 20 + 4 * i));
-  counts.forEach((value, i) => bytes.writeDoubleLE(value, 40 + 8 * i));
-  bytes.writeUInt32LE(crc32(bytes.subarray(0, -4)), stateBytes - 4);
+  bytes.writeUInt32LE(pairs.length, 40);
+  let offset = 44;
+  pairs.forEach(({ counts }, i) => {
+    for (const name of names[i]) {
+      bytes.writeUInt16LE(name.length, offset);
+      offset += 2 + name.copy(bytes, offset + 2);
+    }
+    counts.forEach(value => { bytes.writeDoubleLE(value, offset); offset += 8; });
+  });
+  bytes.writeUInt32LE(crc32(bytes.subarray(0, -4)), length - 4);
   return bytes;
 }
 
-// Version 1 held the weights of the earlier learned policy. Such a row still
-// decodes, to a state with nothing to restore.
+// Version 1 held the weights of the earlier learned policy, which decodes to
+// a state with nothing to restore. Version 2 held one table for both
+// directions of a two-member layout, which decodes to `pooled`.
 export function decodePlacement(bytes) {
-  if (!Buffer.isBuffer(bytes) || bytes.length < 12 || bytes.readUInt32LE(0) !== magic) throw new Error("Invalid placement state");
-  const stored = bytes.readUInt32LE(4), legacy = stored === 1 && bytes.readUInt32LE(8) === 16;
-  if (!legacy && (stored !== version || bytes.readUInt32LE(8) !== strataCount)) throw new Error("Placement state has an unsupported version");
-  const length = legacy ? legacyBytes : stateBytes;
-  if (bytes.length !== length || crc32(bytes.subarray(0, -4)) !== bytes.readUInt32LE(length - 4)) throw new Error("Placement state checksum mismatch");
-  if (legacy) return {};
-  return { coefficients: Object.fromEntries(coefficientNames.map((name, i) => [name, bytes.readUInt32LE(20 + 4 * i)])),
-    counts: Array.from({ length: strataCount * cellsPerStratum }, (_, i) => bytes.readDoubleLE(40 + 8 * i)), examples: bytes.readDoubleLE(12) };
+  if (!Buffer.isBuffer(bytes) || bytes.length < 16 || bytes.readUInt32LE(0) !== magic) throw new Error("Invalid placement state");
+  const stored = bytes.readUInt32LE(4);
+  if (!(stored === 1 && bytes.readUInt32LE(8) === 16) && (![2, 3].includes(stored) || bytes.readUInt32LE(8) !== strataCount)) throw new Error("Placement state has an unsupported version");
+  const fixed = { 1: legacyBytes, 2: pooledBytes }[stored];
+  if ((fixed !== undefined && bytes.length !== fixed) || crc32(bytes.subarray(0, -4)) !== bytes.readUInt32LE(bytes.length - 4)) throw new Error("Placement state checksum mismatch");
+  if (stored === 1) return {};
+  const coefficients = Object.fromEntries(coefficientNames.map((name, i) => [name, bytes.readUInt32LE(20 + 4 * i)]));
+  const readCounts = offset => Array.from({ length: cellsPerPair }, (_, i) => bytes.readDoubleLE(offset + 8 * i));
+  if (stored === 2) return { coefficients, pooled: readCounts(40), examples: bytes.readDoubleLE(12) };
+  const pairs = [], end = bytes.length - 4;
+  let offset = 44;
+  const take = size => {
+    if (offset + size > end) throw new Error("Invalid placement state");
+    offset += size;
+    return offset - size;
+  };
+  if (bytes.length < 48) throw new Error("Invalid placement state");
+  for (let n = bytes.readUInt32LE(40); n > 0; --n) {
+    const [from, to] = [0, 1].map(() => { const size = bytes.readUInt16LE(take(2)); return bytes.toString("utf8", take(size), offset); });
+    pairs.push({ from, to, counts: readCounts(take(cellsPerPair * 8)) });
+  }
+  if (offset !== end) throw new Error("Invalid placement state");
+  return { coefficients, pairs, examples: bytes.readDoubleLE(12) };
 }
 
-// New outcome records of both nodes' rings since `cursors`, which advance.
+// New outcome records of every member's ring since `cursors`, which advance.
 // A writer claims a slot by advancing head before it fills it. A record counts
 // once it carries the published bit and its lap tag matches its index; a
-// claimed slot is zero on the first lap, so the tag alone would not tell. A reader more than one ring
-// behind skips to the oldest record still there.
+// claimed slot is zero on the first lap, so the tag alone would not tell. A
+// reader more than one ring behind skips to the oldest record still there.
+// `node` is the member whose ring holds the record: where the task ran.
 export function readDecisions(memory, addresses, cursors) {
   const records = [];
   let dropped = 0;
@@ -173,48 +275,55 @@ export function readDecisions(memory, addresses, cursors) {
       const slot = cursors[node] % ringRecords;
       const word = Atomics.load(words, slot * 2);
       if (!(word & publishedBit) || (word >>> lapShift & lapMask) !== (Math.floor(cursors[node] / ringRecords) & lapMask)) break;
-      records.push({ node, target: word & nodeBit ? 1 : 0, stratum: word & stratumMask, action: word & redirectBit ? 1 : 0,
-        explored: Boolean(word & exploredBit), y: word & outcomeBit ? 1 : 0, score: scores[slot * 2 + 1] });
+      records.push({ node, from: word >>> fromShift & memberMask, to: word >>> toShift & memberMask, stratum: word & stratumMask,
+        action: word & redirectBit ? 1 : 0, explored: Boolean(word & exploredBit), y: word & outcomeBit ? 1 : 0, score: scores[slot * 2 + 1] });
     }
   });
   return { records, dropped };
 }
 
-// struct kw_fabric_policy. Writes only the words that differ, so an unchanged
-// policy leaves the other host's copy of the page valid. Returns whether
+// struct kw_fabric_policy. `waitUs` may cover fewer members than the kernel;
+// the rest stay unknown. Writes only the words that differ, so an unchanged
+// policy leaves other hosts' copies of the page valid. Returns whether
 // anything changed.
 export function writePolicy(memory, address, { enabled, exploreShift, migrateCost, faultWeight, rqWeight, margin, dwellJiffies, waitUs, override }) {
-  const words = new Uint32Array(memory.buffer, address, policyWords), table = new Uint8Array(memory.buffer, address + policyWords * 4, strataCount);
+  const words = new Uint32Array(memory.buffer, address, overrideOffset / 4), table = new Uint8Array(memory.buffer, address + overrideOffset, maxMembers * maxMembers * strataCount);
   let changed = false;
   const put = (view, index, value) => {
     if (Atomics.load(view, index) === value) return;
     Atomics.store(view, index, value);
     changed = true;
   };
-  [exploreShift, migrateCost, faultWeight, rqWeight, margin, dwellJiffies, ...waitUs.flat()].forEach((value, i) => put(words, i + 1, value));
-  for (let i = 0; i < strataCount; ++i) put(table, i, override[i]);
+  const waits = Array.from({ length: maxMembers * maxMembers }, (_, i) => waitUs[Math.floor(i / maxMembers)]?.[i % maxMembers] ?? 0);
+  [exploreShift, migrateCost, faultWeight, rqWeight, margin, dwellJiffies, ...waits].forEach((value, i) => put(words, i + 1, value));
+  for (let i = 0; i < table.length; ++i) put(table, i, override[i]);
   put(words, 0, enabled ? 1 : 0);
   return changed;
 }
 
-// The calibration loop the primary runs on its residency timer.
-export function placementLoop({ memory, policy, decisions, seed, exploreShift = 5 }) {
+// The calibration loop the primary runs on its residency timer, for the
+// members named by `identities`, primary first.
+export function placementLoop({ memory, policy, decisions, seed, identities, exploreShift = 5 }) {
   const restored = seed ? decodePlacement(seed) : {};
-  const calibration = createPlacement(restored);
-  const addresses = [decisions, decisions + ringBytes], cursors = [0, 0], seen = new Map();
-  // [data node][faulting node]. The primary runs node 0, so its waits price
-  // data on node 1, and the secondary's price data on node 0. 0 is unknown.
-  const waitUs = [[0, 0], [0, 0]];
-  const faultingNode = { primary: 0, secondary: 1 };
+  const calibration = createPlacement({ ...restored, identities });
+  const members = identities.length;
+  const addresses = Array.from({ length: members }, (_, node) => decisions + node * ringBytes), cursors = addresses.map(() => 0), seen = new Map();
+  // [data member][faulting member], 0 unknown. A member's pager measures its
+  // own faults, wherever the page was, so its mean prices data on every other
+  // member when that member faults.
+  const waitUs = Array.from({ length: members }, () => new Array(members).fill(0));
   let dropped = 0;
   return {
-    // One host's cumulative pager counters. An interval without a wait keeps
+    // One member's cumulative pager counters. An interval without a wait keeps
     // the last mean.
-    wait(host, stats) {
-      const before = seen.get(host) ?? { waitNs: 0, waited: 0 }, node = faultingNode[host];
+    wait(member, stats) {
+      const before = seen.get(member) ?? { waitNs: 0, waited: 0 };
       const waited = stats.waited - before.waited;
-      if (waited > 0) waitUs[1 - node][node] = Math.max(1, Math.min(maxWaitUs, Math.round((stats.waitNs - before.waitNs) / waited / 1000)));
-      seen.set(host, { waitNs: stats.waitNs, waited: stats.waited });
+      if (waited > 0) {
+        const mean = Math.max(1, Math.min(maxWaitUs, Math.round((stats.waitNs - before.waitNs) / waited / 1000)));
+        for (let data = 0; data < members; ++data) if (data !== member) waitUs[data][member] = mean;
+      }
+      seen.set(member, { waitNs: stats.waitNs, waited: stats.waited });
     },
     tick() {
       const batch = readDecisions(memory, addresses, cursors);
@@ -224,9 +333,9 @@ export function placementLoop({ memory, policy, decisions, seed, exploreShift = 
       writePolicy(memory, policy, { enabled: true, exploreShift, ...calibration.coefficients, waitUs, override: calibration.overrides() });
     },
     bytes: () => encodePlacement(calibration.state()),
-    // waitUs names the host whose faults waited.
-    stats: () => ({ ...calibration.stats(), dropped, waitUs: { primary: waitUs[1][0], secondary: waitUs[0][1] },
-      coefficients: calibration.coefficients, exploreShift, restored: Boolean(restored.counts) }),
+    // waitUs[f] is the mean wait of member f's faults, 0 before one is measured.
+    stats: () => ({ ...calibration.stats(), dropped, members: identities, waitUs: waitUs.map((_, f) => waitUs[(f + 1) % members][f]),
+      coefficients: calibration.coefficients, exploreShift, restored: Boolean(restored.pairs?.length || restored.pooled) }),
     strata: () => calibration.strata(),
   };
 }
