@@ -71,5 +71,37 @@
       "waitNs": 6068218268105,
       "meanWaitUs": 71.51
     }
+  },
+  "ownershipModelDuringFullCargo": {
+    "primary": {
+      "ownershipPredictions": 5566930,
+      "ownershipAudited": 1828790,
+      "ownershipCorrect": 1566844,
+      "ownershipMlObserved": 20366965,
+      "ownershipMlEvaluated": 14789501,
+      "ownershipMlBrierSum": 2554018.892762078,
+      "ownershipMlTrainingCount": 148248875
+    },
+    "secondary": {
+      "ownershipPredictions": 4914917,
+      "ownershipAudited": 1613187,
+      "ownershipCorrect": 1366652,
+      "ownershipMlObserved": 23499343,
+      "ownershipMlEvaluated": 18574919,
+      "ownershipMlBrierSum": 3069919.328904816,
+      "ownershipMlTrainingCount": 189799934
+    },
+    "total": {
+      "ownershipPredictions": 10481847,
+      "ownershipAudited": 3441977,
+      "ownershipCorrect": 2933496,
+      "ownershipMlObserved": 43866308,
+      "ownershipMlEvaluated": 33364420,
+      "ownershipMlBrierSum": 5623938.221666894,
+      "ownershipMlTrainingCount": 338048809,
+      "auditedPrecision": 0.8522706572414632,
+      "meanBrierScore": 0.16856094671110405
+    },
+    "scope": "Cargo phase deltas except ownershipMlTrainingCount, which is cumulative at phase end. Precision uses audited high-confidence reads. Brier score uses resolved outcomes scored before updating weights."
   }
 }
