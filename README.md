@@ -314,7 +314,7 @@ The paths in the order negotiation prefers them, with the median time for one 64
 
 When the saved guest still has offline CPUs, supply a destination worker for each online CPU and reserve the remaining suffix. A NUMA guest needs its saved node boundaries. A single host can resume a sparse online CPU set. Bringing up a previously offline CPU after a single-host restore requires a kernel with version 2 of the `unkernel.cpu-online` marker.
 
-**Guest RAM.** The published SMP bundle uses a 32-bit Wasm memory, so one guest stops at 4 GiB. `scripts/build-kernel.sh --numa-memory64` builds a wasm64 kernel that booted with 16 GiB. V8 limits any memory64 to 262,144 pages (16 GiB), so a 200 GiB guest is blocked by the engine ([details](demos/cluster/BENCHMARKS.md#guest-ram-beyond-4-gib)).
+**Guest RAM.** The published SMP bundle uses a 32-bit Wasm memory, so one guest stops at 4 GiB. `scripts/build-kernel.sh --numa-memory64` builds a wasm64 kernel that booted with 16 GiB. The tested Node versions accept up to 16 GiB per shared memory64. Unkernel currently boots a guest on one Wasm memory. Node can reserve multiple banks in one module: `node demos/fabric/memory-banks.mjs 200 16` tests shared Wasm atomics at the boundaries of a 200 GiB address space. It requires WABT’s `wat2wasm`. [Guest RAM measurements](demos/cluster/BENCHMARKS.md#guest-ram-beyond-4-gib)
 
 ### Lend a quiesced region
 
