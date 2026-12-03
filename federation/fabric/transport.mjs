@@ -1,12 +1,11 @@
 import { spawn } from "node:child_process";
-import { once } from "node:events";
+import { on, once } from "node:events";
 import { lstat, rm } from "node:fs/promises";
 import { connect, createServer, isIP } from "node:net";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { Worker } from "node:worker_threads";
 import { connect as tlsConnect, createServer as tlsCreateServer } from "node:tls";
 import { rdma as probeRdma } from "./capabilities.mjs";
 import { loadAddon, resolveNative } from "./native.mjs";
@@ -231,61 +230,73 @@ function routeOutcome(local, remote) {
 
 // The native pager needs a kernel stream socket, so TLS paging is relayed
 // through a socket in the owner-only run directory.
-// A host's main thread can itself wait on a guest page: the primary runs CPU 0
-// there, and a secondary's reads guest memory. A relay on that thread could
-// then never deliver the page it is waiting for, so on both hosts the TLS
-// paging connection and its relay live on a worker thread. The secondary's
-// worker listens before the offer goes out and learns the session key after.
+// A fault can suspend V8 inside Atomics.waitAsync with a process-wide lock held.
+// The TLS event loop must still deliver the page that releases that fault.
 const relaySource = `
-const { parentPort, workerData: d } = require("node:worker_threads");
-const tls = require("node:tls"), net = require("node:net");
-let key = d.key, sent = 0, received = 0, secure, attempts = 0;
-function relay(socket) {
-  secure = socket;
-  secure.setNoDelay(true);
-  const server = net.createServer(inner => {
-    server.close();
-    inner.on("data", chunk => { sent += chunk.length; });
-    secure.on("data", chunk => { received += chunk.length; });
-    inner.pipe(secure).pipe(inner);
-    for (const end of [inner, secure]) end.on("error", () => { inner.destroy(); secure.destroy(); });
-    secure.on("close", () => inner.destroy());
+process.on("disconnect", () => process.exit(0));
+process.once("message", d => {
+  const tls = require("node:tls"), net = require("node:net");
+  let key = d.key, sent = 0, received = 0, secure, attempts = 0;
+  function relay(socket) {
+    secure = socket;
+    secure.setNoDelay(true);
+    const server = net.createServer(inner => {
+      server.close();
+      inner.on("data", chunk => { sent += chunk.length; });
+      secure.on("data", chunk => { received += chunk.length; });
+      inner.pipe(secure).pipe(inner);
+      for (const end of [inner, secure]) end.on("error", () => { inner.destroy(); secure.destroy(); });
+      secure.on("close", () => inner.destroy());
+    });
+    server.listen(d.path, () => process.send({ listening: true }));
+  }
+  function dial() {
+    const socket = tls.connect({ ...d.tls, host: d.host, port: d.port, checkServerIdentity: () => undefined,
+      pskCallback: () => ({ identity: key.identity, psk: Buffer.from(key.psk) }) });
+    socket.once("secureConnect", () => { socket.removeAllListeners("error"); relay(socket); });
+    // The listener may not have its key yet; it refuses until it does.
+    socket.once("error", error => ++attempts < 50 ? setTimeout(dial, 100) : process.send({ error: error.message }));
+  }
+  if (d.mode === "connect") dial();
+  else {
+    const server = tls.createServer({ ...d.tls, pskCallback: (socket, identity) =>
+      key && identity === key.identity && !secure ? Buffer.from(key.psk) : null }, socket => { server.close(); relay(socket); });
+    server.on("tlsClientError", () => {});
+    server.listen(0, d.address, () => process.send({ port: server.address().port }));
+  }
+  process.on("message", message => {
+    if (message.key) { key = message.key; return; }
+    secure?.end();
+    process.send({ sent, received });
   });
-  server.listen(d.path, () => parentPort.postMessage({ listening: true }));
-}
-function dial() {
-  const socket = tls.connect({ ...d.tls, host: d.host, port: d.port, checkServerIdentity: () => undefined,
-    pskCallback: () => ({ identity: key.identity, psk: Buffer.from(key.psk) }) });
-  socket.once("secureConnect", () => { socket.removeAllListeners("error"); relay(socket); });
-  // The listener may not have its key yet; it refuses until it does.
-  socket.once("error", error => ++attempts < 50 ? setTimeout(dial, 100) : parentPort.postMessage({ error: error.message }));
-}
-if (d.mode === "connect") dial();
-else {
-  const server = tls.createServer({ ...d.tls, pskCallback: (socket, identity) =>
-    key && identity === key.identity && !secure ? Buffer.from(key.psk) : null }, socket => { server.close(); relay(socket); });
-  server.on("tlsClientError", () => {});
-  server.listen(0, d.address, () => parentPort.postMessage({ port: server.address().port }));
-}
-parentPort.on("message", message => {
-  if (message.key) { key = message.key; return; }
-  secure?.end();
-  parentPort.postMessage({ sent, received });
 });`;
 
 // mode "connect": { host, port, key }. mode "listen": { address }, then setKey().
 async function pagingRelay(directory, data) {
   const path = join(directory, "paging.tls");
   await rm(path, { force: true });
-  const worker = new Worker(relaySource, { eval: true, workerData: { path, tls: tlsOptions, ...data } });
+  const child = spawn(process.execPath, ["--input-type=commonjs", "-e", relaySource], {
+    stdio: ["ignore", "ignore", "inherit", "ipc"], serialization: "advanced",
+  });
+  const replies = on(child, "message", { close: ["close"] });
+  const closed = new Promise(resolve => child.once("close", resolve));
+  const send = message => { if (child.connected) child.send(message, () => {}); };
   const next = async () => {
-    const [message] = await once(worker, "message");
+    const item = await replies.next();
+    if (item.done) throw new Error(`TLS paging relay exited (${child.signalCode ?? child.exitCode})`);
+    const [message] = item.value;
     if (message.error) throw new Error(`TLS paging stream: ${message.error}`);
     return message;
   };
+  const dispose = async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+    await replies.return();
+  };
+  send({ path, tls: tlsOptions, ...data });
   const relay = {
     port: undefined,
-    setKey: key => worker.postMessage({ key }),
+    setKey: key => send({ key }),
     // Resolves once the peer's connection is authenticated and relayed.
     async opened() {
       await next();
@@ -295,18 +306,18 @@ async function pagingRelay(directory, data) {
       return local;
     },
     async close() {
-      worker.postMessage({ close: true });
-      const counts = await next();
-      await worker.terminate();
-      return { channel: "paging", ...counts };
+      try {
+        send({ close: true });
+        return { channel: "paging", ...await next() };
+      } finally { await dispose(); }
     },
-    dispose: () => worker.terminate(),
+    dispose,
   };
   try {
     if (data.mode === "listen") relay.port = (await next()).port;
     return relay;
   } catch (error) {
-    await worker.terminate();
+    await dispose();
     throw error;
   }
 }
