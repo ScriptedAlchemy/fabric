@@ -1,4 +1,5 @@
 import { FabricUnavailableError } from "./errors.mjs";
+import { learnedPlacement, maxPlacementMembers } from "./policy.mjs";
 import { pairLinks } from "./pair-links.mjs";
 
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -73,10 +74,11 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
     throw new RangeError("Allow at least one vCPU per host");
   }
   if (memoryMiB !== undefined && (!positive(memoryMiB) || memoryMiB < 64)) throw new RangeError("Allow at least 64 MiB of guest RAM");
+  const learned = learnedPlacement(policy, { hosts, cpus, memoryMiB });
   const online = new Map();
   const ordered = offers.filter(offer => offer?.advert?.api === 1 && positive(offer.advert.freeCores) &&
     positive(offer.advert.maxGuestMemoryMiB) && offer.advert.maxGuestMemoryMiB >= (memoryMiB ?? 64) &&
-    Array.isArray(offer.advert.roles)).map(offer => ({ ...offer, origin: httpOrigin(offer.origin) }))
+    (!learned || offer.advert.kernel?.learnedPlacement === true) && Array.isArray(offer.advert.roles)).map(offer => ({ ...offer, origin: httpOrigin(offer.origin) }))
     .filter(offer => offer.origin).sort(byOrigin);
   for (const offer of ordered) {
     if (online.has(offer.origin)) continue;
@@ -93,7 +95,7 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
     best = { score, result: [primary, ...peers].map((p, i) => ({ ...p.offer, cpus: grants[i] })) };
   }
 
-  if (hosts === 1 || hosts === "auto") {
+  if (!learned && (hosts === 1 || hosts === "auto")) {
     for (const primary of online.values()) {
       if (!primary.offer.advert.roles.includes("primary") || !positive(primary.limit)) continue;
       const local = Math.min(primary.capacity, primary.limit);
@@ -133,7 +135,7 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
     }
     edges.sort(byLink);
     const capacities = edges.map(p => p.capacity).sort((a, b) => b - a);
-    const maxPeers = Math.min(edges.length, (cpus ?? limit) - 1, a.memberGroups === true ? Infinity : 1);
+    const maxPeers = Math.min(edges.length, (cpus ?? limit) - 1, learned ? maxPlacementMembers - 1 : Infinity, a.memberGroups === true ? Infinity : 1);
     let available = primary.capacity;
     for (let count = 1; count <= maxPeers; count++) {
       available += capacities[count - 1];
@@ -155,6 +157,7 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
       break;
     }
   }
+  if (!best && learned) throw new FabricUnavailableError("learnedPlacement", "no eligible group offers the wasm32 N-way residency kernel, CPUs, RAM and peer links");
   if (!best) throw new FabricUnavailableError("placement", "no available provider group satisfies the requested CPUs, guest RAM, and peer links");
   return best.result;
 }

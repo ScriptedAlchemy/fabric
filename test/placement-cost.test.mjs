@@ -413,7 +413,7 @@ test("the loop prices each member's faults by that member's waits and resumes fr
   loop.tick();
   assert.deepEqual(words(), [1, 5, 1200, 256, 700, 300, 200]);
   assert.deepEqual(waits(), [0, 0], "no wait is known before a sample");
-  assert.deepEqual(loop.stats(), { examples: 0, displaced: 0, dropped: 0, members: ["primary", "secondary"], waitUs: [0, 0],
+  assert.deepEqual(loop.stats(), { examples: 0, displaced: 0, dropped: 0, outcomeScores: [{ samples: 0, sum: 0 }, { samples: 0, sum: 0 }], members: ["primary", "secondary"], waitUs: [0, 0],
     coefficients: defaultCoefficients, exploreShift: 5, restored: false });
 
   loop.wait(0, { waitNs: 3_000_000, waited: 10 });
@@ -436,6 +436,7 @@ test("the loop prices each member's faults by that member's waits and resumes fr
   loop.tick();
   assert.equal(view.getUint8(65536 + 284 + at(0, 1, 2)), 1, "the override reaches the kernel's table");
   assert.equal(loop.stats().examples, 60);
+  assert.deepEqual(loop.stats().outcomeScores, [{ samples: 30, sum: 270 }, { samples: 30, sum: 270 }]);
   assert.deepEqual(loop.strata().map(row => [row.from, row.to, row.stratum, row.override, row.move.explored.total, row.stay.greedy.total]), [["primary", "secondary", 2, "move", 30, 30]]);
 
   const resumed = placementLoop({ ...options, seed: loop.bytes() });
@@ -493,7 +494,7 @@ test("the group sampler runs one scan at a time, expires old tables and discards
   assert.deepEqual(Array.from(sampler.tick(native)), [1, 2, 3, 0]);
   assert.deepEqual(Array.from(sampler.tick(native)), neutral, "more than three periods old");
   assert.deepEqual(Array.from(sampler.tick(native)), neutral);
-  assert.deepEqual(sampler.stats(), { tables: 1, stale: 2, discarded: 0, skipped: 4, rejected: 0, failed: 0 });
+  assert.deepEqual(sampler.stats(), { tables: 1, stale: 2, discarded: 0, skipped: 4, rejected: 0, failed: 0, regionsByOwner: [4, 0, 0, 0] });
 
   scans[1].resolve(Uint16Array.of(0, 9, 0, 0));
   await flush();
@@ -502,6 +503,7 @@ test("the group sampler runs one scan at a time, expires old tables and discards
   scans[2].resolve(Uint16Array.of(0, 3, 3, 2));
   await flush();
   assert.deepEqual(Array.from(sampler.tick(native)), [1, 3, 3, 2], "a fresh valid table ends the neutral spell");
+  assert.deepEqual(sampler.stats().regionsByOwner, [0, 1, 1, 2]);
   await flush();
   sampler.relayout("b");
   assert.deepEqual(Array.from(sampler.tick(native)), neutral, "a new layout drops the old table");
@@ -512,7 +514,7 @@ test("the group sampler runs one scan at a time, expires old tables and discards
   sampler.stop();
   scans[4].resolve(Uint16Array.of(0, 2, 2, 2));
   await flush();
-  assert.deepEqual(sampler.stats(), { tables: 2, stale: 3, discarded: 2, skipped: 5, rejected: 1, failed: 0 });
+  assert.deepEqual(sampler.stats(), { tables: 2, stale: 3, discarded: 2, skipped: 5, rejected: 1, failed: 0, regionsByOwner: [4, 0, 0, 0] });
 });
 
 const shape = { kernel: "a".repeat(64), cpus: 4, primaryCpus: 2, memoryMiB: 128, numa: true };

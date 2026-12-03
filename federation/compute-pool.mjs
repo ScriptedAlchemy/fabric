@@ -127,7 +127,7 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
       if (options.peers !== undefined) throw new TypeError("Use provider.run to select peers explicitly");
       const excluded = new Set(), tried = new Set();
       const budget = Math.max(1, members.size);
-      const firstFit = Number.isSafeInteger(options.cpus) && options.cpus > 0 &&
+      const firstFit = options.policy?.placement === undefined && Number.isSafeInteger(options.cpus) && options.cpus > 0 &&
         (options.hosts === undefined || options.hosts === "auto" || options.hosts === 1);
       let refusal;
       for (let attempt = 0; attempt < budget; attempt++) {

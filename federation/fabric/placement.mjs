@@ -5,9 +5,10 @@
 // measures the page wait of each member and calibrates the decision per pair
 // of members and stratum from the log.
 import { crc32 } from "node:zlib";
+import { maxPlacementMembers as maxMembers } from "./policy.mjs";
 
 // KW_FABRIC_MEMBERS: the kernel's memory nodes, one per member, primary first.
-export const maxMembers = 8;
+export { maxMembers };
 const ringRecords = 4096, ringBytes = 65536, headOffset = ringRecords * 8;
 const stratumMask = 0x3f, memberMask = 0xf, fromShift = 8, toShift = 12, redirectBit = 1 << 16, exploredBit = 1 << 17, outcomeBit = 1 << 18, lapShift = 20, lapMask = 0x7ff, publishedBit = 0x80000000;
 const costMax = 1 << 28, hysteresis = 1 << 30, maxWaitUs = 0xffffff;
@@ -312,6 +313,7 @@ export function placementLoop({ memory, policy, decisions, seed, identities, exp
   // own faults, wherever the page was, so its mean prices data on every other
   // member when that member faults.
   const waitUs = Array.from({ length: members }, () => new Array(members).fill(0));
+  const outcomeScores = identities.map(() => ({ samples: 0, sum: 0 }));
   let dropped = 0;
   return {
     // One member's cumulative pager counters. An interval without a wait keeps
@@ -330,11 +332,15 @@ export function placementLoop({ memory, policy, decisions, seed, identities, exp
       dropped += batch.dropped;
       calibration.decay();
       calibration.observe(batch.records);
+      for (const { node, score } of batch.records) {
+        outcomeScores[node].samples++;
+        outcomeScores[node].sum += score;
+      }
       writePolicy(memory, policy, { enabled: true, exploreShift, ...calibration.coefficients, waitUs, override: calibration.overrides() });
     },
     bytes: () => encodePlacement(calibration.state()),
     // waitUs[f] is the mean wait of member f's faults, 0 before one is measured.
-    stats: () => ({ ...calibration.stats(), dropped, members: identities, waitUs: waitUs.map((_, f) => waitUs[(f + 1) % members][f]),
+    stats: () => ({ ...calibration.stats(), dropped, outcomeScores: outcomeScores.map(row => ({ ...row })), members: identities, waitUs: waitUs.map((_, f) => waitUs[(f + 1) % members][f]),
       coefficients: calibration.coefficients, exploreShift, restored: Boolean(restored.pairs?.length || restored.pooled) }),
     strata: () => calibration.strata(),
   };
