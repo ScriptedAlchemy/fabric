@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Omarchy installer shell</title>
+<style>
+  :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
+  body { max-width: 56rem; margin: 3rem auto; padding: 0 1rem; }
+  input, pre { font: 1rem/1.5 ui-monospace, monospace; }
+  form { display: flex; gap: .5rem; } input { flex: 1; min-width: 0; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+<h1>Omarchy installer shell</h1>
+<form><input aria-label="Bash command" value="cat /etc/os-release; uname -m" required><button disabled>Run</button></form>
+<pre role="status">Opening read-only installation media…</pre>
+</html>
