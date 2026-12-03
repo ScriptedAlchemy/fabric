@@ -1,5 +1,6 @@
 import { FabricUnavailableError } from "./errors.mjs";
 import { learnedPlacement, placementCapacity } from "./policy.mjs";
+import { minimumFabricMemoryMiB } from "./kernel-info.mjs";
 import { pairLinks } from "./pair-links.mjs";
 
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -159,6 +160,10 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
         peers = choosePeers(eligible, count, total - primary.capacity);
         if (!peers) continue;
         grants = split([primary.capacity, ...peers.map(p => p.capacity)], total);
+      }
+      if (learned && a.kernel.memoryShape) {
+        try { if (minimumFabricMemoryMiB(a.kernel.memoryShape, grants) > guestMiB) continue; }
+        catch { continue; }
       }
       consider(primary, peers, grants);
       break;

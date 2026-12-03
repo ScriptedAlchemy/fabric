@@ -115,3 +115,12 @@ test("learned placement respects each member's ABI width and the guest NUMA sect
   offers[0].advert.kernel.maxPlacementMembers = 8;
   assert.throws(() => selectProviders(offers, config), { capability: "learnedPlacement" });
 });
+
+test("NUMA placement accounts for kernel, initrd and vCPU allocations before reserving providers", () => {
+  const offers = star(offer("primary", 4, 1), offer("secondary", 4, 2));
+  for (const { advert } of offers) Object.assign(advert.kernel, { learnedPlacement: true,
+    memoryShape: { sectionBytes: 16 * 2**20, lowReservedBytes: 69 * 2**20, initrdReservedBytes: 8 * 2**20, secondaryCpuBytes: 9 * 2**20 } });
+  const options = { hosts: 2, cpus: 8, policy: { placement: "learned" } };
+  assert.throws(() => selectProviders(offers, { ...options, memoryMiB: 167 }), { capability: "learnedPlacement" });
+  assert.deepEqual(shape(selectProviders(offers, { ...options, memoryMiB: 168 })), [["primary", 4], ["secondary", 4]]);
+});

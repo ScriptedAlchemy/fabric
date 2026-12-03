@@ -4,6 +4,7 @@ import { createServer as createHttpsServer } from "node:https";
 
 import { authenticatePeer, createLease, leaseTtlMs, providerOrigin, requestLease, validLinks } from "./leases.mjs";
 import { learnedPlacement, normalizePolicy, placementCapacity, requiredCapabilities } from "./policy.mjs";
+import { minimumFabricMemoryMiB } from "./kernel-info.mjs";
 import { pairLinks } from "./links.mjs";
 
 const maxBody = 16 * 1048576;
@@ -298,7 +299,13 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
         ? cpus - job.peers.reduce((sum, peer) => sum + peer.cpus, 0)
         : Math.min(available, Math.ceil(cpus / plan.hosts));
     }
+    function requireGuestMemory(grants) {
+      if (!job.policy?.placement || !kernel.memoryShape) return;
+      const minMiB = minimumFabricMemoryMiB(kernel.memoryShape, grants);
+      if (job.memoryMiB < minMiB) throw unavailable("learnedPlacement", `CPU grants ${grants.join(", ")} need at least ${minMiB} MiB for this kernel`);
+    }
     if (primaryCpus < 1 || primaryCpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
+    if (secondaries.length && job.peers[0].cpus !== undefined) requireGuestMemory([primaryCpus, ...job.peers.map(p => p.cpus)]);
     const leases = [];
     const id = randomUUID();
     const controller = new AbortController();
@@ -379,6 +386,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
           primaryCpus = split[0];
           admittedPeers.forEach((peer, i) => { peer.cpus = split[i + 1]; });
         }
+        requireGuestMemory([primaryCpus, ...admittedPeers.map(peer => peer.cpus)]);
         plan.providers = [{ provider, host: hostName, role: "primary", cpus: primaryCpus },
           ...admittedPeers.map(({ provider, host, cpus, lease }) => ({ provider, host, role: "secondary", cpus, lease }))];
       } else {

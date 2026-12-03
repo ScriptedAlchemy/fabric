@@ -471,3 +471,19 @@ test("a legacy kernel refuses nine-member placement before contacting peers", as
   assert.match(failure.reason, /supports 8 placement members/);
   assert.equal((await advert(root.url)).active, 0);
 });
+
+test("explicit CPU grants that exceed usable guest RAM fail before contacting the peer", async t => {
+  const peer = "http://peer.invalid";
+  const host = { name: "primary", cores: 4, kernel: { ...kernel, cpuLimit: 8, learnedPlacement: true,
+    memoryShape: { sectionBytes: 16 * 2**20, lowReservedBytes: 69 * 2**20, initrdReservedBytes: 8 * 2**20, secondaryCpuBytes: 9 * 2**20 } },
+    capabilities: { coherentPaging: { available: true } } };
+  const root = await provider({ host, peerKey, trustedPeers: [peer], limits: { maxCpus: 8 },
+    startJob: () => assert.fail("infeasible RAM grant reached execution") });
+  t.after(root.close);
+  const response = await postRun(root.url, { hosts: 2, cpus: 8, memoryMiB: 167, peers: [{ provider: peer, cpus: 4 }], policy: { placement: "learned" } });
+  assert.equal(response.status, 503);
+  const { error } = await response.json();
+  assert.equal(error.capability, "learnedPlacement");
+  assert.match(error.message, /at least 168 MiB/);
+  assert.equal((await advert(root.url)).active, 0);
+});

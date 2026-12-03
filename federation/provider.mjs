@@ -13,9 +13,9 @@ import { readAsset } from "./fabric/assets.mjs";
 import { rdma } from "./fabric/capabilities.mjs";
 import { FabricUnavailableError } from "./fabric/errors.mjs";
 import { discoverLinks } from "./fabric/links.mjs";
-import * as placementRuntime from "./fabric/placement.mjs";
+import { legacyPolicyStride } from "./fabric/placement.mjs";
 import { moduleIsMemory64 } from "#unkernel-core";
-import { hasPlacementGlobals, kernelCpuLimit } from "./fabric/kernel-info.mjs";
+import { fabricMemoryShape, hasPlacementGlobals, kernelCpuLimit } from "./fabric/kernel-info.mjs";
 import { createComputeServer, serialize } from "./fabric/provider-http.mjs";
 import * as machine from "./machine.mjs";
 
@@ -262,9 +262,10 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
   const module = await WebAssembly.compile(bytes);
   const globals = new Set(WebAssembly.Module.exports(module).filter(e => e.kind === "global").map(e => e.name));
   const newLayout = globals.has("kw_fabric_layout");
-  const width = newLayout ? (Reflect.get(placementRuntime, "placementLayoutVersion") === 2 ? 256 : 0) : 8;
+  const width = newLayout ? 256 : legacyPolicyStride;
+  const memoryShape = fabricMemoryShape(module);
   const kernel = { ...(width >= 2 && cpuLimit >= 2 && hasPlacementGlobals(globals) && !moduleIsMemory64(module) &&
-    { learnedPlacement: true, maxPlacementMembers: Math.min(width, cpuLimit) }), digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`, cpuLimit };
+    { learnedPlacement: true, maxPlacementMembers: Math.min(width, cpuLimit), ...(memoryShape && { memoryShape }) }), digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`, cpuLimit };
   const maxCpus = Math.min(limits.maxCpus ?? cpuLimit, cpuLimit);
   const maxMemoryMiB = Math.min(limits.maxMemoryMiB ?? 2048, local.memoryMiB, local.sharedMemory64LimitMiB);
   const host = hostname();
