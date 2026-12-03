@@ -1,12 +1,20 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import test from "node:test";
+import { connect } from "../federation/fabric/client.mjs";
+import { createComputeServer } from "../federation/fabric/provider-http.mjs";
 import { createComputePool } from "../federation/compute-pool.mjs";
+
+const testToken = "pool-test-auth-token";
 
 function setup() {
   const entries = new Map(), calls = [];
   const pool = createComputePool({ credentialFor(origin, name) {
-    assert.equal(origin, "https://" + name);
-    return name + "-token";
+    assert.equal(origin, entries.get(name).url ?? "https://" + name);
+    return testToken;
   } });
   function snapshot(name) {
     const { exposes, entry } = entries.get(name);
@@ -22,8 +30,10 @@ function setup() {
       assert.ok(remote.exposes.includes(expose));
       snapshot(name);
       return { async open(credential) {
-        const url = "https://" + name;
-        assert.equal(await credential(url), name + "-token");
+        const url = remote.url ?? "https://" + name;
+        const token = await credential(url);
+        if (remote.url) return connect(url, { token, fetch: remote.fetch });
+        assert.equal(token, testToken);
         return { url, advert: () => remote.advert(), async run(cmd, args, options) {
           calls.push({ name, cmd, args, options });
           if (cmd === "disconnect") throw new Error("Guest outcome unknown");
@@ -102,4 +112,126 @@ test("a pool can attach to an existing Federation runtime and discover its regis
   const pool = createComputePool(options);
   assert.deepEqual((await pool.plan()).map(x => [x.name, x.cpus]), [["existing", 8]]);
   assert.throws(() => createComputePool(options), /already has a compute pool/);
+});
+
+async function listen(t, server) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server[Symbol.asyncDispose]());
+  return "http://127.0.0.1:" + server.address().port;
+}
+
+const kernelPath = new URL("../build/unkernel.wasm", import.meta.url);
+
+test("concurrent guests select the same offer, then one replans after admission refuses it", {
+  skip: !existsSync(kernelPath) && "build/unkernel.wasm is not built",
+}, async t => {
+  const { createKernel } = await import("unkernel");
+  const kernel = new Uint8Array(await readFile(kernelPath));
+  const { pool, add } = setup();
+  const selected = [], executions = [], responses = [];
+  const bothSelected = Promise.withResolvers(), bothStarted = Promise.withResolvers();
+  for (const name of ["one", "two"]) {
+    const server = createComputeServer({ token: testToken, limits: { maxCpus: 1 }, capabilities: async () => ({}),
+      async startJob({ command, args, cpus, memoryMiB }, { signal }) {
+        executions.push([name, args[0]]);
+        if (executions.length === 2) bothStarted.resolve();
+        await bothStarted.promise;
+        const vm = await createKernel({ kernel, worker: true, cpus, memoryMiB, signal });
+        try { return await vm.exec(command, args); }
+        finally { await vm.stop(); }
+      } });
+    const remote = add(name, 1);
+    remote.url = await listen(t, server);
+    remote.fetch = async (url, init) => {
+      if (url.pathname !== "/v1/runs") return fetch(url, init);
+      selected.push(name);
+      if (selected.length === 2) bothSelected.resolve();
+      await bothSelected.promise;
+      const response = await fetch(url, init);
+      responses.push(response.status);
+      return response;
+    };
+  }
+  try {
+    const results = await Promise.all(["first", "second"].map(word =>
+      pool.run("echo", [word], { cpus: 1, memoryMiB: 128, signal: AbortSignal.timeout(15000) })));
+    assert.deepEqual(results.map(result => [result.stdout, result.exitCode]), [["first\n", 0], ["second\n", 0]]);
+    assert.equal(selected[0], selected[1]);
+    assert.notEqual(selected[1], selected[2]);
+    assert.deepEqual(responses.sort(), [200, 200, 429]);
+    assert.deepEqual(executions.map(([name]) => name).sort(), ["one", "two"]);
+    assert.deepEqual(executions.map(([, word]) => word).sort(), ["first", "second"]);
+  } finally { bothStarted.resolve(); }
+});
+
+test("a structured capacity error in the accepted stream or an unauthorized run is final", async () => {
+  for (const reply of [
+    () => new Response('{"type":"accepted","id":"job"}\n{"type":"error","error":{"name":"Busy","status":429}}\n'),
+    () => Response.json({ error: { name: "Busy" } }, { status: 401 }),
+    () => new Response(null, { status: 429 }),
+  ]) {
+    const { pool, add } = setup(), posts = [];
+    for (const name of ["a", "b"]) {
+      const remote = add(name, 1);
+      remote.url = "https://" + name;
+      remote.fetch = async url => {
+        if (url.pathname === "/v1/advert") return Response.json(await remote.advert());
+        posts.push(name);
+        return reply();
+      };
+    }
+    await assert.rejects(pool.run("example"));
+    assert.deepEqual(posts, ["a"]);
+  }
+});
+
+test("a refusing group member is replaced while the primary and healthy peer are retained", async () => {
+  const { pool, add } = setup();
+  const posts = [];
+  let reportOrigin = true;
+  const names = ["leader", "a", "b", "c"];
+  for (const [i, name] of names.entries()) {
+    const member = add(name, 1);
+    member.url = "https://" + name;
+    member.advert = async () => ({
+      api: 1, memberGroups: true, peerCpuGrants: true, freeCores: 1, maxGuestMemoryMiB: 128,
+      kernel: { cpuLimit: 3, digest: "match" }, roles: i === 0 ? ["primary", "secondary"] : ["secondary"],
+      trustedPeers: (i === 0 ? names.slice(1) : ["leader"]).map(peer => "https://" + peer),
+      links: [{ kind: "tcp", address: "10.0.1." + (i + 1), prefix: 24 }],
+    });
+    member.fetch = async (url, init) => {
+      if (url.pathname === "/v1/advert") return Response.json(await member.advert());
+      assert.equal(name, "leader");
+      const { peers } = JSON.parse(init.body);
+      posts.push(peers.map(p => p.provider));
+      if (peers.some(p => p.provider === "https://b")) {
+        return Response.json({ ...(reportOrigin && { refusedProvider: "https://b" }),
+          error: { name: "InsufficientCores", refusedProvider: "https://a" } }, { status: 422 });
+      }
+      return new Response('{"type":"result","result":{"exitCode":0}}\n');
+    };
+  }
+  const options = { hosts: 3, cpus: 3, memoryMiB: 128 };
+  assert.equal((await pool.run("example", [], options)).exitCode, 0);
+  assert.deepEqual(posts, [["https://a", "https://b"], ["https://a", "https://c"]]);
+  reportOrigin = false;
+  posts.length = 0;
+  await assert.rejects(pool.run("example", [], options), { name: "InsufficientCores", status: 422 });
+  assert.deepEqual(posts, [["https://a", "https://b"]]);
+});
+
+test("a primary attributes a lease refusal to the server that answered", async t => {
+  const unrelated = "http://other.invalid";
+  const peer = await listen(t, createServer((request, response) => {
+    assert.equal(request.url, "/v1/leases");
+    response.writeHead(409, { "content-type": "application/json" }).end(JSON.stringify({
+      error: { name: "Busy", message: "no slot", refusedProvider: unrelated },
+    }));
+  }));
+  const primary = await listen(t, createComputeServer({ token: testToken, trustedPeers: [peer],
+    peerKey: Buffer.alloc(32, 9), limits: { maxCpus: 2 }, host: { capabilities: { coherentPaging: { available: true } } },
+    capabilities: async () => ({}), startJob: () => assert.fail("started a guest without its peer") }));
+  await assert.rejects(connect(primary, { token: testToken }).run("example", [], { cpus: 2, peers: [peer] }),
+    { name: "Busy", status: 409, refusedProvider: peer });
 });

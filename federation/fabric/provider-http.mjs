@@ -9,8 +9,9 @@ import { pairLinks } from "./links.mjs";
 const maxBody = 16 * 1048576;
 
 class RequestError extends Error {
-  constructor(status, error) {
+  constructor(status, error, refusedProvider) {
     super(error.message);
+    this.refusedProvider = refusedProvider;
     this.status = status;
     this.error = error;
   }
@@ -335,7 +336,12 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
             }));
             body = await admitted.json();
           } catch (error) { throw unavailable("peer", `admission at ${secondary} failed: ${error.message}`); }
-          if (admitted.status !== 201) throw new RequestError(admitted.status, body?.error ?? unavailable("peer", "the peer refused admission").error);
+          if (admitted.status !== 201) {
+            const error = body?.error ?? unavailable("peer", "the peer refused admission").error;
+            const capacity = (admitted.status === 409 && error.name === "Busy") ||
+              (admitted.status === 422 && ["InsufficientCores", "InsufficientMemory"].includes(error.name));
+            throw new RequestError(admitted.status, error, capacity ? secondary : undefined);
+          }
           if (isLeaseId(body?.lease)) leases.push({ provider: secondary, lease: body.lease });
           const remote = leaseResponse(body, wanted, job.memoryMiB);
           admittedPeers.push({ ...remote, provider: secondary, cpus: remote.grant.cpus, pair: pairLinks(localLinks, remote.links) });
@@ -392,7 +398,8 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     if (response.destroyed) return;
     if (response.headersSent) { response.end(); return; }
     reply(response, error instanceof RequestError ? error.status : 500,
-      { error: error instanceof RequestError ? error.error : serialize(error) });
+      { error: error instanceof RequestError ? error.error : serialize(error),
+        ...(error instanceof RequestError && error.refusedProvider && { refusedProvider: error.refusedProvider }) });
   });
   const server = tls ? createHttpsServer(tls, listener) : createHttpServer(listener);
   server.active = active;

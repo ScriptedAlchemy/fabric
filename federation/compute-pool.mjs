@@ -1,4 +1,5 @@
 import { remoteSnapshotInfo } from "./discovery.mjs";
+import { admissionCapacityRefusal } from "./fabric/client.mjs";
 import { selectProviders } from "./fabric/select-providers.mjs";
 
 // Federation module loading cannot be cancelled. Stop waiting for a late manifest
@@ -35,7 +36,7 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
     for (const remote of runtime.options.remotes) plugin.registerRemote({ remote, origin: runtime });
   }
 
-  async function plan(options = {}) {
+  async function plan(options = {}, excluded) {
     const { signal } = options;
     signal?.throwIfAborted();
     const candidates = Array.from(members.values()).filter(member => member.compute !== false);
@@ -57,8 +58,10 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
             stop.throwIfAborted();
             return credentialFor(origin, member.name);
           }), stop);
+          const origin = new URL(provider.url).origin;
+          if (excluded?.has(origin)) continue;
           const advert = await untilAbort(provider.advert({ signal: stop }), stop);
-          offers.push({ member, name: member.name, provider, origin: new URL(provider.url).origin, advert });
+          offers.push({ member, name: member.name, provider, origin, advert });
         } catch (error) {
           signal?.throwIfAborted();
           failures.push(new Error("Could not query compute remote " + member.name, { cause: error }));
@@ -78,14 +81,41 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
   }
 
   return {
-    plugin, plan,
+    plugin, plan: options => plan(options),
     remove(name) { return members.delete(name); },
     async run(command, args = [], options = {}) {
       if (options.peers !== undefined) throw new TypeError("Use provider.run to select peers explicitly");
-      const [primary, ...rest] = await plan(options);
-      const peers = rest.map(({ provider, cpus }) =>
-        options.cpus !== undefined && primary.advert.peerCpuGrants ? { url: provider.url, cpus } : provider);
-      return primary.provider.run(command, args, { ...options, hosts: rest.length + 1, ...(peers.length && { peers }) });
+      const excluded = new Set(), tried = new Set();
+      const budget = Math.max(1, members.size);
+      let refusal;
+      do {
+        let layout;
+        try { layout = await plan(options, excluded); }
+        catch (error) {
+          options.signal?.throwIfAborted();
+          if (refusal && error.capability === "placement") throw refusal;
+          throw error;
+        }
+        const key = JSON.stringify(layout.map(({ origin, cpus }) => [origin, cpus]));
+        if (tried.has(key)) throw refusal;
+        tried.add(key);
+        const [primary, ...rest] = layout;
+        const peers = rest.map(({ provider, cpus }) =>
+          options.cpus !== undefined && primary.advert.peerCpuGrants ? { url: provider.url, cpus } : provider);
+        try {
+          return await primary.provider.run(command, args, { ...options, hosts: layout.length, ...(peers.length && { peers }) });
+        } catch (error) {
+          options.signal?.throwIfAborted();
+          if (error?.[admissionCapacityRefusal] === "primary") excluded.add(primary.origin);
+          else if (error?.[admissionCapacityRefusal] === "secondary" && rest.length) {
+            const peer = rest.length === 1 ? rest[0] : rest.find(p => p.origin === error.refusedProvider);
+            // Older primaries omit the refusing peer. Reprobe the group and require a different layout.
+            if (peer) excluded.add(peer.origin);
+          } else throw error;
+          refusal = error;
+        }
+      } while (tried.size < budget);
+      throw refusal;
     },
   };
 }

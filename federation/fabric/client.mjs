@@ -4,6 +4,9 @@
 // same code runs in browsers and Node.
 import { FabricUnavailableError } from "./errors.mjs";
 
+// The provider client and its consuming pool can come from separate federation bundles.
+export const admissionCapacityRefusal = Symbol.for("unkernel.fabric.admissionCapacityRefusal");
+
 export class ComputeError extends Error {
   constructor({ name = "ComputeError", message, code, ...detail } = {}, status) {
     super(message ?? "Execution provider error");
@@ -78,7 +81,18 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
     }
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
-      throw failure(body.error ?? { message: `Execution provider answered ${response.status}` }, response.status);
+      const error = failure(body.error ?? { message: `Execution provider answered ${response.status}` }, response.status);
+      if (path === "v1/runs" && init.method === "POST" && !response.redirected) {
+        const name = body.error?.name;
+        if (response.status === 429 && name === "Busy") error[admissionCapacityRefusal] = "primary";
+        if ((response.status === 409 && name === "Busy") ||
+            (response.status === 422 && (name === "InsufficientCores" || name === "InsufficientMemory"))) {
+          // The primary sets this outer field from its lease URL. The nested error came from the peer.
+          error.refusedProvider = body.refusedProvider;
+          error[admissionCapacityRefusal] = "secondary";
+        }
+      }
+      throw error;
     }
     return response;
   }
