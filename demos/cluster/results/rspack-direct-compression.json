@@ -1,0 +1,627 @@
+{
+  "runtimeCommit": "dfd0baa54bfed2c762bd955d29d68882631fc8e3",
+  "candidateCommit": "f5f94dc019041a0577bd8533c4fd8fe579b99999",
+  "candidateSourceSha256": "131500b83e1d0cc82d89277a9e4500bc24f42da44a3354f9f04ae43b40bd663e",
+  "nativeAddonSha256": {
+    "primary": {
+      "stock": "69b7b9e5c88a12e93ad5eba18f3d364b96b4023dfaf6a592890b47e14510e0f6",
+      "fast8": "c79de834d4dce92189871c4c330543e1b5997daadc579a8af7a406c4b05f8f15"
+    },
+    "secondary": {
+      "stock": "0c7ed877a2e401ca2b7b9c9f8ef7501dfbb9e9fb28188f496bc7e66820854f4c",
+      "fast8": "6b1aeb000ab8640c05abf0d4ba07256dd6faf447badbc35b3be2644894f2399c"
+    }
+  },
+  "kernelSha256": "195e72844159df1d4db550bf89bcc584bd6d0f38ce2c175089388c71e731757b",
+  "rspackRevision": "07c8868736de8abeb1706f99b1ad2f2ce4d893e7",
+  "command": "cargo build --message-format=json-render-diagnostics --locked --offline -p css-module-lexer",
+  "configuration": {
+    "hosts": "Two NVIDIA GB10, 64 KiB host pages, private wired RoCE data port. Concurrent legacy full Cargo guest on another port.",
+    "cpus": [
+      2,
+      2
+    ],
+    "memoryMiB": 2560,
+    "jit": true,
+    "numa": false,
+    "paging": "direct RDMA",
+    "pollUs": 200,
+    "fixedHoldUs": 200,
+    "predictor": "off",
+    "ownership": "off",
+    "cargoJobs": "automatic"
+  },
+  "librarySha256AllArms": {
+    "bitflags": "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+    "css_module_lexer": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+    "memchr": "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+    "rustc_hash": "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+    "smallvec": "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"
+  },
+  "method": [
+    "Every run began with a new guest and ext4 image, the same pinned sparse checkout, no Cargo target or expanded crate sources. Git reused the prepared checkout. Cargo compiled all five packages. Each guest hashed the reported CSS .rlib. Offline read-only hashes of all five .rlibs matched across every arm.",
+    "Stock uses LZ4_compress_default. Raw disables compression. The isolated variant uses LZ4_compress_fast with acceleration 8; both compressed treatments use the same decoder, raw fallback, wire format and source outside the encoder/probe changes. Both endpoints used the same codec policy and corresponding addon.",
+    "Compile page counts and payload bytes cover the Cargo phase only, including its compressed length prefixes. Full-session stream sent/received counters count entire pager and control streams on each endpoint from boot through shutdown, including framing, excluding lower-layer NIC overhead. Per-phase pager counters are taken sequentially at each endpoint.",
+    "The first two stock observations were the fixed-200 treatments from the preceding hold crossover. All hosts ran other work; one-minute load averages describe total host load, including the tested guest."
+  ],
+  "medianCompile": {
+    "stock": {
+      "wallMs": 157206.06199999998,
+      "compressedOrRawPageBytes": 23523343820.5,
+      "pageTransfers": 1595193.5,
+      "holds": 492891.0,
+      "waited": 2941294.0,
+      "meanWaitUs": 79.184
+    },
+    "raw": {
+      "wallMs": 57815.5545,
+      "compressedOrRawPageBytes": 60034678784.0,
+      "pageTransfers": 916056.5,
+      "holds": 280556.0,
+      "waited": 1719387.0,
+      "meanWaitUs": 45.1205
+    },
+    "fast8": {
+      "wallMs": 116986.58,
+      "compressedOrRawPageBytes": 19804405591.5,
+      "pageTransfers": 1247853.0,
+      "holds": 431784.0,
+      "waited": 2284015.5,
+      "meanWaitUs": 74.376
+    }
+  },
+  "runs": [
+    {
+      "trial": "css-hold-2-200",
+      "codec": "stock",
+      "readyUtc": "2026-12-03T06:31:24.600000+00:00",
+      "cargoReportedTime": "2m 24s",
+      "bootMs": 1331.051,
+      "checkoutMs": 21299.85,
+      "verifiedFreshTargets": [
+        "rustc_hash",
+        "smallvec",
+        "bitflags",
+        "memchr",
+        "css_module_lexer"
+      ],
+      "compile": {
+        "wallMs": 145302.599,
+        "compressedOrRawPageBytes": 20847325987,
+        "pageTransfers": 1469248,
+        "holds": 468458,
+        "waited": 2698055,
+        "waitNs": 212342738333,
+        "meanWaitUs": 78.702,
+        "perCpuBusyJiffies": [
+          4496,
+          4049,
+          3053,
+          3533
+        ],
+        "endpoints": {
+          "primary": {
+            "wireBytesSent": 11290707781,
+            "wireBytesReceived": 9556646312,
+            "rawSent": 13,
+            "rawReceived": 0,
+            "compressedSent": 785771,
+            "compressedReceived": 683467,
+            "sent": 785784,
+            "received": 683467,
+            "waitNs": 98691418190,
+            "waited": 1347606,
+            "holds": 259193,
+            "loadAverage1m": 2.81,
+            "pollUs": 200
+          },
+          "secondary": {
+            "wireBytesSent": 9556618206,
+            "wireBytesReceived": 11290707781,
+            "rawSent": 0,
+            "rawReceived": 13,
+            "compressedSent": 683464,
+            "compressedReceived": 785771,
+            "sent": 683464,
+            "received": 785784,
+            "waitNs": 113651320143,
+            "waited": 1350449,
+            "holds": 209265,
+            "loadAverage1m": 1.78,
+            "pollUs": 200
+          }
+        }
+      },
+      "allPhaseStreams": {
+        "primary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 692,
+            "received": 6977,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 11749284356,
+            "received": 10051455318,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 6977,
+            "received": 692,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 10051455318,
+            "received": 11749284356,
+            "exitCode": 0
+          }
+        }
+      }
+    },
+    {
+      "trial": "css-hold-3-200",
+      "codec": "stock",
+      "readyUtc": "2026-12-03T06:34:17.716000+00:00",
+      "cargoReportedTime": "2m 48s",
+      "bootMs": 1960.418,
+      "checkoutMs": 7679.034,
+      "verifiedFreshTargets": [
+        "bitflags",
+        "rustc_hash",
+        "smallvec",
+        "memchr",
+        "css_module_lexer"
+      ],
+      "compile": {
+        "wallMs": 169109.525,
+        "compressedOrRawPageBytes": 26199361654,
+        "pageTransfers": 1721139,
+        "holds": 517324,
+        "waited": 3184533,
+        "waitNs": 253697695327,
+        "meanWaitUs": 79.666,
+        "perCpuBusyJiffies": [
+          5498,
+          4768,
+          3089,
+          3259
+        ],
+        "endpoints": {
+          "primary": {
+            "wireBytesSent": 14728704845,
+            "wireBytesReceived": 11470656809,
+            "rawSent": 11,
+            "rawReceived": 0,
+            "compressedSent": 961048,
+            "compressedReceived": 760080,
+            "sent": 961059,
+            "received": 760080,
+            "waitNs": 112750252070,
+            "waited": 1589443,
+            "holds": 308541,
+            "loadAverage1m": 2.82,
+            "pollUs": 200
+          },
+          "secondary": {
+            "wireBytesSent": 11470656809,
+            "wireBytesReceived": 14728704845,
+            "rawSent": 0,
+            "rawReceived": 11,
+            "compressedSent": 760080,
+            "compressedReceived": 961048,
+            "sent": 760080,
+            "received": 961059,
+            "waitNs": 140947443257,
+            "waited": 1595090,
+            "holds": 208783,
+            "loadAverage1m": 1.98,
+            "pollUs": 200
+          }
+        }
+      },
+      "allPhaseStreams": {
+        "primary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 692,
+            "received": 6837,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 14944389771,
+            "received": 11698764015,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 6837,
+            "received": 692,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 11698764015,
+            "received": 14944389771,
+            "exitCode": 0
+          }
+        }
+      }
+    },
+    {
+      "trial": "css-codec-1-raw",
+      "codec": "raw",
+      "readyUtc": "2026-12-03T06:44:23.795000+00:00",
+      "cargoReportedTime": "59.49s",
+      "bootMs": 1130.363,
+      "checkoutMs": 6141.797,
+      "verifiedFreshTargets": [
+        "rustc_hash",
+        "bitflags",
+        "smallvec",
+        "memchr",
+        "css_module_lexer"
+      ],
+      "compile": {
+        "wallMs": 59725.138,
+        "compressedOrRawPageBytes": 56434753536,
+        "pageTransfers": 861126,
+        "holds": 271630,
+        "waited": 1608525,
+        "waitNs": 75267755396,
+        "meanWaitUs": 46.793,
+        "perCpuBusyJiffies": [
+          2655,
+          2461,
+          2662,
+          2383
+        ],
+        "endpoints": {
+          "primary": {
+            "wireBytesSent": 28215214080,
+            "wireBytesReceived": 28219539456,
+            "rawSent": 430530,
+            "rawReceived": 430596,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 430530,
+            "received": 430596,
+            "waitNs": 37049845577,
+            "waited": 798823,
+            "holds": 137663,
+            "loadAverage1m": 2.78,
+            "pollUs": 200
+          },
+          "secondary": {
+            "wireBytesSent": 28219539456,
+            "wireBytesReceived": 28215214080,
+            "rawSent": 430596,
+            "rawReceived": 430530,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 430596,
+            "received": 430530,
+            "waitNs": 38217909819,
+            "waited": 809702,
+            "holds": 133967,
+            "loadAverage1m": 2.12,
+            "pollUs": 200
+          }
+        }
+      },
+      "allPhaseStreams": {
+        "primary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 692,
+            "received": 7060,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 30363706048,
+            "received": 30539997888,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 7060,
+            "received": 692,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 30539997888,
+            "received": 30363706048,
+            "exitCode": 0
+          }
+        }
+      }
+    },
+    {
+      "trial": "css-codec-2-fast8",
+      "codec": "fast8",
+      "readyUtc": "2026-12-03T06:45:37.818000+00:00",
+      "cargoReportedTime": "2m 05s",
+      "bootMs": 1375.161,
+      "checkoutMs": 7066.035,
+      "verifiedFreshTargets": [
+        "rustc_hash",
+        "bitflags",
+        "smallvec",
+        "memchr",
+        "css_module_lexer"
+      ],
+      "compile": {
+        "wallMs": 125882.664,
+        "compressedOrRawPageBytes": 22953086748,
+        "pageTransfers": 1381039,
+        "holds": 471982,
+        "waited": 2530013,
+        "waitNs": 188617050162,
+        "meanWaitUs": 74.552,
+        "perCpuBusyJiffies": [
+          4189,
+          3639,
+          3424,
+          3956
+        ],
+        "endpoints": {
+          "primary": {
+            "wireBytesSent": 11877334740,
+            "wireBytesReceived": 11075760527,
+            "rawSent": 15,
+            "rawReceived": 0,
+            "compressedSent": 722399,
+            "compressedReceived": 658626,
+            "sent": 722414,
+            "received": 658627,
+            "waitNs": 90754797892,
+            "waited": 1261747,
+            "holds": 252100,
+            "loadAverage1m": 2.72,
+            "pollUs": 200
+          },
+          "secondary": {
+            "wireBytesSent": 11075752008,
+            "wireBytesReceived": 11877334412,
+            "rawSent": 0,
+            "rawReceived": 15,
+            "compressedSent": 658625,
+            "compressedReceived": 722398,
+            "sent": 658625,
+            "received": 722413,
+            "waitNs": 97862252270,
+            "waited": 1268266,
+            "holds": 219882,
+            "loadAverage1m": 1.91,
+            "pollUs": 200
+          }
+        }
+      },
+      "allPhaseStreams": {
+        "primary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 692,
+            "received": 6563,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 12081710516,
+            "received": 11267888038,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 6563,
+            "received": 692,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 11267888038,
+            "received": 12081710516,
+            "exitCode": 0
+          }
+        }
+      }
+    },
+    {
+      "trial": "css-codec-3-fast8",
+      "codec": "fast8",
+      "readyUtc": "2026-12-03T06:47:55.549000+00:00",
+      "cargoReportedTime": "1m 47s",
+      "bootMs": 1293.228,
+      "checkoutMs": 31713.337,
+      "verifiedFreshTargets": [
+        "rustc_hash",
+        "smallvec",
+        "bitflags",
+        "memchr",
+        "css_module_lexer"
+      ],
+      "compile": {
+        "wallMs": 108090.496,
+        "compressedOrRawPageBytes": 16655724435,
+        "pageTransfers": 1114667,
+        "holds": 391586,
+        "waited": 2038018,
+        "waitNs": 151221796172,
+        "meanWaitUs": 74.2,
+        "perCpuBusyJiffies": [
+          3723,
+          3281,
+          3678,
+          3935
+        ],
+        "endpoints": {
+          "primary": {
+            "wireBytesSent": 8406701460,
+            "wireBytesReceived": 8249030974,
+            "rawSent": 11,
+            "rawReceived": 0,
+            "compressedSent": 564199,
+            "compressedReceived": 550459,
+            "sent": 564210,
+            "received": 550459,
+            "waitNs": 74210454836,
+            "waited": 1016080,
+            "holds": 197775,
+            "loadAverage1m": 4.12,
+            "pollUs": 200
+          },
+          "secondary": {
+            "wireBytesSent": 8249022975,
+            "wireBytesReceived": 8406725540,
+            "rawSent": 0,
+            "rawReceived": 11,
+            "compressedSent": 550457,
+            "compressedReceived": 564202,
+            "sent": 550457,
+            "received": 564213,
+            "waitNs": 77011341336,
+            "waited": 1021938,
+            "holds": 193811,
+            "loadAverage1m": 1.7,
+            "pollUs": 200
+          }
+        }
+      },
+      "allPhaseStreams": {
+        "primary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 692,
+            "received": 7072,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 9158957985,
+            "received": 9065536998,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 7072,
+            "received": 692,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 9065536998,
+            "received": 9158957985,
+            "exitCode": 0
+          }
+        }
+      }
+    },
+    {
+      "trial": "css-codec-4-raw",
+      "codec": "raw",
+      "readyUtc": "2026-12-03T06:50:23.763000+00:00",
+      "cargoReportedTime": "55.60s",
+      "bootMs": 1345.459,
+      "checkoutMs": 23811.637,
+      "verifiedFreshTargets": [
+        "rustc_hash",
+        "bitflags",
+        "smallvec",
+        "memchr",
+        "css_module_lexer"
+      ],
+      "compile": {
+        "wallMs": 55905.971,
+        "compressedOrRawPageBytes": 63634604032,
+        "pageTransfers": 970987,
+        "holds": 289482,
+        "waited": 1830249,
+        "waitNs": 79521364751,
+        "meanWaitUs": 43.448,
+        "perCpuBusyJiffies": [
+          2691,
+          2855,
+          2086,
+          2191
+        ],
+        "endpoints": {
+          "primary": {
+            "wireBytesSent": 34913124352,
+            "wireBytesReceived": 28721479680,
+            "rawSent": 532732,
+            "rawReceived": 438255,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 532732,
+            "received": 438255,
+            "waitNs": 35950181295,
+            "waited": 913698,
+            "holds": 166145,
+            "loadAverage1m": 3.68,
+            "pollUs": 200
+          },
+          "secondary": {
+            "wireBytesSent": 28721479680,
+            "wireBytesReceived": 34913124352,
+            "rawSent": 438255,
+            "rawReceived": 532732,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 438255,
+            "received": 532732,
+            "waitNs": 43571183456,
+            "waited": 916551,
+            "holds": 123337,
+            "loadAverage1m": 1.67,
+            "pollUs": 200
+          }
+        }
+      },
+      "allPhaseStreams": {
+        "primary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 692,
+            "received": 7040,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 40733093112,
+            "received": 35545132280,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 7040,
+            "received": 692,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 35545132280,
+            "received": 40733093112,
+            "exitCode": 0
+          }
+        }
+      }
+    }
+  ]
+}
