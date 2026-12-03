@@ -1,0 +1,954 @@
+{
+  "runtimeCommit": "dfd0baa54bfed2c762bd955d29d68882631fc8e3",
+  "kernelSha256": "770f94eafd52fd043120968b1b63855646f4ff654a7ca3a394b2f3e743089bfd",
+  "kernelCpuLimit": 256,
+  "guestMemoryMiB": 2560,
+  "rspackRevision": "07c8868736de8abeb1706f99b1ad2f2ce4d893e7",
+  "hosts": "Two NVIDIA GB10 Sparks, connected SEND/RECV direct RDMA, 64 KiB host pages, separate link from an existing full Cargo guest.",
+  "policy": {
+    "numa": true,
+    "cpuSplit": [
+      10,
+      10
+    ],
+    "jit": true,
+    "ownership": "off",
+    "predictor": "off",
+    "fixedHoldUs": 200,
+    "cargoJobs": "automatic",
+    "codec": "raw"
+  },
+  "method": [
+    "Two NUMA nodes in every 20-vCPU guest. Changing only the residencyAffinity flag on machine.boot() enables the kernel wakeup placement policy using the published physical page-residency table. Trials used the direct two-member driver, with one new disk and guest per build. This does not measure remote process migration.",
+    "Same verified single-package Rust Cargo build, 10-second guest CPU sampling and 20-reader SHA control used in the flat scaling crossover. The recorder sampled /proc/kwmove on both treatments at every phase; during-Cargo counts subtract the prior toolchain checkpoint."
+  ],
+  "runs": [
+    {
+      "trial": "css-residency-1-numa",
+      "codec": "raw",
+      "guestReadyUtc": "2026-12-03T06:57:29.827000+00:00",
+      "guestCpuOnline": "0-19",
+      "guestNumaNodesOnline": "0-1",
+      "physicalCpuWorkerRanges": {
+        "primary": [
+          0,
+          9
+        ],
+        "secondary": [
+          10,
+          19
+        ]
+      },
+      "rustcSampleCount": 5,
+      "rustcObservedGuestCpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19
+      ],
+      "rustcObservedOnBothMembers": true,
+      "guestJitEnabled": true,
+      "freshTargets": [
+        "rustc_hash",
+        "bitflags",
+        "smallvec",
+        "memchr",
+        "css_module_lexer"
+      ],
+      "fiveLibrarySha256": {
+        "bitflags": "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+        "css_module_lexer": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+        "memchr": "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+        "rustc_hash": "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+        "smallvec": "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"
+      },
+      "bootMs": 1948.463,
+      "checkoutMs": 4034.008,
+      "cargoTime": "53.93s",
+      "compile": {
+        "sent": 1543762,
+        "invalidations": 1541327,
+        "waited": 2882622,
+        "waitNs": 144075130718,
+        "wireBytesSent": 101171986432,
+        "holds": 452295,
+        "byEndpoint": {
+          "primary": {
+            "wireBytesSent": 53153693696,
+            "wireBytesReceived": 48018292736,
+            "rawSent": 811061,
+            "rawReceived": 732701,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 811061,
+            "received": 732701,
+            "waitNs": 69380520738,
+            "waited": 1444602,
+            "holds": 239308,
+            "loadAverage1m": 4.43,
+            "pollUs": 200
+          },
+          "secondary": {
+            "wireBytesSent": 48018292736,
+            "wireBytesReceived": 53153693696,
+            "rawSent": 732701,
+            "rawReceived": 811061,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 732701,
+            "received": 811061,
+            "waitNs": 74694609980,
+            "waited": 1438020,
+            "holds": 212987,
+            "loadAverage1m": 1.96,
+            "pollUs": 200
+          }
+        },
+        "wallMs": 54102.904,
+        "perCpuBusyJiffies": [
+          790,
+          1009,
+          545,
+          1029,
+          854,
+          1183,
+          483,
+          467,
+          444,
+          347,
+          633,
+          829,
+          579,
+          669,
+          580,
+          379,
+          461,
+          646,
+          910,
+          713
+        ]
+      },
+      "parallelHashControl": {
+        "sent": 30002,
+        "invalidations": 28021,
+        "waited": 55823,
+        "waitNs": 3795210707,
+        "wireBytesSent": 1966211072,
+        "holds": 14880,
+        "wallMs": 1149.903,
+        "perCpuBusyJiffies": [
+          70,
+          54,
+          69,
+          69,
+          47,
+          66,
+          73,
+          62,
+          41,
+          43,
+          79,
+          66,
+          67,
+          92,
+          58,
+          54,
+          55,
+          63,
+          70,
+          62
+        ],
+        "hostCommandMs": 1149.8423219999968,
+        "readers": 20,
+        "inputMiB": 16,
+        "verifiedDigestInAllReaders": "080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e",
+        "joinedAllReaders": true,
+        "stdoutSha256": "c584ca0f9616ef8730f5a5969891ada2c5e838123ff9a054c8c7ca4c6f8ae650"
+      },
+      "streams": {
+        "primary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 2598,
+            "received": 9412,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 55819200896,
+            "received": 50247264640,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 9412,
+            "received": 2598,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 50247264640,
+            "received": 55819200896,
+            "exitCode": 0
+          }
+        }
+      },
+      "residencyAffinity": false,
+      "kwmoveByPhase": {
+        "boot": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "mount": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "clone": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "toolchain": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "cargo-css-module-lexer": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "verify-css-module-lexer": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "command-0": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "command-1": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        }
+      },
+      "kwmoveDuringCargo": {
+        "residency_samples": 0,
+        "residency_redirects": 0
+      }
+    },
+    {
+      "trial": "css-residency-2-affinity",
+      "codec": "raw",
+      "guestReadyUtc": "2026-12-03T06:58:35.390000+00:00",
+      "guestCpuOnline": "0-19",
+      "guestNumaNodesOnline": "0-1",
+      "physicalCpuWorkerRanges": {
+        "primary": [
+          0,
+          9
+        ],
+        "secondary": [
+          10,
+          19
+        ]
+      },
+      "rustcSampleCount": 2,
+      "rustcObservedGuestCpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        14,
+        15,
+        16,
+        17,
+        18
+      ],
+      "rustcObservedOnBothMembers": true,
+      "guestJitEnabled": true,
+      "freshTargets": [
+        "rustc_hash",
+        "bitflags",
+        "memchr",
+        "smallvec",
+        "css_module_lexer"
+      ],
+      "fiveLibrarySha256": {
+        "bitflags": "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+        "css_module_lexer": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+        "memchr": "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+        "rustc_hash": "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+        "smallvec": "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"
+      },
+      "bootMs": 1979.865,
+      "checkoutMs": 3300.834,
+      "cargoTime": "22.97s",
+      "compile": {
+        "sent": 494025,
+        "invalidations": 493005,
+        "waited": 942265,
+        "waitNs": 46655016428,
+        "wireBytesSent": 32376487936,
+        "holds": 139519,
+        "byEndpoint": {
+          "primary": {
+            "wireBytesSent": 18737987584,
+            "wireBytesReceived": 13638500352,
+            "rawSent": 285919,
+            "rawReceived": 208107,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 285918,
+            "received": 208107,
+            "waitNs": 21368932543,
+            "waited": 471390,
+            "holds": 82018,
+            "loadAverage1m": 4.54,
+            "pollUs": 200
+          },
+          "secondary": {
+            "wireBytesSent": 13638500352,
+            "wireBytesReceived": 18738970624,
+            "rawSent": 208107,
+            "rawReceived": 285934,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 208107,
+            "received": 285934,
+            "waitNs": 25286083885,
+            "waited": 470875,
+            "holds": 57501,
+            "loadAverage1m": 1.85,
+            "pollUs": 200
+          }
+        },
+        "wallMs": 23108.906,
+        "perCpuBusyJiffies": [
+          696,
+          523,
+          672,
+          706,
+          510,
+          692,
+          570,
+          377,
+          719,
+          543,
+          369,
+          257,
+          190,
+          306,
+          110,
+          121,
+          93,
+          127,
+          126,
+          152
+        ]
+      },
+      "parallelHashControl": {
+        "sent": 34564,
+        "invalidations": 34593,
+        "waited": 64075,
+        "waitNs": 5251992225,
+        "wireBytesSent": 2265186304,
+        "holds": 23338,
+        "wallMs": 1183.443,
+        "perCpuBusyJiffies": [
+          50,
+          43,
+          42,
+          60,
+          66,
+          46,
+          38,
+          65,
+          52,
+          67,
+          81,
+          57,
+          41,
+          84,
+          62,
+          64,
+          61,
+          72,
+          56,
+          70
+        ],
+        "hostCommandMs": 1183.3781989999989,
+        "readers": 20,
+        "inputMiB": 16,
+        "verifiedDigestInAllReaders": "080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e",
+        "joinedAllReaders": true,
+        "stdoutSha256": "c584ca0f9616ef8730f5a5969891ada2c5e838123ff9a054c8c7ca4c6f8ae650"
+      },
+      "streams": {
+        "primary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 2598,
+            "received": 9639,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 22253870760,
+            "received": 16571244200,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 9639,
+            "received": 2598,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 16571244200,
+            "received": 22253870760,
+            "exitCode": 0
+          }
+        }
+      },
+      "residencyAffinity": true,
+      "kwmoveByPhase": {
+        "boot": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "mount": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "clone": {
+          "residency_samples": 7,
+          "residency_redirects": 38
+        },
+        "toolchain": {
+          "residency_samples": 11,
+          "residency_redirects": 39
+        },
+        "cargo-css-module-lexer": {
+          "residency_samples": 176,
+          "residency_redirects": 389
+        },
+        "verify-css-module-lexer": {
+          "residency_samples": 179,
+          "residency_redirects": 390
+        },
+        "command-0": {
+          "residency_samples": 183,
+          "residency_redirects": 390
+        },
+        "command-1": {
+          "residency_samples": 186,
+          "residency_redirects": 390
+        }
+      },
+      "kwmoveDuringCargo": {
+        "residency_samples": 165,
+        "residency_redirects": 350
+      }
+    },
+    {
+      "trial": "css-residency-3-affinity",
+      "codec": "raw",
+      "guestReadyUtc": "2026-12-03T06:59:11.775000+00:00",
+      "guestCpuOnline": "0-19",
+      "guestNumaNodesOnline": "0-1",
+      "physicalCpuWorkerRanges": {
+        "primary": [
+          0,
+          9
+        ],
+        "secondary": [
+          10,
+          19
+        ]
+      },
+      "rustcSampleCount": 4,
+      "rustcObservedGuestCpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19
+      ],
+      "rustcObservedOnBothMembers": true,
+      "guestJitEnabled": true,
+      "freshTargets": [
+        "rustc_hash",
+        "bitflags",
+        "memchr",
+        "smallvec",
+        "css_module_lexer"
+      ],
+      "fiveLibrarySha256": {
+        "bitflags": "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+        "css_module_lexer": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+        "memchr": "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+        "rustc_hash": "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+        "smallvec": "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"
+      },
+      "bootMs": 1828.666,
+      "checkoutMs": 26520.212,
+      "cargoTime": "40.16s",
+      "compile": {
+        "sent": 1090428,
+        "invalidations": 1087722,
+        "waited": 2033629,
+        "waitNs": 109345419042,
+        "wireBytesSent": 71462289408,
+        "holds": 359332,
+        "byEndpoint": {
+          "primary": {
+            "wireBytesSent": 36618567680,
+            "wireBytesReceived": 34843590656,
+            "rawSent": 558755,
+            "rawReceived": 531671,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 558755,
+            "received": 531671,
+            "waitNs": 52583712335,
+            "waited": 1018522,
+            "holds": 191295,
+            "loadAverage1m": 3.94,
+            "pollUs": 200
+          },
+          "secondary": {
+            "wireBytesSent": 34843721728,
+            "wireBytesReceived": 36617781248,
+            "rawSent": 531673,
+            "rawReceived": 558743,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 531673,
+            "received": 558742,
+            "waitNs": 56761706707,
+            "waited": 1015107,
+            "holds": 168037,
+            "loadAverage1m": 2.06,
+            "pollUs": 200
+          }
+        },
+        "wallMs": 40375.394,
+        "perCpuBusyJiffies": [
+          697,
+          969,
+          1126,
+          452,
+          634,
+          581,
+          317,
+          434,
+          303,
+          326,
+          598,
+          418,
+          345,
+          647,
+          698,
+          536,
+          760,
+          656,
+          1014,
+          280
+        ]
+      },
+      "parallelHashControl": {
+        "sent": 32225,
+        "invalidations": 32307,
+        "waited": 63132,
+        "waitNs": 3756739774,
+        "wireBytesSent": 2111897600,
+        "holds": 13224,
+        "wallMs": 1267.868,
+        "perCpuBusyJiffies": [
+          108,
+          81,
+          55,
+          79,
+          78,
+          79,
+          88,
+          59,
+          58,
+          79,
+          57,
+          99,
+          82,
+          81,
+          91,
+          84,
+          52,
+          58,
+          84,
+          58
+        ],
+        "hostCommandMs": 1267.8111230000068,
+        "readers": 20,
+        "inputMiB": 16,
+        "verifiedDigestInAllReaders": "080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e",
+        "joinedAllReaders": true,
+        "stdoutSha256": "c584ca0f9616ef8730f5a5969891ada2c5e838123ff9a054c8c7ca4c6f8ae650"
+      },
+      "streams": {
+        "primary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 2598,
+            "received": 9436,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 44587433624,
+            "received": 42418716312,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 9436,
+            "received": 2598,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 42418716312,
+            "received": 44587433624,
+            "exitCode": 0
+          }
+        }
+      },
+      "residencyAffinity": true,
+      "kwmoveByPhase": {
+        "boot": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "mount": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "clone": {
+          "residency_samples": 17,
+          "residency_redirects": 4
+        },
+        "toolchain": {
+          "residency_samples": 19,
+          "residency_redirects": 4
+        },
+        "cargo-css-module-lexer": {
+          "residency_samples": 300,
+          "residency_redirects": 408
+        },
+        "verify-css-module-lexer": {
+          "residency_samples": 302,
+          "residency_redirects": 408
+        },
+        "command-0": {
+          "residency_samples": 304,
+          "residency_redirects": 408
+        },
+        "command-1": {
+          "residency_samples": 325,
+          "residency_redirects": 420
+        }
+      },
+      "kwmoveDuringCargo": {
+        "residency_samples": 281,
+        "residency_redirects": 404
+      }
+    },
+    {
+      "trial": "css-residency-4-numa",
+      "codec": "raw",
+      "guestReadyUtc": "2026-12-03T07:00:26.046000+00:00",
+      "guestCpuOnline": "0-19",
+      "guestNumaNodesOnline": "0-1",
+      "physicalCpuWorkerRanges": {
+        "primary": [
+          0,
+          9
+        ],
+        "secondary": [
+          10,
+          19
+        ]
+      },
+      "rustcSampleCount": 6,
+      "rustcObservedGuestCpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19
+      ],
+      "rustcObservedOnBothMembers": true,
+      "guestJitEnabled": true,
+      "freshTargets": [
+        "rustc_hash",
+        "bitflags",
+        "smallvec",
+        "memchr",
+        "css_module_lexer"
+      ],
+      "fiveLibrarySha256": {
+        "bitflags": "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+        "css_module_lexer": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+        "memchr": "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+        "rustc_hash": "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+        "smallvec": "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"
+      },
+      "bootMs": 1811.352,
+      "checkoutMs": 3895.582,
+      "cargoTime": "1m 07s",
+      "compile": {
+        "sent": 2079005,
+        "invalidations": 2076840,
+        "waited": 3871416,
+        "waitNs": 195350384082,
+        "wireBytesSent": 136249671680,
+        "holds": 603407,
+        "byEndpoint": {
+          "primary": {
+            "wireBytesSent": 69739151360,
+            "wireBytesReceived": 66510520320,
+            "rawSent": 1064135,
+            "rawReceived": 1014870,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 1064135,
+            "received": 1014870,
+            "waitNs": 94427548996,
+            "waited": 1937869,
+            "holds": 316640,
+            "loadAverage1m": 2.71,
+            "pollUs": 200
+          },
+          "secondary": {
+            "wireBytesSent": 66510520320,
+            "wireBytesReceived": 69739020288,
+            "rawSent": 1014870,
+            "rawReceived": 1064133,
+            "compressedSent": 0,
+            "compressedReceived": 0,
+            "sent": 1014870,
+            "received": 1064133,
+            "waitNs": 100922835086,
+            "waited": 1933547,
+            "holds": 286767,
+            "loadAverage1m": 1.91,
+            "pollUs": 200
+          }
+        },
+        "wallMs": 67320.942,
+        "perCpuBusyJiffies": [
+          789,
+          645,
+          588,
+          532,
+          687,
+          817,
+          378,
+          491,
+          679,
+          1527,
+          1108,
+          736,
+          732,
+          711,
+          1060,
+          493,
+          966,
+          580,
+          788,
+          593
+        ]
+      },
+      "parallelHashControl": {
+        "sent": 38088,
+        "invalidations": 37224,
+        "waited": 72049,
+        "waitNs": 4982709449,
+        "wireBytesSent": 2496135168,
+        "holds": 19668,
+        "wallMs": 1260.648,
+        "perCpuBusyJiffies": [
+          78,
+          58,
+          72,
+          87,
+          70,
+          69,
+          71,
+          53,
+          77,
+          55,
+          80,
+          89,
+          81,
+          63,
+          61,
+          85,
+          73,
+          60,
+          55,
+          51
+        ],
+        "hostCommandMs": 1260.5955930000055,
+        "readers": 20,
+        "inputMiB": 16,
+        "verifiedDigestInAllReaders": "080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e",
+        "joinedAllReaders": true,
+        "stdoutSha256": "c584ca0f9616ef8730f5a5969891ada2c5e838123ff9a054c8c7ca4c6f8ae650"
+      },
+      "streams": {
+        "primary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 2588,
+            "received": 9662,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 73162543784,
+            "received": 69476143784,
+            "exitCode": 0
+          }
+        },
+        "secondary": {
+          "control": {
+            "path": "rdma-link",
+            "sent": 9662,
+            "received": 2588,
+            "exitCode": 0
+          },
+          "paging": {
+            "path": "direct-pager",
+            "sent": 69476143784,
+            "received": 73162543784,
+            "exitCode": 0
+          }
+        }
+      },
+      "residencyAffinity": false,
+      "kwmoveByPhase": {
+        "boot": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "mount": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "clone": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "toolchain": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "cargo-css-module-lexer": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "verify-css-module-lexer": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "command-0": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        },
+        "command-1": {
+          "residency_samples": 0,
+          "residency_redirects": 0
+        }
+      },
+      "kwmoveDuringCargo": {
+        "residency_samples": 0,
+        "residency_redirects": 0
+      }
+    }
+  ],
+  "paired": [
+    {
+      "runs": [
+        1,
+        2
+      ],
+      "compileSpeedupWithResidency": 2.341,
+      "payloadRatioOnToOff": 0.32
+    },
+    {
+      "runs": [
+        3,
+        4
+      ],
+      "compileSpeedupWithResidency": 1.667,
+      "payloadRatioOnToOff": 0.524
+    }
+  ]
+}
