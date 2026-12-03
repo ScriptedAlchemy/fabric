@@ -326,7 +326,7 @@ To build across two providers, use the [two-host launcher](#running-a-two-host-c
   "phases": ["rspack"],
   "rspackPreflight": true,
   "memoryMiB": 2560,
-  "policy": { "predictor": "off", "compression": "lz4", "holdUs": 200 },
+  "policy": { "predictor": "off", "compression": "off", "holdUs": 200 },
   "primary": { "rspackDisk": "/path/to/rspack-build.img" }
 }
 ```
@@ -334,6 +334,8 @@ To build across two providers, use the [two-host launcher](#running-a-two-host-c
 The preflight builds the CSS lexer and its dependencies and hashes the library named by Cargo. Omit `rspackPreflight` for the full `rspack` crate and set the launcher's `--timeout` to cover the build. Cargo chooses its own parallelism. The boot receipt records the negotiated paging transport and JIT state. In a separate four-vCPU trial, direct RDMA compiled one Rspack source file 1.60× and 1.66× faster than bridged RDMA in alternating pairs. [Identical artifacts, timings and page waits](results/two-spark-direct-comparison.json)
 
 On two Sparks with two vCPUs each, a fixed 200 µs hold reduced the median cold Cargo phase from 366.4 s to 157.2 s. Both guest builds with the hold finished faster than either control. Median compressed page payload fell from 71.66 GB to 23.52 GB, and observed page waits fell from 11.47 million to 2.94 million. All five libraries matched byte for byte in four fresh guests. Each arm used direct RDMA, flat guest memory, JIT, LZ4 and automatic Cargo parallelism. [Four-run ownership-hold comparison](results/rspack-direct-hold.json)
+
+Keeping that hold, raw pages gave the fastest build on this RDMA link. Fabric's managed providers accept `policy.compression: "off"` to request raw paging explicitly. Median Cargo times across two cold runs per encoder were 57.8 s for raw, 117.0 s for Linux LZ4 at acceleration 8, and 157.2 s for stock LZ4. Median payloads were 60.03, 19.80 and 23.52 GB respectively. These totals include changes in how many pages the workload handed off. Stock LZ4 ran first, followed by raw, acceleration 8, acceleration 8 and raw. All five libraries matched in every run. The acceleration-8 trial changed the encoder only and used the stock decoder and frame format. [Codec trials](results/rspack-direct-compression.json) · [Trial encoder](https://github.com/ScriptedAlchemy/unkernel-runner-lab/commit/f5f94dc019041a0577bd8533c4fd8fe579b99999)
 
 In a sample 4 h 20 min into the separate distributed full-crate compilation, the two roles together sent 19,638,652 pages, or 1.287 TB at 64 KiB per page. CPU LZ4 and the raw-page fallback reduced that to 213.818 GB of page payload, a ratio of 6.02 to one. This counts sent bytes in each direction once and excludes framing. The native pagers recorded 34,679,253 completed demand-to-grant intervals averaging 1.146 ms. Waits on different pages and hosts overlap. A page can move repeatedly, so logical volume is distinct from the application's working-set size.
 
