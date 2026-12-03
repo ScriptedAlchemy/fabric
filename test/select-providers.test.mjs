@@ -133,3 +133,12 @@ test("NUMA placement accounts for kernel, initrd and vCPU allocations before res
   assert.throws(() => selectProviders(offers, { ...options, memoryMiB: 167 }), { capability: "learnedPlacement" });
   assert.deepEqual(shape(selectProviders(offers, { ...options, memoryMiB: 168 })), [["primary", 4], ["secondary", 4]]);
 });
+
+test("an initial secondary with the matching kernel can lend boot CPUs to a reserved guest", () => {
+  const [leader, leaf] = star(offer("leader", 2, 1), offer("initial", 1, 2));
+  leader.advert.kernel.cpuHotplug = true;
+  const reserve = [{ slot: "third", cpus: 1 }];
+  assert.deepEqual(shape(selectProviders([leaf, leader], { cpus: 3, hosts: 2, reserve })), [["leader", 1], ["initial", 1]]);
+  leader.advert.peerCpuGrants = "true";
+  assert.throws(() => selectProviders([leaf, leader], { cpus: 3, hosts: 2, reserve }), unavailable);
+});
