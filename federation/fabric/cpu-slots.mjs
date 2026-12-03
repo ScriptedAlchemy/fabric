@@ -9,7 +9,8 @@ function online(list, cpu) {
 
 export function reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, workersRunning, bindMember, bootTimeoutMs }) {
   const leaves = new Map();
-  const busy = new Set();
+  const busy = new Set(), incomplete = new Set();
+  let capturing = false;
   async function bringOnline(leaf) {
     const [first, last] = leaf.cpus;
     const ids = Array.from({ length: last - first + 1 }, (_, i) => first + i);
@@ -27,7 +28,14 @@ export function reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, work
     active.sort((a, b) => a.first - b.first);
   }
   return {
+    async withStableCpus(capture) {
+      if (capturing || busy.size || incomplete.size) throw new Error("Finish the CPU admission or snapshot before capturing this guest");
+      capturing = true;
+      try { return await capture(); }
+      finally { capturing = false; }
+    },
     async addLeaf(options) {
+      if (capturing) throw new Error("A snapshot is capturing this CPU layout");
       const { slot, signal } = options;
       const spec = reserved.find(r => r.slot === slot);
       if (!spec || leaves.has(slot) || busy.has(slot)) throw new Error("Fabric CPU slot is unknown or already claimed");
@@ -45,6 +53,7 @@ export function reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, work
           try { await peer.abortLeaf(slot); }
           catch {
             record(leaf);
+            incomplete.add(slot);
             throw Object.assign(new Error(`CPU slot ${slot} has started and retains its provider: ${cause.message}`, { cause }), { memberActive: true, member: leaf });
           }
           bindMember?.(leaf.member, undefined, slot);
@@ -53,10 +62,15 @@ export function reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, work
       } finally { busy.delete(slot); }
     },
     async onlineLeaf(slot) {
+      if (capturing) throw new Error("A snapshot is capturing this CPU layout");
       const leaf = leaves.get(slot);
       if (!leaf || busy.has(slot)) throw new Error("Fabric CPU slot is unavailable");
       busy.add(slot);
-      try { return await bringOnline(leaf); }
+      try {
+        const result = await bringOnline(leaf);
+        incomplete.delete(slot);
+        return result;
+      }
       finally { busy.delete(slot); }
     },
   };

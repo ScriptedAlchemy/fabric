@@ -51,7 +51,11 @@ export async function boot(kernel, { cpus, onlineCpus, ...options } = {}) {
     if (kernel === undefined && __UNKERNEL_BUNDLED_CPU_LIMIT__) cpus = Math.min(cpus, __UNKERNEL_BUNDLED_CPU_LIMIT__);
   }
   kernel ??= await readAsset("unkernel.wasm");
-  if (onlineCpus === undefined) return createKernel({ ...options, kernel, worker: true, cpus });
+  if (onlineCpus === undefined) {
+    const vm = await createKernel({ ...options, kernel, worker: true, cpus });
+    if (options.restore) vm.onlineCpu = cpu => onlineCpu(vm, cpu);
+    return vm;
+  }
   if (!(kernel instanceof WebAssembly.Module)) kernel = await loadBytes(kernel);
   const cmdline = onlineCpusCmdline({ cpus, onlineCpus, cmdline: options.cmdline, restore: options.restore }, kernel);
   const vm = await createKernel({ ...options, kernel, worker: true, cpus, cmdline });

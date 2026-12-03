@@ -173,7 +173,6 @@ export async function bootClusterKernel(kernel, {
     ({ cpus, primaryCpus } = negotiateCpus(cpus, primaryCpus ?? (hello.members && cpus !== undefined ? cpus - capacity : undefined), availableParallelism(), capacity));
     checkCpuRequest(cpus, primaryCpus, memoryMiB);
     const bootCpus = primaryCpus + (hello.members ? hello.cores : cpus - primaryCpus);
-    if (reserved.length && restore) throw new Error("Reserved CPU slots require a fresh boot");
     if (hello.members && cpus - primaryCpus !== capacity) throw new RangeError("Requested vCPUs differ from the admitted member layout");
     if (bundledCpuLimit && cpus > bundledCpuLimit) {
       throw new RangeError(`The bundled kernel supports ${bundledCpuLimit} CPUs; this guest needs ${cpus}. Build the remote with a larger SMP kernel.`);
@@ -265,7 +264,12 @@ export async function bootClusterKernel(kernel, {
       ...platform,
       spawnCpu: function spawnCpu(init) {
         // kw_resume requests every secondary before createKernelOn returns its handle.
+        if (restore && !bootReady && init.cpu >= bootCpus) {
+          bootError = new Error(`Saved CPU ${init.cpu} is online but the destination has no admitted provider for it`);
+          throw bootError;
+        }
         if (!vm) return { listen(h) { startingCpus.push(() => spawnCpu(init).listen(h)); }, terminate() {} };
+        if (restore && bootReady) init = { ...init, resume: false };
         try {
           if (init.jit !== jit) throw new Error("vCPU JIT mode differs from boot CPU configuration");
           const profile = Number(vm.kernel.exports.kw_prof?.value);
@@ -365,6 +369,14 @@ export async function bootClusterKernel(kernel, {
         vm.exited.then(exit => { throw bootError ?? new Error(`Guest exited during cluster boot: ${JSON.stringify(exit)}`); }),
       ]);
       if (bootError) throw bootError;
+      if (reserved.length && restore) {
+        const cmdline = await vm.exec("cat", ["/proc/cmdline"], { signal, timeout: bootTimeoutMs });
+        const saved = cmdline.stdout.trim().split(/\s+/).findLast(arg => arg.startsWith("kw.fabric_members="));
+        const expected = numa ? "kw.fabric_members=" + layoutMembers.map(member => primaryCpus + member.first).join(",") : undefined;
+        if (cmdline.exitCode || saved !== expected) {
+          throw new Error("The destination CPU ranges differ from the NUMA ranges in the saved guest");
+        }
+      }
       if (numa) {
         const membership = await vm.exec("sh", ["-ec", 'i=0; while [ -r /sys/devices/system/node/node$i/cpulist ]; do echo "$i:$(cat /sys/devices/system/node/node$i/cpulist)"; i=$((i+1)); done'],
           { signal, timeout: bootTimeoutMs });
@@ -403,20 +415,25 @@ export async function bootClusterKernel(kernel, {
         return { primary: endpointStats(pager), secondary: await remote.promise };
       } finally { statsWaiters.delete(id); }
     }
+    const active = hello.members?.map(m => ({ ...m, first: m.first + primaryCpus }));
+    const slots = reserved.length ? reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, bootTimeoutMs,
+      bindMember: (member, host, slot) => learner?.bind(member, host ? JSON.stringify([slot, host]) : "slot:" + slot),
+      workersRunning: async ids => {
+        if (ids.some(cpu => !runningCpus.has(cpu))) await stats();
+        return ids.every(cpu => runningCpus.has(cpu));
+      },
+    }) : undefined;
     const snapshot = vm.snapshot.bind(vm);
     vm.snapshot = async (options = {}) => {
       if (options.commit || options.hold) throw distributedSnapshotError();
-      const captured = await snapshot(options);
-      if (options.stop) await vm.stop();
-      return captured;
+      const capture = async () => {
+        const captured = await snapshot(options);
+        if (options.stop) await vm.stop();
+        return captured;
+      };
+      return slots ? slots.withStableCpus(capture) : capture();
     };
-    const active = hello.members?.map(m => ({ ...m, first: m.first + primaryCpus }));
-    vm.cluster = { ...(reserved.length && reservedCpuSlots({ vm, peer, reserved, active, primaryCpus,
-      bindMember: (member, host, slot) => learner?.bind(member, host ? JSON.stringify([slot, host]) : "slot:" + slot),
-      workersRunning: async ids => {
-      if (ids.some(cpu => !runningCpus.has(cpu))) await stats();
-      return ids.every(cpu => runningCpus.has(cpu));
-    }, bootTimeoutMs })),
+    vm.cluster = { ...(slots && { addLeaf: slots.addLeaf, onlineLeaf: slots.onlineLeaf }),
       ...(store && { model: modelStatus }), ...(learner && { placement: { stats: () => ({ ...learner.stats(), publication: publisher.stats(), ...(owners && { owners: owners.stats() }) }), strata: learner.strata } }), primaryHost: hostname(), get remoteHost() { return active ? active.map(m => m.host).join(", ") : hello.host; }, primaryCpus,
       get remoteCpus() { return active ? active.reduce((sum, m) => sum + m.count, 0) : cpus - primaryCpus; },
       remoteCapabilities: hello.capabilities, members: active, policy, pager, stats, closed };
