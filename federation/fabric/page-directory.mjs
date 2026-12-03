@@ -52,10 +52,17 @@ export async function routePages(upstream, members, signal) {
       }
       if (!read && p.readers.size) {
         for (const reader of p.readers) {
+          if (!p.recall && reader === request.socket) continue;
           p.invalidating.add(reader);
           send(reader, INVALIDATE, page);
         }
-        return;
+        if (p.invalidating.size) {
+          if (!p.recall && p.shared && !p.pulling) {
+            p.pulling = WANT_WRITE;
+            send(upstream, WANT_WRITE, page);
+          }
+          return;
+        }
       }
       if (p.recall) {
         check(p.data, "directory recall without page bytes");
@@ -77,7 +84,8 @@ export async function routePages(upstream, members, signal) {
           send(request.socket, GRANT_READ, page, p.data);
         } else {
           p.owner = request.socket;
-          send(p.owner, GRANT_WRITE, page, p.data);
+          if (p.readers.delete(p.owner)) send(p.owner, UPGRADE, page);
+          else send(p.owner, GRANT_WRITE, page, p.data);
           p.data = undefined;
         }
       }

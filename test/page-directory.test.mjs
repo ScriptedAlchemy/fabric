@@ -24,17 +24,21 @@ function endpoint() {
     },
   };
 }
-test("directory invalidates both readers before granting a writer and returns its dirty bytes on recall", async () => {
-  const [root, a, b] = Array.from({ length: 3 }, endpoint);
-  const participant = [root, a, b];
-  const routing = routePages(root.router, [a.router, b.router]);
+async function handshake(root, a, b) {
   for (const e of [b, root, a]) {
     const layout = Buffer.alloc(24);
     layout.writeBigUInt64BE(65536n); layout.writeBigUInt64BE(131072n, 8);
     layout.writeBigUInt64BE(BigInt(e === root), 16);
     e.send(hello, layout);
   }
-  await Promise.all(participant.map(e => e.take(hello, 24)));
+  await Promise.all([root, a, b].map(e => e.take(hello, 24)));
+}
+
+test("directory upgrades a resident writer after revoking other readers and returns its dirty bytes on recall", async () => {
+  const [root, a, b] = Array.from({ length: 3 }, endpoint);
+  const participant = [root, a, b];
+  const routing = routePages(root.router, [a.router, b.router]);
+  await handshake(root, a, b);
   const block = Buffer.from([0, 0, 0, 2, 13, 17]);
   const dirty = Buffer.from([0, 0, 0, 2, 29, 42]);
   const compressed = 0x80000000;
@@ -44,11 +48,12 @@ test("directory invalidates both readers before granting a writer and returns it
   b.send(1);
   assert.deepEqual(await b.take(compressed + 3, block.length), block);
   a.send(2);
-  await Promise.all([a.take(9), b.take(9)]);
-  b.send(12); a.send(12);
+  await b.take(9);
+  assert.equal(a.peer.readableLength, 0);
   await root.take(2);
   root.send(5);
-  assert.deepEqual(await a.take(compressed + 4, block.length), block);
+  b.send(12);
+  await a.take(5);
   b.send(1);
   await a.take(7);
   a.send(compressed + 10, dirty);
@@ -60,6 +65,27 @@ test("directory invalidates both readers before granting a writer and returns it
   for (const e of participant) e.send(13);
   await Promise.all(participant.map(e => e.take(13)));
   for (const e of participant) e.peer.end();
+  await routing;
+});
+test("an upstream recall takes precedence over a pending resident upgrade", async () => {
+  const [root, a, b] = Array.from({ length: 3 }, endpoint);
+  const routing = routePages(root.router, [a.router, b.router]);
+  await handshake(root, a, b);
+  const first = Buffer.alloc(65536, 1), changed = Buffer.alloc(65536, 2);
+  a.send(1); await root.take(1); root.send(3, first); await a.take(3, first.length);
+  b.send(1); await b.take(3, first.length);
+  a.send(2);
+  await Promise.all([b.take(9), root.take(2)]);
+  // The root already started a write before receiving the upgrade request.
+  root.send(9);
+  b.send(12);
+  await a.take(9); a.send(12);
+  await root.take(12);
+  root.send(4, changed);
+  assert.deepEqual(await a.take(4, changed.length), changed);
+  for (const e of [root, a, b]) e.send(13);
+  await Promise.all([root, a, b].map(e => e.take(13)));
+  for (const e of [root, a, b]) e.peer.end();
   await routing;
 });
 test("losing a member tears down the other directory connections", async () => {
