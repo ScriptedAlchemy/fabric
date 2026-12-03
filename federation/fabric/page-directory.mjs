@@ -10,21 +10,20 @@ const compressed = 0x80000000;
 const payloadOps = new Set([GRANT_READ, GRANT_WRITE, RETURN_READ, RETURN_WRITE]);
 function check(value, reason) { if (!value) throw new Error(reason); }
 
-export async function routePages(upstream, members, signal, onRegionOwners) {
+export async function routePages(upstream, members, signal, onRegionOwners, onPrepareMember) {
   const sockets = [upstream, ...members], states = new Map(), ready = new Set(), stopped = new Set();
   const hello = new Map();
   let layout, codec, pageSize, pageCount, finished = false;
   const drained = new Map();
   const frameDrains = new Set();
   const barrier = Promise.withResolvers();
-  let ownerIds;
+  const ownerIds = new Map(members.map((socket, i) => [socket, i + 2]));
   function regionOwners() {
     check(layout && !finished && !stopped.size, "Page directory is unavailable for residency sampling");
     const bytes = pageCount * pageSize, regionBytes = 65536;
-    check(bytes <= 2 ** 32 && members.length <= 65534, "Region ownership hints require a wasm32-sized guest and representable member IDs");
+    check(bytes <= 2 ** 32 && ownerIds.size <= 65534, "Region ownership hints require a wasm32-sized guest and representable member IDs");
     const owners = new Uint16Array(Math.ceil(bytes / regionBytes));
     const pages = regionBytes / pageSize;
-    ownerIds ??= new Map(members.map((socket, i) => [socket, i + 2]));
     function exclusive(p) {
       if (p?.owner && !p.shared && !p.readers.size && !p.requests.length && !p.recall &&
           !p.revoking && !p.pulling && !p.invalidating.size && !p.owner.writableLength) return p.owner;
@@ -208,10 +207,48 @@ export async function routePages(upstream, members, signal, onRegionOwners) {
     }
     check(finished && !bytes.length, "participant disconnected from the page directory");
   }
+  async function prepareMember(socket, member, signal) {
+    const available = () => check(layout && ready.has(upstream) && !finished && !stopped.size, "Page directory is closing or uninitialized");
+    available();
+    check(Number.isSafeInteger(member) && member > 0 && member < 65535, "Invalid directory member ID");
+    const disconnected = new AbortController();
+    const closed = () => disconnected.abort(new Error("New member closed before page admission"));
+    socket.on("end", closed).on("close", closed);
+    const stop = signal ? AbortSignal.any([signal, disconnected.signal]) : disconnected.signal;
+    try {
+      const frame = Buffer.allocUnsafe(32);
+      let offset = 0;
+      while (offset < frame.length) {
+        stop.throwIfAborted();
+        if (socket.destroyed || socket.readableEnded) throw new Error("New member closed before page admission");
+        const n = Math.min(socket.readableLength, frame.length - offset);
+        if (n) {
+          const chunk = socket.read(n);
+          offset += chunk.copy(frame, offset);
+        } else {
+          await once(socket, "readable", { signal: stop });
+        }
+      }
+      check(frame.readUInt32BE() === codec && frame.readUInt32BE(4) === 0 &&
+        frame.subarray(8, 24).equals(layout) && frame.readBigUInt64BE(24) === 0n,
+        "New pager needs the running geometry, codec and revoked secondary role");
+      return () => {
+        available();
+        check(!socket.destroyed && !socket.readableEnded && !ownerIds.has(socket), "New member is unavailable");
+        ownerIds.set(socket, member + 1);
+        sockets.push(socket);
+        receive(socket, codec, 0, { bytes: frame.subarray(8) });
+        consume(socket).catch(barrier.reject);
+      };
+    } finally {
+      socket.off("end", closed).off("close", closed);
+    }
+  }
   const abort = () => { for (const socket of sockets) socket.destroy(); };
   signal?.throwIfAborted();
   signal?.addEventListener("abort", abort, { once: true });
   onRegionOwners?.(regionOwners);
+  onPrepareMember?.(prepareMember);
   try { await Promise.race([Promise.all(sockets.map(consume)), barrier.promise]); }
   catch (error) { abort(); throw error; }
   finally { finished = true; signal?.removeEventListener("abort", abort); }
