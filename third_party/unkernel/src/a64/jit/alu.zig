@@ -505,11 +505,11 @@ fn not(e: *Emit) void {
 
 /// The wasm op of a logical operation selector (logic_i's e, logic_r's g
 /// bits 0..1): 1 AND, 2 EOR, 3 ORR.
-fn logicOp(m: u8) u8 {
+fn logicOp(m: u8, word: bool) u8 {
     return switch (m & 3) {
-        1 => W.i64_and,
-        2 => W.i64_xor,
-        3 => W.i64_or,
+        1 => if (word) W.i32_and else W.i64_and,
+        2 => if (word) W.i32_xor else W.i64_xor,
+        3 => if (word) W.i32_or else W.i64_or,
         else => unreachable, // the decoder never makes 0
     };
 }
@@ -551,20 +551,41 @@ fn logicFlags(e: *Emit, at: At, cw: u6, dst: u8) void {
     produced(e, at, .logic, null, false, 0);
 }
 
-/// Push slot rotated right by n (1..63; W: its low half by 1..31,
-/// zero-extended).
-fn ror(e: *Emit, slot: u8, n: u8, w: bool) void {
-    if (slot == ops.zr) return e.k64(0);
-    cm.get(e, slot);
-    if (w) {
+/// W-form logical registers use only the low half of each source.
+/// shiftXform represents W right shifts as (v << 32) >> (32 + amount).
+fn logicReg(e: *Emit, o: Op) void {
+    const word = o.g & 8 != 0;
+    cm.get(e, o.b);
+    if (word) {
         e.op(W.i32_wrap);
-        e.k32(n);
-        e.op(W.i32_rotr);
-        e.op(W.i64_ext_u);
+        cm.get(e, o.c);
+        e.op(W.i32_wrap);
+        const right = o.e >= 32;
+        const n = if (right) o.e - 32 else o.d;
+        if (n != 0) {
+            const opcode: u8 = if (o.h == .logic_ror) W.i32_rotr else if (!right)
+                W.i32_shl
+            else if (o.imm == ones) W.i32_shr_s else W.i32_shr_u;
+            e.k32(n);
+            e.op(opcode);
+        }
+        if (o.g & 4 != 0) {
+            e.k32(-1);
+            e.op(W.i32_xor);
+        }
     } else {
-        e.k64(n);
-        e.op(W.i64_rotr);
+        if (o.h == .logic_r) {
+            op2(e, o.c, o.d, o.e, o.imm);
+        } else {
+            cm.get(e, o.c);
+            e.k64(o.d);
+            e.op(W.i64_rotr);
+        }
+        if (o.g & 4 != 0) not(e);
     }
+    e.op(logicOp(o.g, word));
+    if (word) e.op(W.i64_ext_u);
+    cm.set(e, o.a);
 }
 
 pub fn emit(e: *Emit, o: Op, at: At) void {
@@ -619,13 +640,14 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
             addsFlags(e, at, sub, if (sub) ~o.imm else o.imm, cw, if (o.f != 0) o.a else ops.zr, false, 0);
         },
         .logic_i => {
+            const word = o.d != 0;
             cm.get(e, o.b);
-            e.k64(o.imm);
-            e.op(logicOp(o.e));
-            if (o.d != 0) {
-                e.k64(ones >> @intCast(o.d));
-                e.op(W.i64_and);
-            }
+            if (word) {
+                e.op(W.i32_wrap);
+                e.k32(@bitCast(@as(u32, @truncate(o.imm))));
+            } else e.k64(o.imm);
+            e.op(logicOp(o.e, word));
+            if (word) e.op(W.i64_ext_u);
             cm.set(e, o.a);
         },
         .ands_i => {
@@ -669,17 +691,7 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
             shl(e, cw);
             addsFlags(e, at, sub, null, cw, dst, false, 0);
         },
-        .logic_r, .logic_ror => {
-            // g: bits 0..1 the operation, bit 2 invert operand 2, bit 3 W
-            const g = o.g;
-            const w = g & 8 != 0;
-            cm.get(e, o.b);
-            if (o.h == .logic_r) op2(e, o.c, o.d, o.e, o.imm) else ror(e, o.c, o.d, w);
-            if (g & 4 != 0) not(e);
-            e.op(logicOp(g));
-            low32(e, w);
-            cm.set(e, o.a);
-        },
+        .logic_r, .logic_ror => logicReg(e, o),
         .ands_r => {
             // g: bit 1 write a, bit 2 invert operand 2, bit 3 W
             const g = o.g;

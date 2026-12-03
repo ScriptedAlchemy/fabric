@@ -1,0 +1,73 @@
+{
+  "host": "Apple M1 Ultra, macOS arm64, Node 26.12.1 (V8 14.6.202.34-node.40)",
+  "sourceBase": "1f7ad48484cf97bef7fe52b90ea6b7450f55751a",
+  "variant": "AArch64 non-flag-setting AND, ORR, EOR and their inverted register variants use 32-bit Wasm operations for W registers, with one zero extension into the destination slot.",
+  "kernelBuild": "scripts/build-kernel.sh --numa-residency-memory64",
+  "kernelSha256": {
+    "baseline": "87dd84b2798074d0daaebb84a915ee4199c83b90e09655f5f74c06514b27f6a4",
+    "wordLogic": "9c7ec1b9d68038a10c8c5ac61a361db871349f7da28544d9fe214b19e0f779ef"
+  },
+  "guest": {
+    "hosts": 1,
+    "cpus": 1,
+    "memoryMiB": 256,
+    "jit": true,
+    "worker": false
+  },
+  "method": "Eight paired rounds, baseline first on odd rounds, variant first on even rounds. One freshly booted Linux guest per arm. Prepare /tmp/payload once by concatenating 32 copies of /bin/busybox, then time each command once in the order below using host performance.now() around vm.exec. Validate stdout separately for every command. Timings exclude boot and payload setup.",
+  "busyboxBytes": 1116408,
+  "busyboxSha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+  "differential": "The existing wasm64+jit logic_i, logic_r and logic_ror tests compiled 600 randomized programs and compared register state, memory, instruction counts and events with the reference interpreter. All matched. Every timed guest also compiled blocks and reported zero JIT failures.",
+  "workloads": [
+    {
+      "guestCommand": "md5sum /tmp/payload",
+      "stdout": "ba1a8b9bc50e424ed80793da0a4cd982  /tmp/payload",
+      "baselineMs": [289.068, 236.2, 240.89, 245.664, 249.064, 237.911, 244.031, 244.952],
+      "wordLogicMs": [220.973, 219.034, 222.769, 218.939, 219.271, 221.131, 225.042, 218.892],
+      "medianPairedElapsedReductionPercent": 9.21
+    },
+    {
+      "guestCommand": "sha1sum /tmp/payload",
+      "stdout": "38bd72f3f0f6871fe451f7c2e951cdf3866e93a3  /tmp/payload",
+      "baselineMs": [264.618, 248.699, 290.128, 254.851, 267.768, 251.67, 252.607, 260.876],
+      "wordLogicMs": [261.46, 239.977, 257.071, 309.408, 248.821, 237.625, 260.994, 243.179],
+      "medianPairedElapsedReductionPercent": 4.54
+    },
+    {
+      "guestCommand": "sha256sum /tmp/payload",
+      "stdout": "921765cbd31a0b0b41a9673105558435e4f9c4f6e2d77c9bff2ade2e6a9a1f10  /tmp/payload",
+      "baselineMs": [820.979, 749.039, 767.277, 762.643, 741.814, 741.399, 748.145, 739.341],
+      "wordLogicMs": [702.176, 758.441, 712.011, 692.886, 698.965, 699.864, 700.633, 709.268],
+      "medianPairedElapsedReductionPercent": 6.06
+    },
+    {
+      "guestCommand": "sha512sum /tmp/payload",
+      "stdout": "d8f10fa4a1e99c478bc611b562230f5f172e3020f2ff0f2562e3d77846b8f5fd8e09d96a8b0b0c3c93957e7cb3e09965941e1dae12bf58e72c405fdd292a76dc  /tmp/payload",
+      "baselineMs": [409.407, 402.389, 397.379, 418.562, 404.712, 407.301, 409.913, 408.967],
+      "wordLogicMs": [409.843, 409.212, 414.694, 403.358, 406.754, 406.046, 408.877, 411.388],
+      "medianPairedElapsedReductionPercent": -0.31
+    },
+    {
+      "guestCommand": "sh demos/fabric/gzip-trial.sh 65536 (script run inside the guest)",
+      "stdout": "8 gzip round trips verified, SHA-256 7e5a09d62794bf035ec4b3d03bd1d39c563e984b3f249e330a0b528cf914a221",
+      "baselineMs": [473.864, 485.135, 462.683, 484.693, 476.783, 485.438, 466.812, 479.328],
+      "wordLogicMs": [471.106, 481.125, 486.814, 485.329, 471.156, 470.634, 470.856, 602.819],
+      "medianPairedElapsedReductionPercent": 0.23
+    },
+    {
+      "guestCommand": "awk 'BEGIN {for(i=0;i<200000;i++) s+=i%13; print s}'",
+      "stdout": "1199980",
+      "baselineMs": [1959.281, 1864.081, 1883.137, 1978.259, 2090.308, 2069.365, 1925.075, 2075.824],
+      "wordLogicMs": [1967.15, 1957.482, 1998.837, 2156.536, 1889.913, 1937.04, 1989.394, 2116.278],
+      "medianPairedElapsedReductionPercent": -2.64
+    }
+  ],
+  "isolatedAwk": {
+    "method": "Eight additional alternating pairs, one freshly booted guest per arm. Run the AWK command as the first workload, verify its output, and stop the guest. The suite timing suggested a slowdown that did not reproduce in isolation.",
+    "guestCommand": "awk 'BEGIN {for(i=0;i<200000;i++) s+=i%13; print s}'",
+    "stdout": "1199980",
+    "baselineMs": [2060.118, 2225.675, 2063.4, 2206.169, 2055.157, 2141.056, 2128.48, 2069.616],
+    "wordLogicMs": [2050.704, 2140.015, 2055.977, 2062.21, 2052.211, 2060.085, 2112.441, 2220.222],
+    "medianPairedElapsedReductionPercent": 0.61
+  }
+}
