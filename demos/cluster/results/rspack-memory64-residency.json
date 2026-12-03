@@ -1,0 +1,665 @@
+{
+  "scope": "Physical two-host crossover for memory64 residency scheduling on 40 vCPUs and 16 GiB",
+  "runtimeCommit": "f450c851da72c75d29bab60040dd8860c552bd0a",
+  "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+  "hardware": "Two ASUS GX10 systems, NVIDIA GB10, AArch64, 64 KiB host pages, direct RoCE verbs paging.",
+  "pager": {
+    "compression": "off",
+    "hold": "fixed",
+    "holdUs": 200,
+    "ownership": "off",
+    "predictor": "off"
+  },
+  "methods": [
+    "Order was NUMA only, residency, residency, NUMA only. Two cold observations per condition, one new guest per trial. Same memory64 kernel, NUMA, 40 vCPUs (20 per host), 16384 MiB, JIT and automatic Cargo. No affinities were set; all 40 CPUs were allowed.",
+    "A completed full Rspack disk was opened read-only under a shared advisory lock, mounted as read-only ext4, and the Cargo target directory was over-mounted with a new empty guest tmpfs. The Cargo registry and immutable pinned Rspack checkout were reused. All five CSS-module-lexer dependency and package .rlibs had fresh=false, and all five SHA-256 digests agreed across arms.",
+    "Following Cargo, forty unpinned sha256sum processes each read the same 16 MiB zero-filled tmpfs file. All forty child exits and digests were checked, along with byte count and hash of captured output. Acquisition/freeing of guest RAM and mounting are excluded from both measured phases.",
+    "GB sums both endpoints\u2019 transmitted pager payload bytes, excluding RDMA framing. Mean wait is summed demand wait nanoseconds divided by completed wait samples across both hosts. Independent vCPUs can wait concurrently. kwmove counters are end minus previous phase. The reported one-minute operating system load includes unrelated processes."
+  ],
+  "instrumentedInputsSha256": {
+    "demos/fabric/host.mjs": "81c897ebfb9efc1a8ffa0ec690644499a2acb4d12f6ba0523981442c27ad05c2",
+    "demos/cluster/rspack-learning.mjs": "43fccb7e3adf51617ce1fcbaf7c9db788d5829435abcc68909f8280d332ce454",
+    "native/pager.cc": "b73b510fd7e04424ef854113c36dcb9c71ef655425b2d76bdf13d2204c53c7b7",
+    "dist/node/unkernel.wasm": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a"
+  },
+  "runs": [
+    {
+      "id": "mem64-1-off",
+      "residencyAffinity": false,
+      "guestOnline": "0-39",
+      "guestNumaCpus": [
+        "0-19",
+        "20-39"
+      ],
+      "guestMemTotalKiB": 16129816,
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "bootWallSeconds": 3.416,
+      "coldLibrarySha256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "rustcSampledCpus": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39
+      ],
+      "cargo": {
+        "wallSeconds": 50.3078,
+        "sentGB": 81.78945,
+        "waits": 2347059,
+        "waitCountPerSecond": 46654.01,
+        "meanWaitUs": 54.394,
+        "summedWaitSeconds": 127.66488,
+        "kwmoveDelta": {
+          "residency_samples": 0,
+          "residency_redirects": 0,
+          "policy_decisions": 0,
+          "policy_redirects": 0,
+          "policy_explored": 0,
+          "policy_hysteresis": 0,
+          "moved_to_0": 0,
+          "moved_to_1": 0
+        },
+        "residency": null,
+        "guestBusyJiffies": {
+          "primaryHost": 7485,
+          "secondaryHost": 6037
+        },
+        "endpoints": {
+          "primary": {
+            "sent": 687181,
+            "received": 560827,
+            "waitNs": 59582078736,
+            "waited": 1176753,
+            "wireBytesSent": 45035094016,
+            "wireBytesReceived": 36754358272,
+            "rawSent": 687181,
+            "compressedSent": 0,
+            "loadAverage1m": 3.56
+          },
+          "secondary": {
+            "sent": 560827,
+            "received": 687166,
+            "waitNs": 68082801955,
+            "waited": 1170306,
+            "wireBytesSent": 36754358272,
+            "wireBytesReceived": 45034110976,
+            "rawSent": 560827,
+            "compressedSent": 0,
+            "loadAverage1m": 2.11
+          }
+        }
+      },
+      "readers": {
+        "wallSeconds": 3.1915,
+        "sentGB": 10.6764,
+        "waits": 273942,
+        "waitCountPerSecond": 85835.92,
+        "meanWaitUs": 118.352,
+        "summedWaitSeconds": 32.42152,
+        "kwmoveDelta": {
+          "residency_samples": 0,
+          "residency_redirects": 0,
+          "policy_decisions": 0,
+          "policy_redirects": 0,
+          "policy_explored": 0,
+          "policy_hysteresis": 0,
+          "moved_to_0": 0,
+          "moved_to_1": 0
+        },
+        "residency": null,
+        "guestBusyJiffies": {
+          "primaryHost": 3784,
+          "secondaryHost": 3874
+        },
+        "endpoints": {
+          "primary": {
+            "sent": 76273,
+            "received": 86655,
+            "waitNs": 16424857286,
+            "waited": 139971,
+            "wireBytesSent": 4998627328,
+            "wireBytesReceived": 5679022080,
+            "rawSent": 76273,
+            "compressedSent": 0,
+            "loadAverage1m": 3.84
+          },
+          "secondary": {
+            "sent": 86636,
+            "received": 76273,
+            "waitNs": 15996665428,
+            "waited": 133971,
+            "wireBytesSent": 5677776896,
+            "wireBytesReceived": 4998627328,
+            "rawSent": 86636,
+            "compressedSent": 0,
+            "loadAverage1m": 2.02
+          }
+        }
+      },
+      "readersVerifiedSha256Lines": 40,
+      "readersStdoutSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37"
+    },
+    {
+      "id": "mem64-2-on",
+      "residencyAffinity": true,
+      "guestOnline": "0-39",
+      "guestNumaCpus": [
+        "0-19",
+        "20-39"
+      ],
+      "guestMemTotalKiB": 16129816,
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "bootWallSeconds": 2.862,
+      "coldLibrarySha256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "rustcSampledCpus": [
+        0,
+        1,
+        2,
+        3,
+        6,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        37,
+        38
+      ],
+      "cargo": {
+        "wallSeconds": 39.0453,
+        "sentGB": 35.45576,
+        "waits": 1019338,
+        "waitCountPerSecond": 26106.58,
+        "meanWaitUs": 45.419,
+        "summedWaitSeconds": 46.29709,
+        "kwmoveDelta": {
+          "residency_samples": 204,
+          "residency_redirects": 216,
+          "policy_decisions": 0,
+          "policy_redirects": 0,
+          "policy_explored": 0,
+          "policy_hysteresis": 0,
+          "moved_to_0": 14,
+          "moved_to_1": 202
+        },
+        "residency": {
+          "abi": "pair64",
+          "regions": 262144,
+          "updates": 26,
+          "writtenBytes": 1470464,
+          "consideredBytes": 13631488
+        },
+        "guestBusyJiffies": {
+          "primaryHost": 1836,
+          "secondaryHost": 6735
+        },
+        "endpoints": {
+          "primary": {
+            "sent": 257221,
+            "received": 283791,
+            "waitNs": 22522662593,
+            "waited": 506746,
+            "wireBytesSent": 16857235456,
+            "wireBytesReceived": 18598526976,
+            "rawSent": 257221,
+            "compressedSent": 0,
+            "loadAverage1m": 3.43
+          },
+          "secondary": {
+            "sent": 283791,
+            "received": 257224,
+            "waitNs": 23774423389,
+            "waited": 512592,
+            "wireBytesSent": 18598526976,
+            "wireBytesReceived": 16857432064,
+            "rawSent": 283791,
+            "compressedSent": 0,
+            "loadAverage1m": 2.31
+          }
+        }
+      },
+      "readers": {
+        "wallSeconds": 2.5458,
+        "sentGB": 7.14159,
+        "waits": 195763,
+        "waitCountPerSecond": 76896.09,
+        "meanWaitUs": 97.372,
+        "summedWaitSeconds": 19.06188,
+        "kwmoveDelta": {
+          "residency_samples": 14,
+          "residency_redirects": 1,
+          "policy_decisions": 0,
+          "policy_redirects": 0,
+          "policy_explored": 0,
+          "policy_hysteresis": 0,
+          "moved_to_0": 0,
+          "moved_to_1": 1
+        },
+        "residency": {
+          "abi": "pair64",
+          "regions": 262144,
+          "updates": 28,
+          "writtenBytes": 1585152,
+          "consideredBytes": 14680064
+        },
+        "guestBusyJiffies": {
+          "primaryHost": 2516,
+          "secondaryHost": 2502
+        },
+        "endpoints": {
+          "primary": {
+            "sent": 52107,
+            "received": 56865,
+            "waitNs": 9704658044,
+            "waited": 100029,
+            "wireBytesSent": 3414884352,
+            "wireBytesReceived": 3726704640,
+            "rawSent": 52107,
+            "compressedSent": 0,
+            "loadAverage1m": 3.23
+          },
+          "secondary": {
+            "sent": 56865,
+            "received": 52118,
+            "waitNs": 9357219447,
+            "waited": 95734,
+            "wireBytesSent": 3726704640,
+            "wireBytesReceived": 3415605248,
+            "rawSent": 56865,
+            "compressedSent": 0,
+            "loadAverage1m": 2.93
+          }
+        }
+      },
+      "readersVerifiedSha256Lines": 40,
+      "readersStdoutSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37"
+    },
+    {
+      "id": "mem64-3-on",
+      "residencyAffinity": true,
+      "guestOnline": "0-39",
+      "guestNumaCpus": [
+        "0-19",
+        "20-39"
+      ],
+      "guestMemTotalKiB": 16129816,
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "bootWallSeconds": 3.095,
+      "coldLibrarySha256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "rustcSampledCpus": [
+        0,
+        1,
+        3,
+        4,
+        7,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38
+      ],
+      "cargo": {
+        "wallSeconds": 29.5985,
+        "sentGB": 17.53226,
+        "waits": 501766,
+        "waitCountPerSecond": 16952.44,
+        "meanWaitUs": 47.767,
+        "summedWaitSeconds": 23.96786,
+        "kwmoveDelta": {
+          "residency_samples": 157,
+          "residency_redirects": 206,
+          "policy_decisions": 0,
+          "policy_redirects": 0,
+          "policy_explored": 0,
+          "policy_hysteresis": 0,
+          "moved_to_0": 0,
+          "moved_to_1": 206
+        },
+        "residency": {
+          "abi": "pair64",
+          "regions": 262144,
+          "updates": 17,
+          "writtenBytes": 1142784,
+          "consideredBytes": 8912896
+        },
+        "guestBusyJiffies": {
+          "primaryHost": 623,
+          "secondaryHost": 5813
+        },
+        "endpoints": {
+          "primary": {
+            "sent": 131893,
+            "received": 135631,
+            "waitNs": 10869993781,
+            "waited": 246592,
+            "wireBytesSent": 8643739648,
+            "wireBytesReceived": 8888713216,
+            "rawSent": 131893,
+            "compressedSent": 0,
+            "loadAverage1m": 3.26
+          },
+          "secondary": {
+            "sent": 135628,
+            "received": 131893,
+            "waitNs": 13097867642,
+            "waited": 255174,
+            "wireBytesSent": 8888516608,
+            "wireBytesReceived": 8643739648,
+            "rawSent": 135628,
+            "compressedSent": 0,
+            "loadAverage1m": 2.55
+          }
+        }
+      },
+      "readers": {
+        "wallSeconds": 2.3671,
+        "sentGB": 5.3636,
+        "waits": 142659,
+        "waitCountPerSecond": 60266.52,
+        "meanWaitUs": 95.474,
+        "summedWaitSeconds": 13.62017,
+        "kwmoveDelta": {
+          "residency_samples": 45,
+          "residency_redirects": 1,
+          "policy_decisions": 0,
+          "policy_redirects": 0,
+          "policy_explored": 0,
+          "policy_hysteresis": 0,
+          "moved_to_0": 0,
+          "moved_to_1": 1
+        },
+        "residency": {
+          "abi": "pair64",
+          "regions": 262144,
+          "updates": 18,
+          "writtenBytes": 1200128,
+          "consideredBytes": 9437184
+        },
+        "guestBusyJiffies": {
+          "primaryHost": 2072,
+          "secondaryHost": 1960
+        },
+        "endpoints": {
+          "primary": {
+            "sent": 41292,
+            "received": 40550,
+            "waitNs": 6920648333,
+            "waited": 71106,
+            "wireBytesSent": 2706112512,
+            "wireBytesReceived": 2657484800,
+            "rawSent": 41292,
+            "compressedSent": 0,
+            "loadAverage1m": 4.44
+          },
+          "secondary": {
+            "sent": 40550,
+            "received": 41292,
+            "waitNs": 6699526325,
+            "waited": 71553,
+            "wireBytesSent": 2657484800,
+            "wireBytesReceived": 2706112512,
+            "rawSent": 40550,
+            "compressedSent": 0,
+            "loadAverage1m": 2.51
+          }
+        }
+      },
+      "readersVerifiedSha256Lines": 40,
+      "readersStdoutSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37"
+    },
+    {
+      "id": "mem64-4-off",
+      "residencyAffinity": false,
+      "guestOnline": "0-39",
+      "guestNumaCpus": [
+        "0-19",
+        "20-39"
+      ],
+      "guestMemTotalKiB": 16129816,
+      "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+      "bootWallSeconds": 3.305,
+      "coldLibrarySha256": {
+        "rustc_hash": "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
+        "smallvec": "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+        "bitflags": "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
+        "memchr": "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
+        "css_module_lexer": "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656"
+      },
+      "rustcSampledCpus": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        8,
+        9,
+        10,
+        11,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        20,
+        21,
+        22,
+        23,
+        24,
+        26,
+        27,
+        29,
+        30,
+        31,
+        32,
+        34,
+        35,
+        36,
+        37,
+        39
+      ],
+      "cargo": {
+        "wallSeconds": 63.4576,
+        "sentGB": 84.61635,
+        "waits": 2414464,
+        "waitCountPerSecond": 38048.47,
+        "meanWaitUs": 48.539,
+        "summedWaitSeconds": 117.19625,
+        "kwmoveDelta": {
+          "residency_samples": 0,
+          "residency_redirects": 0,
+          "policy_decisions": 0,
+          "policy_redirects": 0,
+          "policy_explored": 0,
+          "policy_hysteresis": 0,
+          "moved_to_0": 0,
+          "moved_to_1": 0
+        },
+        "residency": null,
+        "guestBusyJiffies": {
+          "primaryHost": 8202,
+          "secondaryHost": 5646
+        },
+        "endpoints": {
+          "primary": {
+            "sent": 732779,
+            "received": 558364,
+            "waitNs": 54099399361,
+            "waited": 1208784,
+            "wireBytesSent": 48023404544,
+            "wireBytesReceived": 36592943104,
+            "rawSent": 732779,
+            "compressedSent": 0,
+            "loadAverage1m": 4.89
+          },
+          "secondary": {
+            "sent": 558364,
+            "received": 732776,
+            "waitNs": 63096851614,
+            "waited": 1205680,
+            "wireBytesSent": 36592943104,
+            "wireBytesReceived": 48023207936,
+            "rawSent": 558364,
+            "compressedSent": 0,
+            "loadAverage1m": 1.87
+          }
+        }
+      },
+      "readers": {
+        "wallSeconds": 3.0899,
+        "sentGB": 8.58626,
+        "waits": 233554,
+        "waitCountPerSecond": 75585.12,
+        "meanWaitUs": 105.596,
+        "summedWaitSeconds": 24.66247,
+        "kwmoveDelta": {
+          "residency_samples": 0,
+          "residency_redirects": 0,
+          "policy_decisions": 0,
+          "policy_redirects": 0,
+          "policy_explored": 0,
+          "policy_hysteresis": 0,
+          "moved_to_0": 0,
+          "moved_to_1": 0
+        },
+        "residency": null,
+        "guestBusyJiffies": {
+          "primaryHost": 2990,
+          "secondaryHost": 2719
+        },
+        "endpoints": {
+          "primary": {
+            "sent": 69256,
+            "received": 61771,
+            "waitNs": 11780712980,
+            "waited": 118931,
+            "wireBytesSent": 4538761216,
+            "wireBytesReceived": 4048224256,
+            "rawSent": 69256,
+            "compressedSent": 0,
+            "loadAverage1m": 5.3
+          },
+          "secondary": {
+            "sent": 61760,
+            "received": 69260,
+            "waitNs": 12881760438,
+            "waited": 114623,
+            "wireBytesSent": 4047503360,
+            "wireBytesReceived": 4539023360,
+            "rawSent": 61760,
+            "compressedSent": 0,
+            "loadAverage1m": 1.96
+          }
+        }
+      },
+      "readersVerifiedSha256Lines": 40,
+      "readersStdoutSha256": "e7fa2ebcb537a5afe72abb48e36c3c2ad0d9b58113e5c1674995defa00544c37"
+    }
+  ],
+  "median": {
+    "cargo": {
+      "off": {
+        "wallSeconds": 56.8827,
+        "sentGB": 83.2029,
+        "waits": 2380761.5,
+        "waitCountPerSecond": 42351.24,
+        "meanWaitUs": 51.4665,
+        "summedWaitSeconds": 122.4306
+      },
+      "on": {
+        "wallSeconds": 34.3219,
+        "sentGB": 26.494,
+        "waits": 760552.0,
+        "waitCountPerSecond": 21529.51,
+        "meanWaitUs": 46.593,
+        "summedWaitSeconds": 35.1325
+      }
+    },
+    "readers": {
+      "off": {
+        "wallSeconds": 3.1407,
+        "sentGB": 9.6313,
+        "waits": 253748.0,
+        "waitCountPerSecond": 80710.52,
+        "meanWaitUs": 111.974,
+        "summedWaitSeconds": 28.542
+      },
+      "on": {
+        "wallSeconds": 2.4565,
+        "sentGB": 6.2526,
+        "waits": 169211.0,
+        "waitCountPerSecond": 68581.305,
+        "meanWaitUs": 96.423,
+        "summedWaitSeconds": 16.341
+      }
+    }
+  }
+}
