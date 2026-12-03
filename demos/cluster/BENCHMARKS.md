@@ -351,6 +351,17 @@ A follow-up used eight fresh guests in four randomized pairs, with each policy r
 
 A separate off/on/on/off trial measured residency-aware Linux scheduling with the ownership model disabled and one memory64 kernel held constant. Median cold build time fell from 56.88 to 34.32 s and payload from 83.20 to 26.49 GB. Median time for 40 concurrent hash readers fell from 3.14 to 2.46 s. Both workloads improved in both paired comparisons. [Residency placement trials](results/rspack-memory64-residency.json)
 
+The same 16 GiB kernel also ran on one Spark using all 20 physical cores. Each row compares the elapsed time from one local run with the median of three split runs using the stock pager. Guest outputs matched. The five-library build and the readers were faster on one machine even though the split guest had twice as many cores. [Single-host control and three counterbalanced RDMA trials](results/native-wire-40-core-general.json)
+
+| Workload | One Spark, 20 cores | Two Sparks, 20 + 20 cores |
+| --- | ---: | ---: |
+| Boot | 0.734 s | 3.125 s |
+| Cold Cargo | 9.569 s | 27.752 s |
+| 40 parallel SHA readers | 0.920 s | 2.120 s |
+| GNU sort | 0.605 s | 1.179 s |
+
+Receiving page data in place and sending directly from a protected page both slowed the readers in every block. Isolating frequently written kernel globals on another page also slowed Cargo and the readers in both matched pairs. The stock pager and kernel layout remain the defaults. [Native transfer trials](results/native-wire-40-core-general.json) · [Kernel layout trials](results/kernel-alignment-40-core-general.json)
+
 
 
 On two Sparks with two vCPUs each, a fixed 200 µs hold reduced the median cold Cargo phase from 366.4 s to 157.2 s. Both guest builds with the hold finished faster than either control. Median compressed page payload fell from 71.66 GB to 23.52 GB, and observed page waits fell from 11.47 million to 2.94 million. All five libraries matched byte for byte in four fresh guests. Each arm used direct RDMA, flat guest memory, JIT, LZ4 and automatic Cargo parallelism. [Four-run ownership-hold comparison](results/rspack-direct-hold.json)
