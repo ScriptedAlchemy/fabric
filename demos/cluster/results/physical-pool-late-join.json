@@ -1,0 +1,163 @@
+{
+  "source": {
+    "runtime": "6c8af77b58ec769f820096b2bffdc0d05720cf5a",
+    "kernelSha256": "6511d8478ec1a002dcaed550499fca98b1a1990aae62ece977a4d114c614486c",
+    "consumer": "665ab3e28de97381db471c4d3247db56a561c252",
+    "guestProgramSource": "demos/cluster/threads.c",
+    "guestSourceSha256": "a909bedccee2fae8daac8b682ca9a4fc0d01b2af3bf31e072398fe8b633c9f1e"
+  },
+  "method": {
+    "date": "2026-12-02 America/Los_Angeles",
+    "fleet": "Two NVIDIA GB10 systems on a direct RoCE link plus an Apple silicon Mac on 2.5 GbE. The data-plane encryption option was off. Each provider served an independently named compute remote built from the pinned Git archive and identical guest kernel.",
+    "registration": "The public Federation pool initially knew only the two Spark compute remotes. An ordinary pool.run reserved CPU 2 with two starting hosts, 3 present CPUs and 256 MiB. After the guest exec event, the consumer sampled all three active adverts and registered the Mac remote through the Federation runtime. The pool filled the reserved slot.",
+    "verification": "A running guest shell saved its PID, boot UUID and random shell variable while only CPUs 0 and 1 were online. It checked all three unchanged values after CPU 2 was online, and saw Linux memory node 0 before and after. An AArch64 ELF compiled from threads.c launched one pthread per CPU. Each thread pinned itself, checked sched_getcpu and added 1024 to the same C heap atomic. The consumer verified the observed total of 3072.",
+    "timing": "One functional run under ordinary unrelated host load. Event times use the consumer clock from just before submission; provider timings use the duration of boot, command, shutdown and overall run. Traffic receipts cover the whole session, and raw identifiers for processes, job leases and boot IDs are omitted."
+  },
+  "verified": true,
+  "inputSha256": "4cd946e711b49da8a4933032a180f476bfb287d49a012863b9b5b44b767f6717",
+  "scriptSha256": "6304382c3f08adbadb53ba3d4142322cbb6ebfcb3093db3913ed79e119fe969a",
+  "events": [
+    {
+      "type": "accepted",
+      "elapsedMs": 458
+    },
+    {
+      "type": "plan",
+      "elapsedMs": 458
+    },
+    {
+      "type": "boot",
+      "elapsedMs": 563
+    },
+    {
+      "type": "booted",
+      "elapsedMs": 39730
+    },
+    {
+      "type": "exec",
+      "elapsedMs": 39732
+    },
+    {
+      "type": "registerRemote",
+      "elapsedMs": 39764
+    },
+    {
+      "type": "member-online",
+      "elapsedMs": 55745
+    },
+    {
+      "type": "stop",
+      "elapsedMs": 105608
+    }
+  ],
+  "initial": {
+    "spark_a": 1,
+    "spark_b": 1,
+    "mac": 0
+  },
+  "released": {
+    "spark_a": 0,
+    "spark_b": 0,
+    "mac": 0
+  },
+  "members": [
+    {
+      "member": "spark_b",
+      "role": "primary",
+      "cpus": [
+        0,
+        0
+      ],
+      "traffic": [],
+      "pager": {
+        "sent": 49194,
+        "received": 68735,
+        "compressedSent": 49194,
+        "compressedReceived": 68735,
+        "wireBytesSent": 380199260,
+        "wireBytesReceived": 375057576,
+        "compressionNegotiated": true
+      }
+    },
+    {
+      "member": "spark_a",
+      "role": "secondary",
+      "cpus": [
+        1,
+        1
+      ],
+      "link": "rdma",
+      "paging": "bridge",
+      "traffic": [
+        {
+          "channel": "control",
+          "sent": 355,
+          "received": 1544,
+          "exitCode": 0
+        },
+        {
+          "channel": "paging",
+          "sent": 389957742,
+          "received": 346135339,
+          "exitCode": 0
+        }
+      ],
+      "pager": {
+        "sent": 54559,
+        "received": 46667,
+        "compressedSent": 54559,
+        "compressedReceived": 46667,
+        "wireBytesSent": 314550067,
+        "wireBytesReceived": 359143671,
+        "compressionNegotiated": true
+      }
+    },
+    {
+      "member": "mac",
+      "role": "secondary",
+      "cpus": [
+        2,
+        2
+      ],
+      "link": "tcp",
+      "traffic": [
+        {
+          "channel": "control",
+          "sent": 634,
+          "received": 1635
+        },
+        {
+          "channel": "paging",
+          "sent": 169705146,
+          "received": 71823583
+        }
+      ],
+      "pager": {
+        "sent": 7482,
+        "received": 25142,
+        "compressedSent": 7482,
+        "compressedReceived": 25142,
+        "wireBytesSent": 56079947,
+        "wireBytesReceived": 134088435,
+        "compressionNegotiated": true
+      }
+    }
+  ],
+  "timing": {
+    "bootMs": 35164,
+    "execMs": 52774,
+    "stopMs": 22,
+    "totalMs": 105068
+  },
+  "guest": {
+    "initialCPUs": "0-1",
+    "finalCPUs": "0-2",
+    "memoryMiB": 256,
+    "initialNodes": "0",
+    "finalNodes": "0",
+    "pidPreserved": true,
+    "bootIdPreserved": true,
+    "shellTokenPreserved": true,
+    "sharedAtomicResult": 3072
+  }
+}

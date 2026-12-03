@@ -534,3 +534,9 @@ A third run used the same three-node map and allowed Linux to place every wake-u
 ## Adding vCPUs to a running guest
 
 `node demos/fabric/cpu-online.mjs build/unkernel-cpu-online.wasm build/unkernel.wasm` on an M1 Ultra Mac Studio with Node 26.12.1, one run. This is a functional check, not a benchmark. A 1024 MiB guest booted with 4 CPUs present and 2 online. Four workers each hashed 24 rounds of 4 MiB with `sha256sum`. CPUs 2 and 3 came online while they ran, in 60 ms and 46 ms. Linux then reported `0-3` online and `nproc` 4. In the 3 s after onlining, each of the 4 CPUs accumulated 284 to 298 busy jiffies in `/proc/stat`. The workload finished in 11.8 s, and its hashes matched a reference computed on the host. Measured in guest seconds, throughput was 4.45 rounds/s on 2 CPUs and 9.37 rounds/s on 4 CPUs. Each present CPU reduced MemTotal by 9280 KiB, whether it was online or not.
+
+### A Mac joined a running Spark guest through Federation
+
+The pool booted one Linux guest on two Sparks with CPU 2 reserved and 256 MiB of flat guest RAM. While the guest command was running, the consumer registered the Mac’s compute remote. The pool brought CPU 2 online 15.98 seconds after registration. The Sparks used an RDMA paging bridge, and the Mac used TCP on 2.5 GbE. All three pagers negotiated LZ4. [Physical receipt](./results/physical-pool-late-join.json)
+
+The same shell observed CPUs 0–1 before and 0–2 after the join. Its PID, boot UUID and random shell variable survived. Both readings showed a single Linux memory node. Three guest pthreads then pinned themselves to CPUs 0, 1 and 2, verified which CPU ran them, and incremented one shared heap counter to 3,072. All three providers reported zero active leases when the job finished. This run added a host to a reserved CPU slot. Guest RAM capacity remained 256 MiB.
