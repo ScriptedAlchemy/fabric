@@ -347,7 +347,7 @@ await vm.onlineCpu(2); // { cpu: 2, online: "0-2", onlineCpus: 3 }
 - **Add only.** CPUs must be declared at boot as `cpus`. A CPU cannot be removed: a task's kernel stack lives on its CPU's host thread (`ARCH_TASKS_STAY_ON_CPU`), so taking the CPU away would take the stacks with it.
 - **Reserved CPUs cost RAM.** Each present CPU holds about 9 MiB of kwemu state in guest RAM whether online or not. Measured MemTotal on a 1024 MiB guest: 1001732 KiB with 2 present, 983172 KiB with 4 present and 2 online, 983172 KiB with 4 online, so 9280 KiB per reserved CPU.
 - **RAM stays fixed.** The guest's shared Wasm memory has a fixed size for its lifetime.
-- **One host only.** `onlineCpus` applies to local guests on Node. Fabric and browser boots reject it. A provider joining a pool does not add CPUs to a running guest.
+- **Local and distributed boots.** Use `onlineCpus` for a local Node guest. To add a remote worker to a running fabric job, declare a named CPU reserve as shown below. A browser can submit and observe that job through its compute pool.
 
 ## Automatic placement across federated providers
 
@@ -366,7 +366,26 @@ const job = await pool.run("uname", ["-m"], { cpus: 32 });
 const group = await pool.plan({ hosts: 3 });
 ```
 
-Supply a credential resolver that checks the provider origin against the trusted origin for that remote. The pool prefers a single host when it fits. When the guest needs several hosts, the planner checks available cores, guest memory limits, kernel compatibility, mutual peer admission and link offers. It favors RDMA among otherwise comparable layouts. Omit `cpus` to use the cores the selected layout offers within the kernel limit. Use `pool.remove(name)` to withdraw a provider from future placements and `pool.add(name)` to rejoin its existing registration. The current compute client checks membership again immediately before submitting a group job. Providers recheck capacity when reserving it. If a provider refuses capacity before accepting a command, the pool can try another layout. After acceptance or an ambiguous disconnect, the caller receives the outcome or error without automatic replay. An already-running guest keeps the vCPUs and memory negotiated at boot.
+Supply a credential resolver that checks the provider origin against the trusted origin for that remote. The pool prefers a single host when it fits. When the guest needs several hosts, the planner checks available cores, guest memory limits, kernel compatibility, mutual peer admission and link offers. It favors RDMA among otherwise comparable layouts. Omit `cpus` to use the cores the selected layout offers within the kernel limit. Use `pool.remove(name)` to withdraw a provider from future placements and `pool.add(name)` to rejoin its existing registration. The current compute client checks membership again immediately before submitting a group job. Providers recheck capacity when reserving it. If a provider refuses capacity before accepting a command, the pool can try another layout. After acceptance or an ambiguous disconnect, the caller receives the outcome or error without automatic replay. The guest keeps its declared memory and CPU ceiling for its lifetime. For a partial CPU request spanning RDMA and TCP peers, the planner fills the RDMA side first while assigning at least one vCPU to every requested host.
+
+To let a new provider contribute to a running job, build and serve the same `scripts/build-kernel.sh --fabric-group --cpu-online` image on each host. The following job starts with two providers and two online CPUs. Its third CPU is present and offline until a suitable compute remote is available. Register each machine as its own Module Federation remote.
+
+```js
+const job = pool.run("sh", ["-c", "./my-workload"], {
+  hosts: 2,
+  cpus: 3,
+  memoryMiB: 256,
+  reserve: [{ slot: "extra", cpus: 1 }],
+  onEvent(event) {
+    if (event.type === "member-online") console.log(event.provider, event.member.online);
+    if (event.type === "member-error") console.error(event.slot, event.error);
+  },
+});
+federation.registerRemotes([{ name: "spark_b", entry: manifestURL, type: "script" }]);
+const result = await job;
+```
+
+The pool checks available members after boot and when another remote registers. The primary admits a mutually trusted provider with a matching kernel, available cores, guest memory capacity and a usable link. The new worker joins the running Linux guest and faults in its existing pages on demand. A direct client can name the provider with `client.addMember(runId, { slot: "extra", provider: origin })` after the `booted` event. On a partially completed admission, retry the same slot and provider. An online worker stays with its guest until shutdown.
 
 `node demos/fabric/discover.mjs registry.json --auto 3` selects three providers for one coherent guest. `node scripts/compute-pool-smoke.mjs` exercises live registration from Node and Chromium using two local HTTP providers.
 

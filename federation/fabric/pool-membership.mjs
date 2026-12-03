@@ -14,7 +14,7 @@ export function followReservedSlots({ layout, reserve, memoryMiB, signal, discov
     const candidates = [];
     for (const offer of offers) {
       const b = offer.advert, a = primary.advert;
-      if (used.has(offer.origin) || b.kernel?.cpuHotplug !== true || b.kernel.digest !== a.kernel.digest ||
+      if (used.has(offer.origin) || b?.api !== 1 || !Number.isSafeInteger(b.freeCores) || b.kernel?.cpuHotplug !== true || b.kernel.digest !== a.kernel.digest ||
           !b.roles?.includes("secondary") || !b.trustedPeers?.includes(primary.origin) || !a.trustedPeers?.includes(offer.origin) ||
           b.maxGuestMemoryMiB < (memoryMiB ?? Math.min(2048, a.maxGuestMemoryMiB)) || !Array.isArray(b.links)) continue;
       const pair = pairLinks(a.links, b.links);
