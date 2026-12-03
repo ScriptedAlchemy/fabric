@@ -40,7 +40,7 @@
 +#define KW_FABRIC_NODE		(1u << 19)	/* the node the action chose */
 +#define KW_FABRIC_TAG_SHIFT	20		/* task: decision epoch; log: ring lap */
 +#define KW_FABRIC_TAG_MASK	0x7ffu
-+#define KW_FABRIC_PENDING	(1u << 31)
++#define KW_FABRIC_PENDING	(1u << 31)	/* task: outcome awaited; log: record published */
 +
 +bool kw_fabric_explore(u32 shift);
 +void kw_record_policy(bool redirect, bool explored);
@@ -63,7 +63,7 @@
  	 * a fresh stack: a user task switched out at the reschedule on its way
 --- a/arch/wasm/kernel/traps.c
 +++ b/arch/wasm/kernel/traps.c
-@@ -23,6 +23,73 @@
+@@ -23,6 +23,77 @@
  #include <asm/tlbflush.h>
  #include <asm/wasm.h>
  
@@ -109,10 +109,14 @@
 +		return;
 +	current->thread.fabric_decision = 0;
 +	decision &= 0xffff | KW_FABRIC_REDIRECT | KW_FABRIC_EXPLORED | KW_FABRIC_NODE;
-+	if (!score || (score > 0) == node)
++	/* No exclusively owned memory was sampled: no evidence for either action. */
++	if (!score)
++		return;
++	if ((score > 0) == node)
 +		decision |= KW_FABRIC_OUTCOME;
 +	i = atomic_fetch_inc(&ring->head);
-+	decision |= ((i / KW_FABRIC_RING) & KW_FABRIC_TAG_MASK) << KW_FABRIC_TAG_SHIFT;
++	/* A claimed slot is zero on the first lap, so the tag alone cannot mark it written. */
++	decision |= KW_FABRIC_PENDING | ((i / KW_FABRIC_RING) & KW_FABRIC_TAG_MASK) << KW_FABRIC_TAG_SHIFT;
 +	WRITE_ONCE(ring->rec[i % KW_FABRIC_RING].score, score);
 +	smp_store_release(&ring->rec[i % KW_FABRIC_RING].decision, decision);
 +}

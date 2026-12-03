@@ -10,7 +10,7 @@ export const featureNames = ["bias", "score1", "score2to3", "score4to7", "score8
 const features = featureNames.length;
 const fixedPoint = 256;
 const ringRecords = 4096, ringBytes = 65536, headOffset = ringRecords * 8;
-const redirectBit = 1 << 16, exploredBit = 1 << 17, outcomeBit = 1 << 18, nodeBit = 1 << 19, lapShift = 20, lapMask = 0x7ff;
+const redirectBit = 1 << 16, exploredBit = 1 << 17, outcomeBit = 1 << 18, nodeBit = 1 << 19, lapShift = 20, lapMask = 0x7ff, publishedBit = 0x80000000;
 const maxWeight = 100, maxThreshold = 2;
 const magic = 0x4c504b55, version = 1, stateBytes = 12 + 8 + features * 8 + 4;
 
@@ -81,8 +81,9 @@ export function decodePlacement(bytes) {
 }
 
 // New outcome records of both nodes' rings since `cursors`, which advance.
-// A writer claims a slot by advancing head before it fills it, so a record
-// counts once its lap tag matches its index. A reader more than one ring
+// A writer claims a slot by advancing head before it fills it. A record counts
+// once it carries the published bit and its lap tag matches its index; a
+// claimed slot is zero on the first lap, so the tag alone would not tell. A reader more than one ring
 // behind skips to the oldest record still there.
 export function readDecisions(memory, addresses, cursors) {
   const records = [];
@@ -98,7 +99,7 @@ export function readDecisions(memory, addresses, cursors) {
     for (; cursors[node] !== head; cursors[node] = (cursors[node] + 1) >>> 0) {
       const slot = cursors[node] % ringRecords;
       const word = Atomics.load(words, slot * 2);
-      if ((word >>> lapShift & lapMask) !== (Math.floor(cursors[node] / ringRecords) & lapMask)) break;
+      if (!(word & publishedBit) || (word >>> lapShift & lapMask) !== (Math.floor(cursors[node] / ringRecords) & lapMask)) break;
       records.push({ node, target: word & nodeBit ? 1 : 0, features: word & 0xffff, action: word & redirectBit ? 1 : 0,
         explored: Boolean(word & exploredBit), y: word & outcomeBit ? 1 : 0, score: scores[slot * 2 + 1] });
     }

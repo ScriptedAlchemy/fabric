@@ -75,13 +75,26 @@ function ring(memory, address) {
   return {
     claim() { view.setUint32(32768, ++head, true); return head - 1; },
     fill(index, { features, action, explored, y, target, score }) {
-      const word = features | action << 16 | explored << 17 | y << 18 | target << 19 | (Math.floor(index / 4096) & 0x7ff) << 20;
+      const word = features | action << 16 | explored << 17 | y << 18 | target << 19 | (Math.floor(index / 4096) & 0x7ff) << 20 | 0x80000000;
       view.setInt32((index % 4096) * 8 + 4, score, true);
       view.setUint32((index % 4096) * 8, word >>> 0, true);
     },
     push(fields) { this.fill(this.claim(), fields); },
   };
 }
+
+test("a first-lap slot that is claimed but not yet filled is not read as a record", () => {
+  const memory = new WebAssembly.Memory({ initial: 3, maximum: 3, shared: true });
+  const addresses = [65536, 131072], cursors = [0, 0];
+  const first = ring(memory, addresses[0]);
+  // The zeroed slot already carries lap tag 0, the tag the reader expects.
+  const claimed = first.claim();
+  assert.deepEqual(readDecisions(memory, addresses, cursors), { records: [], dropped: 0 });
+  assert.deepEqual(cursors, [0, 0]);
+  first.fill(claimed, { features: 5, action: 1, explored: 0, y: 0, target: 1, score: 6 });
+  assert.deepEqual(readDecisions(memory, addresses, cursors).records,
+    [{ node: 0, target: 1, features: 5, action: 1, explored: false, y: 0, score: 6 }]);
+});
 
 test("ring decoding handles an empty ring, both nodes, a wrap and an unfinished record", () => {
   const memory = new WebAssembly.Memory({ initial: 3, maximum: 3, shared: true });
