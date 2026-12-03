@@ -7,10 +7,12 @@ import { pathToFileURL } from "node:url";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { ClusterFileDisk } from "../../federation/cluster-disk.mjs";
 import { nodeRemotes } from "../../federation/node-remotes.mjs";
+import { checkSparkGuest, sparkTrialShape } from "./spark-cpus.mjs";
 import { stdioExchange } from "./exchange.mjs";
 
 const [role, encoded] = process.argv.slice(2);
 const spec = JSON.parse(Buffer.from(encoded, "base64"));
+const { cpus, primaryCpus } = sparkTrialShape(spec);
 const entry = pathToFileURL(resolve(spec.manifest)).href;
 const runtime = createInstance({ name: `rust_${role}`, plugins: [nodeRemotes()], remotes: [{ name: "unkernel_remote", entry, type: "script" }] });
 const machine = await runtime.loadRemote("unkernel_remote/machine");
@@ -41,8 +43,9 @@ if (role === "secondary") {
   const start = performance.now();
   let vm;
   try {
-    vm = await machine.boot({ kernel, cpus: 4, memoryMiB: 2560, fabric: { transport, policy, primaryCpus: 2, jit: true,
-      numa: false, disks: [disk], bootTimeoutMs: 180000, log } });
+    vm = await machine.boot({ kernel, cpus, memoryMiB: 2560, fabric: { transport, policy, primaryCpus, jit: true,
+      numa: false, disks: [disk], bootTimeoutMs: spec.bootTimeoutMs ?? 900000, log } });
+    const online = await checkSparkGuest(vm);
     const bootMs = Math.round(performance.now() - start);
     assert.equal(vm.fabric.transport.kind, "rdma");
     assert.equal(vm.fabric.transport.paging, spec.transport.paging);
@@ -52,13 +55,12 @@ if (role === "secondary") {
       return r.stdout.trim();
     };
     const setup = await run("sh", ["-ec", [
-      "cat /sys/devices/system/cpu/online", "cat /sys/devices/system/node/online",
+      "cat /sys/devices/system/node/online",
       "mkdir /bench", "mount -t ext4 -o ro,noload /dev/wda /bench", "mount -t tmpfs tmpfs /bench/tmp",
       "for fs in dev proc sys; do mount -o bind /$fs /bench/$fs; done",
       "chroot /bench /usr/bin/env LD_LIBRARY_PATH=/toolchain/lib /toolchain/bin/rustc -V", "sha256sum /bench/work/size.rs",
     ].join("\n")]);
-    const [online, nodes, rustc, source] = setup.split("\n");
-    assert.equal(online, "0-3");
+    const [nodes, rustc, source] = setup.split("\n");
     assert.equal(nodes, "0");
     assert.equal(source.split(/\s+/)[0], spec.sourceSha256);
     const before = await vm.fabric.stats();

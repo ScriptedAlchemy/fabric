@@ -6,15 +6,17 @@ import { connect, createServer } from "node:net";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { checkSparkGuest, pairCpus, sparkTrialShape } from "../fabric/spark-cpus.mjs";
 import { measureLocality, trackPageTransfers } from "./measure.mjs";
 import { normalizePolicy, pagerAttach } from "../../federation/fabric/policy.mjs";
 import { bootNodeMachine, joinNodeMachine } from "../../federation/node.mjs";
 
-const [role, socketDir, manifestPath, addonPath, workload, cpuCount = "2", memorySize = "128"] = process.argv.slice(2);
+const [role, socketDir, manifestPath, addonPath, workload, cpuCount = String(pairCpus), memorySize = "2048"] = process.argv.slice(2);
 if (!["primary", "secondary"].includes(role) || !socketDir || !manifestPath || !addonPath ||
     (role === "primary" && !workload)) {
   throw new Error("Expected primary|secondary SOCKET_DIR MANIFEST NATIVE_ADDON [GUEST_EXECUTABLE]");
 }
+const { cpus, primaryCpus } = sparkTrialShape({ cpus: Number(cpuCount) });
 const dir = await stat(socketDir);
 assert.ok(dir.isDirectory() && dir.uid === process.getuid() && (dir.mode & 0o077) === 0,
   "Use a private socket directory owned by the current user");
@@ -64,7 +66,7 @@ if (role === "secondary") {
     console.log(`Secondary ready on ${hostname()}`);
     const [control, paging] = await Promise.all(peers);
     for (const server of listeners) server.close();
-    const { stats } = await joinNodeMachine(manifest, { control, paging, attach, policy, maxMemoryMiB: Number(workload ?? 256) });
+    const { stats } = await joinNodeMachine(manifest, { control, paging, attach, policy, maxMemoryMiB: Number(workload ?? 2048) });
     console.log(`Secondary ${hostname()} page transfers: ${JSON.stringify(stats)}`);
   } finally {
     clearInterval(telemetry);
@@ -85,9 +87,11 @@ if (role === "secondary") {
     const disks = disk ? [disk] : undefined;
     const bootStart = performance.now();
     const vm = await bootNodeMachine(manifest, {
-      cluster: { disks, residencyAffinity: process.env.PAGER_RESIDENCY_AFFINITY === "1", jit: process.env.PAGER_GUEST_JIT === "1", policy, modelPath, numa: process.env.PAGER_NUMA === "1", peer: { control, paging }, attach, onOutput: bytes => process.stderr.write(bytes), bootTimeoutMs: Number(process.env.UNKERNEL_BOOT_TIMEOUT_MS ?? 240_000) }, cpus: Number(cpuCount), memoryMiB: Number(memorySize),
+      cluster: { disks, primaryCpus, residencyAffinity: process.env.PAGER_RESIDENCY_AFFINITY === "1", jit: process.env.PAGER_GUEST_JIT === "1", policy, modelPath, numa: process.env.PAGER_NUMA === "1", peer: { control, paging }, attach, onOutput: bytes => process.stderr.write(bytes), bootTimeoutMs: Number(process.env.UNKERNEL_BOOT_TIMEOUT_MS ?? 240_000) }, cpus, memoryMiB: Number(memorySize),
     });
     try {
+      const online = await checkSparkGuest(vm);
+      console.log(`Online vCPUs: ${online}`);
       const bootMs = performance.now() - bootStart;
       if (benchmark) {
         await measureLocality(vm, await readFile(workload), bootMs, readAhead);
@@ -111,7 +115,6 @@ if (role === "secondary") {
           const { measureCompiler } = await import("./compiler-learning.mjs");
           await measureCompiler(vm, workload, checkpoint);
         } else {
-          console.log(`Online vCPUs: ${(await vm.exec("cat", ["/sys/devices/system/cpu/online"])).stdout.trim()}`);
           await vm.mount("/proof", { threads: new Uint8Array(await readFile(workload)) }, { readOnly: true });
           const copy = await vm.exec("sh", ["-ec", "cp /proof/threads /tmp/threads && chmod 700 /tmp/threads"]);
           assert.equal(copy.exitCode, 0, JSON.stringify(copy));

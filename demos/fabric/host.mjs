@@ -16,6 +16,8 @@ import { createInstance } from "@module-federation/enhanced/runtime";
 import { nodeRemotes } from "../../federation/node.mjs";
 import { ClusterFileDisk } from "../../federation/cluster-disk.mjs";
 import { measureRspack } from "../cluster/rspack-learning.mjs";
+import { checkSparkGuest, isSparkPair, sparkTrialShape } from "./spark-cpus.mjs";
+import { trialHost } from "./trial-host.mjs";
 import { stdioExchange } from "./exchange.mjs";
 
 const [role, encoded] = process.argv.slice(2);
@@ -23,11 +25,14 @@ assert.ok(["primary", "secondary"].includes(role) && encoded, "Expected primary|
 const spec = JSON.parse(Buffer.from(encoded, "base64").toString("utf8"));
 const emit = (type, value) => process.stdout.write(`${type} ${JSON.stringify({ trial: spec.trial, role, timeMs: Date.now(), ...value })}\n`);
 
+const exchange = stdioExchange();
+let sparkPair = isSparkPair(spec.trialHosts ?? []);
+if (sparkPair) Object.assign(spec, sparkTrialShape(spec));
 const entry = URL.canParse(spec.manifest) ? spec.manifest : pathToFileURL(resolve(spec.manifest)).href;
 const federation = createInstance({ name: `fabric_${role}`, plugins: [nodeRemotes()],
   remotes: [{ name: "unkernel_remote", entry, type: "script" }] });
 const machine = await federation.loadRemote("unkernel_remote/machine");
-const transport = { ...spec.transport, exchange: stdioExchange() };
+const transport = { ...spec.transport, exchange };
 const kernel = spec.kernel ? new Uint8Array(await readFile(spec.kernel)) : undefined;
 const log = message => process.stderr.write(`${message}\n`);
 
@@ -133,9 +138,20 @@ if (phases.includes("rspack") && !spec.rspackDisk) throw new Error("The Rspack p
 const disk = phases.includes("rspack") ? new ClusterFileDisk(spec.rspackDisk) : undefined;
 let vm;
 try {
+  const local = await trialHost();
+  function validateCpuGrant({ cpus, primaryCpus, host, capabilities }) {
+    sparkPair ||= isSparkPair([local, { host, platform: capabilities?.platform, hardwareModel: capabilities?.hardwareModel }]);
+    if (sparkPair) Object.assign(spec, sparkTrialShape({ cpus, primaryCpus }));
+  }
   vm = await machine.boot({ kernel, cpus: spec.cpus, memoryMiB: spec.memoryMiB, fabric: {
-    ...(disk && { disks: [disk] }), transport, policy: spec.policy, numa: spec.numa, residencyAffinity: spec.residencyAffinity, placement: spec.placement, modelPath: spec.modelPath, primaryCpus: spec.primaryCpus, jit: spec.jit,
+    ...(disk && { disks: [disk] }), validateCpuGrant, transport, policy: spec.policy, numa: spec.numa, residencyAffinity: spec.residencyAffinity, placement: spec.placement, modelPath: spec.modelPath, modelTransferFrom: spec.modelTransferFrom, primaryCpus: spec.primaryCpus, jit: spec.jit,
     bootTimeoutMs: spec.bootTimeoutMs ?? 900_000, log, onOutput: bytes => process.stderr.write(bytes) } });
+  const hosts = vm.fabric.hosts;
+  const physicalPair = isSparkPair([
+    { host: hosts.primary, platform: vm.fabric.capabilities.host, hardwareModel: vm.fabric.capabilities.hardwareModel },
+    { host: hosts.secondary, platform: vm.fabric.remoteCapabilities?.platform, hardwareModel: vm.fabric.remoteCapabilities?.hardwareModel },
+  ]);
+  const online = sparkPair || physicalPair ? await checkSparkGuest(vm) : undefined;
   const split = vm.fabric.cpus.secondary[0];
   let previous = { primary: {}, secondary: {} }, cpuBefore = [], phaseStart = bootStart;
   async function phase(name, extra = {}) {
@@ -154,7 +170,7 @@ try {
     cpuBefore = cpu;
     phaseStart = performance.now();
   }
-  await phase("boot", { hosts: vm.fabric.hosts, cpus: vm.fabric.cpus, jit: vm.stats().jit.enabled, policy: vm.fabric.policy, transport: vm.fabric.transport,
+  await phase("boot", { online, hosts: vm.fabric.hosts, cpus: vm.fabric.cpus, jit: vm.stats().jit.enabled, policy: vm.fabric.policy, transport: vm.fabric.transport,
     capabilities: summarize(vm.fabric.capabilities), remoteCapabilities: vm.fabric.remoteCapabilities,
     kernelSha256: kernel ? createHash("sha256").update(kernel).digest("hex") : "remote unkernel.wasm" });
 

@@ -285,7 +285,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     if (request.method === "GET" && pathname === "/v1/advert") {
       const availableLinks = await links();
       return reply(response, 200, { api: 1, memberGroups: true, peerCpuGrants: true, maxGuestCpus,
-        lz4: Boolean(localCapabilities.lz4?.available), host: hostName, platform: host.platform ?? process.platform,
+        lz4: Boolean(localCapabilities.lz4?.available), host: hostName, platform: host.platform ?? process.platform, hardwareModel: localCapabilities.hardwareModel,
         cores: host.cores ?? config.hostCores ?? usableCores, freeCores: freeCores(), maxGuestMemoryMiB: config.maxMemoryMiB,
         kernel, roles: (localCapabilities.coherentPaging ?? localCapabilities.userfaultfd)?.available ? ["primary", "secondary"] : ["primary"],
         links: availableLinks, trustedPeers, active: active.size });

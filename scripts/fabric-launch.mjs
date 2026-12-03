@@ -7,8 +7,9 @@
 // control and paging use one verbs queue pair each between the link addresses.
 import { spawn, execFileSync } from "node:child_process";
 import { appendFileSync, createWriteStream, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
+import { isSparkPair, sparkTrialShape } from "../demos/fabric/spark-cpus.mjs";
 import { parseArgs } from "node:util";
 
 const { values } = parseArgs({ options: {
@@ -23,13 +24,28 @@ for (const key of ["primary", "secondary", "primary-stage", "secondary-stage", "
 }
 const spec = JSON.parse(readFileSync(values.spec, "utf8"));
 const quote = value => `'${String(value).replace(/'/g, "'\\''")}'`;
-mkdirSync(values.logs, { recursive: true });
 
 function run(host, command) {
   return execFileSync(values[host], [command], { encoding: "utf8" }).trim();
 }
 
 const roles = ["secondary", "primary"];
+const program = basename(values.program);
+const probeHosts = ["host.mjs", "guest-pair.mjs"].includes(program);
+const fixedPair = ["two-spark-direct-comparison.mjs", "gzip-page-traffic.mjs"].includes(program);
+const trialHosts = probeHosts ? roles.map(role => {
+  const probe = "import {trialHost} from './demos/fabric/trial-host.mjs'; console.log(JSON.stringify(await trialHost()))";
+  return JSON.parse(run(role, `cd ${quote(values[role + "-stage"])} && bin/node --input-type=module -e ${quote(probe)}`));
+}) : undefined;
+const pair = fixedPair || (trialHosts && isSparkPair(trialHosts));
+const specs = Object.fromEntries(roles.map(role => {
+  const hostSpec = { ...spec, ...spec[role], transport: { ...spec.transport, ...spec[role]?.transport }, trialHosts };
+  if (pair) Object.assign(hostSpec, sparkTrialShape(hostSpec));
+  delete hostSpec.primary;
+  delete hostSpec.secondary;
+  return [role, hostSpec];
+}));
+mkdirSync(values.logs, { recursive: true });
 const children = new Map();
 const relayed = { secondary: [], primary: [] };
 let failed = false;
@@ -41,9 +57,8 @@ function stopAll() {
 const exits = roles.map(role => {
   const stage = values[`${role}-stage`];
   const directory = run(role, `mkdir -m 700 -p ${quote(stage + "/runs")} && mktemp -d ${quote(`${stage}/runs/${spec.trial}.XXXXXX`)}`);
-  const hostSpec = { ...spec, ...spec[role], transport: { ...spec.transport, ...spec[role]?.transport, directory } };
-  delete hostSpec.primary;
-  delete hostSpec.secondary;
+  const hostSpec = specs[role];
+  hostSpec.transport.directory = directory;
   const encoded = Buffer.from(JSON.stringify(hostSpec)).toString("base64");
   const command = `cd ${quote(stage)} && exec timeout -k 10 ${Number(values.timeout)} bin/node ${quote(values.program)} ${role} ${encoded}`;
   const child = spawn(values[role], [command], { stdio: ["pipe", "pipe", "pipe"] });

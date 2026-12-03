@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { availableParallelism, totalmem } from "node:os";
 import { FabricUnavailableError } from "./errors.mjs";
 import { discoverLinks } from "./links.mjs";
+import { hardwareModel } from "./hardware-model.mjs";
 import { hostKey, loadAddon, resolveNative } from "./native.mjs";
 
 const yes = detail => ({ available: true, ...detail });
@@ -78,7 +79,7 @@ export async function probeCapabilities({ rdma: rdmaPort, base } = {}) {
   const native = pager.exports?.probe?.();
   const metal = process.platform === "darwin" ? await resolveNative("metal-codec", { base }) : { reason: "Metal needs macOS" };
   return {
-    host: hostKey(),
+    host: hostKey(), hardwareModel: await hardwareModel(),
     cores: availableParallelism(),
     memoryMiB: Math.floor(totalmem() / 1048576),
     sharedArrayBuffer: typeof SharedArrayBuffer === "function",

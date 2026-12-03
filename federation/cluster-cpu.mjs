@@ -105,7 +105,7 @@ function startWorker(source, init, onMessage, onError) {
 
 export async function bootClusterKernel(kernel, {
   cpus, primaryCpus, memoryMiB, restore, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, placement, disks, modelPath, modelTransferFrom, jit: requestedJit,
-  policy, capabilities, log = console.error, onOutput, onProgress, bootTimeoutMs = 120_000,
+  policy, capabilities, log = console.error, onOutput, onProgress, validateCpuGrant, bootTimeoutMs = 120_000,
 }) {
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
   if (modelTransferFrom !== undefined && modelPath === undefined) throw new Error("modelTransferFrom needs an existing modelPath");
@@ -173,6 +173,7 @@ export async function bootClusterKernel(kernel, {
     const capacity = hello.cores + reserved.reduce((sum, m) => sum + m.count, 0);
     ({ cpus, primaryCpus } = negotiateCpus(cpus, primaryCpus ?? (hello.members && cpus !== undefined ? cpus - capacity : undefined), availableParallelism(), capacity));
     checkCpuRequest(cpus, primaryCpus, memoryMiB);
+    validateCpuGrant?.({ cpus, primaryCpus, host: hello.host, capabilities: hello.capabilities });
     const bootCpus = primaryCpus + (hello.members ? hello.cores : cpus - primaryCpus);
     if (hello.members && cpus - primaryCpus !== capacity) throw new RangeError("Requested vCPUs differ from the admitted member layout");
     if (bundledCpuLimit && cpus > bundledCpuLimit) {
@@ -469,7 +470,7 @@ export async function runClusterSecondary(kernel, {
     const module = await loadKernelModule(kernel, { smp: true });
     const memory64 = moduleIsMemory64(module);
     channel.send({ type: "ready", lateAdmission: 1, observeOwnership: 1, resumeControl: 1, cpuRanges: 1, digest: sha256(kernel), modelFormat: 3, pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB,
-      policy, capabilities: capabilities && { coherentPaging: capabilities.coherentPaging?.backend, userfaultfd: capabilities.userfaultfd?.available === true, lz4: capabilities.lz4?.available === true,
+      policy, capabilities: capabilities && { hardwareModel: capabilities.hardwareModel, platform: capabilities.host, coherentPaging: capabilities.coherentPaging?.backend, userfaultfd: capabilities.userfaultfd?.available === true, lz4: capabilities.lz4?.available === true,
         threadIds: capabilities.userfaultfd?.threadIds === true } });
     expect(await channel.receive(), "clock");
     channel.send({ type: "clock", time: now() });

@@ -1,11 +1,14 @@
 // Independent guest kernels on two hosts. Their applications exchange bytes over the Fabric link.
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadNodeRemote } from "../../federation/node.mjs";
 import { openPeer } from "../../federation/fabric/transport.mjs";
+import { sparkCpus, sparkTrialShape } from "./spark-cpus.mjs";
+import { trialIsSparkPair } from "./trial-host.mjs";
 import { stdioExchange } from "./exchange.mjs";
 
 const [role, encoded] = process.argv.slice(2);
@@ -15,6 +18,8 @@ const base = pathToFileURL(resolve(spec.manifest ?? "dist/node/mf-manifest.json"
 const machine = await loadNodeRemote(base, "machine");
 const exchange = stdioExchange();
 const transport = { ...spec.transport, exchange };
+const sparkPair = await trialIsSparkPair(spec, exchange);
+if (sparkPair) sparkTrialShape(spec);
 const caps = await machine.capabilities();
 let coherentAdmission;
 if (!caps.coherentPaging.available) {
@@ -23,7 +28,8 @@ if (!caps.coherentPaging.available) {
     return error.name === "FabricUnavailableError" && error.capability === "coherentPaging";
   });
 }
-const vm = await machine.boot();
+const kernel = spec.kernel ? await readFile(spec.kernel) : undefined;
+const vm = await machine.boot({ kernel, ...(sparkPair && { cpus: sparkCpus }), memoryMiB: spec.memoryMiB });
 let link;
 try {
   const run = async (command, args, input) => {
@@ -33,6 +39,7 @@ try {
   };
   const [bootId, online] = (await run("sh", ["-ec",
     "cat /proc/sys/kernel/random/boot_id /sys/devices/system/cpu/online"])).trim().split("\n");
+  if (sparkPair) assert.equal(online, "0-19", "Each independent Spark guest must bring 20 CPUs online");
   const primary = role === "primary";
   const payload = primary ? Buffer.from(await run("sh", ["-ec", "dd if=/dev/zero bs=65536 count=4 2>/dev/null | base64"])) : undefined;
   const remote = JSON.parse(await exchange("guest-info", JSON.stringify({ bootId, size: payload?.length })));
