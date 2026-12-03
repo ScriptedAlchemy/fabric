@@ -653,3 +653,27 @@ test("managed reservations require stable sizes, room on the primary and a hotpl
   t.after(root.close);
   await assertError(await postRun(root.url, shape), 503, "FabricUnavailableError");
 });
+
+test("40 CPU providers verify memory64 residency on both ends of a 16 GiB lease", async t => {
+  const port = await portForProvider(), primary = "http://127.0.0.1:" + port;
+  const image = { ...kernel, cpuLimit: 40, maxResidencyMembers: 2, memory64Residency: true };
+  const limits = { maxCpus: 40, oneHostCpus: 20, maxMemoryMiB: 16384, hosts: 2 };
+  const host = { kernel: image, cores: 20, capabilities: { coherentPaging: { available: true } } };
+  const leaf = { ...image };
+  const peer = await provider({ peerKey, limits, host: { ...host, kernel: leaf }, trustedPeers: [primary],
+    coordination: () => ({ host: "127.0.0.1", port: 7000 }) });
+  t.after(peer.close);
+  const root = await provider({ port, peerKey, limits, host, trustedPeers: [peer.url], startJob(job, { peers }) {
+    return { exitCode: 0, placement: {}, primary: job.primaryCpus, secondary: peers[0].grant.cpus, policy: job.policy.placement };
+  } });
+  t.after(root.close);
+  const api = connect(primary, { token });
+  const options = { hosts: 2, cpus: 40, memoryMiB: 16384, peers: [{ url: peer.url, cpus: 20 }], policy: { placement: "residency" } };
+  const result = await api.run("test", [], options);
+  assert.deepEqual([result.primary, result.secondary, result.policy], [20, 20, "residency"]);
+  delete leaf.memory64Residency;
+  await assert.rejects(api.run("test", [], options), { capability: "residencyPlacement" });
+  assert.equal((await advert(peer.url)).active, 0);
+  delete image.memory64Residency;
+  await assert.rejects(api.run("test", [], options), { capability: "residencyPlacement" });
+});

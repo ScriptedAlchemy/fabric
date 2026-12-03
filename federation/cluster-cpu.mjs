@@ -1,4 +1,4 @@
-import { fabricMemoryShape, hasPlacementGlobals, minimumFabricMemoryMiB } from "./fabric/kernel-info.mjs";
+import { fabricMemoryShape, hasPlacementGlobals, minimumFabricMemoryMiB, residencyAbi } from "./fabric/kernel-info.mjs";
 import irqWorkerSource from "./fabric/irq-worker.cjs?workerSource";
 import { distributedSnapshotError } from "./fabric/errors.mjs";
 import { createHash } from "node:crypto";
@@ -15,7 +15,7 @@ import { reservedCpuSlots } from "./fabric/cpu-slots.mjs";
 import { checkCpuRequest, negotiateCpus } from "./fabric/cpus.mjs";
 import { decodePageModel, openPageModel } from "./page-model.mjs";
 import { legacyPolicyStride, memberIdentities, placementLayout, placementLoop } from "./fabric/placement.mjs";
-import { combineOwners, ownerSampler, regionPublisher } from "./fabric/region-owners.mjs";
+import { combineOwners, ownerSampler, regionPublisher, residencyViews } from "./fabric/region-owners.mjs";
 
 const platform = nodePlatform(bundledKernelUrl);
 const now = () => performance.timeOrigin + performance.now();
@@ -121,7 +121,7 @@ export async function bootClusterKernel(kernel, {
   const runningCpus = new Set();
   let vm, pager, stopWaking, closed, bootError;
   let stopping = false;
-  let store, modelTimer, residencyTimer, learner, owners, publisher, receiver, modelPending = false, bootReady = false;
+  let store, modelTimer, residencyTimer, residencyFailure, learner, owners, publisher, receiver, modelPending = false, bootReady = false;
   const modelStatus = { restored: false, checkpoints: 0 };
   const statsWaiters = new Map();
   let statsId = 0, samplingWaits = false;
@@ -210,15 +210,16 @@ export async function bootClusterKernel(kernel, {
         if (memoryMiB < minimum) throw new RangeError(`Fabric NUMA needs at least ${minimum} MiB for this kernel and CPU layout`);
       }
     }
-    if (residencyAffinity && (!numa || memoryMiB > 4096 || moduleIsMemory64(module) ||
-        !["kw_fabric_residency", "kw_fabric_epoch"].every(name => globals.has(name)))) {
-      throw new Error("Residency affinity needs the two-node wasm32 residency kernel");
-    }
+    const memory64 = moduleIsMemory64(module);
+    const abi = residencyAbi(globals, memory64);
+    if (residencyAffinity && (!numa || !abi)) throw new Error("Residency affinity requires a matching NUMA residency kernel");
+    if (residencyAffinity && memory64 && (hello.members || placement))
+      throw new Error("Memory64 residency requires a direct two-host guest with fixed placement");
     if (residencyAffinity && hello.members && !nway) throw new Error("Residency affinity across a member group needs a kernel that exports kw_fabric_members");
     if (placement && !hasPlacementGlobals(globals)) {
       throw new Error("Learned placement needs a residency kernel that exports kw_fabric_policy, kw_fabric_decisions and kw_fabric_members");
     }
-    if (!moduleIsMemory64(module) && memoryMiB > 4096) throw new RangeError("More than 4 GiB requires a memory64 SMP kernel");
+    if (!memory64 && memoryMiB > 4096) throw new RangeError("More than 4 GiB requires a memory64 SMP kernel");
 
     async function receiveCpuEvents() {
       for (;;) {
@@ -290,11 +291,9 @@ export async function bootClusterKernel(kernel, {
             pager = store?.seed ? attach(init.memory, channel.fd, true, store.seed.primary) : attach(init.memory, channel.fd, true);
             if (residencyAffinity) {
               if (typeof pager.residency !== "function") throw new Error("The primary pager lacks residency sampling");
-              const address = Number(vm.kernel.exports.kw_fabric_residency.value);
-              const table = nway ? new Uint16Array(init.memory.buffer, address, memoryMiB * 16) : new Uint8Array(init.memory.buffer, address, memoryMiB * 16);
+              const { table, epoch } = residencyViews(init.memory.buffer, vm.kernel.exports, memoryMiB * 16, abi);
               publisher = regionPublisher(table);
-              const epoch = new Uint32Array(init.memory.buffer, Number(vm.kernel.exports.kw_fabric_epoch.value), 1);
-              const layout = nway ? placementLayout(init.memory, vm.kernel.exports, members) : undefined;
+              const layout = abi === "members32" ? placementLayout(init.memory, vm.kernel.exports, members) : undefined;
               if (restore) {
                 // The snapshot can contain owner hints and an enabled price model from its previous hosts.
                 Atomics.store(epoch, 0, 0);
@@ -308,7 +307,7 @@ export async function bootClusterKernel(kernel, {
               residencyTimer = setInterval(() => {
                 try {
                   const native = pager.residency();
-                  publisher.publish(!nway ? native : owners ? owners.tick(native) : combineOwners(native));
+                  publisher.publish(abi === "pair32" ? native : owners ? owners.tick(native) : combineOwners(native));
                   Atomics.add(epoch, 0, 1);
                   if (learner && !stopping) {
                     learner.wait(0, pager.stats());
@@ -326,6 +325,7 @@ export async function bootClusterKernel(kernel, {
                 } catch (error) {
                   clearInterval(residencyTimer);
                   Atomics.store(epoch, 0, 0);
+                  residencyFailure = error.message;
                   log(`[fabric] Disabled residency sampling: ${error.message}`);
                 }
               }, 2000);
@@ -420,7 +420,8 @@ export async function bootClusterKernel(kernel, {
       statsWaiters.set(id, remote);
       try {
         channel.send({ type: "stats-request", id });
-        return { primary: endpointStats(pager), secondary: await remote.promise };
+        return { primary: endpointStats(pager), secondary: await remote.promise,
+          ...(publisher && { residency: { abi, regions: memoryMiB * 16, ...publisher.stats(), ...(residencyFailure && { error: residencyFailure }) } }) };
       } finally { statsWaiters.delete(id); }
     }
     const active = hello.members?.map(m => ({ ...m, first: m.first + primaryCpus }));

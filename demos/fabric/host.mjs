@@ -161,9 +161,9 @@ try {
     const jiffies = cpu.map((v, i) => v - (cpuBefore[i] ?? 0));
     const sum = (from, to) => jiffies.slice(from, to).reduce((s, v) => s + v, 0);
     // Scheduler placement counters since boot, on kernels that report them.
-    const kwmove = spec.residencyAffinity ? Object.fromEntries([...(await vm.exec("cat", ["/proc/kwmove"])).stdout
+    const kwmove = spec.residencyAffinity || spec.policy?.placement === "residency" ? Object.fromEntries([...(await vm.exec("cat", ["/proc/kwmove"])).stdout
       .matchAll(/((?:residency|policy|moved)_\w+) (\d+)/g)].map(([, key, value]) => [key, Number(value)])) : undefined;
-    emit("RESULT", { phase: name, wallMs, ...extra, kwmove, placement: vm.fabric.placement && { ...vm.fabric.placement.stats(), strata: vm.fabric.placement.strata() },
+    emit("RESULT", { phase: name, wallMs, ...extra, kwmove, residency: stats.residency, placement: vm.fabric.placement && { ...vm.fabric.placement.stats(), strata: vm.fabric.placement.strata() },
       guestBusyJiffies: { primaryHost: sum(0, split), secondaryHost: sum(split, jiffies.length), perCpu: jiffies },
       primary: delta(stats.primary, previous.primary), secondary: delta(stats.secondary, previous.secondary) });
     previous = stats;

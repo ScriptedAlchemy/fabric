@@ -15,7 +15,7 @@ import { FabricUnavailableError } from "./fabric/errors.mjs";
 import { discoverLinks } from "./fabric/links.mjs";
 import { legacyPolicyStride } from "./fabric/placement.mjs";
 import { moduleIsMemory64 } from "#unkernel-core";
-import { fabricMemoryShape, hasPlacementGlobals, kernelCpuLimit, kernelSupportsCpuOnline } from "./fabric/kernel-info.mjs";
+import { fabricMemoryShape, hasPlacementGlobals, kernelCpuLimit, kernelSupportsCpuOnline, residencyAbi } from "./fabric/kernel-info.mjs";
 import { createComputeServer, serialize } from "./fabric/provider-http.mjs";
 import * as machine from "./machine.mjs";
 
@@ -311,11 +311,12 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
   const memoryShape = fabricMemoryShape(module);
   const wasm32 = !moduleIsMemory64(module);
   const groupPlacement = hasPlacementGlobals(globals);
-  const pairResidency = !globals.has("kw_fabric_members") && globals.has("kw_fabric_residency") && globals.has("kw_fabric_epoch");
+  const abi = residencyAbi(globals, !wasm32);
   const kernel = { digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`, cpuLimit,
     ...(memoryShape && { memoryShape }),
     ...(wasm32 && newLayout && memoryShape && kernelSupportsCpuOnline(module) && { cpuHotplug: true }),
-    ...(wasm32 && cpuLimit >= 2 && (pairResidency || groupPlacement) && { maxResidencyMembers: Math.min(groupPlacement ? width : 2, cpuLimit) }),
+    ...(cpuLimit >= 2 && abi === "pair64" && { maxResidencyMembers: 2, memory64Residency: true }),
+    ...(wasm32 && cpuLimit >= 2 && (abi === "pair32" || groupPlacement) && { maxResidencyMembers: Math.min(groupPlacement ? width : 2, cpuLimit) }),
     ...(width >= 2 && cpuLimit >= 2 && groupPlacement && wasm32 &&
       { learnedPlacement: true, maxPlacementMembers: Math.min(width, cpuLimit) }) };
   const maxCpus = Math.min(limits.maxCpus ?? cpuLimit, cpuLimit);

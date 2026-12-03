@@ -30,6 +30,10 @@ export function placementCapacity(kernel, memoryMiB = 4096, mode) {
   }
   if (!Number.isSafeInteger(width) || width < 2 || !Number.isSafeInteger(kernel.cpuLimit) ||
       !Number.isSafeInteger(memoryMiB) || memoryMiB < 1) return 0;
+  if (memoryMiB > 4096) {
+    if (mode !== "residency" || kernel.memory64Residency !== true) return 0;
+    return Math.min(2, width, kernel.cpuLimit);
+  }
   return Math.min(width, kernel.cpuLimit, maxPlacementMembers, Math.floor(memoryMiB / sectionMiB));
 }
 
@@ -40,7 +44,8 @@ export function needsNumaPlacement(policy, { hosts, cpus, memoryMiB } = {}) {
     throw new RangeError(`Fabric NUMA placement needs 2 to ${maxPlacementMembers} fabric members, each with a vCPU`);
   }
   if (policy.placement === "learned" && policy.measure === false) throw new RangeError("Learned wake-up placement requires page wait measurements");
-  if (memoryMiB > 4096) throw new RangeError("Fabric NUMA placement needs a wasm32 guest with at most 4096 MiB");
+  if (memoryMiB > 4096 && (policy.placement !== "residency" || (Number.isInteger(hosts) && hosts !== 2)))
+    throw new RangeError("Above 4096 MiB, placement requires two hosts and a memory64 fixed-residency kernel");
   if (Number.isInteger(hosts) && memoryMiB !== undefined && hosts > Math.floor(memoryMiB / sectionMiB)) {
     throw new RangeError(`Fabric NUMA placement needs at least ${sectionMiB} MiB per NUMA member`);
   }

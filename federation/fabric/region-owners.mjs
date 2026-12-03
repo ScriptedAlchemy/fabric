@@ -96,3 +96,45 @@ export function ownerSampler({ regionOwners, leaves, layout, periods = 3 }) {
     },
   };
 }
+
+// WebAssembly memory is sized in integral 64 KiB pages. Keep the guest's i64
+// addresses and their complete extents in BigInt until they fit a JS view.
+export function memory64ResidencyLayout(byteLength, { table, regions, epoch }, capacity, base) {
+  if (!Number.isSafeInteger(byteLength) || byteLength <= 0 || byteLength % 65536)
+    throw new RangeError("Unexpected memory64 guest size");
+  const limit = BigInt(byteLength), expected = limit / 65536n;
+  function extent(value, alignment, bytes) {
+    if (typeof value !== "bigint" || value <= 0n || value % alignment || value + bytes > limit)
+      throw new RangeError("Invalid memory64 residency address or extent");
+    return { start: value, end: value + bytes };
+  }
+  const pointers = [extent(table, 8n, 8n), extent(regions, 8n, 8n), extent(epoch, 65536n, 4n)];
+  if (capacity !== undefined) {
+    if (capacity !== expected) throw new RangeError("Memory64 residency capacity differs from guest RAM");
+    pointers.push(extent(base, 65536n, capacity * 2n));
+  }
+  pointers.sort((a, b) => a.start < b.start ? -1 : 1);
+  if (pointers.some((range, i) => i && range.start < pointers[i - 1].end))
+    throw new RangeError("Overlapping memory64 residency exports");
+  return { table: Number(table), regions: Number(regions), epoch: Number(epoch), count: Number(expected),
+    ...(capacity !== undefined && { base: Number(base) }) };
+}
+
+export function residencyViews(buffer, exports, regions, abi) {
+  if (!Number.isSafeInteger(regions) || regions < 1 || regions * 65536 !== buffer.byteLength)
+    throw new RangeError("Unexpected guest residency region count");
+  if (abi === "pair64") {
+    const slots = { table: exports.kw_fabric_residency_table?.value, regions: exports.kw_fabric_residency_regions?.value,
+      epoch: exports.kw_fabric_epoch?.value };
+    const fields = memory64ResidencyLayout(buffer.byteLength, slots);
+    // The kernel release-publishes the count after allocating and setting the pointer.
+    const capacity = Atomics.load(new BigUint64Array(buffer, fields.regions, 1), 0);
+    const base = Atomics.load(new BigUint64Array(buffer, fields.table, 1), 0);
+    const layout = memory64ResidencyLayout(buffer.byteLength, slots, capacity, base);
+    return { table: new Uint16Array(buffer, layout.base, layout.count), epoch: new Uint32Array(buffer, layout.epoch, 1) };
+  }
+  if (!["members32", "pair32"].includes(abi) || regions > 65536) throw new RangeError("Unsupported residency table");
+  const Vector = abi === "members32" ? Uint16Array : Uint8Array;
+  return { table: new Vector(buffer, exports.kw_fabric_residency.value >>> 0, regions),
+    epoch: new Uint32Array(buffer, exports.kw_fabric_epoch.value >>> 0, 1) };
+}

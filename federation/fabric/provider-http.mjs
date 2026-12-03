@@ -261,7 +261,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const grant = { cpus, memoryMiB: job.memoryMiB };
     const placement = { lease, expiresAt, grant, host: hostName, links: availableLinks, coordination: endpoint,
       ...(job.poolDefaults && { poolDefaults: true, maxResidencyMembers: kernel.maxResidencyMembers }),
-      ...(job.lateAdmission && { lateAdmission: true }), ...(job.policy.placement === "residency" ? { maxResidencyMembers: width } : job.policy.placement && { learnedPlacement: true, maxPlacementMembers: width }), ...(localCapabilities.lz4?.available && { lz4: true }) };
+      ...(job.lateAdmission && { lateAdmission: true }), ...(job.policy.placement === "residency" ? { maxResidencyMembers: width, memory64Residency: kernel.memory64Residency } : job.policy.placement && { learnedPlacement: true, maxPlacementMembers: width }), ...(localCapabilities.lz4?.available && { lz4: true }) };
     active.set(lease, { cpus, placement, policy: job.policy, lease: createLease({ expiresAt, onRelease: () => active.delete(lease) }) });
     reply(response, 201, placement);
   }
@@ -381,7 +381,8 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       const remote = leaseResponse(body, wanted, job.memoryMiB);
       if (late && body.lateAdmission !== true) throw unavailable("cpuHotplug", "the peer does not support late membership");
       if (job.policy?.placement && memberCount > placementCapacity({ ...kernel, learnedPlacement: body.learnedPlacement,
-        maxPlacementMembers: body.maxPlacementMembers ?? 8, maxResidencyMembers: body.maxResidencyMembers }, job.memoryMiB, job.policy.placement)) {
+        maxPlacementMembers: body.maxPlacementMembers ?? 8, maxResidencyMembers: body.maxResidencyMembers,
+        memory64Residency: body.memory64Residency }, job.memoryMiB, job.policy.placement)) {
         throw unavailable(placementCapability(job.policy.placement), `peer ${secondary} did not confirm the requested placement`);
       }
       return { ...remote, provider: secondary, cpus: remote.grant.cpus, pair: pairLinks(localLinks, remote.links) };

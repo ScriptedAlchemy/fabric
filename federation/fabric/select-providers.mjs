@@ -187,7 +187,7 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
       break;
     }
   }
-  if (!best && numa) throw new FabricUnavailableError(placementCapability(policy.placement), "no eligible group offers the requested wasm32 placement kernel, CPUs, RAM and peer links");
+  if (!best && numa) throw new FabricUnavailableError(placementCapability(policy.placement), "no eligible group offers the requested placement kernel, CPUs, RAM and peer links");
   if (!best) throw new FabricUnavailableError("placement", "no available provider group satisfies the requested CPUs, guest RAM, and peer links");
   return best.result;
 }
