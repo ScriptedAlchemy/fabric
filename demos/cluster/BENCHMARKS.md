@@ -392,6 +392,10 @@ The enabled runs made 121 and 270 residency-based scheduling choices during comp
 
 ### Cost-based wake-up placement
 
+A pool or named provider can compare scheduler decisions with `policy: { placement: "shadow" }`. Build the guest with `scripts/build-kernel.sh --fabric-group` and use it on every member. Each eligible wake returns Linux's original CPU. `result.fabric.placement.kwmove` counts all priced comparisons (`shadow_decisions`) and how often Fabric proposed another CPU (`shadow_proposed_moves`). The `shadow` field reports the subset with a later unambiguous residency sample, including the Linux, recommended and subsequently observed CPU for the last disagreement. Linux can migrate a task between the wake and the sample. This mode reads the calibration for the matching guest shape and leaves its saved outcomes intact. Guest counters in `/proc/kwmove` cover the Linux boot lifetime. The host starts a fresh comparison window on snapshot resume. The policy uses the wasm32 learned-placement layout, up to 4 GiB.
+
+For a local differential with identical synthetic page owners and waits, run `node demos/fabric/placement-capacity.mjs <kernel.wasm> 3 shadow`, then repeat with `learned`. Append `--restore` to the shadow command to check that a running guest resumes with fresh comparisons. To run over local federated peers with real page ownership and waits, set `PLACEMENT=shadow` when invoking `demos/fabric/placement-local.mjs`.
+
 The residency kernel moves a waking task toward the member that holds most of its memory. A member is one host of the guest: the primary or one leaf of a member group. `placement: "learned"` replaces the fixed threshold with prices. This option is experimental and this section reports no measurements. It needs `numa: true`, `residencyAffinity: true`, and a kernel that exports `kw_fabric_policy`, `kw_fabric_decisions` and `kw_fabric_members` (`scripts/build-kernel.sh --fabric-group` or `--numa-residency`). Without the option the same kernel applies the fixed threshold.
 
 #### Topology

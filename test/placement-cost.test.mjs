@@ -444,6 +444,43 @@ test("the loop prices each member's faults by that member's waits and resumes fr
   assert.deepEqual([resumed.stats().examples, resumed.stats().restored, resumed.stats().waitUs], [60, true, [0, 0]]);
 });
 
+test("shadow comparisons keep the executed and recommended CPUs distinct and preserve the saved model", () => {
+  const memory = new WebAssembly.Memory({ initial: 5, maximum: 5, shared: true });
+  const policy = 65536, decisions = 131072;
+  const calibration = createPlacement({ identities: ["a", "b"] });
+  calibration.observe(outcomes(2, 1, 8, 10));
+  const seed = encodePlacement(calibration.state());
+  const options = { memory, policy, decisions, identities: ["a", "b"], wide: true, seed };
+  const loop = placementLoop({ ...options, shadowOnly: true });
+  loop.tick();
+  assert.equal(new Uint32Array(memory.buffer, policy, 1)[0], 2);
+  const ring = new Uint32Array(memory.buffer, decisions, 16384);
+  const flags = (1 << 19) | (1 << 17) | 0x80000000;
+  const pair = (3 << 16) | 7;
+  ring.set([flags, (3 << 16) | 0xfff9, pair, flags, (7 << 16) | 1, pair, flags, (4 << 16) | 2, pair]);
+  Atomics.store(ring, 4096 * 3, 3);
+  loop.tick();
+  const comparison = loop.stats().shadow;
+  assert.deepEqual(comparison, { sampled: 3, exploredSamples: 3, disagreements: 3, disagreementsRanOnLinuxCpu: 1, disagreementsRanOnRecommendedCpu: 1,
+    lastDisagreement: { shadow: true, linuxCpu: 3, recommendedCpu: 7, sampledCpu: 4, node: 0, source: "sched-class", score: 2, explored: true, y: 0 } });
+  assert.deepEqual(loop.stats().outcomeScores[0], { samples: 3, sum: -4 });
+  assert.deepEqual(loop.bytes(), seed);
+  assert.equal(loop.stats().examples, 10);
+  const resumed = placementLoop({ ...options, shadowOnly: true });
+  resumed.tick();
+  assert.equal(resumed.stats().shadow.sampled, 0);
+  ring.set([flags, 3 << 16, pair], 3 * 3);
+  Atomics.store(ring, 4096 * 3, 4);
+  resumed.bind(1, "new peer");
+  resumed.tick();
+  assert.equal(new Uint32Array(memory.buffer, policy, 1)[0], 2);
+  assert.equal(resumed.stats().shadow.sampled, 1);
+  const active = placementLoop(options);
+  active.tick();
+  assert.equal(active.stats().examples, 10, "an active learner must ignore shadow rows retained in a resumed ring");
+  assert.throws(() => placementLayout(memory, {}, 2, true), /shadow placement ABI/);
+});
+
 test("the first publication clears restored prices and later removes an override when its evidence fades", () => {
   const memory = new WebAssembly.Memory({ initial: 5, maximum: 5, shared: true });
   const policy = 65536, decisions = 131072, stride = 2;

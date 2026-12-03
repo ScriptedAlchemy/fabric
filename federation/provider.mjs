@@ -319,7 +319,7 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
     ...(cpuLimit >= 2 && abi === "pair64" && { maxResidencyMembers: 2, memory64Residency: true }),
     ...(wasm32 && cpuLimit >= 2 && (abi === "pair32" || groupPlacement) && { maxResidencyMembers: Math.min(groupPlacement ? width : 2, cpuLimit) }),
     ...(width >= 2 && cpuLimit >= 2 && groupPlacement && wasm32 &&
-      { learnedPlacement: true, maxPlacementMembers: Math.min(width, cpuLimit) }) };
+      { learnedPlacement: true, ...(newLayout && globals.has("kw_fabric_shadow_abi") && { shadowPlacement: true }), maxPlacementMembers: Math.min(width, cpuLimit) }) };
   const maxCpus = Math.min(limits.maxCpus ?? cpuLimit, cpuLimit);
   const maxMemoryMiB = Math.min(limits.maxMemoryMiB ?? 2048, local.memoryMiB, local.sharedMemory64LimitMiB);
   const host = hostname();

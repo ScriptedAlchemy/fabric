@@ -543,6 +543,31 @@ test("fixed placement returns kernel wake-up counters without a calibration mode
   assert.deepEqual(result.fabric.placement, { kwmove: { residency_samples: 12, residency_redirects: 3 } });
 });
 
+test("shadow placement requires an explicit capability at both providers", async t => {
+  const port = await portForProvider(), primary = `http://127.0.0.1:${port}`;
+  const image = { ...kernel, learnedPlacement: true, shadowPlacement: true, maxPlacementMembers: 2 };
+  const leaf = { ...image };
+  const host = { cores: 2, kernel: image, capabilities: { coherentPaging: { available: true } } };
+  const peer = await provider({ peerKey, trustedPeers: [primary], host: { ...host, kernel: leaf },
+    coordination: () => ({ host: "127.0.0.1", port: 7000 }) });
+  t.after(peer.close);
+  let launches = 0;
+  const root = await provider({ port, peerKey, host, trustedPeers: [peer.url], startJob: job => {
+    launches++;
+    return { exitCode: 0, placement: {}, mode: job.policy.placement };
+  } });
+  t.after(root.close);
+  const api = connect(primary, { token }), options = { cpus: 2, peers: [peer.url], policy: { placement: "shadow" } };
+  assert.equal((await api.run("true", [], options)).mode, "shadow");
+  delete leaf.shadowPlacement;
+  await assert.rejects(api.run("true", [], options), { capability: "shadowPlacement" });
+  leaf.shadowPlacement = true;
+  delete image.shadowPlacement;
+  await assert.rejects(api.run("true", [], options), { capability: "shadowPlacement" });
+  assert.equal(launches, 1);
+  for (const url of [root.url, peer.url]) assert.equal((await advert(url)).active, 0);
+});
+
 test("a legacy kernel refuses nine-member placement before contacting peers", async t => {
   const peers = Array.from({ length: 8 }, (_, i) => ({ provider: "http://peer" + i + ".invalid" }));
   const host = { name: "legacy", cores: 2, kernel: { ...kernel, cpuLimit: 128, learnedPlacement: true },
