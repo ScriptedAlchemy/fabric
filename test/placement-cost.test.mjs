@@ -481,6 +481,21 @@ test("with three members each member's pager prices data elsewhere when it fault
   assert.equal(loop.stats().examples, 1);
 });
 
+test("live CPU slot calibration follows its provider across boots", () => {
+  const memory = new WebAssembly.Memory({ initial: 6, maximum: 6, shared: true });
+  const options = { memory, policy: 65536, decisions: 131072, identities: ["primary", "initial", "slot:spare"] };
+  const previous = placementLoop(options);
+  const a = JSON.stringify(["spare", "spark"]), b = JSON.stringify(["spare", "mac"]);
+  previous.bind(2, a);
+  ring(memory, 131072 + 2 * 65536).push({ stratum: 5, action: 1, explored: 0, y: 1, from: 0, to: 2, score: 4 });
+  previous.tick();
+  const restored = placementLoop({ ...options, seed: previous.bytes() });
+  restored.bind(2, b);
+  assert.deepEqual(restored.strata(), []);
+  restored.bind(2, a);
+  assert.deepEqual(restored.strata().map(({ from, to, stratum }) => [from, to, stratum]), [["primary", a, 5]]);
+});
+
 test("the owner table combines the primary's vote with the group's leaf", () => {
   const native = Buffer.from(Int8Array.of(-1, 1, 0, 1, 1, -1).buffer);
   assert.deepEqual(Array.from(combineOwners(native)), [1, 2, 0, 2, 2, 1], "without a group the peer is leaf 0, owner 2");

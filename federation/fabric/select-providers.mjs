@@ -32,6 +32,17 @@ function split(caps, total) {
   return grants;
 }
 
+// Reserve one CPU per requested member. When both RDMA and socket peers
+// participate, fill the RDMA side before assigning extra CPUs across TCP.
+function splitByLink(primary, peers, total) {
+  const caps = [primary.capacity, ...peers.map(peer => peer.capacity)];
+  const slow = peers.findIndex(peer => peer.rank === 1);
+  if (slow <= 0) return split(caps, total);
+  const boundary = 1 + slow, fast = caps.slice(0, boundary);
+  const fastTotal = Math.min(fast.reduce((a, b) => a + b, 0), total - (caps.length - boundary));
+  return [...split(fast, fastTotal), ...split(caps.slice(boundary), total - fastTotal)];
+}
+
 function legacyGroup(primary, edges, count, total) {
   const local = Math.min(primary.capacity, Math.ceil(total / (count + 1)));
   const remote = total - local;
@@ -82,7 +93,7 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
     throw new RangeError("Allow at least one vCPU per host");
   }
   if (memoryMiB !== undefined && (!positive(memoryMiB) || memoryMiB < 64)) throw new RangeError("Allow at least 64 MiB of guest RAM");
-  const numa = needsNumaPlacement(reserve && policy?.placement === undefined ? { ...policy, placement: "numa" } : policy, { hosts, cpus, memoryMiB });
+  const numa = needsNumaPlacement(policy, { hosts, cpus, memoryMiB });
   const online = new Map();
   const ordered = offers.filter(offer => offer?.advert?.api === 1 && positive(offer.advert.freeCores) &&
     positive(offer.advert.maxGuestMemoryMiB) && offer.advert.maxGuestMemoryMiB >= (memoryMiB ?? 64) &&
@@ -103,7 +114,7 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
     best = { score, result: [primary, ...peers].map((p, i) => ({ ...p.offer, cpus: grants[i] })) };
   }
 
-  if (!numa && (hosts === 1 || hosts === "auto")) {
+  if (!numa && !reserve && (hosts === 1 || hosts === "auto")) {
     for (const primary of online.values()) {
       if (!primary.offer.advert.roles.includes("primary") || !positive(primary.limit)) continue;
       const local = Math.min(primary.capacity, primary.limit);
@@ -166,10 +177,10 @@ export function selectProviders(offers, { cpus, memoryMiB, hosts = "auto", polic
       } else {
         peers = choosePeers(eligible, count, total - primary.capacity);
         if (!peers) continue;
-        grants = split([primary.capacity, ...peers.map(p => p.capacity)], total);
+        grants = splitByLink(primary, peers, total);
       }
-      if (numa && a.kernel.memoryShape) {
-        try { if (minimumFabricMemoryMiB(a.kernel.memoryShape, reserve ? [...grants, ...reserve.map(r => r.cpus)] : grants) > guestMiB) continue; }
+      if ((numa || reserve) && a.kernel.memoryShape) {
+        try { if (minimumFabricMemoryMiB(a.kernel.memoryShape, !numa ? [presentCpus] : [...grants, ...(reserve ?? []).map(r => r.cpus)]) > guestMiB) continue; }
         catch { continue; }
       }
       consider(primary, peers, grants);
