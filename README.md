@@ -263,6 +263,8 @@ Use matching residency kernels. For a two-host guest above 4 GiB, build both rem
 
 On two RDMA-connected Sparks, this policy reduced a 10+10-vCPU cold Cargo build from 54.1 to 23.1 seconds and from 67.3 to 40.4 seconds in reverse order. Those trials used raw pages and a fixed 200 µs ownership hold. [20-vCPU measurements and settings](demos/cluster/BENCHMARKS.md#ten-vcpus-from-each-spark)
 
+To see what Linux would choose, use `policy: { placement: "shadow" }` with a shadow-capable wasm32 group kernel on all providers. Linux selects the CPU. Fabric prices alternatives and reports the last sampled disagreement in `result.fabric.placement.shadow.lastDisagreement`, including the Linux CPU, the recommended CPU, and where the task was later sampled. The host can resume a saved calibration without treating hypothetical moves as training outcomes. Short jobs may finish before a disagreement is sampled. [Verified guest and restore examples](demos/cluster/results/placement-shadow-local.json)
+
 For learned placement through Federation, request the wake-up policy when selecting the guest. The primary and peers must serve the same wasm32 N-way residency kernel (build with `scripts/build-kernel.sh --fabric-group` and set `UNKERNEL_KERNEL_FILE=build/unkernel-fabric-group.wasm` when bundling each Node remote).
 
 ```js
