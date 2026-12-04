@@ -1,0 +1,23 @@
+{
+ "scope": "24 separate cargo builds at once on the two ASUS GX10 Sparks, with each member's builds running from their own mount of a copy of the build disk (the roots arm), against the same builds pinned by member on one shared mount (split) and on one member (one). One 16384 MiB memory64 guest at 20+20 vCPUs, JIT, direct RDMA paging with a 200 us page hold, PLACEMENT=numa. Hardware results, not local-socket results. THE ELAPSED TIMES ARE NOT USABLE: during the whole run the first Spark carried about 21 rsync processes and an NFS server that were not part of this work (load average 50 to 54 with little CPU in use outside the guest), and every arm reads its toolchain from disk; the same arm differs by 25 to 60 percent between its two runs. Both disk copies were files on the same NVMe-over-TCP volume and both guest disks are served by the primary's block backend, so the roots arm separates the guest's file caches and file bookkeeping, not physical reads: it does not show local I/O on the second Spark. Does not show: an elapsed-time comparison, images on each Spark's local disk, or automatic placement.",
+ "method": [
+  "demos/fabric/scenarios.mjs with SCENARIOS=builds BUILDS=24 ROUNDS=2 ARMS=\"roots split one\", BUILD_DISK and BUILD_DISK_B two fresh copies of the prepared Rspack disk, no KERNEL_ARGS.",
+  "roots: /dev/wda mounted at /buildroot for the odd builds, held to the first member; /dev/wdb at /buildroot2 for the even builds, held to the second; each root has its own tmpfs target directory. The digest is over the same library hashes in the same build order as the other arms and matched.",
+  "cpuSeconds is guest busy jiffies of both members over 100; a CPU waiting for a page counts as busy, and so does one whose host thread is not running."
+ ],
+ "kernelSha256": "a3fab147b6bbec365d84da169cc04ec4bcb163d0220e297c9a21e3dcec66c725",
+ "kernelCommit": "build-attribution 964c460",
+ "runs": [
+  { "arm": "roots", "seconds": 172.93, "fetches": 2643622, "waitSeconds": 126.02, "cpuSeconds": 1789 },
+  { "arm": "split", "seconds": 106.45, "fetches": 5739064, "waitSeconds": 330.97, "cpuSeconds": 2288 },
+  { "arm": "one", "seconds": 150.67, "fetches": 686201, "waitSeconds": 34.29, "cpuSeconds": 1594 },
+  { "arm": "one", "seconds": 122.51, "fetches": 683767, "waitSeconds": 33.6, "cpuSeconds": 1605 },
+  { "arm": "split", "seconds": 169.95, "fetches": 5411148, "waitSeconds": 312.05, "cpuSeconds": 2168 },
+  { "arm": "roots", "seconds": 217.82, "fetches": 2121699, "waitSeconds": 102.9, "cpuSeconds": 1806 }
+ ],
+ "findings": [
+  "With a mount of its own per member the pair made 2.1 to 2.6 million fetches against 5.4 to 5.7 million on one shared mount, waited 103 to 126 CPU-seconds against 312 to 331, and used about 1,800 CPU-seconds against 2,170 to 2,290; one member alone used about 1,600.",
+  "So most of what the hand-split layout paid over one member was shared file state, not the rest of the kernel: separate mounts bring the pair's CPU cost to within about 12 percent of one member's.",
+  "Whether that shows up as elapsed time is not known. It needs a run without the other disk load, with each copy on storage local to its Spark and read there."
+ ]
+}
