@@ -1,37 +1,211 @@
 {
- "scope": "The measured spill rule (third_party/unkernel/kernel/experiments/fabric-spill-cost.patch) on the two ASUS GX10 Sparks: one 16384 MiB memory64 guest at 20+20 vCPUs, JIT, direct RDMA paging with a 200 us page hold, PLACEMENT=numa. Stage and build disk copy on the shared NVMe-over-TCP volume; every build starts from a fresh copy of the clean disk. Hardware results, not local-socket results. Every build is one run. Only the last two builds (rule on, rule off) ran on one kernel image; the others are on the images named, which differ by the changes named. The scenarios ran two rounds per arm (one, two, two, one). Does not show: repeats of any build, a threshold other than 150%, a workload other than these four, or what the remaining 4% between the 20-job free build and the pinned build is.",
+ "scope": "The measured spill rule (third_party/unkernel/kernel/experiments/fabric-spill-cost.patch) on the two ASUS GX10 Sparks: one 16384 MiB memory64 guest at 20+20 vCPUs, JIT, direct RDMA paging with a 200 us page hold, PLACEMENT=numa. Stage and build disk copy on the shared NVMe-over-TCP volume; every build starts from a fresh copy of the clean disk. Hardware results, not local-socket results. Every build is one run. The last three builds (rule on, rule off, rule on at 100%) ran on one kernel image; the others are on the images named, which differ by the changes named. The scenarios ran two rounds per arm (one, two, two, one). The Sparks also ran the owner's own containers throughout (about 20 on the first, one of them using a full core), so the one-Spark arms had slightly under 20 free cores. Does not show: repeats of any build, a workload other than these four, or what the remaining 4% between the 20-job free build and the pinned build is.",
  "method": [
   "Full build: demos/fabric/cargo-build.mjs with CARGO_PACKAGE=rspack CARGO_TARGET=disk ARMS=two, PAIR_POLICY={\"holdUs\":200}, PAIR_RDMA on rocep1s0f1 port 1 GID 5, PAIR_LIVE every 10 s. CARGO_JOBS=20 for the 20-job build; KERNEL_ARGS as stated.",
   "Scenarios: demos/fabric/scenarios.mjs with ROUNDS=2, SCENARIOS cpu,compress,shells (40 workers each), no KERNEL_ARGS.",
-  "Order: 20-job never-leave build on kernel B; scenarios then build on kernel C; build, scenarios, then the kw.fabric_adapt=0 build on kernel D.",
+  "Order: 20-job never-leave build on kernel B; scenarios then build on kernel C; on kernel D the build, the scenarios, the kw.fabric_adapt=0 build, then with kw.fabric_full=100 the cpu scenario, the build, and compress and shells; last the cpu scenario on kernel E.",
   "Waiting is the pagers' own count of time between a fault that needed another member and its grant, summed from the live samples; a unit several CPUs wait for is counted once."
  ],
  "kernels": {
   "B": "5d9000d0c74a28df6c9aa0687c2ada61a9f5019f7f84a50e072224d2a46aab37 (fill-first; see spark-pair-fill-first.json)",
   "C": "4290e8544369e7d78096609dc614ed43f9131af3aa0c4d7fa4132374f593abc6 (adds the measured hold: a member that finds waiting above the CPU time used away from the busiest member stops sending work away)",
-  "D": "538fca7662c3e7acb24250c3e5a96b4810acdebdc30ad060a63feef1a31f6390 (adds the send-back: during a hold the less busy members push what they run to the busiest)"
+  "D": "538fca7662c3e7acb24250c3e5a96b4810acdebdc30ad060a63feef1a31f6390 (adds the send-back: during a hold the less busy members push what they run to the busiest)",
+  "E": "991cda5447ce587e7b44993216df29bfba7761c2098647e2a2960bbec757dd1e (D with the default for kw.fabric_full changed from 150 to 100; the image the patch now builds)"
  },
  "buildDigest": "8b588ffe020880a46114560a051527567c828e72611bc2f27c7b220d0a4b997d",
  "fullBuild": [
-  { "run": "free, never leave (kw.fabric_full=100000), cargo -j 20", "kernel": "B", "seconds": 1017.95, "fetches": 8548, "waitSeconds": 0.58, "busyJiffies": [1274260, 0] },
-  { "run": "free, default, hold without send-back", "kernel": "C", "seconds": 1319.36, "fetches": 41611237, "waitSeconds": 2241.1, "busyJiffies": [1617689, 100027] },
-  { "run": "free, default (hold and send-back)", "kernel": "D", "seconds": 1157.55, "fetches": 12522259, "waitSeconds": 700.9, "busyJiffies": [1350708, 26932], "spillHolds": 14, "drained": 813 },
-  { "run": "free, kw.fabric_adapt=0", "kernel": "D", "seconds": 1347.34, "fetches": 62746418, "waitSeconds": 3225.16, "busyJiffies": [1550179, 228662] }
+  {
+   "run": "free, never leave (kw.fabric_full=100000), cargo -j 20",
+   "kernel": "B",
+   "seconds": 1017.95,
+   "fetches": 8548,
+   "waitSeconds": 0.58,
+   "busyJiffies": [
+    1274260,
+    0
+   ]
+  },
+  {
+   "run": "free, default, hold without send-back",
+   "kernel": "C",
+   "seconds": 1319.36,
+   "fetches": 41611237,
+   "waitSeconds": 2241.1,
+   "busyJiffies": [
+    1617689,
+    100027
+   ]
+  },
+  {
+   "run": "free, default (hold and send-back)",
+   "kernel": "D",
+   "seconds": 1157.55,
+   "fetches": 12522259,
+   "waitSeconds": 700.9,
+   "busyJiffies": [
+    1350708,
+    26932
+   ],
+   "spillHolds": 14,
+   "drained": 813
+  },
+  {
+   "run": "free, kw.fabric_adapt=0",
+   "kernel": "D",
+   "seconds": 1347.34,
+   "fetches": 62746418,
+   "waitSeconds": 3225.16,
+   "busyJiffies": [
+    1550179,
+    228662
+   ]
+  },
+  {
+   "run": "free, kw.fabric_full=100 (the default from kernel E on)",
+   "kernel": "D",
+   "seconds": 1133.68,
+   "fetches": 14089079,
+   "waitSeconds": 881.49,
+   "busyJiffies": [
+    1439455,
+    29277
+   ],
+   "spillHolds": 14,
+   "drained": 1036
+  }
  ],
  "earlier": "From spark-pair-fill-first.json, not re-run: pinned to one Spark 981.06 s (kernel A); free never leave with cargo's default 40 jobs 1172.27 s (kernel A); free at the fixed threshold 1309.89 s (kernel B).",
  "scenarios": [
-  { "kernel": "C", "scenario": "cpu", "one": [10.42, 9.49], "two": [8.87, 7.9] },
-  { "kernel": "C", "scenario": "compress", "one": [16.85, 17.48], "two": [16.18, 17.18] },
-  { "kernel": "C", "scenario": "shells", "one": [3.79, 3.83], "two": [3.66, 3.41] },
-  { "kernel": "D", "scenario": "cpu", "one": [9.35, 9.83], "two": [8.2, 7.6] },
-  { "kernel": "D", "scenario": "compress", "one": [16.76, 17.24], "two": [16.49, 17.35] },
-  { "kernel": "D", "scenario": "shells", "one": [4.08, 3.62], "two": [3.62, 3.56] }
+  {
+   "kernel": "C",
+   "scenario": "cpu",
+   "one": [
+    10.42,
+    9.49
+   ],
+   "two": [
+    8.87,
+    7.9
+   ]
+  },
+  {
+   "kernel": "C",
+   "scenario": "compress",
+   "one": [
+    16.85,
+    17.48
+   ],
+   "two": [
+    16.18,
+    17.18
+   ]
+  },
+  {
+   "kernel": "C",
+   "scenario": "shells",
+   "one": [
+    3.79,
+    3.83
+   ],
+   "two": [
+    3.66,
+    3.41
+   ]
+  },
+  {
+   "kernel": "D",
+   "scenario": "cpu",
+   "one": [
+    9.35,
+    9.83
+   ],
+   "two": [
+    8.2,
+    7.6
+   ]
+  },
+  {
+   "kernel": "D",
+   "scenario": "compress",
+   "one": [
+    16.76,
+    17.24
+   ],
+   "two": [
+    16.49,
+    17.35
+   ]
+  },
+  {
+   "kernel": "D",
+   "scenario": "shells",
+   "one": [
+    4.08,
+    3.62
+   ],
+   "two": [
+    3.62,
+    3.56
+   ]
+  },
+  {
+   "kernel": "D",
+   "args": "kw.fabric_full=100",
+   "scenario": "cpu",
+   "one": [
+    10.3,
+    9.64
+   ],
+   "two": [
+    6.02,
+    5.84
+   ]
+  },
+  {
+   "kernel": "D",
+   "args": "kw.fabric_full=100",
+   "scenario": "compress",
+   "one": [
+    16.9,
+    17.16
+   ],
+   "two": [
+    15.56,
+    15.46
+   ]
+  },
+  {
+   "kernel": "D",
+   "args": "kw.fabric_full=100",
+   "scenario": "shells",
+   "one": [
+    4.12,
+    3.53
+   ],
+   "two": [
+    3.59,
+    3.91
+   ]
+  },
+  {
+   "kernel": "E",
+   "scenario": "cpu",
+   "one": [
+    12.55,
+    9.99
+   ],
+   "two": [
+    7.03,
+    6.21
+   ]
+  }
  ],
  "findings": [
   "In the fixed-threshold build the members waited 3,935 CPU-seconds for each other's memory while the second member's CPUs were busy 2,990 CPU-seconds, waiting included: spreading cost more CPU time than it added. That comparison is the rule.",
   "The hold alone did not help (1319 s): compilers already on the second member stayed for their lives, used under one CPU there and cost about two CPUs of waiting at 30,000 to 40,000 fetches a second.",
   "With the send-back the default build matches the build that is told never to leave (1158 s against 1172 s, different images, one run each), and on one image the rule is worth 190 s (1158 s on, 1347 s off).",
   "Cargo starts 40 jobs because the guest shows 40 CPUs. With 20 jobs the never-leave build takes 1018 s, so most of the gap between the free build and the pinned build (981 s) is 40 jobs on 20 cores, not the fabric.",
-  "The build still does not gain from the second Spark. Of the scenarios only cpu does (about 0.8 of the one-Spark time); compress and shells are inside their own spread."
+  "The build still does not gain from the second Spark: it ran 293 CPU-seconds there against 14,395 on the first.",
+  "With the measured hold in place the threshold can drop from 150% to 100%. The cpu scenario then splits evenly and takes about 0.6 of the one-Spark time instead of 0.8, compress about 0.9, shells stays inside its spread, and the build does not get slower (1134 s against 1158 s, one run each)."
  ]
 }

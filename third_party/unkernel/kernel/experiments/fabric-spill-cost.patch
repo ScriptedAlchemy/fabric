@@ -40,7 +40,7 @@ index 3deac386f..9e1a158e7 100644
  extern u32 kw_fabric_epoch;
  void kw_record_shadow(bool proposed_move);
 diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
-index f2fe11464..0886c1b95 100644
+index f2fe11464..3994f7345 100644
 --- a/arch/wasm/kernel/process.c
 +++ b/arch/wasm/kernel/process.c
 @@ -73,7 +73,7 @@ struct kw_move_stats {
@@ -52,7 +52,22 @@ index f2fe11464..0886c1b95 100644
  	unsigned long unit_refills, unit_fallbacks;
  	unsigned long released;		/* user tasks switched out where they may move */
  	unsigned long resumed;		/* ... and switched in on their stack's CPU */
-@@ -170,6 +170,29 @@ static int __init kw_fabric_full_ms_setup(char *s)
+@@ -152,8 +152,12 @@ void kw_record_balance_kept(void)
+ 	this_cpu_inc(kw_move_stats.balance_kept);
+ }
+ 
+-/* kw.fabric_full=<percent>: how far past its CPUs a member's runnable tasks go before work may leave it. */
+-unsigned int kw_fabric_full_pct __read_mostly = 150;
++/*
++ * kw.fabric_full=<percent>: how far past its CPUs a member's runnable tasks
++ * go before work may leave it. 100 since kw_spill_check() takes back what
++ * should not have left; it was 150 while nothing did.
++ */
++unsigned int kw_fabric_full_pct __read_mostly = 100;
+ 
+ static int __init kw_fabric_full_setup(char *s)
+ {
+@@ -170,6 +174,29 @@ static int __init kw_fabric_full_ms_setup(char *s)
  }
  __setup("kw.fabric_full_ms=", kw_fabric_full_ms_setup);
  
@@ -82,7 +97,7 @@ index f2fe11464..0886c1b95 100644
  /* A placement found its member full and was free to leave it. */
  void kw_record_member_left(void)
  {
-@@ -279,6 +302,8 @@ static int kw_move_show(struct seq_file *m, void *v)
+@@ -279,6 +306,8 @@ static int kw_move_show(struct seq_file *m, void *v)
  		s.balance_kept += READ_ONCE(c->balance_kept);
  		s.wake_kept += READ_ONCE(c->wake_kept);
  		s.member_left += READ_ONCE(c->member_left);
@@ -91,7 +106,7 @@ index f2fe11464..0886c1b95 100644
  		s.unit_refills += READ_ONCE(c->unit_refills);
  		s.unit_fallbacks += READ_ONCE(c->unit_fallbacks);
  		s.released += READ_ONCE(c->released);
-@@ -301,8 +326,8 @@ static int kw_move_show(struct seq_file *m, void *v)
+@@ -301,8 +330,8 @@ static int kw_move_show(struct seq_file *m, void *v)
  		seq_printf(m, "%smoved_to_%d %lu", node ? " " : "", node, kw_fabric_moves(node));
  #endif
  	seq_putc(m, '\n');
@@ -124,7 +139,7 @@ index 561b4c6b7..b7f3a6f94 100644
  	/*
  	 * node_zones contains just the zones for THIS node. Not all of the
 diff --git a/kernel/sched/core.c b/kernel/sched/core.c
-index 672fc6af7..caa25a6f1 100644
+index 672fc6af7..97398a308 100644
 --- a/kernel/sched/core.c
 +++ b/kernel/sched/core.c
 @@ -48,6 +48,7 @@
@@ -135,7 +150,19 @@ index 672fc6af7..caa25a6f1 100644
  #include <linux/kprobes.h>
  #include <linux/llist_api.h>
  #include <linux/mmu_context.h>
-@@ -4031,6 +4032,13 @@ static bool kw_member_count(int node)
+@@ -4009,9 +4010,8 @@ static bool kw_member_count(int node)
+ 		cpus++;
+ 	}
+ 	/*
+-	 * A build that mostly fits still runs a few tasks over for a moment;
+-	 * sending those away costs more than letting them queue. The member
+-	 * counts as full at kw.fabric_full percent of its CPUs (default 150).
++	 * The member counts as full at kw.fabric_full percent of its CPUs
++	 * (default 100: more runnable tasks than CPUs).
+ 	 */
+ 	full = running * 100 > cpus * kw_fabric_full_pct;
+ 	/*
+@@ -4031,6 +4031,13 @@ static bool kw_member_count(int node)
  	} else if (READ_ONCE(NODE_DATA(node)->kw_over_since)) {
  		WRITE_ONCE(NODE_DATA(node)->kw_over_since, 0);
  	}
@@ -149,7 +176,7 @@ index 672fc6af7..caa25a6f1 100644
  	if (READ_ONCE(kw_node_full[node]) != full)
  		WRITE_ONCE(kw_node_full[node], full);
  	return full;
-@@ -4039,10 +4047,117 @@ static bool kw_member_count(int node)
+@@ -4039,10 +4046,117 @@ static bool kw_member_count(int node)
  #endif
  }
  
