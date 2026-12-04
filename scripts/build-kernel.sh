@@ -128,6 +128,7 @@ if [ "$BASE" != unkernel.wasm ] || [ "$CPU_ONLINE" = 1 ]; then
     git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-fill-first.patch"
     git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-spill-cost.patch"
     git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-shared-words.patch"
+    git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-place-log.patch"
   fi
   if [ "$BASE" = unkernel-fabric-group.wasm ]; then
     git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-member-pages.patch"

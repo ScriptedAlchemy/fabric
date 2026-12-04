@@ -30,6 +30,16 @@ const rounds = Number(process.env.ROUNDS ?? 1);
 const builds = Number(process.env.BUILDS ?? 10);
 const vitestEnv = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/tmp", LANG: "C.UTF-8", CI: "1" };
 
+// On a kernel with /proc/<pid>/kw_place each build's subshell notes, when its cargo has finished, the
+// scheduler ticks its whole process tree took on each member; the arm's record lists them as `trees`.
+const place = `[ ! -r /proc/self/kw_place ] || { read -r l < /proc/self/kw_place; echo "$b $l" > /work/tgt/place$b; }`;
+const readTrees = async sh => {
+  const lines = (await sh("cat /buildroot/work/tgt/place* /buildroot2/work/tgt/place* 2>/dev/null || true")).split("\n").filter(Boolean);
+  // "<build> self a b c d children a b c d": the tree is the subshell and everything it waited for.
+  const trees = lines.map(line => line.split(" ")).map(t => [Number(t[0]), ...[0, 1, 2, 3].map(i => Number(t[2 + i]) + Number(t[7 + i]))])
+    .sort((a, b) => a[0] - b[0]).map(([build, ...ticks]) => ({ build, ticks: ticks.slice(0, 2) }));
+  return trees.length ? { trees } : {};
+};
 // Each script takes the worker count as $1 and ends by printing the sha256 of what it produced.
 const scenarios = {
   cpu: { script: `rm -f /tmp/out*
@@ -52,8 +62,8 @@ done; wait
 [ "$(cat /tmp/sh/* | wc -l)" -eq $(($1 * 150)) ] || { echo "$(cat /tmp/sh/* | wc -l) of $(($1 * 150)) steps finished" >&2; exit 1; }
 cat /tmp/sh/* | sort | sha256sum | cut -d" " -f1` },
   // Runs inside the build disk's root, which has no find or ls. Each build has its own target directory.
-  builds: { diskEnv: "BUILD_DISK", mount: `set -- tmpfs\n${mountBuildDisk}`, inRoot: inBuildRoot, script: `cd /work/rspack
-for b in $(seq ${builds}); do (p=$PIN_A; [ $((b % 2)) = 0 ] || p=$PIN_B; CARGO_TARGET_DIR=/work/tgt/$b $p cargo build --locked --offline -p css-module-lexer >/work/tgt/log$b 2>&1 || echo failed > /work/tgt/failed$b) & done; wait
+  builds: { diskEnv: "BUILD_DISK", mount: `set -- tmpfs\n${mountBuildDisk}`, inRoot: inBuildRoot, readResult: readTrees, script: `cd /work/rspack
+for b in $(seq ${builds}); do (p=$PIN_A; [ $((b % 2)) = 0 ] || p=$PIN_B; CARGO_TARGET_DIR=/work/tgt/$b $p cargo build --locked --offline -p css-module-lexer >/work/tgt/log$b 2>&1 || echo failed > /work/tgt/failed$b; ${place}) & done; wait
 for b in $(seq ${builds}); do [ ! -e /work/tgt/failed$b ] || { echo "build $b failed:" >&2; tail -5 /work/tgt/log$b >&2; exit 1; }; done
 libs=""
 for b in $(seq ${builds}); do for f in /work/tgt/$b/debug/*.rlib /work/tgt/$b/debug/*/*.rlib /work/tgt/$b/debug/*/*/*.rlib /work/tgt/$b/debug/*/*/*/*.rlib /work/tgt/$b/debug/*/*/*/*/*.rlib; do [ -f "$f" ] && libs="$libs $f"; done; done
@@ -61,10 +71,10 @@ for b in $(seq ${builds}); do for f in /work/tgt/$b/debug/*.rlib /work/tgt/$b/de
 sha256sum $libs | cut -d" " -f1 | sha256sum | cut -d" " -f1` },
   // The builds scenario with a root per member. Each half prints "build index hash" for its libraries
   // and the halves are put back in build order, so the digest is the one the other arms print.
-  roots: { diskEnv: "BUILD_DISK", secondDiskEnv: "BUILD_DISK_B", mount: `set -- tmpfs\n${mountBuildDisk}\n${setupAt("/dev/wdb", "/buildroot2")}`,
+  roots: { diskEnv: "BUILD_DISK", secondDiskEnv: "BUILD_DISK_B", readResult: readTrees, mount: `set -- tmpfs\n${mountBuildDisk}\n${setupAt("/dev/wdb", "/buildroot2")}`,
     command: masks => [["/buildroot", masks.primary, 1], ["/buildroot2", masks.secondary, 2]].map(([root, mask, first], half) =>
       `(${inBuildRoot(`cd /work/rspack
-for b in $(seq ${first} 2 ${builds}); do (CARGO_TARGET_DIR=/work/tgt/$b cargo build --locked --offline -p css-module-lexer >/work/tgt/log$b 2>&1 || echo failed > /work/tgt/failed$b) & done; wait
+for b in $(seq ${first} 2 ${builds}); do (CARGO_TARGET_DIR=/work/tgt/$b cargo build --locked --offline -p css-module-lexer >/work/tgt/log$b 2>&1 || echo failed > /work/tgt/failed$b; ${place}) & done; wait
 for b in $(seq ${first} 2 ${builds}); do [ ! -e /work/tgt/failed$b ] || { echo "build $b failed:" >&2; tail -5 /work/tgt/log$b >&2; exit 1; }; done
 for b in $(seq ${first} 2 ${builds}); do n=0; for f in /work/tgt/$b/debug/*.rlib /work/tgt/$b/debug/*/*.rlib /work/tgt/$b/debug/*/*/*.rlib /work/tgt/$b/debug/*/*/*/*.rlib /work/tgt/$b/debug/*/*/*/*/*.rlib; do [ -f "$f" ] || continue; n=$((n + 1)); echo "$b $n $(sha256sum "$f" | cut -d" " -f1)"; done; done`, `/pin/pin ${mask} `, root)} > /tmp/half${half} || echo failed > /tmp/halffailed${half}) &`).join("\n") +
       `\nwait; [ ! -e /tmp/halffailed0 ] && [ ! -e /tmp/halffailed1 ] || { echo "a half failed" >&2; exit 1; }
