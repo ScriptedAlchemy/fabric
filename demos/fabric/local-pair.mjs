@@ -57,7 +57,8 @@ export const cpuMask = (first, count) => (((1n << BigInt(count)) - 1n) << BigInt
  * `self` is the calling script's import.meta.url; `disk` an image file to attach. Returns what body returns.
  * KERNEL_ARGS adds kernel arguments; PLACEMENT picks the policy (default "numa");
  * CPUS_PER_MEMBER sets the size (default 8), PAIR_MEMORY_MIB the guest RAM
- * (default 1536); GUEST_JIT=0 turns the JIT off.
+ * (default 1536), PAIR_TIMEOUT_S the limit on one guest command (default 600);
+ * GUEST_JIT=0 turns the JIT off.
  */
 export async function withPair({ self, kernelPath, manifest = "dist/node/mf-manifest.json", memoryMiB = Number(process.env.PAIR_MEMORY_MIB ?? 1536), disk }, body) {
   const leaf = process.env.FABRIC_PAIR_LEAF && JSON.parse(process.env.FABRIC_PAIR_LEAF);
@@ -152,7 +153,7 @@ export async function withPair({ self, kernelPath, manifest = "dist/node/mf-mani
       policy, bootArgs: kernelArgs, jit: process.env.GUEST_JIT !== "0", bootTimeoutMs: 600_000, log } });
     try {
       const sh = async (command, input) => {
-        const result = await vm.exec("sh", ["-ec", command], { timeout: 600_000, input });
+        const result = await vm.exec("sh", ["-ec", command], { timeout: Number(process.env.PAIR_TIMEOUT_S ?? 600) * 1000, input });
         assert.equal(result.exitCode, 0, result.stderr);
         return result.stdout.trim();
       };
