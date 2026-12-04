@@ -13,7 +13,10 @@ test("prepared Rspack checkout is read-only and repairs stale sparse membership"
   mkdirSync(cwd);
   const synced = path.join(tmp, "synced");
   writeFileSync(path.join(tmp, "sync"), '#!/bin/sh\ntouch "$SYNC_LOG"\n', { mode: 0o755 });
-  const env = { ...process.env, HOME: tmp, PATH: tmp + ":" + process.env.PATH, SYNC_LOG: synced,
+  // Under a git hook GIT_DIR and GIT_INDEX_FILE name the enclosing repository;
+  // inherited, they would make every command below act on it instead of the fixture.
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  const env = { ...inherited, HOME: tmp, PATH: tmp + ":" + process.env.PATH, SYNC_LOG: synced,
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: cwd, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1", LANG: "C" };
   const git = (...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
