@@ -11,16 +11,13 @@
 //   node demos/fabric/cargo-build.mjs <kernel> <static AArch64 pin> <build.img> [manifest]
 // CARGO_PACKAGE picks the crate (default css-module-lexer); ARMS the order (default "one two two one").
 import { readFile } from "node:fs/promises";
+import { inBuildRoot, setup } from "./cargo-guest.mjs";
 import { withPair } from "./local-pair.mjs";
 
 const [kernelPath, pinPath, disk, manifest] = process.argv.slice(2);
 const pkg = process.env.CARGO_PACKAGE ?? "css-module-lexer";
 // CARGO_TARGET=disk builds onto the disk image instead of tmpfs, for a build too large for guest RAM.
 const target = process.env.CARGO_TARGET === "disk" ? "disk" : "tmpfs";
-const setup = `mkdir -p /buildroot && mount -t ext4 /dev/wda /buildroot
-for fs in proc dev sys; do mount -o bind /$fs /buildroot/$fs; done
-if [ "$1" = disk ]; then rm -rf /buildroot/work/tgt; mkdir -p /buildroot/work/tgt; else mkdir -p /buildroot/work/tgt && mount -t tmpfs tmpfs /buildroot/work/tgt; fi
-mkdir -p /buildroot/pin && mount -t tmpfs tmpfs /buildroot/pin && cp /tmp/pin /buildroot/pin/pin`;
 const build = `cd /work/rspack
 cargo build --locked --offline -p ${pkg} >/tmp/cargo.log 2>&1 || { tail -20 /tmp/cargo.log >&2; exit 1; }
 cd /work/tgt
@@ -29,7 +26,7 @@ libs=""
 for f in debug/*.rlib debug/*/*.rlib debug/*/*/*.rlib debug/*/*/*/*.rlib debug/*/*/*/*/*.rlib; do [ -f "$f" ] && libs="$libs $f"; done
 [ -n "$libs" ] || { echo "cargo built no .rlib:" >&2; tail -5 /tmp/cargo.log >&2; echo debug/* debug/*/* >&2; exit 1; }
 sha256sum $libs | cut -d" " -f1 | sha256sum | cut -d" " -f1`;
-const chroot = prefix => `chroot /buildroot /usr/bin/env PATH=/toolchain/bin:/usr/bin:/bin HOME=/home LANG=C CARGO_HOME=/cargo CARGO_TARGET_DIR=/work/tgt CARGO_NET_OFFLINE=true CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CC=/usr/bin/gcc CXX=/usr/bin/g++ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=/usr/bin/gcc ${prefix}/bin/sh -ec '${build.replaceAll("'", "'\\''")}'`;
+const chroot = prefix => inBuildRoot(build, prefix);
 
 const results = [];
 let header;
