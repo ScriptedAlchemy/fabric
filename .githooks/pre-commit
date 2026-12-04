@@ -1,0 +1,12 @@
+#!/bin/sh
+# A commit carries a passing suite. A chained `npm test; git commit` once
+# recorded a commit with four failing test files; the hook makes the commit
+# itself refuse. Enable once per clone: git config core.hooksPath .githooks
+#
+# Git runs hooks with GIT_DIR and GIT_INDEX_FILE set. Some tests drive git in
+# temporary repositories and would act on this one instead, so clear them.
+unset $(git rev-parse --local-env-vars)
+out=$(npm test 2>&1) && exit 0
+echo "$out" | grep -E '^✖|^ℹ (pass|fail)' >&2
+echo "pre-commit: npm test failed; fix the tests listed above, then commit again." >&2
+exit 1
