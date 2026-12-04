@@ -14,7 +14,13 @@ case "$mode" in
 cold)
     test ! -e "$dest"
     test "$("$here/pnpm" --version)" = 12.14.0
-    git -c safe.directory="$here/source.git" clone --quiet --no-local --depth=1 "file://$here/source.git" "$dest"
+    (
+        # upload-pack reads protected configuration independently of the cloning Git process.
+        config=$(mktemp)
+        trap 'rm -- "$config"' EXIT
+        git config --file "$config" safe.directory "$here/source.git"
+        GIT_CONFIG_GLOBAL="$config" git clone --quiet --no-local --depth=1 "file://$here/source.git" "$dest"
+    )
     after_clone=$(clock_ms)
     clone_ms=$((after_clone-start))
     cd "$dest"
