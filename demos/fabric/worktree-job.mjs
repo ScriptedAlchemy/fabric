@@ -14,7 +14,7 @@ import {
 import { basename, join } from "node:path";
 
 const [kind, id, phase] = process.argv.slice(2);
-assert.ok(["rust", "t3"].includes(kind) && /^(rust|t3)-[1-4]$/.test(id) && id.startsWith(kind + "-"));
+assert.ok(["rust", "t3"].includes(kind) && /^(rust|t3)-[1-8]$/.test(id) && id.startsWith(kind + "-"));
 assert.ok(["cold", "warm", "clean"].includes(phase));
 const dir = join("/work", id);
 if (phase === "clean") {

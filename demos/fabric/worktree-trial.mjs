@@ -9,7 +9,9 @@ import { runIndependent } from "../../federation/fabric/batch.mjs";
 const exec = promisify(execFile);
 const cfg = JSON.parse(readFileSync(process.argv[3], "utf8"));
 const token = readFileSync(cfg.tokenFile, "utf8").trim();
-const jobs = Array.from({ length: 4 }, (_, i) => ["rust-" + (i + 1), "t3-" + (i + 1)]).flat();
+const jobsPerKind = cfg.jobsPerKind ?? 4;
+assert.ok(Number.isInteger(jobsPerKind) && jobsPerKind >= 1 && jobsPerKind <= 8);
+const jobs = Array.from({ length: jobsPerKind }, (_, i) => ["rust-" + (i + 1), "t3-" + (i + 1)]).flat();
 const auth = { authorization: "Bearer " + token };
 function hostSample() {
   return {
@@ -68,7 +70,7 @@ if (process.argv[2] === "serve") {
           ...hostSample(),
           ...resource(),
         });
-      const match = /^\/work\/(rust-[1-4]|t3-[1-4])\/(cold|warm|clean)$/.exec(req.url);
+      const match = /^\/work\/(rust-[1-8]|t3-[1-8])\/(cold|warm|clean)$/.exec(req.url);
       if (req.method !== "POST" || !match) return reply(404, { error: "unknown job" });
       const [, id, phase] = match;
       if (active >= 4 || running.has(id)) return reply(429, { error: "busy" });

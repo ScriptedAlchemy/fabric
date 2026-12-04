@@ -1,6 +1,6 @@
 # Independent native worktree benchmark
 
-This experiment times one fixed queue of four Rspack builds and four T3 Code test runs. Each provider forks commands in one long-lived ARM64 Linux environment. Cold jobs get distinct Git checkouts and Cargo targets or node_modules. Warm jobs return to the same checkout. The coordinator uses the fabric's `runIndependent` scheduler over a benchmark-only HTTPS adapter that accepts eight fixed job IDs.
+This experiment times a fixed queue with equal numbers of Rspack builds and T3 Code test runs. Each provider forks commands in one long-lived ARM64 Linux environment. Cold jobs get distinct Git checkouts and Cargo targets or node_modules. Warm jobs return to the same checkout. The coordinator uses the fabric's `runIndependent` scheduler over a benchmark-only HTTPS adapter that accepts only the fixture job IDs.
 
 ## Prepare the hosts
 
@@ -41,4 +41,4 @@ Run the coordinator on the first host with both public certificates. Use a new o
 node demos/fabric/worktree-trial.mjs measure coordinator.json
 ```
 
-Each JSONL row contains the cold queue, tracked-source edit rebuilds, repeated unit tests, per-job verified outputs, host CPU/pressure deltas, and sampled container memory. The default arm order is one/two, two/one, one/two. Acquisition of inputs and starting the two environments precede timing. Completed worktrees are removed between arms. Stop the two captured container IDs and the two adapters after the last arm.
+Each JSONL row contains the cold queue, tracked-source edit rebuilds, repeated unit tests, per-job verified outputs, host CPU/pressure deltas, and sampled container memory. The default is four jobs of each kind, in the arm order one/two, two/one, one/two. For the separate saturation pair, set `"jobsPerKind":8` and `"sequence":["two","one"]`. Acquisition of inputs and starting the two environments precede timing. Completed worktrees are removed between arms. Stop the two captured container IDs and the two adapters after the last arm.
