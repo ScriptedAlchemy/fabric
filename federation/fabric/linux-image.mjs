@@ -119,10 +119,10 @@ function pairArguments(pair, { kernel, initrd, root, cpus, memoryMiB, append }) 
       args.push(`--${role}-${flag}`, String(member[name]));
     }
   }
-  if (pair.numa !== undefined && typeof pair.numa !== "boolean") throw new TypeError("Pair numa must be a boolean");
-  if (pair.numa) {
-    if (memoryMiB < 256) throw new RangeError("NUMA requires at least 256 MiB of guest RAM");
-    args.push("--numa");
+  if (pair.numa !== undefined) {
+    if (typeof pair.numa !== "boolean") throw new TypeError("Pair numa must be a boolean");
+    if (pair.numa && memoryMiB < 256) throw new RangeError("NUMA requires at least 256 MiB of guest RAM");
+    args.push(pair.numa ? "--numa" : "--no-numa");
   }
   if (pair.rdmaPollUs !== undefined) {
     if (!Number.isInteger(pair.rdmaPollUs) || pair.rdmaPollUs < 0 || pair.rdmaPollUs > 100)

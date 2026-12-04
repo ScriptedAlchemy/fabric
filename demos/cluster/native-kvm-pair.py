@@ -100,7 +100,8 @@ def options():
     p.add_argument("--device", help="verbs device on both members, e.g. rocep1s0f1")
     p.add_argument("--gid-index", type=int, default=0)
     p.add_argument("--port", type=int, default=1)
-    p.add_argument("--numa", action="store_true", help="split guest NUMA memory and initial ownership by provider")
+    p.add_argument("--numa", action=argparse.BooleanOptionalAction, default=None,
+                   help="split guest NUMA memory and initial ownership by provider (auto at 256 MiB or more)")
     p.add_argument("--rdma-poll-us", type=int, choices=range(101), default=0, metavar="0..100",
                    help="poll the RAM bridge briefly after work, in microseconds")
     p.add_argument("--compression", choices=("none", "lz4"), default="none",
@@ -120,6 +121,8 @@ def options():
         p.error("NUMA requires at least 256 MiB of guest RAM")
     if not 128 <= args.ram_mib <= 1048576 or not args.ready_text or (args.timeout is not None and args.timeout <= 0):
         p.error("invalid RAM, prompt or timeout")
+    if args.numa is None:
+        args.numa = args.ram_mib >= 256
     return args
 
 
