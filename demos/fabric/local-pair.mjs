@@ -61,7 +61,7 @@ export const cpuMask = (first, count) => (((1n << BigInt(count)) - 1n) << BigInt
 
 /**
  * Boot the pair and run body({ vm, sh, measure, report, cpus, perMember, masks }).
- * `self` is the calling script's import.meta.url; `disk` an image file to attach. Returns what body returns.
+ * `self` is the calling script's import.meta.url; `disk` an image path or { path, readOnly } to attach. Returns what body returns.
  * KERNEL_ARGS adds kernel arguments; PLACEMENT picks the policy (default "numa");
  * CPUS_PER_MEMBER sets the size (default 8), PAIR_MEMORY_MIB the guest RAM
  * (default 1536), PAIR_TIMEOUT_S the limit on one guest command (default 600);
@@ -157,7 +157,12 @@ export async function withPair({ self, kernelPath, manifest = "dist/node/mf-mani
   try {
     const machine = await machineFor(entry, "pair_primary");
     // An image file attached to the primary as the guest's first disk (/dev/wda).
-    const disks = disk ? [new (await import("../../federation/cluster-disk.mjs")).ClusterFileDisk(disk)] : undefined;
+    let disks;
+    if (disk) {
+      const { ClusterFileDisk } = await import("../../federation/cluster-disk.mjs");
+      const { path, readOnly } = typeof disk === "string" ? { path: disk } : disk;
+      disks = [new ClusterFileDisk(path, { readOnly })];
+    }
     const vm = await machine.boot({ kernel, cpus, memoryMiB, fabric: { transport, primaryCpus: perMember, ...(disks && { disks }),
       policy, bootArgs: kernelArgs, jit: process.env.GUEST_JIT !== "0", bootTimeoutMs: 600_000, log } });
     const booted = performance.now();
