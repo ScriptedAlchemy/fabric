@@ -1,0 +1,108 @@
+{
+  "scope": "Cold boot of one flat 3-vCPU Linux guest across three independent Node processes on an Apple M1 Ultra. Two one-vCPU leaves communicate through the production N-way directory on natural Unix socket streams. The subsequent pinned AArch64 workload increments one shared atomic heap counter 1024 times on each CPU.",
+  "method": "Two sequential pairs in baseline/current then current/baseline order. Each run launched fresh member processes and a primary via demos/fabric/coherent-group.mjs, with memoryMiB=512, policy={} and one vCPU per process. All three file-based Federation remotes shared the same 19 assets by inode. Only worker/group-worker.js differed. Rebuilt that worker in a single 011f51e tree with each revision of federation/fabric/page-directory.mjs. The cluster CPU worker matched byte-for-byte. The page transport used its natural stream framing with no compression. The 360-second deadline covered each whole run. Next, compared the adaptive receiver in baseline/adaptive then adaptive/baseline order using the fourth original run as the first baseline. Each pair compares adjacent runs in the indicated order.",
+  "kernelSha256": "cd7b67c7aba8e81c170c69ff803e0d954f2426c8b040d744b5aceae5ec6d96aa",
+  "nodeVersion": "26.12.1",
+  "threadsSha256": "fa2b6c363eda7afe838be7660a177a48cbd9246224c49ac88571bbd9afe2fb09",
+  "baseline": {
+    "ref": "6b781389d3196404681753fdf71b7953d6b3692e",
+    "workerSha256": "b4b91e4bf2725e3c29c1bb2377192e6b07264f92e87ccc4f7b84f9201b38b62a"
+  },
+  "current": {
+    "ref": "011f51edffb4482b01ecc85c23f1412ad443316a",
+    "workerSha256": "78e4be591a6cfaf5b22a6a35676b6563759ed29c3b3f5dc834ac2cd0e8163adb",
+    "policy": "Allocate a dedicated destination for an incomplete payload as soon as its header is available."
+  },
+  "clusterCpuWorkerSha256": "d27189ba92045ebd45b71b0e431d088dce55b3ec6d715db6a520f465662e693c",
+  "timing": "bootMs is the coherent-group primary clock through Linux CPU list and boot ID checks. completeElapsedMs is the host clock from launching members through all three processes exiting; includes guest startup, binary staging, verified execution and shutdown. Observed at 50 ms intervals. Page counts are the primary runtime totals reported with the counter, including boot.",
+  "runs": [
+    {
+      "arm": "baseline",
+      "utc": "2026-12-04T19:53:22+00:00",
+      "bootMs": 76631,
+      "completeElapsedMs": 112519,
+      "primaryPagesSent": 139578,
+      "primaryPagesReceived": 112035,
+      "primaryInvalidations": 112442
+    },
+    {
+      "arm": "current",
+      "utc": "2026-12-04T19:55:14+00:00",
+      "bootMs": 156015,
+      "completeElapsedMs": 173881,
+      "primaryPagesSent": 411627,
+      "primaryPagesReceived": 329049,
+      "primaryInvalidations": 329459
+    },
+    {
+      "arm": "current",
+      "utc": "2026-12-04T19:58:08+00:00",
+      "bootMs": 152353,
+      "completeElapsedMs": 172898,
+      "primaryPagesSent": 410644,
+      "primaryPagesReceived": 326966,
+      "primaryInvalidations": 327382
+    },
+    {
+      "arm": "baseline",
+      "utc": "2026-12-04T20:01:01+00:00",
+      "bootMs": 171647,
+      "completeElapsedMs": 195520,
+      "primaryPagesSent": 444011,
+      "primaryPagesReceived": 339735,
+      "primaryInvalidations": 340138
+    },
+    {
+      "arm": "adaptive",
+      "utc": "2026-12-04T20:04:27+00:00",
+      "bootMs": 168697,
+      "completeElapsedMs": 192435,
+      "primaryPagesSent": 443640,
+      "primaryPagesReceived": 353791,
+      "primaryInvalidations": 354197
+    },
+    {
+      "arm": "adaptive",
+      "utc": "2026-12-04T20:07:39+00:00",
+      "bootMs": 135481,
+      "completeElapsedMs": 151060,
+      "primaryPagesSent": 333254,
+      "primaryPagesReceived": 249108,
+      "primaryInvalidations": 249523
+    },
+    {
+      "arm": "baseline",
+      "utc": "2026-12-04T20:10:10+00:00",
+      "bootMs": 65316,
+      "completeElapsedMs": 72858,
+      "primaryPagesSent": 77624,
+      "primaryPagesReceived": 66624,
+      "primaryInvalidations": 67030
+    }
+  ],
+  "verification": "Each run saw online CPUs 0-2 and separate Unix leaves covering CPU 1 and CPU 2. The same static threads all binary checked its thread affinities and printed “3 CPUs updated one heap counter to 3072”. All three role processes exited zero in all runs.",
+  "adaptive": {
+    "sourceSha256": "ba16ea035c0728c3025d5bf6f10804e2a5d380494aceeaab2824e32fec5752b7",
+    "workerSha256": "7e653e435b33e8aaabd33694ca2923425b43e2df2381f365517ae5adbdf46537",
+    "policy": "Keep contiguous or nearly complete input in the original receiver. Allocate a dedicated payload buffer only after three reads when the remaining tail is larger than four times the latest chunk."
+  },
+  "linearPairedChangePercent": [
+    54.53,
+    -11.57
+  ],
+  "adaptivePairedChangePercent": [
+    -1.58,
+    107.33
+  ],
+  "interpretation": "Each candidate was faster in one pair and slower in the other. The baseline alone ranged from 72.858 to 195.520 seconds and from 144,248 to 783,746 primary sent-plus-received page messages. Neither receiver showed a repeatable end-to-end improvement in this guest workload. Natural stream fragment sizes were not instrumented, and varying page traffic prevents attribution of total runtime to the assembler alone.",
+  "medianCompleteMs": {
+    "linearComparison": {
+      "baseline": 154019.5,
+      "current": 173389.5
+    },
+    "adaptiveComparison": {
+      "baseline": 134189,
+      "adaptive": 171747.5
+    }
+  }
+}
