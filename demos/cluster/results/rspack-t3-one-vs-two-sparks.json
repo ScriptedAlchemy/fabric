@@ -1,0 +1,208 @@
+{
+  "scope": "One cold Rspack css-module-lexer build and one cold T3 pstack clone, frozen install and 60-case test run execute concurrently in one Linux memory64 guest. Committed kernel F runs a 20+20 two-Spark guest and a 20-vCPU single-Spark guest. The same pair of shapes also ran the separately labeled, uncommitted jobs3 placement experiment. Neither the full Rspack project nor the full T3 suite was timed.",
+  "method": [
+    "Run demos/fabric/coherent-rspack-t3.mjs from ae724d3 with CPUS_PER_MEMBER=20 and PAIR_MEMORY_MIB=16384. Order: experimental jobs3 two Sparks, separate native saturation workload, committed F two Sparks, F single primary Spark, jobs3 single primary Spark. The two-Spark runs used direct RDMA; --local controls used only the primary Spark. Each workload had unrestricted guest affinity. Both used the same two host-read-only ext4 files, mounted ro,noload in a fresh guest. Guest tmpfs held each job\u2019s writable artifacts and the T3 clone. No guest or build cache survived across runs. Host page cache was uncontrolled.",
+    "The phase starts immediately before submitting the combined guest shell and stops on its verified manifest output. It excludes boot, Rspack pin and toolchain checks, disk setup and the last host verification. The jobs overlap as checked by guest uptime. T3 phase clocks use guest milliseconds. A single observation per shape cannot establish a stabilized speedup or timing variance."
+  ],
+  "kernels": {
+    "F": "a3fab147b6bbec365d84da169cc04ec4bcb163d0220e297c9a21e3dcec66c725",
+    "jobs3": "8cb80d7d38df0df3ebb06f51aa40e0bd86fe1b392f7933c778353b126aebb2d2"
+  },
+  "runtime": "All four run the same arm64 guest ABI with the JavaScript runtime\u2019s guest JIT requested and the same read-only inputs. The one-host control checks its JIT and one memory node and uses the ordinary Node worker VM. The coherent pair adds the native page-fault pager and two NUMA nodes (CPU 0\u201319 primary; CPU 20\u201339 peer) and grants file access through the primary. The jobs inherit the guest shell session; the benchmark neither pins either subtree nor creates a separate session per job.",
+  "hosts": {
+    "architecture": "aarch64",
+    "kernelRelease": "7.0.0-1025-nvidia-64k",
+    "pageBytes": 65536,
+    "nodeRuntime": "26.12.1"
+  },
+  "workload": {
+    "rustRevision": "07c8868736de8abeb1706f99b1ad2f2ce4d893e7",
+    "rustc": "1.102.0-nightly (8eb778d04 2026-11-12)",
+    "rust": "All five expected compiler-artifact library events fresh=false, each matching its independently known SHA-256.",
+    "t3Revision": "8c8e9dfb3650ed2085f17ab4f80a16c2f97d5c73",
+    "t3": "Full pinned source clone then offline frozen @t3tools/pstack install. check.test.ts (49) and roles.test.ts (11) checked against their sorted case-name and status digest. Node 26.13.1, pnpm 12.14.0, Vite+ 1.8.0.",
+    "t3ArchiveSha256": "76f67107be82e3ccd34d196e6ade7cba0c46097c4ce990c987787029d550b5b4",
+    "t3DiskSha256": "8c9cb294098d71440092e204c82e271ef3523b8f2722d97cd137e4c90096230f",
+    "buildDiskBytes": 51539607552,
+    "buildDiskCheck": "Same inode, size and mtime before and after both runs; opened O_RDONLY."
+  },
+  "counters": {
+    "sentMiB": "Phase delta of completed page-bearing packet payloads, summed across transmitting endpoints once and rounded in MiB. Excludes all fixed packet headers, control-only messages, transport framing and retransmissions. Per-direction totals and NIC byte counts were not recorded.",
+    "waits": "Phase delta summed across both endpoint pagers. The first unresolved request for a page starts its wait; a sufficient read or write grant ends it. Concurrent waits can overlap and multiple faults can share one wait.",
+    "busyJiffies": "Guest /proc/stat deltas of user+nice+system grouped by CPUs 0\u201319 and 20\u201339. The aggregate does not attribute CPU consumption to an individual job.",
+    "faults": "Phase demand fault notices from both endpoints, separated into reads and writes. The trial did not record read-sharing hits or exclusive-writer stall durations separately.",
+    "waitFeedback": "Deployed cluster expose contains the 2896cf8 interval that writes primary pager waitNs and requests peer totals for kw_fabric_spill_cost; no timer failure logged in either coherent arm.",
+    "clusterExposeSha256": "31b92d2140a5b3b751b291a55d1e339441de759d70e1973d374b45b7e463d44f",
+    "nativePagerSha256": "38d53aaac5c1d8e680558ad0e4ff5dbcea222bba90185eeef32b157539c38b35"
+  },
+  "committedF": {
+    "twoSparks": {
+      "kernel": {
+        "path": "build/words/unkernel-numa-residency-memory64.wasm",
+        "sha256": "a3fab147b6bbec365d84da169cc04ec4bcb163d0220e297c9a21e3dcec66c725"
+      },
+      "kernelArgs": "",
+      "policy": {
+        "placement": "numa",
+        "holdUs": 200
+      },
+      "guest": {
+        "cpus": 40,
+        "perMember": 20,
+        "memoryMiB": 16384,
+        "transport": "rdma direct to 10.203.0.2",
+        "jit": true,
+        "nodeDistance": "10 40"
+      },
+      "phase": "coherent-rspack-t3",
+      "work": "coherent-rspack-t3",
+      "digest": "fbd39d4daa6314f40bb9c6821150f70412bfd18d065c0abbeb87aae2798e918e",
+      "seconds": 56.06,
+      "waits": 2259,
+      "waitSeconds": 0.22,
+      "sentMiB": 70,
+      "readFaults": 1691,
+      "writeFaults": 1304,
+      "busyJiffies": [
+        11654,
+        0
+      ],
+      "bootId": "8d8ec9df-f210-4d60-8e0c-b148592541b1",
+      "rust": {
+        "job": "rust",
+        "seconds": 10.03,
+        "artifacts": {
+          "bitflags": "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+          "css_module_lexer": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+          "memchr": "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+          "rustc_hash": "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+          "smallvec": "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"
+        },
+        "digest": "939293ad9d7d83bcb4afaa892bb7b667d7c80faff7058ac123cfc6946d112118"
+      },
+      "t3": {
+        "outcome": "T3_OK 8c8e9dfb3650ed2085f17ab4f80a16c2f97d5c73 60/60 7a6e0d1d597c0983a7da011c3c93e32afb22c2ebbe959c66537780c605688023",
+        "phases": "T3_PHASE mode=cold clone_ms=34225 install_ms=5177 tests_ms=16564 total_ms=55970"
+      },
+      "overlapSeconds": 10.03
+    },
+    "oneSpark": {
+      "guest": {
+        "cpus": 20,
+        "online": "0-19",
+        "memoryMiB": 16384,
+        "transport": "one host",
+        "jit": true
+      },
+      "kernel": {
+        "sha256": "a3fab147b6bbec365d84da169cc04ec4bcb163d0220e297c9a21e3dcec66c725"
+      },
+      "phase": "coherent-rspack-t3",
+      "seconds": 55.52,
+      "digest": "fbd39d4daa6314f40bb9c6821150f70412bfd18d065c0abbeb87aae2798e918e",
+      "bootId": "4a52d5f4-2f8e-4c0c-8a74-12029311134f",
+      "rust": {
+        "job": "rust",
+        "seconds": 9.87,
+        "artifacts": {
+          "bitflags": "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+          "css_module_lexer": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+          "memchr": "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+          "rustc_hash": "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+          "smallvec": "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"
+        },
+        "digest": "939293ad9d7d83bcb4afaa892bb7b667d7c80faff7058ac123cfc6946d112118"
+      },
+      "t3": {
+        "outcome": "T3_OK 8c8e9dfb3650ed2085f17ab4f80a16c2f97d5c73 60/60 7a6e0d1d597c0983a7da011c3c93e32afb22c2ebbe959c66537780c605688023",
+        "phases": "T3_PHASE mode=cold clone_ms=35171 install_ms=4256 tests_ms=16017 total_ms=55448"
+      },
+      "overlapSeconds": 9.87
+    }
+  },
+  "experimentalJobs3": {
+    "twoSparks": {
+      "kernel": {
+        "path": "build/jobs3/unkernel-numa-residency-memory64.wasm",
+        "sha256": "8cb80d7d38df0df3ebb06f51aa40e0bd86fe1b392f7933c778353b126aebb2d2"
+      },
+      "kernelArgs": "",
+      "policy": {
+        "placement": "numa",
+        "holdUs": 200
+      },
+      "guest": {
+        "cpus": 40,
+        "perMember": 20,
+        "memoryMiB": 16384,
+        "transport": "rdma direct to 10.203.0.2",
+        "jit": true,
+        "nodeDistance": "10 40"
+      },
+      "phase": "coherent-rspack-t3",
+      "work": "coherent-rspack-t3",
+      "digest": "fbd39d4daa6314f40bb9c6821150f70412bfd18d065c0abbeb87aae2798e918e",
+      "seconds": 93.96,
+      "waits": 1395933,
+      "waitSeconds": 53.33,
+      "sentMiB": 47817,
+      "readFaults": 756605,
+      "writeFaults": 777579,
+      "busyJiffies": [
+        120,
+        15688
+      ],
+      "bootId": "f8869da5-206b-4a48-95f0-c22c231fc962",
+      "rust": {
+        "job": "rust",
+        "seconds": 22.9,
+        "artifacts": {
+          "bitflags": "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+          "css_module_lexer": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+          "memchr": "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+          "rustc_hash": "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+          "smallvec": "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"
+        },
+        "digest": "939293ad9d7d83bcb4afaa892bb7b667d7c80faff7058ac123cfc6946d112118"
+      },
+      "t3": {
+        "outcome": "T3_OK 8c8e9dfb3650ed2085f17ab4f80a16c2f97d5c73 60/60 7a6e0d1d597c0983a7da011c3c93e32afb22c2ebbe959c66537780c605688023",
+        "phases": "T3_PHASE mode=cold clone_ms=51160 install_ms=21456 tests_ms=20043 total_ms=92667"
+      },
+      "overlapSeconds": 22.9
+    },
+    "oneSpark": {
+      "guest": {
+        "cpus": 20,
+        "online": "0-19",
+        "memoryMiB": 16384,
+        "transport": "one host",
+        "jit": true
+      },
+      "kernel": {
+        "sha256": "8cb80d7d38df0df3ebb06f51aa40e0bd86fe1b392f7933c778353b126aebb2d2"
+      },
+      "phase": "coherent-rspack-t3",
+      "seconds": 55.06,
+      "digest": "fbd39d4daa6314f40bb9c6821150f70412bfd18d065c0abbeb87aae2798e918e",
+      "bootId": "0eef1215-8a16-45f8-a7ff-4d4f2a73ba6e",
+      "rust": {
+        "job": "rust",
+        "seconds": 9.75,
+        "artifacts": {
+          "bitflags": "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+          "css_module_lexer": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+          "memchr": "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+          "rustc_hash": "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+          "smallvec": "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"
+        },
+        "digest": "939293ad9d7d83bcb4afaa892bb7b667d7c80faff7058ac123cfc6946d112118"
+      },
+      "t3": {
+        "outcome": "T3_OK 8c8e9dfb3650ed2085f17ab4f80a16c2f97d5c73 60/60 7a6e0d1d597c0983a7da011c3c93e32afb22c2ebbe959c66537780c605688023",
+        "phases": "T3_PHASE mode=cold clone_ms=35123 install_ms=4091 tests_ms=15773 total_ms=54991"
+      },
+      "overlapSeconds": 9.75
+    }
+  }
+}
