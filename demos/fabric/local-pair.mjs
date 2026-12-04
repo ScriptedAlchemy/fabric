@@ -253,10 +253,10 @@ async function liveSampler({ path, seconds, meter, sample, booted, log, start })
     chain = chain.then(async () => {
       const s = await taken, faults = s.readFaults + s.writeFaults;
       const record = { type: "sample", t: round((s.at - booted) / 1000, 1), dt: round((s.at - last) / 1000, 2), phase: interval,
-        faults, readFaults: s.readFaults, writeFaults: s.writeFaults, waits: s.waited, waitUs: s.waited ? round(s.waitNs / s.waited / 1000, 1) : 0,
+        faults, readFaults: s.readFaults, writeFaults: s.writeFaults, sideFaults: [s.primaryFaults, s.secondaryFaults], waits: s.waited, waitUs: s.waited ? round(s.waitNs / s.waited / 1000, 1) : 0,
         sentMiB: round(s.wireBytesSent / 1048576, 2), busyJiffies: s.busy.map((n, i) => n - busy[i]),
         kwmove: Object.fromEntries(Object.entries(s.kwmove).map(([key, value]) => [key, value - (kwmove[key] ?? 0)])),
-        top: s.units.map(unit => ({ unit: unit.page, share: share(unit.faults, faults), faults: unit.faults, ...(unit.pages && { holds: holds(unit.pages) }) })),
+        top: s.units.map(unit => ({ unit: unit.page, share: share(unit.faults, faults), faults: unit.faults, bySide: unit.bySide, ...(unit.pages && { holds: holds(unit.pages) }) })),
         kinds: kindShares(addKinds({}, s.units), faults) };
       [busy, kwmove, last] = [s.busy, s.kwmove, s.at];
       await write(record);

@@ -18,7 +18,7 @@ const sum = (stats, key) => sides.reduce((n, side) => n + Number(stats[side]?.[k
 
 /** The one owner of `read`, which is vm.fabric.stats. */
 export function pagerMeter(read) {
-  const totals = Object.fromEntries([...lifetime, "readFaults", "writeFaults"].map(key => [key, 0]));
+  const totals = Object.fromEntries([...lifetime, "readFaults", "writeFaults", "primaryFaults", "secondaryFaults"].map(key => [key, 0]));
   const windows = new Set();
   let queue = Promise.resolve();
   // Reads run one at a time, and `then` runs before the next one starts.
@@ -28,6 +28,8 @@ export function pagerMeter(read) {
       for (const key of lifetime) totals[key] = sum(stats, key);
       totals.readFaults += sum(stats, "readFaults");
       totals.writeFaults += sum(stats, "writeFaults");
+      // A fault is counted by the member whose CPU took it, so this says which machine is fetching.
+      for (const side of sides) totals[`${side}Faults`] += Number(stats[side]?.readFaults ?? 0) + Number(stats[side]?.writeFaults ?? 0);
       for (const w of windows) w.add(stats);
       return then();
     });
@@ -84,12 +86,12 @@ function addOffsets(into, next) {
     fetches: into.fetches + next.fetches, rows: [...rows.values()] };
 }
 
-/** Both sides' hot units of a window's counts as one list, hottest first. */
+/** Both sides' hot units of a window's counts as one list, hottest first; `bySide` is each member's faults on the unit. */
 export function hotUnits(counts) {
   const units = new Map();
-  for (const side of counts.hottest) for (const [page, reads, writes] of side) {
-    const unit = units.get(page) ?? { page, reads: 0, writes: 0, faults: 0 };
-    unit.reads += reads; unit.writes += writes; unit.faults += reads + writes;
+  for (const [s, side] of counts.hottest.entries()) for (const [page, reads, writes] of side) {
+    const unit = units.get(page) ?? { page, reads: 0, writes: 0, faults: 0, bySide: [0, 0] };
+    unit.reads += reads; unit.writes += writes; unit.faults += reads + writes; unit.bySide[s] += reads + writes;
     units.set(page, unit);
   }
   return [...units.values()].sort((a, b) => b.faults - a.faults || a.page - b.page);

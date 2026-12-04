@@ -75,6 +75,9 @@ test("the sampler and measure() share one reader of the reset-on-read counters",
   assert.equal(measured.wireBytesSent, 12 * 65536);
   assert.deepEqual(measured.hottest, [[[2, 3, 1]], [[2, 2, 2], [3, 0, 4]]]);
   assert.deepEqual(hotUnits(measured).map(unit => [unit.page, unit.faults]), [[2, 8], [3, 4]]);
+  // Which member took the faults, in total and per unit.
+  assert.deepEqual([measured.primaryFaults, measured.secondaryFaults], [4, 8]);
+  assert.deepEqual(hotUnits(measured).map(unit => unit.bySide), [[4, 4], [0, 4]]);
   // The phase's histogram covers its own reads, summed bucket by bucket.
   assert.deepEqual(measured.faultOffsets.map(side => side.rows), [[[2, 0, 3, 1, 1]], [[2, 0, 2, 2, 1], [3, 0, 0, 4, 1]]]);
   assert.deepEqual(measured.faultOffsets.map(side => side.fetches), [1, 2]);
