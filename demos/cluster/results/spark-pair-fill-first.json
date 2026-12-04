@@ -1,0 +1,36 @@
+{
+ "scope": "Fill-first placement (third_party/unkernel/kernel/experiments/fabric-fill-first.patch) on the two ASUS GX10 Sparks: one 16384 MiB memory64 guest at 20+20 vCPUs, JIT, direct RDMA paging with a 200 us page hold, PLACEMENT=numa. Stage and build disk copy on the shared NVMe-over-TCP volume; every build starts from a fresh copy of the clean disk. Hardware results, not local-socket results. Every build is one run, not alternating repeats, and the two kernel images differ by the 200 ms rule, so the 1310 s build is not on the same image as the 1172 s and 981 s builds. The scenarios ran two rounds per arm (one, two, two, one); with two rounds the compress result is inside its own spread. Does not show: a threshold between 150% and never, a workload other than these four, or why the free never-leave build uses 13% more CPU time than the pinned one.",
+ "method": [
+  "Full build: demos/fabric/cargo-build.mjs with CARGO_PACKAGE=rspack CARGO_TARGET=disk, ARMS=two (free) or ARMS=one (pinned to the primary's CPUs), PAIR_POLICY={\"holdUs\":200}, PAIR_RDMA on rocep1s0f1 port 1 GID 5, PAIR_LIVE every 10 s.",
+  "Order: free with kw.fabric_full=100000 before the idle-balancer rule (1403 s, kernel dde35276...), then on kernel A: free with kw.fabric_full=100000, pinned with kw.fabric_full=100000, free at the default (stopped at two minutes, 120k fetches/s), scenarios at the default, shells with kw.fabric_full=100000; then on kernel B: scenarios at the default, free build at the default.",
+  "Scenarios: demos/fabric/scenarios.mjs with ROUNDS=2, SCENARIOS cpu,compress,shells (40 workers each), no KERNEL_ARGS unless stated."
+ ],
+ "kernels": {
+  "before-idle-balancer-rule": "dde3527659748056 (first 16 hex digits; balancer, wake, exec and sync-wake rules, full at 150% with no delay)",
+  "A": "d91563343f83ad8e60a9d5fa96614cc1c01eaeb94938a07cebd463cc2e4172c0 (adds the per-member full flag: an idle member does not read a busy member's run queues)",
+  "B": "5d9000d0c74a28df6c9aa0687c2ada61a9f5019f7f84a50e072224d2a46aab37 (adds kw.fabric_full_ms=200: full only after 200 ms over)"
+ },
+ "buildDigest": "8b588ffe020880a46114560a051527567c828e72611bc2f27c7b220d0a4b997d",
+ "fullBuild": [
+  { "run": "free, before any fill-first rule (earlier in the same session, residency kernel; from the run log, not re-run)", "seconds": 1658, "fetches": 117000000 },
+  { "run": "free, never leave, before the idle-balancer rule", "kernel": "before-idle-balancer-rule", "seconds": 1402.56, "fetches": 10883204, "sentMiB": 313821, "busyJiffies": [1743938, 20] },
+  { "run": "free, never leave (kw.fabric_full=100000)", "kernel": "A", "seconds": 1172.27, "fetches": 116, "sentMiB": 7, "busyJiffies": [1390452, 0] },
+  { "run": "pinned to one Spark (kw.fabric_full=100000)", "kernel": "A", "seconds": 981.06, "fetches": 2837, "sentMiB": 83, "busyJiffies": [1234969, 0] },
+  { "run": "free, default (150%, 200 ms)", "kernel": "B", "seconds": 1309.89, "fetches": 71828566, "sentMiB": 1852244, "busyJiffies": [1515775, 298982] }
+ ],
+ "scenarios": [
+  { "kernel": "A", "args": "", "scenario": "cpu", "one": [12.73, 13.17], "two": [9.49, 9.51] },
+  { "kernel": "A", "args": "", "scenario": "compress", "one": [21.02, 22.52], "two": [19.36, 19.0] },
+  { "kernel": "A", "args": "", "scenario": "shells", "one": [5.34, 4.31], "two": [54.9, 48.38] },
+  { "kernel": "A", "args": "kw.fabric_full=100000", "scenario": "shells", "oneMedian": 3.93, "twoMedian": 3.48 },
+  { "kernel": "B", "args": "", "scenario": "cpu", "one": [9.42, 9.21], "two": [6.92, 7.4] },
+  { "kernel": "B", "args": "", "scenario": "compress", "one": [16.77, 16.97], "two": [18.43, 15.94] },
+  { "kernel": "B", "args": "", "scenario": "shells", "one": [3.59, 3.69], "two": [3.85, 3.57] }
+ ],
+ "findings": [
+  "With work never leaving the primary, an idle second member still took about 6,000 of 13,000 faults a second: busy CPUs handed idle balancing to an idle CPU on the other member, which read every run queue of the busy member. One published full flag per member removed it (10.9M fetches to 116).",
+  "The free never-leave build is 19% slower than the pinned build on the same kernel with no paging, and uses 13% more CPU time. Untested explanation: the free guest reports 40 CPUs, so cargo starts 40 jobs on 20 cores.",
+  "At the default threshold the full build still spreads (about a fifth of its CPU time on the second member) and makes 71.8M fetches: 1310 s against 1172 s when it never leaves.",
+  "A runnable-task count cannot tell 40 CPU-bound processes (faster on two members) from cargo's 40 compiler jobs (slower on two members)."
+ ]
+}
