@@ -1,0 +1,82 @@
+{
+  "scope": "One physical Spark (GB10, 20 host cores). Two native KVM monitor processes each executed 20 vCPUs for the same guest. The workload and topology were tested over local Unix sockets, with 40 guest vCPUs sharing the same physical host cores. This comparison isolates a locality effect and does not predict two-Spark RDMA throughput.",
+  "method": [
+    "Use one 256 MiB ARM64 Linux image with CONFIG_NUMA and one BusyBox initramfs. Round-trip RAM and control streams through a byte-counting Unix socket relay with no compression. Set FABRIC_KVM_NUMA alternately to 1 and 0 on both workers. Wait for the fresh console prompt, run the unchanged demos/cluster/native-kvm-hash.sh in stock BusyBox, then power off. Check CPU online range 0\u201339, each CPU placement sample, both exit codes and the 160-line output against an independently calculated digest.",
+    "Before the timed series, one UMA guest reached the shell but the harness expected a different BusyBox prompt, so it sent no workload command. That setup attempt was excluded. The successful series alternated NUMA/UMA/NUMA/UMA. Time to prompt and byte counts include KVM setup and startup. Guest workload seconds come from /proc/uptime."
+  ],
+  "kernelSha256": "567a2b67cec17dfc156a74c8c0292b1aa524b7efc8be40f134742bd43d5c29cc",
+  "initrdSha256": "bb49f3ef76a2be913fefd896e55b82d99fbb03e341ba3319f3435787f6f07823",
+  "monitorSha256": "7f9468c8a49c79de659c720a5464b706b15ae5d0b5a407f449f7a3c73f506078",
+  "workloadSha256": "1371216924ce264b260960ed3146ec2d0b9da1efa4cb1f9d4b5a0260d4e8afec",
+  "runs": [
+    {
+      "layout": "numa",
+      "wallToPromptSeconds": 16.444,
+      "wallTotalSeconds": 16.888,
+      "guestWorkSeconds": 0.26,
+      "ramBytesToPrompt": 1431505464,
+      "ramBytesTotal": 1547685592,
+      "controlBytesTotal": 161144,
+      "workerCpuSamplesOnPrimary": 160,
+      "workerCpuSamplesOnPeer": 0,
+      "workerExitCodes": [
+        0,
+        0
+      ],
+      "guestOutputSha256": "beb7c7e72a64cd9fafe0a35cbeefa643d65acd280fc24b99b24fe64ad1529482"
+    },
+    {
+      "layout": "uma",
+      "wallToPromptSeconds": 17.31,
+      "wallTotalSeconds": 87.327,
+      "guestWorkSeconds": 69.68,
+      "ramBytesToPrompt": 2184594320,
+      "ramBytesTotal": 23094246592,
+      "controlBytesTotal": 225704,
+      "workerCpuSamplesOnPrimary": 119,
+      "workerCpuSamplesOnPeer": 41,
+      "workerExitCodes": [
+        0,
+        0
+      ],
+      "guestOutputSha256": "beb7c7e72a64cd9fafe0a35cbeefa643d65acd280fc24b99b24fe64ad1529482"
+    },
+    {
+      "layout": "numa",
+      "wallToPromptSeconds": 19.588,
+      "wallTotalSeconds": 20.287,
+      "guestWorkSeconds": 0.32,
+      "ramBytesToPrompt": 1475759920,
+      "ramBytesTotal": 1580074056,
+      "controlBytesTotal": 160584,
+      "workerCpuSamplesOnPrimary": 160,
+      "workerCpuSamplesOnPeer": 0,
+      "workerExitCodes": [
+        0,
+        0
+      ],
+      "guestOutputSha256": "beb7c7e72a64cd9fafe0a35cbeefa643d65acd280fc24b99b24fe64ad1529482"
+    },
+    {
+      "layout": "uma",
+      "wallToPromptSeconds": 12.383,
+      "wallTotalSeconds": 73.022,
+      "guestWorkSeconds": 58.59,
+      "ramBytesToPrompt": 1914528464,
+      "ramBytesTotal": 18731369224,
+      "controlBytesTotal": 671544,
+      "workerCpuSamplesOnPrimary": 84,
+      "workerCpuSamplesOnPeer": 76,
+      "workerExitCodes": [
+        0,
+        0
+      ],
+      "guestOutputSha256": "beb7c7e72a64cd9fafe0a35cbeefa643d65acd280fc24b99b24fe64ad1529482"
+    }
+  ],
+  "numaPeerCpuControl": {
+    "cpu": 39,
+    "matchesPrimaryBootId": true,
+    "status": "clean guest poweroff"
+  }
+}
