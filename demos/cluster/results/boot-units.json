@@ -1,0 +1,212 @@
+{
+ "scope": "Unit-aligned boot allocations (fabric-boot-units.patch): each CPU's emulator state and each node's pgdat start on a 64 KiB unit. Local runs are one guest over two endpoints on a Mac (unix transport, 8+8 vCPUs, 1536 MiB, JIT). Two-machine runs are a Mac primary and one ASUS GX10 Spark secondary over wired Ethernet, plain TCP, about 0.8 ms round trip: not the Spark pair and not RDMA.",
+ "method": "Local: demos/fabric/hot-pages.mjs, four alternating pairs of two kernels from one tree with and without the patch (BOOT_UNITS=0), all three boot switches on. Two machines: demos/fabric/independent-jobs.mjs once per kernel, switches on. Attribution: demos/fabric/what-is-hot.mjs, one local run.",
+ "kernels": {
+  "withoutBootUnits": "659ebaee1555e0a5203e914c0615acf44c103750b44eac98ed2007a30cb27bcc",
+  "withBootUnits": "7b47afe8947417da407caf81b1f775fe70b8ca5b9d8e7d7fe168d09526599d5c"
+ },
+ "bootSwitches": "kw.fabric_units=1 kw.numa_distance=40 kw.fabric_spill=1",
+ "localPairs": {
+  "withoutBootUnits": [
+   {
+    "oneSeconds": 1.46,
+    "twoSeconds": 3.27,
+    "twoFetchFaults": 88134
+   },
+   {
+    "oneSeconds": 1.46,
+    "twoSeconds": 2.55,
+    "twoFetchFaults": 77702
+   },
+   {
+    "oneSeconds": 1.42,
+    "twoSeconds": 2.23,
+    "twoFetchFaults": 66463
+   },
+   {
+    "oneSeconds": 1.47,
+    "twoSeconds": 1.92,
+    "twoFetchFaults": 52293
+   }
+  ],
+  "withBootUnits": [
+   {
+    "oneSeconds": 1.47,
+    "twoSeconds": 1.83,
+    "twoFetchFaults": 44499
+   },
+   {
+    "oneSeconds": 1.48,
+    "twoSeconds": 2.02,
+    "twoFetchFaults": 49513
+   },
+   {
+    "oneSeconds": 1.66,
+    "twoSeconds": 2.05,
+    "twoFetchFaults": 44358
+   },
+   {
+    "oneSeconds": 1.46,
+    "twoSeconds": 2.01,
+    "twoFetchFaults": 44074
+   }
+  ]
+ },
+ "twoMachines": {
+  "withoutBootUnits": [
+   {
+    "arm": "one",
+    "seconds": 4.92,
+    "waits": 16511,
+    "waitSeconds": 15.72,
+    "sentMiB": 582,
+    "busyJiffies": [
+     1898,
+     0
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 14.49,
+    "waits": 73519,
+    "waitSeconds": 71.44,
+    "sentMiB": 2480,
+    "busyJiffies": [
+     2415,
+     1285
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 13.52,
+    "waits": 75623,
+    "waitSeconds": 80.06,
+    "sentMiB": 2549,
+    "busyJiffies": [
+     2574,
+     1353
+    ]
+   },
+   {
+    "arm": "one",
+    "seconds": 2.41,
+    "waits": 8150,
+    "waitSeconds": 7.12,
+    "sentMiB": 279,
+    "busyJiffies": [
+     1486,
+     0
+    ]
+   }
+  ],
+  "withBootUnits": [
+   {
+    "arm": "one",
+    "seconds": 3.4,
+    "waits": 9778,
+    "waitSeconds": 9.34,
+    "sentMiB": 367,
+    "busyJiffies": [
+     1583,
+     2
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 12.04,
+    "waits": 65992,
+    "waitSeconds": 66.24,
+    "sentMiB": 2257,
+    "busyJiffies": [
+     2376,
+     1328
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 9.22,
+    "waits": 56180,
+    "waitSeconds": 57.57,
+    "sentMiB": 1915,
+    "busyJiffies": [
+     1953,
+     1770
+    ]
+   },
+   {
+    "arm": "one",
+    "seconds": 4.58,
+    "waits": 16409,
+    "waitSeconds": 15.54,
+    "sentMiB": 597,
+    "busyJiffies": [
+     1481,
+     0
+    ]
+   }
+  ]
+ },
+ "whatIsHot": {
+  "fetchFaults": 102855,
+  "top25Share": 67.7,
+  "kinds": [
+   {
+    "name": "reserved",
+    "share": 56.5
+   },
+   {
+    "name": "slab mm_struct",
+    "share": 4.7
+   },
+   {
+    "name": "slab kmalloc-2k",
+    "share": 2.4
+   },
+   {
+    "name": "slab signal_cache",
+    "share": 0.8
+   },
+   {
+    "name": "file rootfs",
+    "share": 0.6
+   },
+   {
+    "name": "kernel (unnamed)",
+    "share": 0.5
+   },
+   {
+    "name": "slab maple_node",
+    "share": 0.5
+   },
+   {
+    "name": "slab vm_area_struct",
+    "share": 0.5
+   },
+   {
+    "name": "slab sighand_cache",
+    "share": 0.5
+   },
+   {
+    "name": "slab seq_file",
+    "share": 0.3
+   },
+   {
+    "name": "slab kmalloc-cg-192",
+    "share": 0.3
+   },
+   {
+    "name": "free",
+    "share": 0.1
+   },
+   {
+    "name": "pagetable",
+    "share": 0.1
+   }
+  ]
+ },
+ "reading": [
+  "Locally the patch fetched less in all four pairs (44-50 thousand faults against 52-88 thousand) and was faster in three (1.83-2.05 s against 1.92-3.27 s).",
+  "Across the Mac and the Spark the two-member arms took 9.2 and 12.0 s with it against 13.5 and 14.5 s without, one run per kernel.",
+  "The unit that mixed page cache with boot allocations is gone from the hot list. About a third of the remaining fetches fall on three units of the static kernel image, and about 7% on units of mm_struct slabs."
+ ]
+}
