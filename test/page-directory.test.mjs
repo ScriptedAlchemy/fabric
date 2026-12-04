@@ -84,6 +84,7 @@ test("directory upgrades a resident writer after revoking other readers and retu
 });
 test("the directory reassembles split headers and pages and consumes the following frame", async t => {
   const [root, a, b] = Array.from({ length: 3 }, () => endpoint());
+  root.router.remoteFamily = "IPv4";
   const stream = root.router[Symbol.asyncIterator]();
   root.router[Symbol.asyncIterator] = async function* () {
     for await (const chunk of stream) {
@@ -108,6 +109,18 @@ test("the directory reassembles split headers and pages and consumes the followi
   await Promise.all([root, a, b].map(e => e.take(13)));
   for (const e of [root, a, b]) e.peer.end();
   await routing;
+});
+
+test("a disconnect while filling a fragmented TCP page fails all its participants", async () => {
+  const [root, writer, reader] = Array.from({ length: 3 }, () => endpoint());
+  root.router.remoteFamily = "IPv6";
+  const routing = routePages(root.router, [writer.router, reader.router]);
+  await handshake(root, writer, reader);
+  writer.send(2); await root.take(2);
+  root.send(4, Buffer.alloc(64));
+  root.peer.end();
+  await assert.rejects(routing, /participant disconnected/);
+  assert.ok([root, writer, reader].every(e => e.router.destroyed));
 });
 
 test("a dirty page forwarded to a reader keeps its header while an upstream recall is queued", async () => {
