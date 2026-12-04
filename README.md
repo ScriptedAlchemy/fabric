@@ -82,6 +82,10 @@ try {
 
 The same ARM64 LinuxKit 6.12.76 kernel booted through this API on an M1 Ultra (Virtualization.framework) and a GX10 (QEMU 8.2.2 with KVM). Both guests reported one CPU, echoed a freshly generated value over the console, powered down cleanly and preserved their root disk digest. A separate HTTP-registered remote on the Mac booted Alpine from a manifest-relative kernel and initrd with no disk.
 
+A live guest has one kernel execution model. Unkernel's portable kernel is compiled to Wasm and executes ARM64 user programs through its instruction translator. A hardware VM boots an architecture-specific Linux kernel and lets its vCPUs execute guest instructions directly. The two backends can share application binaries and read-only filesystems when the guest ABI and drivers match. Their CPU registers, page tables and snapshot formats differ.
+
+A distributed native ARM64 backend would need a common virtual board, one owner for each running vCPU, cross-host interrupt and timer delivery, and host-enforced page revocation before transferring write access. A browser contributing a vCPU to that same guest would also need to emulate the board's privileged ARM64 state. Federation can discover and negotiate those capabilities. The current remote exposes hardware boot on one host and coherent multi-member boot through Wasm. For a working example of those responsibilities on x86 see [GiantVM's vCPU threads](https://github.com/GiantVM/GVM-qemu/blob/da3f3b05d23b/accel/kvm/kvm-accel-ops.c) and [distributed page ownership](https://github.com/GiantVM/GVM-kernel/blob/46e1874790e0/arch/x86/kvm/ivy.c).
+
 ### Import and compute
 
 Three decisions stay separate:
