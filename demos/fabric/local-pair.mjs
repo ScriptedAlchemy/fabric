@@ -51,9 +51,10 @@ export const cpuMask = (first, count) => (((1n << BigInt(count)) - 1n) << BigInt
  * Boot the pair and run body({ vm, sh, measure, report, cpus, perMember, masks }).
  * `self` is the calling script's import.meta.url. Returns what body returns.
  * KERNEL_ARGS adds kernel arguments; PLACEMENT picks the policy (default "numa");
- * CPUS_PER_MEMBER sets the size (default 8); GUEST_JIT=0 turns the JIT off.
+ * CPUS_PER_MEMBER sets the size (default 8), PAIR_MEMORY_MIB the guest RAM
+ * (default 1536); GUEST_JIT=0 turns the JIT off.
  */
-export async function withPair({ self, kernelPath, manifest = "dist/node/mf-manifest.json", memoryMiB = 1536 }, body) {
+export async function withPair({ self, kernelPath, manifest = "dist/node/mf-manifest.json", memoryMiB = Number(process.env.PAIR_MEMORY_MIB ?? 1536) }, body) {
   const leaf = process.env.FABRIC_PAIR_LEAF && JSON.parse(process.env.FABRIC_PAIR_LEAF);
   const policy = { placement: process.env.PLACEMENT ?? "numa" };
   if (leaf) {

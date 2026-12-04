@@ -1,0 +1,348 @@
+{
+ "scope": "The two ASUS GX10 Sparks, 20+20 vCPUs, one 4096 MiB wasm32 guest, JIT, plain two-node Linux placement. The members exchanged pages over two plain TCP streams on the ConnectX link (about 0.18 ms round trip), not over RDMA verbs: the direct RDMA pager path was not used, so a page fetch here costs several times what it does on that path. Both machines were otherwise idle.",
+ "method": "On the first Spark: demos/fabric/local-pair.mjs with PAIR_REMOTE to the second. independent-jobs.mjs (forty small jobs: arm one pinned to one Spark, arm two unpinned over both) in the order on, off, off, on; then home-host.mjs (serial compress job) off then on. Each arm is a fresh boot and verified its output digest.",
+ "kernelSha256": "7b47afe8947417da407caf81b1f775fe70b8ca5b9d8e7d7fe168d09526599d5c",
+ "guest": {
+  "cpus": 40,
+  "perMember": 20,
+  "memoryMiB": 4096,
+  "transport": "tcp to 10.203.0.2",
+  "jit": true,
+  "nodeDistance": "10 40"
+ },
+ "bootSwitches": "kw.fabric_units=1 kw.numa_distance=40 kw.fabric_spill=1",
+ "independentJobs": {
+  "switchesOn": [
+   [
+    {
+     "arm": "one",
+     "seconds": 2.85,
+     "waits": 17640,
+     "waitSeconds": 5.69,
+     "sentMiB": 578,
+     "busyJiffies": [
+      4454,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 3.29,
+     "waits": 62298,
+     "waitSeconds": 16.6,
+     "sentMiB": 2102,
+     "busyJiffies": [
+      3407,
+      1985
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 4.23,
+     "waits": 78306,
+     "waitSeconds": 25.88,
+     "sentMiB": 2635,
+     "busyJiffies": [
+      4008,
+      1958
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 4.61,
+     "waits": 41981,
+     "waitSeconds": 14.07,
+     "sentMiB": 1407,
+     "busyJiffies": [
+      5401,
+      41
+     ]
+    }
+   ],
+   [
+    {
+     "arm": "one",
+     "seconds": 3.64,
+     "waits": 28384,
+     "waitSeconds": 12.27,
+     "sentMiB": 944,
+     "busyJiffies": [
+      4834,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 4.82,
+     "waits": 81619,
+     "waitSeconds": 21.09,
+     "sentMiB": 2771,
+     "busyJiffies": [
+      4046,
+      1732
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 4.53,
+     "waits": 84564,
+     "waitSeconds": 23.48,
+     "sentMiB": 2845,
+     "busyJiffies": [
+      3583,
+      1971
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 3.19,
+     "waits": 21928,
+     "waitSeconds": 7.13,
+     "sentMiB": 724,
+     "busyJiffies": [
+      4662,
+      0
+     ]
+    }
+   ]
+  ],
+  "switchesOff": [
+   [
+    {
+     "arm": "one",
+     "seconds": 3.71,
+     "waits": 34402,
+     "waitSeconds": 10.5,
+     "sentMiB": 1142,
+     "busyJiffies": [
+      4850,
+      9
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 10.78,
+     "waits": 175251,
+     "waitSeconds": 49.41,
+     "sentMiB": 6071,
+     "busyJiffies": [
+      3507,
+      3363
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 6.13,
+     "waits": 141258,
+     "waitSeconds": 27.32,
+     "sentMiB": 4736,
+     "busyJiffies": [
+      2797,
+      2881
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 3.58,
+     "waits": 28960,
+     "waitSeconds": 7.21,
+     "sentMiB": 947,
+     "busyJiffies": [
+      4585,
+      7
+     ]
+    }
+   ],
+   [
+    {
+     "arm": "one",
+     "seconds": 3.86,
+     "waits": 27611,
+     "waitSeconds": 8.37,
+     "sentMiB": 902,
+     "busyJiffies": [
+      4597,
+      4
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 9.82,
+     "waits": 145616,
+     "waitSeconds": 32.56,
+     "sentMiB": 5136,
+     "busyJiffies": [
+      1925,
+      3654
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 12.16,
+     "waits": 203772,
+     "waitSeconds": 62.35,
+     "sentMiB": 6905,
+     "busyJiffies": [
+      3803,
+      3469
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 3.41,
+     "waits": 27950,
+     "waitSeconds": 9.3,
+     "sentMiB": 938,
+     "busyJiffies": [
+      4318,
+      7
+     ]
+    }
+   ]
+  ]
+ },
+ "serialJob": {
+  "switchesOff": [
+   {
+    "arm": "home",
+    "seconds": 1.16,
+    "waits": 9582,
+    "waitSeconds": 2.29,
+    "sentMiB": 317,
+    "busyJiffies": [
+     91,
+     5
+    ]
+   },
+   {
+    "arm": "away",
+    "seconds": 2.39,
+    "waits": 18837,
+    "waitSeconds": 6.76,
+    "sentMiB": 623,
+    "busyJiffies": [
+     12,
+     147
+    ]
+   },
+   {
+    "arm": "free",
+    "seconds": 3.49,
+    "waits": 25202,
+    "waitSeconds": 6.58,
+    "sentMiB": 843,
+    "busyJiffies": [
+     112,
+     27
+    ]
+   },
+   {
+    "arm": "free",
+    "seconds": 3.83,
+    "waits": 20817,
+    "waitSeconds": 6.01,
+    "sentMiB": 693,
+    "busyJiffies": [
+     31,
+     130
+    ]
+   },
+   {
+    "arm": "away",
+    "seconds": 2.16,
+    "waits": 14371,
+    "waitSeconds": 3.69,
+    "sentMiB": 477,
+    "busyJiffies": [
+     10,
+     141
+    ]
+   },
+   {
+    "arm": "home",
+    "seconds": 1.63,
+    "waits": 10773,
+    "waitSeconds": 3.34,
+    "sentMiB": 356,
+    "busyJiffies": [
+     119,
+     6
+    ]
+   }
+  ],
+  "switchesOn": [
+   {
+    "arm": "home",
+    "seconds": 0.9,
+    "waits": 3050,
+    "waitSeconds": 0.99,
+    "sentMiB": 99,
+    "busyJiffies": [
+     86,
+     0
+    ]
+   },
+   {
+    "arm": "away",
+    "seconds": 3.49,
+    "waits": 24164,
+    "waitSeconds": 7.75,
+    "sentMiB": 815,
+    "busyJiffies": [
+     9,
+     172
+    ]
+   },
+   {
+    "arm": "free",
+    "seconds": 1.08,
+    "waits": 3274,
+    "waitSeconds": 1.26,
+    "sentMiB": 109,
+    "busyJiffies": [
+     100,
+     0
+    ]
+   },
+   {
+    "arm": "free",
+    "seconds": 0.96,
+    "waits": 5259,
+    "waitSeconds": 1.73,
+    "sentMiB": 176,
+    "busyJiffies": [
+     89,
+     0
+    ]
+   },
+   {
+    "arm": "away",
+    "seconds": 4.22,
+    "waits": 27482,
+    "waitSeconds": 8.41,
+    "sentMiB": 929,
+    "busyJiffies": [
+     7,
+     151
+    ]
+   },
+   {
+    "arm": "home",
+    "seconds": 1.08,
+    "waits": 4010,
+    "waitSeconds": 1.46,
+    "sentMiB": 130,
+    "busyJiffies": [
+     105,
+     0
+    ]
+   }
+  ]
+ },
+ "reading": [
+  "Forty jobs over both Sparks: 3.3-4.8 s with the switches on (62-85 thousand fetches) against 6.1-12.2 s with them off (141-204 thousand), four arms each.",
+  "The same forty jobs on one Spark took 2.9-4.6 s, so with the switches on two Sparks roughly match one on this job; they do not beat it.",
+  "Serial job left free: 1.0-1.1 s with the switches on against 3.5-3.8 s with them off.",
+  "Two runs per setting for the jobs and one for the serial job. No Cargo build was run."
+ ]
+}
