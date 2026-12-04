@@ -8,16 +8,19 @@
 //   compress  one process per guest CPU compressing its own 16 MiB file in tmpfs
 //   shells    one worker per guest CPU, each running hundreds of short commands
 //   builds    several cargo builds at once, each its own tree of compiler processes
-// The builds scenario needs the prepared Rspack build disk; without one it is skipped.
-//   node demos/fabric/scenarios.mjs <kernel> <static AArch64 pin> [build.img] [manifest]
+//   vitest    the t3code web unit-test project, with one fork per guest CPU
+// BUILD_DISK and VITEST_DISK supply their respective prepared images.
+//   node demos/fabric/scenarios.mjs <kernel> <static AArch64 pin> [manifest]
 // SCENARIOS picks a subset ("cpu,builds"); ROUNDS repeats each arm (default 1).
 import { readFile } from "node:fs/promises";
 import { inBuildRoot, setup as mountBuildDisk } from "./cargo-guest.mjs";
+import { inGuestRoot, mountGuestDisk } from "./disk-guest.mjs";
 import { withPair } from "./local-pair.mjs";
 
-const [kernelPath, pinPath, disk, manifest] = process.argv.slice(2);
+const [kernelPath, pinPath, manifest] = process.argv.slice(2);
 const rounds = Number(process.env.ROUNDS ?? 1);
 const builds = Number(process.env.BUILDS ?? 10);
+const vitestEnv = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/tmp", LANG: "C.UTF-8", CI: "1" };
 
 // Each script takes the worker count as $1 and ends by printing the sha256 of what it produced.
 const scenarios = {
@@ -41,35 +44,49 @@ done; wait
 [ "$(cat /tmp/sh/* | wc -l)" -eq $(($1 * 150)) ] || { echo "$(cat /tmp/sh/* | wc -l) of $(($1 * 150)) steps finished" >&2; exit 1; }
 cat /tmp/sh/* | sort | sha256sum | cut -d" " -f1` },
   // Runs inside the build disk's root, which has no find or ls. Each build has its own target directory.
-  builds: { disk: true, inRoot: true, script: `cd /work/rspack
+  builds: { diskEnv: "BUILD_DISK", mount: `set -- tmpfs\n${mountBuildDisk}`, inRoot: inBuildRoot, script: `cd /work/rspack
 for b in $(seq ${builds}); do (CARGO_TARGET_DIR=/work/tgt/$b cargo build --locked --offline -p css-module-lexer >/work/tgt/log$b 2>&1 || echo failed > /work/tgt/failed$b) & done; wait
 for b in $(seq ${builds}); do [ ! -e /work/tgt/failed$b ] || { echo "build $b failed:" >&2; tail -5 /work/tgt/log$b >&2; exit 1; }; done
 libs=""
 for b in $(seq ${builds}); do for f in /work/tgt/$b/debug/*.rlib /work/tgt/$b/debug/*/*.rlib /work/tgt/$b/debug/*/*/*.rlib /work/tgt/$b/debug/*/*/*/*.rlib /work/tgt/$b/debug/*/*/*/*/*.rlib; do [ -f "$f" ] && libs="$libs $f"; done; done
 [ -n "$libs" ] || { echo "the builds produced no .rlib" >&2; exit 1; }
 sha256sum $libs | cut -d" " -f1 | sha256sum | cut -d" " -f1` },
+  vitest: {
+    diskEnv: "VITEST_DISK",
+    mount: `${mountGuestDisk({ readOnly: true })}\nmount -t tmpfs tmpfs /buildroot/tmp`,
+    inRoot: (script, prefix) => inGuestRoot(script, vitestEnv, prefix),
+    script: `exec /bin/bash /opt/vitest/run.sh "$1"`,
+    readResult: async sh => JSON.parse(await sh("cat /buildroot/tmp/vitest-observed.json")),
+  },
 };
 
-const wanted = (process.env.SCENARIOS ?? Object.keys(scenarios).join(",")).split(",").filter(name => scenarios[name] && (!scenarios[name].disk || disk));
+const wanted = process.env.SCENARIOS?.split(",") ?? Object.keys(scenarios).filter(name => {
+  const { diskEnv } = scenarios[name];
+  return !diskEnv || process.env[diskEnv];
+});
 const results = [];
 let header;
 for (const name of wanted) {
   const scenario = scenarios[name], arms = [];
+  if (!scenario) throw new Error(`Unknown scenario "${name}"`);
+  const disk = scenario.diskEnv && process.env[scenario.diskEnv];
+  if (scenario.diskEnv && !disk) throw new Error(`${name} needs ${scenario.diskEnv}`);
   for (let round = 0; round < rounds; round++) for (const arm of round % 2 ? ["two", "one"] : ["one", "two"]) {
-    arms.push(await withPair({ self: import.meta.url, kernelPath, manifest, ...(scenario.disk && { disk }) }, async ({ sh, measure, report, masks, cpus, log }) => {
+    arms.push(await withPair({ self: import.meta.url, kernelPath, manifest, disk }, async ({ sh, measure, report, masks, cpus, log }) => {
       await sh("cat > /tmp/pin && chmod +x /tmp/pin", new Uint8Array(await readFile(pinPath)));
-      if (scenario.disk) await sh(`set -- tmpfs\n${mountBuildDisk}`);
+      if (scenario.mount) await sh(scenario.mount);
       if (scenario.prepare) await sh(`set -- ${cpus}\n${scenario.prepare}`);
       header = report();
       let command;
-      if (scenario.inRoot) command = inBuildRoot(scenario.script, arm === "one" ? `/pin/pin ${masks.primary} ` : "");
+      if (scenario.inRoot) command = scenario.inRoot(`set -- ${cpus}\n${scenario.script}`, arm === "one" ? `/pin/pin ${masks.primary} ` : "");
       else {
         await sh("cat > /tmp/scenario.sh", scenario.script);
         command = `${arm === "one" ? `/tmp/pin ${masks.primary} ` : ""}sh /tmp/scenario.sh ${cpus}`;
       }
       const { phase, work, ...measured } = await measure(arm, command, { work: name });
-      log(JSON.stringify({ scenario: name, arm, ...measured }));
-      return { arm, ...measured };
+      const result = { arm, ...measured, ...await scenario.readResult?.(sh) };
+      log(JSON.stringify({ scenario: name, ...result }));
+      return result;
     }));
   }
   if (new Set(arms.map(a => a.digest)).size !== 1) throw new Error(`${name}: the arms produced different output`);
