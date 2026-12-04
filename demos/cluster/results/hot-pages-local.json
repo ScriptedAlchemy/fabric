@@ -2193,5 +2193,6 @@
     ]
    }
   }
- }
+ },
+ "superseded": "The stock and patched kernels compared here were built from different commits, and the harness did not verify job output. See fabric-fixes-local.json stackControl for the controlled comparison, which was inconclusive."
 }

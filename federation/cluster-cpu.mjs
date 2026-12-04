@@ -81,7 +81,7 @@ export function endpointStats(pager, hottest = 5) {
     counters.writeFaults = 0;
     for (const [, reads, writes] of faults) { counters.readFaults += reads; counters.writeFaults += writes; }
     counters.faultedPages = faults.length;
-    counters.hottest = faults.sort((a, b) => b[1] + b[2] - a[1] - a[2]).slice(0, 5);
+    counters.hottest = faults.sort((a, b) => b[1] + b[2] - a[1] - a[2]).slice(0, hottest);
   }
   const { user, system } = process.cpuUsage();
   return { host: hostname(), timeMs: now(), ...counters,
@@ -110,12 +110,13 @@ function startWorker(source, init, onMessage, onError) {
 }
 
 export async function bootClusterKernel(kernel, {
-  cpus, primaryCpus, memoryMiB, restore, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, placement, disks, modelPath, modelTransferFrom, jit: requestedJit,
+  cpus, primaryCpus, memoryMiB, restore, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, placement, bootArgs: extraBootArgs = [], disks, modelPath, modelTransferFrom, jit: requestedJit,
   policy, capabilities, log = console.error, onOutput, onProgress, validateCpuGrant, bootTimeoutMs = 120_000,
 }) {
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
   if (modelTransferFrom !== undefined && modelPath === undefined) throw new Error("modelTransferFrom needs an existing modelPath");
   if (typeof residencyAffinity !== "boolean") throw new TypeError("Expected a boolean residency affinity option");
+  if (!Array.isArray(extraBootArgs) || !extraBootArgs.every(arg => typeof arg === "string" && /^\S+$/.test(arg))) throw new TypeError("Expected bootArgs as an array of kernel arguments");
   if (placement !== undefined && (!["learned", "shadow"].includes(placement) || !residencyAffinity)) throw new TypeError('Expected placement "learned" or "shadow" together with residencyAffinity');
   if (requestedJit !== undefined && typeof requestedJit !== "boolean") throw new TypeError("Expected a boolean guest JIT option");
   if (typeof workerSource !== "string" || !workerSource) throw new TypeError("Missing cluster CPU worker source");
@@ -271,6 +272,8 @@ export async function bootClusterKernel(kernel, {
       if (hello.members) bootArgs.push("kw.fabric_members=" + layoutMembers.map(m => primaryCpus + m.first).join(","));
     }
     if (reserved.length) bootArgs.push("maxcpus=" + bootCpus);
+    // Kernel arguments the caller adds, such as an experiment's switch.
+    bootArgs.push(...extraBootArgs);
     vm = await createKernelOn({
       ...platform,
       spawnCpu: function spawnCpu(init) {

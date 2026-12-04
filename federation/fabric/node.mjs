@@ -86,7 +86,7 @@ export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fab
     memoryMiB = savedMiB;
   }
   memoryMiB ??= 256;
-  const { transport, assetBase: base, primaryCpus, numa, residencyAffinity, placement, disks, modelPath, modelTransferFrom, jit, bootTimeoutMs, log, onOutput, onProgress, validateCpuGrant } = fabric;
+  const { transport, assetBase: base, primaryCpus, numa, residencyAffinity, bootArgs, placement, disks, modelPath, modelTransferFrom, jit, bootTimeoutMs, log, onOutput, onProgress, validateCpuGrant } = fabric;
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
   const { capabilities, onRoute } = await prepare(fabric);
   const [bytes, workerSource] = await Promise.all([kernelBytes(kernel, base), readTextAsset("worker/cluster-cpu-worker.js", base)]);
@@ -100,6 +100,7 @@ export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fab
       cpus, primaryCpus, memoryMiB, restore, signal, numa: policy.placement !== undefined || numa,
       residencyAffinity: policy.placement === undefined ? residencyAffinity : policy.placement !== "numa",
       placement: policy.placement === undefined ? placement : ["learned", "shadow"].includes(policy.placement) ? policy.placement : undefined,
+      ...(bootArgs && { bootArgs }),
       disks, modelPath, modelTransferFrom, jit, bootTimeoutMs, log, onOutput, onProgress, validateCpuGrant,
       bundledCpuLimit: kernel === undefined && base === undefined ? __UNKERNEL_BUNDLED_CPU_LIMIT__ : undefined,
       peer: { control: peer.control, paging: peer.paging, regionOwners: peer.regionOwners, addLeaf: peer.addLeaf, abortLeaf: peer.abortLeaf }, attach, workerSource, policy, capabilities,

@@ -1,0 +1,115 @@
+diff --git a/arch/wasm/include/asm/processor.h b/arch/wasm/include/asm/processor.h
+index 1b4fece23..526506087 100644
+--- a/arch/wasm/include/asm/processor.h
++++ b/arch/wasm/include/asm/processor.h
+@@ -34,6 +34,8 @@ void kw_record_residency_sample(void);
+ /* kw.fabric_units: a 64 KiB unit was allocated for one mm, or could not be. */
+ void kw_record_unit(bool refilled);
+ int kw_record_residency_redirect(int cpu, int member);
++extern bool kw_fabric_spill;
++int kw_record_fork_spill(int cpu);
+ extern u32 kw_fabric_epoch;
+ void kw_record_shadow(bool proposed_move);
+ 
+diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
+index d6b5f1cca..5f6f13a6c 100644
+--- a/arch/wasm/kernel/process.c
++++ b/arch/wasm/kernel/process.c
+@@ -73,6 +73,7 @@ struct kw_move_stats {
+ 	unsigned long residency_samples, residency_redirects;
+ 	unsigned long shadow_decisions, shadow_proposed_moves;
+ 	unsigned long policy_decisions, policy_redirects, policy_explored, policy_hysteresis;
++	unsigned long fork_spills;
+ 	unsigned long unit_refills, unit_fallbacks;
+ 	unsigned long released;		/* user tasks switched out where they may move */
+ 	unsigned long resumed;		/* ... and switched in on their stack's CPU */
+@@ -127,6 +128,21 @@ void kw_record_policy(bool redirect, bool explored, bool held, int member)
+ 		this_cpu_inc(kw_move_stats.policy_hysteresis);
+ }
+ 
++/* kw.fabric_spill=1: a fork child with no idle CPU on its member starts on another member. */
++bool kw_fabric_spill __read_mostly;
++
++static int __init kw_fabric_spill_setup(char *s)
++{
++	return !kstrtobool(s, &kw_fabric_spill);
++}
++__setup("kw.fabric_spill=", kw_fabric_spill_setup);
++
++int kw_record_fork_spill(int cpu)
++{
++	this_cpu_inc(kw_move_stats.fork_spills);
++	return cpu;
++}
++
+ /* True once in 2^shift calls on average. Wake-ups call it with interrupts off. */
+ bool kw_fabric_explore(u32 shift)
+ {
+@@ -208,6 +224,7 @@ static int kw_move_show(struct seq_file *m, void *v)
+ 		s.policy_redirects += READ_ONCE(c->policy_redirects);
+ 		s.policy_explored += READ_ONCE(c->policy_explored);
+ 		s.policy_hysteresis += READ_ONCE(c->policy_hysteresis);
++		s.fork_spills += READ_ONCE(c->fork_spills);
+ 		s.unit_refills += READ_ONCE(c->unit_refills);
+ 		s.unit_fallbacks += READ_ONCE(c->unit_fallbacks);
+ 		s.released += READ_ONCE(c->released);
+@@ -230,6 +247,7 @@ static int kw_move_show(struct seq_file *m, void *v)
+ 		seq_printf(m, "%smoved_to_%d %lu", node ? " " : "", node, kw_fabric_moves(node));
+ #endif
+ 	seq_putc(m, '\n');
++	seq_printf(m, "fork_spills %lu\n", s.fork_spills);
+ 	seq_printf(m, "unit_refills %lu unit_fallbacks %lu\n", s.unit_refills, s.unit_fallbacks);
+ 	return 0;
+ }
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+index 489a60b01..59a5aa94f 100644
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -3949,6 +3949,38 @@ static inline int fabric_idle_cpu(struct task_struct *p, int chosen, int prev_cp
+ 	return chosen;
+ }
+ 
++/*
++ * A fork child has no memory of its own yet, so now is the cheap time to
++ * send it to another member; once it runs, moving it drags its memory after
++ * it one unit at a time. With kw.fabric_spill=1, a child that Linux would
++ * queue behind other work goes to an idle CPU of its own member if there is
++ * one, else to an idle CPU of another member. Meant for use with a member
++ * distance above 30 (kw.numa_distance), where Linux no longer spreads forks
++ * across members itself and would leave the move to the periodic balancer.
++ */
++static inline int fabric_fork_spill(struct task_struct *p, int chosen, int prev)
++{
++#if defined(CONFIG_WASM) && defined(CONFIG_NUMA)
++	int here = cpu_to_node(chosen), node, cpu;
++
++	if (!kw_fabric_spill || p->sched_class != &fair_sched_class)
++		return chosen;
++	if (cpumask_test_cpu(chosen, p->cpus_ptr) && cpu_active(chosen) && available_idle_cpu(chosen))
++		return chosen;
++	cpu = fabric_idle_on(here, chosen, prev, p->cpus_ptr);
++	if (cpu >= 0)
++		return cpu;
++	for_each_online_node(node) {
++		if (node == here)
++			continue;
++		cpu = fabric_idle_on(node, chosen, prev, p->cpus_ptr);
++		if (cpu >= 0)
++			return kw_record_fork_spill(cpu);
++	}
++#endif
++	return chosen;
++}
++
+ #ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
+ /*
+  * @p, held on @cpu by its stack (sched_stay_release()), wakes there. If
+@@ -3997,6 +4029,8 @@ int select_task_rq(struct task_struct *p, int cpu, int *wake_flags)
+ 		int prev = cpu;
+ 
+ 		cpu = p->sched_class->select_task_rq(p, cpu, *wake_flags);
++		if (*wake_flags & WF_FORK)
++			cpu = fabric_fork_spill(p, cpu, prev);
+ 		if (p->sched_class == &fair_sched_class)
+ 			cpu = fabric_idle_cpu(p, cpu, prev, p->cpus_ptr, *wake_flags, true);
+ 		*wake_flags |= WF_RQ_SELECTED;

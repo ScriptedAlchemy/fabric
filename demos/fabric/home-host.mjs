@@ -55,7 +55,7 @@ async function arm(name, mask) {
     { env: { ...process.env, HOME_HOST_KERNEL: resolve(kernelPath), HOME_HOST_MANIFEST: entry }, stdio: ["ignore", "inherit", "inherit"] });
   try {
     const vm = await machine.boot({ kernel, cpus, memoryMiB, fabric: {
-      transport: { kind: "unix", directory }, primaryCpus: perMember, policy, jit: true, bootTimeoutMs: 600_000, log } });
+      transport: { kind: "unix", directory }, primaryCpus: perMember, policy, bootArgs: (process.env.KERNEL_ARGS ?? "").split(" ").filter(Boolean), jit: true, bootTimeoutMs: 600_000, log } });
     try {
       const sh = async (command, input) => {
         const result = await vm.exec("sh", ["-ec", command], { timeout: 600_000, input });
@@ -77,12 +77,12 @@ async function arm(name, mask) {
         busyJiffies: busyAfter.map((n, i) => n - busyBefore[i]) };
     } finally { await vm.stop(); }
   } finally {
-    await new Promise(done => child.exitCode !== null ? done() : (child.once("exit", done), setTimeout(() => child.kill(), 5000)));
+    await new Promise(done => child.exitCode !== null || child.signalCode !== null ? done() : (child.once("exit", done), setTimeout(() => child.kill("SIGKILL"), 5000)));
     await rm(work, { recursive: true, force: true });
   }
 }
 
-const low = ((1 << perMember) - 1).toString(16), high = (((1 << cpus) - 1) ^ ((1 << perMember) - 1)).toString(16);
+const low = ((1n << BigInt(perMember)) - 1n).toString(16), high = (((1n << BigInt(cpus)) - 1n) ^ ((1n << BigInt(perMember)) - 1n)).toString(16);
 const results = [];
 for (const [name, mask] of [["home", low], ["away", high], ["free", undefined], ["free", undefined], ["away", high], ["home", low]]) {
   results.push(await arm(name, mask));

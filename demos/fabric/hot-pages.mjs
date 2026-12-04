@@ -3,11 +3,15 @@
 // over three short phases and names what lives on each from the kernel's link
 // map: a section symbol for the static image, or the page's distance past it.
 //   idle     nothing runs for five seconds
-//   one      one small CPU-bound job per primary CPU, pinned to the primary
-//   two      the same number of jobs per CPU, unpinned over both members
+//   one      one small CPU-bound job per guest CPU, all pinned to the primary's CPUs
+//   two      the same jobs unpinned over both members
+// Both job phases do the same work and must print the same digest. The page
+// kinds are read after a phase ends, so they show what a unit holds then, not
+// necessarily what it held while it was hot; the phases also share one boot.
 //   node demos/fabric/hot-pages.mjs <kernel.wasm> <kernel.map> <static AArch64 pin> [manifest]
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -58,9 +62,14 @@ function named(page, pageBytes) {
     .sort((a, b) => b.bytes - a.bytes).slice(0, 6).map(s => `${s.name}:${s.bytes}`);
 }
 
-const jobs = `for j in $(seq $1); do
+// The fixed work of both measured phases: one job per guest CPU. Each prints
+// its number and a sum, and the phase fails unless every line is there.
+const jobs = `rm -f /tmp/out*
+for j in $(seq $1); do
   awk -v j=$j 'BEGIN { for (i = 0; i < 20000; i++) a[i] = i * j; for (r = 0; r < 1; r++) for (i = 0; i < 20000; i++) s += a[i] % 7; print j, s }' > /tmp/out$j &
-done; wait`;
+done; wait
+[ "$(cat /tmp/out* | wc -l)" -eq $1 ] || { echo "only $(cat /tmp/out* | wc -l) of $1 jobs finished" >&2; exit 1; }
+cat /tmp/out* | sort -n | sha256sum | cut -d" " -f1`;
 const work = await mkdtemp(join(tmpdir(), "uk-hot-"));
 const directory = join(work, "leaf");
 await mkdir(directory, { mode: 0o700 });
@@ -68,7 +77,7 @@ const child = spawn(process.execPath, [new URL(import.meta.url).pathname, "leaf"
   { env: { ...process.env, HOT_PAGES_KERNEL: resolve(kernelPath), HOT_PAGES_MANIFEST: entry }, stdio: ["ignore", "inherit", "inherit"] });
 try {
   const vm = await machine.boot({ kernel, cpus, memoryMiB, fabric: {
-    transport: { kind: "unix", directory }, primaryCpus: perMember, policy, jit: process.env.GUEST_JIT !== "0", bootTimeoutMs: 600_000, log } });
+    transport: { kind: "unix", directory }, primaryCpus: perMember, policy, bootArgs: (process.env.KERNEL_ARGS ?? "").split(" ").filter(Boolean), jit: process.env.GUEST_JIT !== "0", bootTimeoutMs: 600_000, log } });
   try {
     const sh = async (command, input) => {
       const result = await vm.exec("sh", ["-ec", command], { timeout: 600_000, input });
@@ -77,12 +86,15 @@ try {
     };
     await sh("cat > /tmp/pin && chmod +x /tmp/pin", pin);
     await sh("cat > /tmp/jobs.sh", jobs);
-    const pageBytes = Number(await sh("getconf PAGESIZE 2>/dev/null || echo 4096")), mask = ((1 << perMember) - 1).toString(16);
-    const phases = {};
+    const distance = await sh("cat /sys/devices/system/node/node0/distance");
+    log(`node distance: ${distance}`);
+    const pageBytes = Number(await sh("getconf PAGESIZE 2>/dev/null || echo 4096")), mask = ((1n << BigInt(perMember)) - 1n).toString(16);
+    const phases = {}, digests = [];
     await vm.fabric.stats({ hottest: 100 });
-    for (const [name, command] of [["idle", "sleep 5"], ["one", `/tmp/pin ${mask} sh /tmp/jobs.sh ${perMember}`], ["two", `sh /tmp/jobs.sh ${cpus}`]]) {
+    for (const [name, command] of [["idle", "sleep 5"], ["one", `/tmp/pin ${mask} sh /tmp/jobs.sh ${cpus}`], ["two", `sh /tmp/jobs.sh ${cpus}`]]) {
       const started = performance.now();
-      await sh(command);
+      const digest = await sh(command);
+      if (name !== "idle") digests.push(digest);
       const seconds = Math.round((performance.now() - started) / 10) / 100;
       const stats = await vm.fabric.stats({ hottest: 100 });
       const total = {}, faults = { reads: 0, writes: 0 };
@@ -109,9 +121,10 @@ try {
       for (const p of phases[name].top.slice(0, 8)) if (p.page * hostPage >= imageEnd) p.guestPages = await kindsOf(p.page);
       log(`${name}: ${seconds}s ${all} faults, top 25 pages ${phases[name].top25Share}%`);
     }
-    console.log(JSON.stringify({ policy, guest: { cpus, perMember, memoryMiB, transport: "unix" }, imageEnd, phases }, null, 1));
+    assert.equal(new Set(digests).size, 1, "the two job phases produced different output");
+    console.log(JSON.stringify({ kernelSha256: createHash("sha256").update(kernel).digest("hex"), policy, guest: { cpus, perMember, memoryMiB, transport: "unix", nodeDistance: distance, kernelArgs: process.env.KERNEL_ARGS ?? "" }, imageEnd, phases }, null, 1));
   } finally { await vm.stop(); }
 } finally {
-  await new Promise(done => child.exitCode !== null ? done() : (child.once("exit", done), setTimeout(() => child.kill(), 5000)));
+  await new Promise(done => child.exitCode !== null || child.signalCode !== null ? done() : (child.once("exit", done), setTimeout(() => child.kill("SIGKILL"), 5000)));
   await rm(work, { recursive: true, force: true });
 }
