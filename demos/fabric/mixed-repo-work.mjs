@@ -1,5 +1,6 @@
 // BUILD_DISK=<prepared Rspack image> MF_FIXTURE=<mf-runtime-build.tar.gz> node demos/fabric/mixed-repo-work.mjs <kernel> [manifest]
 // Generate MF_FIXTURE with demos/fabric/mf-runtime-build.py.
+// MIXED_PIN=<static Linux arm64 pin binary> pins the Rust tree to the primary and the Federation tree to the secondary.
 // Run one cold Rspack crate build and one browser runtime bundle/source package concurrently.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -159,17 +160,31 @@ export async function prepareMixedRepoJob(sh, job, { nativeRoot, fixturePath } =
 }
 
 /** nativeRoot is a read-only prepared root with /proc, /dev, /sys and private writable tmpfs /tmp already mounted. */
-export async function runMixedRepoWork({ sh, measure }, { fixturePath, nativeRoot } = {}) {
+export async function runMixedRepoWork({ sh, measure, masks }, { fixturePath, nativeRoot, pinPath } = {}) {
   assert.notEqual(nativeRoot, "/", "Rust needs a dedicated prepared root");
   const ctx = await workspace(sh, nativeRoot);
   try {
     await prepareJob(sh, ctx, "rust");
     await prepareJob(sh, ctx, "mf", fixturePath);
+    let manualPlacement;
+    if (pinPath) {
+      assert.ok(masks && [masks.primary, masks.secondary].every(mask => /^[0-9a-f]{1,16}$/.test(mask) && BigInt("0x" + mask) > 0n),
+        "manual placement requires two guest CPU masks supported by pin.c (up to 64 CPUs)");
+      assert.equal(BigInt("0x" + masks.primary) & BigInt("0x" + masks.secondary), 0n, "member masks overlap");
+      await sh(`cd ${ctx.dir}; cat >pin && chmod 700 pin`, await readFile(pinPath));
+      manualPlacement = { rust: masks.primary, mf: masks.secondary };
+    }
+    const jobCommand = job => {
+      const command = timedJob(ctx, job);
+      if (!manualPlacement) return `(${command})`;
+      const readMask = `awk '/^Cpus_allowed:/ {print $2}' /proc/self/status >${job}.mask`;
+      return `./pin ${manualPlacement[job]} sh -ec ${quote(stamp + "\n" + readMask + "\n" + command)}`;
+    };
     const result = await measure("mixed-repo-build", `set -eu
 cd ${ctx.dir}
 ${stamp}
-(${timedJob(ctx, "rust")}) >rust.log 2>&1 & rust=$!
-(${timedJob(ctx, "mf")}) >mf.log 2>&1 & mf=$!
+${jobCommand("rust")} >rust.log 2>&1 & rust=$!
+${jobCommand("mf")} >mf.log 2>&1 & mf=$!
 status=0; wait "$rust" || status=1; wait "$mf" || status=1
 if [ "$status" -ne 0 ]; then cat rust.log mf.log >&2; exit 1; fi
 cat cargo.hash mf.hash >artifacts
@@ -177,7 +192,12 @@ sha256sum artifacts | cut -d' ' -f1`, { work: "rspack-css-and-mf-runtime" });
     const receipt = await sh(`cd ${ctx.dir}; cat artifacts; echo CLOCK; cat rust.start rust.end mf.start mf.end`);
     const checked = readMixedReceipt(receipt, result.digest);
     await checkRust(sh, ctx.dir);
-    return { ...result, ...checked };
+    if (manualPlacement) {
+      const observed = (await sh(`cd ${ctx.dir}; cat rust.mask mf.mask`)).split("\n");
+      assert.deepEqual(observed.map(mask => BigInt("0x" + mask.replaceAll(",", ""))), Object.values(manualPlacement).map(mask => BigInt("0x" + mask)),
+        "Linux did not apply both requested whole-job CPU masks");
+    }
+    return { ...result, ...checked, ...(manualPlacement && { manualPlacement }) };
   } finally {
     await ctx.cleanup();
   }
@@ -189,5 +209,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const disk = process.env.BUILD_DISK;
   if (!disk && !process.env.FABRIC_PAIR_LEAF) throw new Error("Set BUILD_DISK to a prepared Rspack image");
   console.log(JSON.stringify(await withPair({ self: import.meta.url, kernelPath, manifest, disk: { path: disk, readOnly: true } },
-    async ctx => ({ ...ctx.report(), ...await runMixedRepoWork(ctx, { fixturePath: process.env.MF_FIXTURE }) })), null, 2));
+    async ctx => ({ ...ctx.report(), ...await runMixedRepoWork(ctx, { fixturePath: process.env.MF_FIXTURE, pinPath: process.env.MIXED_PIN }) })), null, 2));
 }
