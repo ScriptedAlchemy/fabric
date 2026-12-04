@@ -61,7 +61,7 @@ export const cpuMask = (first, count) => (((1n << BigInt(count)) - 1n) << BigInt
 
 /**
  * Boot the pair and run body({ vm, sh, measure, report, cpus, perMember, masks }).
- * `self` is the calling script's import.meta.url; `disk` an image path or { path, readOnly } to attach. Returns what body returns.
+ * `self` is the calling script's import.meta.url; `disk` one image or an ordered array of images (paths or { path, readOnly }). Returns what body returns.
  * KERNEL_ARGS adds kernel arguments; PLACEMENT picks the policy (default "numa");
  * CPUS_PER_MEMBER sets the size (default 8), PAIR_MEMORY_MIB the guest RAM
  * (default 1536), PAIR_TIMEOUT_S the limit on one guest command (default 600);
@@ -154,16 +154,18 @@ export async function withPair({ self, kernelPath, manifest = "dist/node/mf-mani
     child = spawn(process.execPath, [fileURLToPath(self)], { stdio: ["ignore", "inherit", "inherit"],
       env: { ...process.env, FABRIC_PAIR_LEAF: JSON.stringify({ entry, kernel: resolve(kernelPath), directory, memoryMiB }) } });
   }
+  const disks = [];
   try {
     const machine = await machineFor(entry, "pair_primary");
-    // An image file attached to the primary as the guest's first disk (/dev/wda).
-    let disks;
+    // Images attach to the primary as /dev/wda, /dev/wdb and so on.
     if (disk) {
       const { ClusterFileDisk } = await import("../../federation/cluster-disk.mjs");
-      const { path, readOnly } = typeof disk === "string" ? { path: disk } : disk;
-      disks = [new ClusterFileDisk(path, { readOnly })];
+      for (const spec of Array.isArray(disk) ? disk : [disk]) {
+        const { path, readOnly } = typeof spec === "string" ? { path: spec } : spec;
+        disks.push(new ClusterFileDisk(path, { readOnly }));
+      }
     }
-    const vm = await machine.boot({ kernel, cpus, memoryMiB, fabric: { transport, primaryCpus: perMember, ...(disks && { disks }),
+    const vm = await machine.boot({ kernel, cpus, memoryMiB, fabric: { transport, primaryCpus: perMember, ...(disks.length && { disks }),
       policy, bootArgs: kernelArgs, jit: process.env.GUEST_JIT !== "0", bootTimeoutMs: 600_000, log } });
     const booted = performance.now();
     try {
@@ -231,6 +233,7 @@ export async function withPair({ self, kernelPath, manifest = "dist/node/mf-mani
       }
     } finally { await vm.stop(); }
   } finally {
+    for (const disk of disks) disk.close();
     // A child ended by a signal has a signalCode and no exitCode.
     if (child.exitCode === null && child.signalCode === null) {
       const deadline = setTimeout(() => child.kill("SIGKILL"), 5000);

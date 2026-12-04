@@ -11,3 +11,15 @@ Prepare the fixture once on Linux ARM64 with Node 26.13.1, Git, GNU coreutils, t
 The cold job clones the complete pinned Git tree and installs the filtered `@t3tools/pstack` workspace from its frozen pnpm lockfile. Preparation verifies the lock's supply-chain policy online. The fixture keeps pnpm's verification record for that lock and policy, the Linux dependencies and the pinned pnpm executable. Each cold run copies the writable SQLite index into its own worktree. The seed can be mounted read-only and the timed jobs can run offline.
 
 The two upstream Vite+ suites exercise the shipped pstack package and its role manifests. Every run verifies all 60 case names, statuses and counts before printing `T3_OK`. The warm job runs those tests again in the existing worktree. `T3_PHASE` reports milliseconds for cloning, installing, testing and total elapsed time. Give each concurrent job a distinct checkout. These results cover the two named suites only.
+
+To run the 60 tests alongside a cold Rspack build inside one Linux guest, create a separate T3 data disk. The builder takes the measured fixture archive by default. For a newly prepared fixture, package its directory as `t3/` and pass the independently recorded archive SHA-256 as the third argument.
+
+```sh
+./guest-disk.sh t3.tar.zst t3.ext4
+cd ../../..
+BUILD_DISK=/path/to/build.img T3_DISK=/path/to/t3.ext4 \
+  CPUS_PER_MEMBER=20 PAIR_MEMORY_MIB=16384 \
+  node demos/fabric/coherent-rspack-t3.mjs /path/to/memory64-kernel.wasm
+```
+
+The existing pair launcher selects the physical peer and direct RDMA through `PAIR_REMOTE` and `PAIR_RDMA`. The primary opens both disks read-only. The guest mounts them with `ro,noload` and writes both build outputs to tmpfs. The receipt checks the shared guest boot ID, overlapping job intervals, five expected cold `css-module-lexer` and dependency library hashes, and all 60 named T3 tests.
