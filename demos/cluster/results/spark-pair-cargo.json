@@ -1,0 +1,224 @@
+{
+ "scope": "A cold cargo build of the Rspack crate css-module-lexer and its dependencies on the two ASUS GX10 Sparks, 20+20 vCPUs, one 4096 MiB wasm32 guest, JIT, plain two-node Linux placement, direct RDMA paging with a 200 us page hold. Sources, toolchain and vendored crates come from a copy of the prepared Rspack build disk attached to the first Spark; the target directory is an empty tmpfs. Both machines otherwise idle.",
+ "method": "On the first Spark: demos/fabric/cargo-build.mjs with PAIR_RDMA, PAIR_REMOTE and PAIR_POLICY={\"holdUs\":200}. Arm one pins the build to the first Spark's 20 CPUs; arm two leaves it free. Each arm is a fresh boot and the arms of a run must hash the same libraries. Runs are listed in the order made.",
+ "kernels": {
+  "beforeThreadRule": "7b47afe8947417da407caf81b1f775fe70b8ca5b9d8e7d7fe168d09526599d5c",
+  "withThreadRule": "c2a0c8dcbf1f5f0017678b5b665b82cf6d9a051c0a3b8de79039c08aabfc4e1a"
+ },
+ "bootSwitches": "kw.fabric_units=1 kw.numa_distance=40 kw.fabric_spill=1",
+ "threadSwitch": "kw.fabric_threads=1",
+ "runs": [
+  {
+   "kernel": "beforeThreadRule",
+   "switches": "three",
+   "results": [
+    {
+     "arm": "one",
+     "seconds": 9.55,
+     "waits": 3575,
+     "waitSeconds": 0.31,
+     "sentMiB": 117,
+     "busyJiffies": [
+      3529,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 19.25,
+     "waits": 578825,
+     "waitSeconds": 26.45,
+     "sentMiB": 19092,
+     "busyJiffies": [
+      2861,
+      3445
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 42.48,
+     "waits": 1032331,
+     "waitSeconds": 51.2,
+     "sentMiB": 33978,
+     "busyJiffies": [
+      3745,
+      3792
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 9.31,
+     "waits": 3532,
+     "waitSeconds": 0.26,
+     "sentMiB": 114,
+     "busyJiffies": [
+      3443,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "kernel": "beforeThreadRule",
+   "switches": "none",
+   "results": [
+    {
+     "arm": "one",
+     "seconds": 10.98,
+     "waits": 35182,
+     "waitSeconds": 2.92,
+     "sentMiB": 1130,
+     "busyJiffies": [
+      3596,
+      2
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 37.98,
+     "waits": 2056016,
+     "waitSeconds": 97.95,
+     "sentMiB": 66745,
+     "busyJiffies": [
+      5723,
+      4659
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 39.81,
+     "waits": 2011231,
+     "waitSeconds": 98.2,
+     "sentMiB": 65237,
+     "busyJiffies": [
+      5165,
+      5601
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 10.33,
+     "waits": 22250,
+     "waitSeconds": 2.12,
+     "sentMiB": 719,
+     "busyJiffies": [
+      3557,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "kernel": "withThreadRule",
+   "switches": "three plus threads",
+   "results": [
+    {
+     "arm": "one",
+     "seconds": 9.63,
+     "waits": 4875,
+     "waitSeconds": 0.45,
+     "sentMiB": 156,
+     "busyJiffies": [
+      3495,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 12.68,
+     "waits": 266573,
+     "waitSeconds": 14.54,
+     "sentMiB": 8682,
+     "busyJiffies": [
+      4621,
+      457
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 13.77,
+     "waits": 310473,
+     "waitSeconds": 15.44,
+     "sentMiB": 10195,
+     "busyJiffies": [
+      4236,
+      747
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 9.25,
+     "waits": 4272,
+     "waitSeconds": 0.3,
+     "sentMiB": 137,
+     "busyJiffies": [
+      3428,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "kernel": "withThreadRule",
+   "switches": "three",
+   "results": [
+    {
+     "arm": "two",
+     "seconds": 18.83,
+     "waits": 503634,
+     "waitSeconds": 24.75,
+     "sentMiB": 16508,
+     "busyJiffies": [
+      4529,
+      1749
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 20.88,
+     "waits": 642016,
+     "waitSeconds": 28.92,
+     "sentMiB": 21143,
+     "busyJiffies": [
+      4576,
+      1757
+     ]
+    }
+   ]
+  },
+  {
+   "kernel": "withThreadRule",
+   "switches": "three plus threads",
+   "results": [
+    {
+     "arm": "two",
+     "seconds": 12.93,
+     "waits": 248110,
+     "waitSeconds": 11.56,
+     "sentMiB": 8150,
+     "busyJiffies": [
+      4219,
+      556
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 40.01,
+     "waits": 1197004,
+     "waitSeconds": 69.44,
+     "sentMiB": 39691,
+     "busyJiffies": [
+      1018,
+      6399
+     ]
+    }
+   ]
+  }
+ ],
+ "reading": [
+  "Pinned to one Spark inside the two-Spark guest the build took 9.3-9.6 s with the switches on, about what the other record measured on one Spark alone, and 10.3-11.0 s with them off.",
+  "Left free it took 38.0-39.8 s with no switches, 18.8-42.5 s with three (four arms), and 12.7-13.8 s with the thread rule as well in three of four arms.",
+  "The fourth arm with the thread rule took 40.0 s: its CPU time was on the second Spark, away from the disk and file cache, so where the job happens to start still decides the outcome.",
+  "Two machines are slower than one for this build in every arm. It is mostly serial and gains nothing from a second machine."
+ ]
+}

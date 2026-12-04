@@ -1,0 +1,200 @@
+diff --git a/arch/wasm/include/asm/processor.h b/arch/wasm/include/asm/processor.h
+index 526506087..9abc76442 100644
+--- a/arch/wasm/include/asm/processor.h
++++ b/arch/wasm/include/asm/processor.h
+@@ -35,6 +35,10 @@ void kw_record_residency_sample(void);
+ void kw_record_unit(bool refilled);
+ int kw_record_residency_redirect(int cpu, int member);
+ extern bool kw_fabric_spill;
++extern bool kw_fabric_threads;
++void kw_record_thread_kept(void);
++struct task_struct;
++int kw_thread_home(struct task_struct *p);
+ int kw_record_fork_spill(int cpu);
+ extern u32 kw_fabric_epoch;
+ void kw_record_shadow(bool proposed_move);
+diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
+index 5f6f13a6c..c49049402 100644
+--- a/arch/wasm/kernel/process.c
++++ b/arch/wasm/kernel/process.c
+@@ -73,7 +73,7 @@ struct kw_move_stats {
+ 	unsigned long residency_samples, residency_redirects;
+ 	unsigned long shadow_decisions, shadow_proposed_moves;
+ 	unsigned long policy_decisions, policy_redirects, policy_explored, policy_hysteresis;
+-	unsigned long fork_spills;
++	unsigned long fork_spills, thread_kept;
+ 	unsigned long unit_refills, unit_fallbacks;
+ 	unsigned long released;		/* user tasks switched out where they may move */
+ 	unsigned long resumed;		/* ... and switched in on their stack's CPU */
+@@ -137,6 +137,20 @@ static int __init kw_fabric_spill_setup(char *s)
+ }
+ __setup("kw.fabric_spill=", kw_fabric_spill_setup);
+ 
++/* kw.fabric_threads=1: a process's threads all run on the member where it made its first. */
++bool kw_fabric_threads __read_mostly;
++
++static int __init kw_fabric_threads_setup(char *s)
++{
++	return !kstrtobool(s, &kw_fabric_threads);
++}
++__setup("kw.fabric_threads=", kw_fabric_threads_setup);
++
++void kw_record_thread_kept(void)
++{
++	this_cpu_inc(kw_move_stats.thread_kept);
++}
++
+ int kw_record_fork_spill(int cpu)
+ {
+ 	this_cpu_inc(kw_move_stats.fork_spills);
+@@ -225,6 +239,7 @@ static int kw_move_show(struct seq_file *m, void *v)
+ 		s.policy_explored += READ_ONCE(c->policy_explored);
+ 		s.policy_hysteresis += READ_ONCE(c->policy_hysteresis);
+ 		s.fork_spills += READ_ONCE(c->fork_spills);
++		s.thread_kept += READ_ONCE(c->thread_kept);
+ 		s.unit_refills += READ_ONCE(c->unit_refills);
+ 		s.unit_fallbacks += READ_ONCE(c->unit_fallbacks);
+ 		s.released += READ_ONCE(c->released);
+@@ -247,7 +262,7 @@ static int kw_move_show(struct seq_file *m, void *v)
+ 		seq_printf(m, "%smoved_to_%d %lu", node ? " " : "", node, kw_fabric_moves(node));
+ #endif
+ 	seq_putc(m, '\n');
+-	seq_printf(m, "fork_spills %lu\n", s.fork_spills);
++	seq_printf(m, "fork_spills %lu thread_kept %lu\n", s.fork_spills, s.thread_kept);
+ 	seq_printf(m, "unit_refills %lu unit_fallbacks %lu\n", s.unit_refills, s.unit_fallbacks);
+ 	return 0;
+ }
+diff --git a/include/linux/mm_types.h b/include/linux/mm_types.h
+index c56645c1d..1a6fcdc22 100644
+--- a/include/linux/mm_types.h
++++ b/include/linux/mm_types.h
+@@ -1286,6 +1286,8 @@ struct mm_struct {
+ 			struct page *base;
+ 			unsigned int next;
+ 		} kw_unit;
++		/* kw.fabric_threads: the member this mm's threads keep to; -1 with one thread. */
++		int kw_home;
+ #endif
+ 
+ 		unsigned long hiwater_rss; /* High-watermark of RSS usage */
+diff --git a/kernel/fork.c b/kernel/fork.c
+index 4a5fa9d2a..d0076ea3c 100644
+--- a/kernel/fork.c
++++ b/kernel/fork.c
+@@ -1594,6 +1594,11 @@ static int copy_mm(u64 clone_flags, struct task_struct *tsk)
+ 	if (clone_flags & CLONE_VM) {
+ 		mmget(oldmm);
+ 		mm = oldmm;
++#if defined(CONFIG_WASM) && defined(CONFIG_NUMA)
++		/* Its first thread: from here the mm is shared, and has a home. */
++		if (READ_ONCE(mm->kw_home) < 0)
++			WRITE_ONCE(mm->kw_home, numa_node_id());
++#endif
+ 	} else {
+ 		mm = dup_mm(tsk, current->mm);
+ 		if (!mm)
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+index 59a5aa94f..f51c307bb 100644
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -3958,6 +3958,49 @@ static inline int fabric_idle_cpu(struct task_struct *p, int chosen, int prev_cp
+  * distance above 30 (kw.numa_distance), where Linux no longer spreads forks
+  * across members itself and would leave the move to the periodic balancer.
+  */
++/*
++ * Threads share one address space. On different members every write one
++ * makes to memory another uses moves a 64 KiB unit between hosts, which no
++ * layout can avoid. With kw.fabric_threads=1 a process that has threads
++ * keeps them all on the member where it made its first one; returns that
++ * member, or -1 for a single-threaded task, a kernel thread, or the rule off.
++ */
++int kw_thread_home(struct task_struct *p)
++{
++#if defined(CONFIG_WASM) && defined(CONFIG_NUMA)
++	struct mm_struct *mm = p->mm;
++	int home;
++
++	if (!kw_fabric_threads || !mm || (p->flags & PF_KTHREAD) || p->sched_class != &fair_sched_class)
++		return -1;
++	home = READ_ONCE(mm->kw_home);
++	if (home >= 0 && node_online(home) && cpumask_intersects(p->cpus_ptr, cpumask_of_node(home)))
++		return home;
++#endif
++	return -1;
++}
++
++/* A CPU for @p on its threads' member: idle if there is one, else @prev or any it may use there. */
++static inline int fabric_thread_cpu(struct task_struct *p, int chosen, int prev)
++{
++#if defined(CONFIG_WASM) && defined(CONFIG_NUMA)
++	int home = kw_thread_home(p), cpu;
++
++	if (home < 0 || cpu_to_node(chosen) == home)
++		return chosen;
++	cpu = fabric_idle_on(home, chosen, prev, p->cpus_ptr);
++	if (cpu < 0 && cpu_to_node(prev) == home && cpumask_test_cpu(prev, p->cpus_ptr) && cpu_active(prev))
++		cpu = prev;
++	if (cpu < 0)
++		cpu = cpumask_any_and(p->cpus_ptr, cpumask_of_node(home));
++	if (cpu < nr_cpu_ids && cpu >= 0 && cpu_active(cpu)) {
++		kw_record_thread_kept();
++		return cpu;
++	}
++#endif
++	return chosen;
++}
++
+ static inline int fabric_fork_spill(struct task_struct *p, int chosen, int prev)
+ {
+ #if defined(CONFIG_WASM) && defined(CONFIG_NUMA)
+@@ -3965,6 +4008,9 @@ static inline int fabric_fork_spill(struct task_struct *p, int chosen, int prev)
+ 
+ 	if (!kw_fabric_spill || p->sched_class != &fair_sched_class)
+ 		return chosen;
++	/* A new thread stays with its process (fabric_thread_cpu()). */
++	if (kw_thread_home(p) >= 0)
++		return chosen;
+ 	if (cpumask_test_cpu(chosen, p->cpus_ptr) && cpu_active(chosen) && available_idle_cpu(chosen))
+ 		return chosen;
+ 	cpu = fabric_idle_on(here, chosen, prev, p->cpus_ptr);
+@@ -4031,6 +4077,7 @@ int select_task_rq(struct task_struct *p, int cpu, int *wake_flags)
+ 		cpu = p->sched_class->select_task_rq(p, cpu, *wake_flags);
+ 		if (*wake_flags & WF_FORK)
+ 			cpu = fabric_fork_spill(p, cpu, prev);
++		cpu = fabric_thread_cpu(p, cpu, prev);
+ 		if (p->sched_class == &fair_sched_class)
+ 			cpu = fabric_idle_cpu(p, cpu, prev, p->cpus_ptr, *wake_flags, true);
+ 		*wake_flags |= WF_RQ_SELECTED;
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index b35e23f93..84f2ce26e 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -11136,6 +11136,16 @@ int can_migrate_task(struct task_struct *p, struct lb_env *env)
+ 	if (p->sched_task_hot)
+ 		p->sched_task_hot = 0;
+ 
++#if defined(CONFIG_WASM) && defined(CONFIG_NUMA)
++	/* A process's threads keep to one fabric member (kw.fabric_threads). */
++	{
++		int home = kw_thread_home(p);
++
++		if (home >= 0 && cpu_to_node(env->dst_cpu) != home && cpu_to_node(env->src_cpu) == home)
++			return 0;
++	}
++#endif
++
+ 	/*
+ 	 * We do not migrate tasks that are:
+ 	 * 1) delayed dequeued unless we migrate load, or
+diff --git a/mm/memory.c b/mm/memory.c
+index 6ce6841e8..b3db088b7 100644
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -1326,6 +1326,7 @@ void kw_unit_init(struct mm_struct *mm)
+ 	spin_lock_init(&mm->kw_unit.lock);
+ 	mm->kw_unit.base = NULL;
+ 	mm->kw_unit.next = 0;
++	mm->kw_home = -1;
+ }
+ 
+ /* The mm has no users left: free the pages it never faulted in. */

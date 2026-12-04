@@ -42,6 +42,8 @@ async function machineFor(entry, name) {
  * last line is a sha256, equal to every earlier phase of the same work.
  */
 export function checkWork(digests, name, work, digest) {
+  // The sha256 of no bytes at all: the command hashed an empty result.
+  if (digest === "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") throw new Error(`${name}: the command hashed empty output, so it produced nothing to check`);
   if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error(`${name}: a measured command must end by printing the sha256 of its output (use: ... | sha256sum | cut -d" " -f1), got "${digest}"`);
   if (digests.has(work) && digests.get(work) !== digest) throw new Error(`${name}: output differs from an earlier phase of the same work "${work}"`);
   digests.set(work, digest);
@@ -52,12 +54,12 @@ export const cpuMask = (first, count) => (((1n << BigInt(count)) - 1n) << BigInt
 
 /**
  * Boot the pair and run body({ vm, sh, measure, report, cpus, perMember, masks }).
- * `self` is the calling script's import.meta.url. Returns what body returns.
+ * `self` is the calling script's import.meta.url; `disk` an image file to attach. Returns what body returns.
  * KERNEL_ARGS adds kernel arguments; PLACEMENT picks the policy (default "numa");
  * CPUS_PER_MEMBER sets the size (default 8), PAIR_MEMORY_MIB the guest RAM
  * (default 1536); GUEST_JIT=0 turns the JIT off.
  */
-export async function withPair({ self, kernelPath, manifest = "dist/node/mf-manifest.json", memoryMiB = Number(process.env.PAIR_MEMORY_MIB ?? 1536) }, body) {
+export async function withPair({ self, kernelPath, manifest = "dist/node/mf-manifest.json", memoryMiB = Number(process.env.PAIR_MEMORY_MIB ?? 1536), disk }, body) {
   const leaf = process.env.FABRIC_PAIR_LEAF && JSON.parse(process.env.FABRIC_PAIR_LEAF);
   // PAIR_POLICY adds pager policy fields as JSON, for example {"holdUs":200}.
   const policy = { placement: process.env.PLACEMENT ?? "numa", ...JSON.parse(process.env.PAIR_POLICY ?? "{}") };
@@ -144,7 +146,9 @@ export async function withPair({ self, kernelPath, manifest = "dist/node/mf-mani
   }
   try {
     const machine = await machineFor(entry, "pair_primary");
-    const vm = await machine.boot({ kernel, cpus, memoryMiB, fabric: { transport, primaryCpus: perMember,
+    // An image file attached to the primary as the guest's first disk (/dev/wda).
+    const disks = disk ? [new (await import("../../federation/cluster-disk.mjs")).ClusterFileDisk(disk)] : undefined;
+    const vm = await machine.boot({ kernel, cpus, memoryMiB, fabric: { transport, primaryCpus: perMember, ...(disks && { disks }),
       policy, bootArgs: kernelArgs, jit: process.env.GUEST_JIT !== "0", bootTimeoutMs: 600_000, log } });
     try {
       const sh = async (command, input) => {
