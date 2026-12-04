@@ -1,0 +1,71 @@
+{
+  "scope": "Local AArch64 Linux build of a browser IIFE from the pinned Module Federation runtime, runtime-core, sdk and error-codes TypeScript sources. One host, one guest vCPU, and a hardware-virtualized Linux ARM64 Docker Desktop reference. This esbuild target packages the runtime API; the workload excludes installation, the upstream tsdown package-release pipeline and cross-host paging.",
+  "method": "Run demos/fabric/mf-runtime-build.mjs once per arm per pair, guest first on odd pairs and native first on even pairs. Each fresh environment stages the same offline fixture into RAM, warms once, then runs twelve independent production builds and checks each output digest. Timing uses Linux /proc/uptime (10 ms granularity) for the entire twelve-build batch, including shell, compiler and hash process startup. Guest boot, container creation, staging and the post-run API assertions are excluded.",
+  "source": {
+    "repository": "https://github.com/module-federation/core",
+    "commit": "b554a6fa98cbf0798edd8c4dbee214866335654a",
+    "entry": "packages/runtime/src/index.ts",
+    "version": "2.9.4",
+    "files": 70
+  },
+  "linuxArm64Esbuild": {
+    "version": "0.28.1",
+    "sha256": "51e829ba36f36be6d9aea6e329ddc4f9350302339b16aaca96a3cb97f64a8ebb"
+  },
+  "fixtureSha256": "820007da481b57feda1d3cd3a3867033e852fb79a6f5b5bbf3b194f4c4da8f1d",
+  "bundle": {
+    "bytes": 75385,
+    "sha256": "c560e90f83625680acaf3bc5198a2c6713b24f33a1af84008ed8a2b844ea329f",
+    "verified": "After the twelve timed builds in each arm, the driver retrieved the emitted JavaScript, checked its SHA-256, and executed it in a fresh host JS context. createInstance reported version 2.9.4, getInstance found the same instance and loadShare returned a factory whose exported answer was 42."
+  },
+  "host": "Apple M1 Ultra Mac Studio, Node v26.12.1, Docker Desktop Linux/ARM64 29.4.1",
+  "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+  "guest": {
+    "cpus": 1,
+    "memoryMiB": 768,
+    "jit": true,
+    "worker": false,
+    "gomaxprocs": 1,
+    "jitCompiles": [
+      476,
+      459,
+      470,
+      481,
+      473
+    ],
+    "jitFailures": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "reference": {
+    "imageId": "sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2",
+    "platform": "linux/arm64",
+    "cpus": 1,
+    "cpuset": "0",
+    "memoryMiB": 768,
+    "gomaxprocs": 1
+  },
+  "rounds": 5,
+  "buildsPerTimedBatch": 12,
+  "guestBatchMs": [
+    6330,
+    6200,
+    6090,
+    6740,
+    6420
+  ],
+  "nativeBatchMs": [
+    230,
+    230,
+    240,
+    240,
+    240
+  ],
+  "guestMedianMsPerBuild": 527.5,
+  "nativeMedianMsPerBuild": 20.0,
+  "medianPairedGuestToNativeElapsedRatio": 26.96
+}
