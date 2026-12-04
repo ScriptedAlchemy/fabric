@@ -1,0 +1,105 @@
+{
+  "scope": "Physical Mac Studio M1 Ultra to one GB10 Spark over wired Ethernet. Fixed-work dirty-page ownership handoffs traverse the production Unkernel N-way JavaScript page directory. This is a transport measurement with synthetic pager participants. It does not boot a guest or test the separate GiantVM KVM protocol.",
+  "method": "Mac hosts the production routePages directory with a local upstream, a local leaf, and an independent Node peer on the Spark. The Mac source-bound en0 reported 2500Base-T full duplex. The return route on the Spark used enP7s7. Local participants used loopback sockets. Each Spark TCP connection proved a one-time HMAC challenge. SSH carried the fixed peer launch, a start signal and the exit receipt. All page traffic used a separate source-bound LAN socket with TCP_NODELAY and natural stream reads.",
+  "kernels": "No guest kernel loaded. Tests run in native Node.js on macOS and Linux ARM64.",
+  "utcStart": "2026-12-04T20:49:58Z",
+  "utcEnd": "2026-12-04T20:50:04Z",
+  "hosts": {
+    "mac": "Apple M1 Ultra, Node v26.12.1",
+    "spark": "GB10, Node v26.13.1"
+  },
+  "baseline": "6b781389d3196404681753fdf71b7953d6b3692e",
+  "current": "9e20c698b9780764081617f9b9a4519e432f3422",
+  "protocol": "On each new connection, exchange HELLO with 65536-byte page geometry. Initially load all active pages with byte 27 and grant them to the local leaf. The two leaves alternate exclusive write requests. The previous owner returns the complete dirty page on recall after writing a unique sequential 32-bit marker and its complement into the first and last four bytes. The next owner compares all 65536 bytes against its expected image. Every participant acknowledges quiescence and the Spark confirms each acquisition.",
+  "timing": "At each lane count, run baseline/current then current/baseline. One lane uses 128 full round trips. Eight lanes pipeline eight distinct pages across 16 full round trips. Each trial transfers exactly 256 dirty 64 KiB payloads (16 MiB, split evenly across wire directions). The Mac monotonic clock runs from issuing the single GO for the already connected peer until it has verified the final dirty return. Connection setup, initial grants and shutdown are excluded. meanUsPerPage is amortized time, including validation and pipeline overlap.",
+  "samples": [
+    {
+      "name": "baseline",
+      "lanes": 1,
+      "handoffs": 256,
+      "payloadBytes": 16777216,
+      "elapsedMs": 198.806,
+      "meanUsPerPage": 776.59,
+      "payloadMiBps": 80.48
+    },
+    {
+      "name": "current",
+      "lanes": 1,
+      "handoffs": 256,
+      "payloadBytes": 16777216,
+      "elapsedMs": 204.26,
+      "meanUsPerPage": 797.89,
+      "payloadMiBps": 78.33
+    },
+    {
+      "name": "current",
+      "lanes": 1,
+      "handoffs": 256,
+      "payloadBytes": 16777216,
+      "elapsedMs": 186.081,
+      "meanUsPerPage": 726.88,
+      "payloadMiBps": 85.98
+    },
+    {
+      "name": "baseline",
+      "lanes": 1,
+      "handoffs": 256,
+      "payloadBytes": 16777216,
+      "elapsedMs": 266.449,
+      "meanUsPerPage": 1040.82,
+      "payloadMiBps": 60.05
+    },
+    {
+      "name": "baseline",
+      "lanes": 8,
+      "handoffs": 256,
+      "payloadBytes": 16777216,
+      "elapsedMs": 81.858,
+      "meanUsPerPage": 319.76,
+      "payloadMiBps": 195.46
+    },
+    {
+      "name": "current",
+      "lanes": 8,
+      "handoffs": 256,
+      "payloadBytes": 16777216,
+      "elapsedMs": 84.558,
+      "meanUsPerPage": 330.31,
+      "payloadMiBps": 189.22
+    },
+    {
+      "name": "current",
+      "lanes": 8,
+      "handoffs": 256,
+      "payloadBytes": 16777216,
+      "elapsedMs": 78.008,
+      "meanUsPerPage": 304.72,
+      "payloadMiBps": 205.11
+    },
+    {
+      "name": "baseline",
+      "lanes": 8,
+      "handoffs": 256,
+      "payloadBytes": 16777216,
+      "elapsedMs": 80.252,
+      "meanUsPerPage": 313.49,
+      "payloadMiBps": 199.37
+    }
+  ],
+  "naturalFragmentDiagnostics": {
+    "method": "After all uninstrumented trials, run each width once more with one counter increment inside the dedicated frame allocation branch. Count entries by input socket. Each case receives 128 full dirty payloads from the Spark. These counts are separate from timed trials.",
+    "runs": [
+      {
+        "lanes": 1,
+        "hitCountForSpark": 5,
+        "hitCountForLoopback": 0
+      },
+      {
+        "lanes": 8,
+        "hitCountForSpark": 25,
+        "hitCountForLoopback": 0
+      }
+    ]
+  },
+  "interpretation": "Each width had one faster and one slower current run. The two eight-lane current samples delivered 189.22 and 205.11 MiB/s of verified payload. The scoped receive branch did handle actual wired fragments. These data do not establish a repeatable speedup on this link."
+}
