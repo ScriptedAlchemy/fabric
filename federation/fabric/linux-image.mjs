@@ -45,7 +45,7 @@ export function qemuArguments(arch, { kernel, initrd, root, append, cpus, memory
   return args;
 }
 
-export function serialGuest(child, { backend, signal, readyText, onConsole, cleanup }) {
+export function serialGuest(child, { backend, signal, readyText, onConsole, cleanup, stopTimeoutMs = 2000 }) {
   const ready = Promise.withResolvers();
   ready.promise.catch(() => {});
   let marker = readyText && Buffer.from(readyText), tail = Buffer.alloc(0), stderr = "", failure, stopping = false, killTimer;
@@ -53,7 +53,7 @@ export function serialGuest(child, { backend, signal, readyText, onConsole, clea
     if (stopping || child.exitCode !== null || child.signalCode !== null) return;
     stopping = true;
     child.kill("SIGTERM");
-    killTimer = setTimeout(() => child.kill("SIGKILL"), 2000);
+    killTimer = setTimeout(() => child.kill("SIGKILL"), stopTimeoutMs);
     killTimer.unref();
   };
   const fail = error => {
@@ -95,8 +95,43 @@ export function serialGuest(child, { backend, signal, readyText, onConsole, clea
   }, async stop() { stop(); await exited; } };
 }
 
+function pairArguments(pair, { kernel, initrd, root, cpus, memoryMiB, append }) {
+  if (cpus !== 40) throw new RangeError("A native KVM pair uses 40 vCPUs, 20 per member");
+  if (root !== undefined) throw new TypeError("The native KVM pair supports an initramfs root");
+  if (!Number.isSafeInteger(memoryMiB) || memoryMiB < 128 || memoryMiB > 1048576)
+    throw new RangeError("Pair RAM must be between 128 and 1048576 MiB");
+  const pathOnPrimary = value => typeof value === "string" && value.length && !value.includes("\0") && !URL.canParse(value);
+  if (!pathOnPrimary(kernel) || (initrd !== undefined && !pathOnPrimary(initrd)))
+    throw new TypeError("Pair kernel and initrd must be staged paths on the primary member");
+  const args = ["--image", kernel, "--ram-mib", String(memoryMiB), "--bootargs", append];
+  if (initrd !== undefined) args.push("--initrd", initrd);
+  for (const role of ["primary", "peer"]) {
+    const member = pair?.[role];
+    for (const [name, flag] of [["controller", "controller"], ["directory", "dir"], ["device", "device"]]) {
+      if (typeof member?.[name] !== "string" || !member[name].trim() || member[name].includes("\0"))
+        throw new TypeError(`Pair ${role} needs a ${name}`);
+      args.push(`--${role}-${flag}`, member[name]);
+    }
+    for (const [name, flag, min] of [["port", "port", 1], ["gidIndex", "gid-index", 0]]) {
+      if (member[name] === undefined) continue;
+      if (!Number.isInteger(member[name]) || member[name] < min || member[name] > 255)
+        throw new RangeError(`Invalid ${role} RDMA ${name}`);
+      args.push(`--${role}-${flag}`, String(member[name]));
+    }
+  }
+  if (pair.compression !== undefined) {
+    if (!["none", "lz4"].includes(pair.compression)) throw new RangeError("Pair compression must be none or lz4");
+    args.push("--compression", pair.compression);
+  }
+  if (pair.workerPrefix !== undefined) {
+    if (typeof pair.workerPrefix !== "string" || pair.workerPrefix.includes("\0")) throw new TypeError("Invalid workerPrefix");
+    args.push("--worker-prefix", pair.workerPrefix);
+  }
+  return args;
+}
+
 export async function runLinuxImage(options = {}) {
-  const { kernel, initrd, root, assetBase, cpus = 1, memoryMiB = 768, append = "console=hvc0", signal,
+  const { kernel, initrd, root, assetBase, kvmPair, cpus = kvmPair ? 40 : 1, memoryMiB = 768, append = kvmPair ? "console=ttyAMA0 rdinit=/init" : "console=hvc0", signal,
     readyText, onConsole, ...other } = options;
   if (Object.keys(other).length) throw new TypeError(`runLinuxImage supports one local host; unsupported options: ${Object.keys(other).join(", ")}`);
   if (!kernel) throw new TypeError("runLinuxImage needs a native Linux kernel image");
@@ -105,6 +140,15 @@ export async function runLinuxImage(options = {}) {
   if (readyText !== undefined && (typeof readyText !== "string" || !readyText)) throw new TypeError("readyText must be a nonempty string");
   if (onConsole !== undefined && typeof onConsole !== "function") throw new TypeError("onConsole must be a function");
   signal?.throwIfAborted();
+  if (kvmPair !== undefined) {
+    const args = pairArguments(kvmPair, { kernel, initrd, root, cpus, memoryMiB, append });
+    const helper = await resolveNative("kvm-pair-launcher", { base: assetBase, signal });
+    if (!helper.path) throw new FabricUnavailableError("kvm-pair", helper.reason);
+    signal?.throwIfAborted();
+    return serialGuest(spawn("python3", [helper.path, ...args]), {
+      backend: "kvm-pair", signal, readyText, onConsole, cleanup: async () => {}, stopTimeoutMs: 15000,
+    });
+  }
   let backend, executable;
   if (process.platform === "darwin" && process.arch === "arm64") {
     backend = "vz";

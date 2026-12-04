@@ -6,7 +6,7 @@
 // macOS: pager.node (Mach VM), metal-codec.node and unkernel-vz (Apple Silicon).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 const root = resolve(dirname(new URL(import.meta.url).pathname), "..");
@@ -29,6 +29,11 @@ const targets = {
       `-I${nodeInclude}`, join(root, "native/pager.cc"),
       // With libibverbs present the pager also carries pages over RDMA itself.
       ...(existsSync("/usr/include/infiniband/verbs.h") ? ["-libverbs"] : [])] },
+    ...(process.arch === "arm64" ? [{
+      name: "cluster-run", file: "cluster-run", when: "/usr/include/libfdt.h",
+      command: ["cc", "-O2", "-pthread", ...["cluster-run", "board", "vcpu", "clock", "coherence", "tlbi"]
+        .map(name => join(root, "third_party/unkernel/tools/kvm-fabric", name + ".c")), "-lfdt", "-ldl"],
+    }] : []),
     { name: "rdma-link", file: "rdma-link", when: "/usr/include/infiniband/verbs.h",
       command: ["c++", "-std=c++20", "-O2", join(root, "native/rdma-link.cc"), "-libverbs"] },
   ],
@@ -48,14 +53,20 @@ const targets = {
 
 const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) : {};
 manifest[key] = {};
+if (["darwin", "linux"].includes(process.platform)) {
+  targets.push({ name: "kvm-pair-launcher", file: "native-kvm-pair.py", source: join(root, "demos/cluster/native-kvm-pair.py") });
+}
 for (const target of targets) {
   if (target.when && !existsSync(target.when)) {
     console.log(`skip ${target.name}: ${target.when} not found`);
     continue;
   }
   const path = join(out, target.file);
-  const [compiler, ...args] = target.command;
-  execFileSync(compiler, [...args, "-o", path], { stdio: "inherit" });
+  if (target.source) copyFileSync(target.source, path);
+  else {
+    const [compiler, ...args] = target.command;
+    execFileSync(compiler, [...args, "-o", path], { stdio: "inherit" });
+  }
   if (target.entitlements) {
     execFileSync("codesign", ["--force", "--sign", "-", "--entitlements", target.entitlements, path], { stdio: "inherit" });
     execFileSync("codesign", ["--verify", "--strict", path], { stdio: "inherit" });

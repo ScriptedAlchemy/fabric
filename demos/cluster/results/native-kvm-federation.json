@@ -1,0 +1,31 @@
+{
+  "scope": "A Node host on macOS imported the machine from an HTTP Module Federation manifest and controlled a single native Linux guest on two physical ARM64 GB10s. The providers were preprovisioned and explicitly configured. This verifies the shell and CPU hotplug API, not build throughput.",
+  "method": [
+    "Build the federation and native artifacts, serve the dist directory, import machine via loadNodeRemote, and call runLinuxImage with kvmPair, 256 MiB and a serial readiness marker.",
+    "From the shell verify 0-39 online, write 0 to cpu39/online and verify 0-38, write 1 and verify 0-39. Run a taskset child on CPU39, compare its boot_id file with the parent's in /tmp, require a unique success marker then power off. Verify the monitor exited 0."
+  ],
+  "kernelSha256": "4311840cecd9f0cc217b1087d20312a76d6efd54ddfc5f15f56d24b49ecaab2e",
+  "initrdSha256": "c4771ae9a81a32eeb702a4b9698e65d14b7349c0c2021eddfd28cd6889388abb",
+  "bootId": "50848d74-dc50-4ba6-be9f-86aa7a0ec747",
+  "onlineSequence": [
+    "0-39",
+    "0-38",
+    "0-39"
+  ],
+  "childAllowedCpu": 39,
+  "readyMs": 26703,
+  "totalMs": 34378,
+  "exitCode": 0,
+  "fetched": [
+    "/node/mf-manifest.json",
+    "/node/remoteEntry.js",
+    "/node/__federation_expose_ownershipModelunkernel_remote.js",
+    "/node/nunkernel_remote.js",
+    "/node/hunkernel_remote.js",
+    "/node/__federation_expose_clusterunkernel_remote.js",
+    "/node/__federation_expose_machineunkernel_remote.js",
+    "/node/0unkernel_remote.js",
+    "/node/native/manifest.json",
+    "/node/native/darwin-arm64/native-kvm-pair.py"
+  ]
+}

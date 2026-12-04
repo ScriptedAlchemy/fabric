@@ -1,0 +1,71 @@
+{
+  "date": "2026-12-04",
+  "scope": "Physical, single DGX Spark A Linux boot controls. All 20 vCPUs run ARM64 instructions in KVM on this one provider. These runs establish shell, console, CPU topology and interrupt delivery. Cross-host coherence, cross-host interrupts and application throughput require the paired trial.",
+  "method": [
+    "Build third_party/unkernel/tools/kvm-fabric/board-run.c with board.c, vcpu.c, pthreads and libfdt for Linux arm64. Expose /dev/kvm via the existing kvm group.",
+    "Run fabric-board-run IMAGE shell.cpio.gz 20 1536 'console=ttyAMA0 earlycon=pl011,0x09000000 rdinit=/init nokaslr panic=-1'. First run the decompressed NVIDIA distribution kernel. Then run the Linux 7.3.4 guest with the Fabric SGI and TLB source commits.",
+    "Wait for the serial BusyBox shell, read boot_id and online CPU range, spawn a CPU19 child writing a fresh random nonce to /tmp/worktree, wait and read its value from the parent. Exit the shell and require a clean KVM shutdown.",
+    "On a fresh VM with an idle vCPU, initialize the KVM VGICv3, read GICD_CTLR, call fabric_gic_enable_peer, and read GICD_CTLR again."
+  ],
+  "kernels": {
+    "distribution": "10033ee9292e07311b6af3ac64ca407a17905305a645304b839c520e40cfa8d7",
+    "fabric": "b0f61c4294aeea82391c07b2507ea28fc6968e43ca473fed6d9c5e8f8b2b6d2e"
+  },
+  "initrdSha256": "c4771ae9a81a32eeb702a4b9698e65d14b7349c0c2021eddfd28cd6889388abb",
+  "guestRamMiB": 1536,
+  "vcpus": 20,
+  "hostCount": 1,
+  "runs": [
+    {
+      "kernel": "distribution",
+      "guestRelease": "7.0.0-1025-nvidia-64k",
+      "bootId": "4682899e-d157-4232-986a-fccc55ad7113",
+      "online": "0-19",
+      "childCpu": 19,
+      "childExit": 0,
+      "nonce": "d0316382cb2c885c",
+      "shutdownExit": 0
+    },
+    {
+      "kernel": "fabric",
+      "guestRelease": "7.3.4+",
+      "bootId": "c67f7cf8-a19e-44e1-9f9a-89f083e262df",
+      "online": "0-19",
+      "childCpu": 19,
+      "childExit": 0,
+      "nonce": "4d0b6d959aa4cc5f",
+      "shutdownExit": 0,
+      "sgi1rDoorbellWrites": 1581,
+      "perCpuPendingMaskReads": 1648
+    }
+  ],
+  "peerDistributorControl": {
+    "before": "0x50",
+    "after": "0x52"
+  },
+  "consoleCpuHotplug": {
+    "kernelSha256": "237947fa00baf382bdc16a2d75279204f4f1029eec068f8b60401eead661f6b7",
+    "guestRamMiB": 256,
+    "onlineInitially": "0-19",
+    "controllerCpu": 1,
+    "cpu0OfflineErrno": "EBUSY",
+    "guestDiagnostic": "GICv3: CPU0 must stay online to deliver the Fabric console interrupt",
+    "onlineAfterCpu0Veto": "0-19",
+    "onlineAfterCpu19Offline": "0-18",
+    "onlineAfterCpu19Restart": "0-19",
+    "childCpu": 19,
+    "guestCommandExit": 0,
+    "shutdownExit": 0
+  },
+  "unpatchedClusterGate": {
+    "layout": "Two KVM member processes on Spark A over local UNIX socketpairs. Each was assigned 20 native vCPUs. Spark B did not participate.",
+    "kernelSha256": "2b89a523a9768d94d63f3d3e8088638e38eb4af2ff4d1339ea3d1e129983a53e",
+    "workerSha256": "8940a0be2bf106d8349c1914202767d5f72d290f93033c9276c9bfd8e4961b8b",
+    "guestRamMiB": 256,
+    "primaryVcpusStarted": "0-19",
+    "peerVcpusStarted": 0,
+    "diagnostic": "Cannot start remote vCPU: guest kernel must advertise Fabric v1 SGI, TLBI and UART hooks (received 0)",
+    "primaryExit": 1,
+    "peerFenceExit": 125
+  }
+}

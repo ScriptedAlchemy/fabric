@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { gzipSync } from "node:zlib";
+import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
@@ -29,7 +30,7 @@ const hasSmpPatch = WebAssembly.Module.customSections(bundledModule, "unkernel.k
 const smpAssetName = hasSmpPatch ? "unkernel-smp.wasm.gz" : kernelAsset.to;
 const kernelAssets = [kernelAsset];
 if (hasSmpPatch) {
-  const { smpKernelFromBundle } = await import(join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/core.mjs"));
+  const { smpKernelFromBundle } = await import(pathToFileURL(join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/core.mjs")).href);
   kernelAssets.push({ from: kernelFile, to: smpAssetName, async transform(bytes) {
     const smp = await smpKernelFromBundle(bytes);
     if (!smp) throw new Error("The bundled SMP patch disappeared during the build");

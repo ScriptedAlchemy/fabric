@@ -1,0 +1,30 @@
+{
+  "scope": "Two physical 20-core Spark hosts, one native ARM64 KVM guest with 40 vCPUs, 256 MiB of RAM, 64 KiB pages and shared reader leases over two RoCEv2 streams. This interrupted trial establishes a raw baseline. It yields no LZ4 performance comparison.",
+  "method": "Planned four cold guest boots in raw, LZ4, LZ4, raw order. All arms use the same worker binary and patched Linux Image. The BusyBox initramfs starts demos/cluster/native-kvm-hash.sh as an unpinned workload before powering down. Each of 40 processes hashes /bin/busybox four times. Verify 160 results, the aggregate SHA-256 and CPUs observed on each host. Measure launcher wall time and both directions of each verbs stream, counting each byte once.",
+  "kernelSha256": "4311840cecd9f0cc217b1087d20312a76d6efd54ddfc5f15f56d24b49ecaab2e",
+  "initrdSha256": "01fb8c2eb6bca91e404a16eb846adbd36451e938c86f84050be6cff9627b9a5a",
+  "workerSha256": "b12d6b53dff3ba0654a2ae244a0c7dabb51f6c90c9d59652a2efcf603d0c882b",
+  "workloadSha256": "1371216924ce264b260960ed3146ec2d0b9da1efa4cb1f9d4b5a0260d4e8afec",
+  "runs": [
+    {
+      "mode": "raw",
+      "status": "passed",
+      "launchToShutdownSeconds": 49.29,
+      "launchToInitReadySeconds": 26.153,
+      "guestWorkloadSeconds": 21.11,
+      "observedWorkloadSeconds": 21.446,
+      "ramStreamBytes": 32148738648,
+      "controlStreamBytes": 272344,
+      "primaryCpuSamples": 116,
+      "peerCpuSamples": 44,
+      "verifiedHashes": 160,
+      "resultSha256": "cc5b23b15db596d209c7682f9e65a512b700cc4e8a00326cb6ee9d72b985ce7c"
+    },
+    {
+      "mode": "lz4",
+      "status": "interrupted",
+      "observation": "Both workers negotiated LZ4. Linux reported 40 CPUs and initialized ttyAMA0. The peer host restarted before guest init or workload completion. No final traffic, duration or workload verification is available."
+    }
+  ],
+  "interruption": "The previous peer journal ends without an orderly shutdown or a recorded kernel error in the trial window. Firmware reported one corrected hardware error on the new boot. The restart cause is unknown. The remaining two arms were canceled. Compression remains opt-in."
+}

@@ -1,0 +1,18 @@
+{
+  "scope": "Two physical Spark hosts and 40 native KVM vCPUs on a dedicated RoCEv2 link. This measures correctness of executable-page ownership changes.",
+  "method": "Run coherence-exec-smoke primary and peer with a connected RDMA stream on fd 0, FABRIC_KVM_EXCLUSIVE=1 and FABRIC_KVM_LZ4=0. Each of the 20 peer vCPUs calls a distinct function in the same 64 KiB guest page. Each primary vCPU replaces its matching function's instruction, synchronizes its local caches, and calls the function. Every peer vCPU calls the same virtual address again on its original physical core, with translation and instruction caching enabled. The receiving VMM performs no explicit instruction-cache flush.",
+  "kernelSha256": "07589a35dd09f6e44fa481ef39260f9430776868a0214252e72d897c19e211de",
+  "kernelDescription": "144-byte freestanding ARM64 bootstrap at fabric_exec_start through fabric_exec_end, with callable guest functions generated in coherent RAM.",
+  "hostKernel": "7.0.0-1025-nvidia-64k",
+  "guestCoresPerHost": 20,
+  "guestSharedBytes": 196608,
+  "hostPageBytes": 65536,
+  "mode": "exclusive ownership, uncompressed",
+  "peerFirstReturns": "11 through 30",
+  "primaryAndPeerFinalReturns": "29 through 48",
+  "primaryToPeerStreamBytes": 393344,
+  "peerToPrimaryStreamBytes": 262272,
+  "primaryPagesReceived": 4,
+  "peerPagesReceived": 6,
+  "workerAndBridgeExitStatuses": [0, 0, 0, 0]
+}

@@ -19,7 +19,7 @@ export { runIndependent } from "./fabric/batch.mjs";
 
 function checkExecution(options) {
   if (options?.execution === "hardware" || options?.fabric?.execution === "hardware") {
-    throw new FabricUnavailableError("native-linux-image", "use runLinuxImage() to boot a hardware VM on one host");
+    throw new FabricUnavailableError("native-linux-image", "use runLinuxImage() to boot a native Linux image");
   }
 }
 
