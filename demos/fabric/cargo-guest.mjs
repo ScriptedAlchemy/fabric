@@ -4,8 +4,9 @@
 import { inGuestRoot, mountGuestDisk } from "./disk-guest.mjs";
 
 // setup takes "disk" or "tmpfs" as $1: where the empty target directory lives.
-export const setup = `${mountGuestDisk()}
-if [ "$1" = disk ]; then rm -rf /buildroot/work/tgt; mkdir -p /buildroot/work/tgt; else mkdir -p /buildroot/work/tgt && mount -t tmpfs tmpfs /buildroot/work/tgt; fi`;
+export const setupAt = (device, root) => `${mountGuestDisk({ device, root })}
+if [ "$1" = disk ]; then rm -rf ${root}/work/tgt; mkdir -p ${root}/work/tgt; else mkdir -p ${root}/work/tgt && mount -t tmpfs tmpfs ${root}/work/tgt; fi`;
+export const setup = setupAt("/dev/wda", "/buildroot");
 
 const env = {
   PATH: "/toolchain/bin:/usr/bin:/bin",
@@ -15,4 +16,4 @@ const env = {
 };
 
 /** A shell line that runs `script` inside the build root; `prefix` goes before the shell (an affinity wrapper). */
-export const inBuildRoot = (script, prefix = "") => inGuestRoot(script, env, prefix);
+export const inBuildRoot = (script, prefix = "", root) => inGuestRoot(script, env, prefix, root);

@@ -14,9 +14,11 @@
 // SCENARIOS picks a subset ("cpu,builds"); ROUNDS repeats each arm (default 1).
 // ARMS (default "one two") may name "split" for builds: the guest is free, but each
 // build is held to one member, alternating, which is what placing whole jobs would do;
-// and "jobs": free, each build a session of its own, which the kernel places.
+// "jobs": free, each build a session of its own, which the kernel places; and "roots":
+// as split, but each member's builds run from their own copy of the disk (BUILD_DISK_B,
+// /dev/wdb), so the two members share no file, directory or file cache.
 import { readFile } from "node:fs/promises";
-import { inBuildRoot, setup as mountBuildDisk } from "./cargo-guest.mjs";
+import { inBuildRoot, setup as mountBuildDisk, setupAt } from "./cargo-guest.mjs";
 import { inGuestRoot, mountGuestDisk } from "./disk-guest.mjs";
 import { withPair } from "./local-pair.mjs";
 
@@ -54,6 +56,17 @@ libs=""
 for b in $(seq ${builds}); do for f in /work/tgt/$b/debug/*.rlib /work/tgt/$b/debug/*/*.rlib /work/tgt/$b/debug/*/*/*.rlib /work/tgt/$b/debug/*/*/*/*.rlib /work/tgt/$b/debug/*/*/*/*/*.rlib; do [ -f "$f" ] && libs="$libs $f"; done; done
 [ -n "$libs" ] || { echo "the builds produced no .rlib" >&2; exit 1; }
 sha256sum $libs | cut -d" " -f1 | sha256sum | cut -d" " -f1` },
+  // The builds scenario with a root per member. Each half prints "build index hash" for its libraries
+  // and the halves are put back in build order, so the digest is the one the other arms print.
+  roots: { diskEnv: "BUILD_DISK", secondDiskEnv: "BUILD_DISK_B", mount: `set -- tmpfs\n${mountBuildDisk}\n${setupAt("/dev/wdb", "/buildroot2")}`,
+    command: masks => [["/buildroot", masks.primary, 1], ["/buildroot2", masks.secondary, 2]].map(([root, mask, first], half) =>
+      `(${inBuildRoot(`cd /work/rspack
+for b in $(seq ${first} 2 ${builds}); do (CARGO_TARGET_DIR=/work/tgt/$b cargo build --locked --offline -p css-module-lexer >/work/tgt/log$b 2>&1 || echo failed > /work/tgt/failed$b) & done; wait
+for b in $(seq ${first} 2 ${builds}); do [ ! -e /work/tgt/failed$b ] || { echo "build $b failed:" >&2; tail -5 /work/tgt/log$b >&2; exit 1; }; done
+for b in $(seq ${first} 2 ${builds}); do n=0; for f in /work/tgt/$b/debug/*.rlib /work/tgt/$b/debug/*/*.rlib /work/tgt/$b/debug/*/*/*.rlib /work/tgt/$b/debug/*/*/*/*.rlib /work/tgt/$b/debug/*/*/*/*/*.rlib; do [ -f "$f" ] || continue; n=$((n + 1)); echo "$b $n $(sha256sum "$f" | cut -d" " -f1)"; done; done`, `/pin/pin ${mask} `, root)} > /tmp/half${half} || echo failed > /tmp/halffailed${half}) &`).join("\n") +
+      `\nwait; [ ! -e /tmp/halffailed0 ] && [ ! -e /tmp/halffailed1 ] || { echo "a half failed" >&2; exit 1; }
+[ -s /tmp/half0 ] && [ -s /tmp/half1 ] || { echo "the builds produced no .rlib" >&2; exit 1; }
+cat /tmp/half0 /tmp/half1 | sort -n -k1,1 -k2,2 | cut -d" " -f3 | sha256sum | cut -d" " -f1` },
   vitest: {
     diskEnv: "VITEST_DISK",
     mount: `${mountGuestDisk({ readOnly: true })}\nmount -t tmpfs tmpfs /buildroot/tmp`,
@@ -65,24 +78,29 @@ sha256sum $libs | cut -d" " -f1 | sha256sum | cut -d" " -f1` },
 
 const wanted = process.env.SCENARIOS?.split(",") ?? Object.keys(scenarios).filter(name => {
   const { diskEnv } = scenarios[name];
-  return !diskEnv || process.env[diskEnv];
+  return name !== "roots" && (!diskEnv || process.env[diskEnv]);
 });
 const armNames = (process.env.ARMS ?? "one two").split(" ");
 const results = [];
 let header;
 for (const name of wanted) {
-  const scenario = scenarios[name], arms = [];
-  if (!scenario) throw new Error(`Unknown scenario "${name}"`);
-  const disk = scenario.diskEnv && process.env[scenario.diskEnv];
-  if (scenario.diskEnv && !disk) throw new Error(`${name} needs ${scenario.diskEnv}`);
+  const arms = [];
+  if (!scenarios[name]) throw new Error(`Unknown scenario "${name}"`);
   for (let round = 0; round < rounds; round++) for (const arm of round % 2 ? armNames.toReversed() : armNames) {
-    arms.push(await withPair({ self: import.meta.url, kernelPath, manifest, disk }, async ({ sh, measure, report, masks, cpus, log }) => {
+    // The roots arm of builds is the same work laid out differently, so it is measured as builds.
+    const scenario = name === "builds" && arm === "roots" ? scenarios.roots : scenarios[name];
+    const disk = [scenario.diskEnv, scenario.secondDiskEnv].filter(Boolean).map(env => {
+      if (!process.env[env]) throw new Error(`${name} ${arm} needs ${env}`);
+      return process.env[env];
+    });
+    arms.push(await withPair({ self: import.meta.url, kernelPath, manifest, ...(disk.length && { disk }) }, async ({ sh, measure, report, masks, cpus, log }) => {
       await sh("cat > /tmp/pin && chmod +x /tmp/pin", new Uint8Array(await readFile(pinPath)));
       if (scenario.mount) await sh(scenario.mount);
       if (scenario.prepare) await sh(`set -- ${cpus}\n${scenario.prepare}`);
       header = report();
       let command;
-      if (scenario.inRoot) command = scenario.inRoot(`set -- ${cpus}\n${arm === "split" ? `PIN_A="/pin/pin ${masks.primary}" PIN_B="/pin/pin ${masks.secondary}"\n` : arm === "jobs" ? `PIN_A="/pin/pin job" PIN_B="/pin/pin job"\n` : ""}${scenario.script}`, arm === "one" ? `/pin/pin ${masks.primary} ` : "");
+      if (scenario.command) command = scenario.command(masks);
+      else if (scenario.inRoot) command = scenario.inRoot(`set -- ${cpus}\n${arm === "split" ? `PIN_A="/pin/pin ${masks.primary}" PIN_B="/pin/pin ${masks.secondary}"\n` : arm === "jobs" ? `PIN_A="/pin/pin job" PIN_B="/pin/pin job"\n` : ""}${scenario.script}`, arm === "one" ? `/pin/pin ${masks.primary} ` : "");
       else {
         await sh("cat > /tmp/scenario.sh", scenario.script);
         command = `${arm === "one" ? `/tmp/pin ${masks.primary} ` : ""}sh /tmp/scenario.sh ${cpus}`;
