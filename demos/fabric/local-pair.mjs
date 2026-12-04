@@ -15,10 +15,17 @@
 // names the same `work` must print the same digest. A phase that lost jobs
 // therefore fails instead of looking fast. report() carries the kernel image's
 // hash and boot arguments, so a result always says what it ran on.
+//
+// PAIR_LIVE=<file> makes any run watchable: every PAIR_LIVE_SECONDS (default 5)
+// while the guest is up, one JSON line is appended to the file on the machine
+// running the primary, saying what both members did since the last line and
+// which units they fetched most (see watch-pair.mjs). measure() cuts a line at
+// each phase's start and end, so every line belongs to one phase. The samples
+// run guest commands beside the measured one; report() says when they did.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { once } from "node:events";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -27,10 +34,10 @@ import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { nodeRemotes } from "../../federation/node.mjs";
+import { addKinds, holds, kindShares, lookInside, memberJiffies, pagerMeter, share } from "./pair-sample.mjs";
 
+export { unitBytes } from "./pair-sample.mjs";
 const log = message => process.stderr.write(`${message}\n`);
-// The pager's unit on macOS and on the 64 KiB-page Sparks: sixteen 4 KiB guest pages.
-export const unitBytes = 65536;
 
 async function machineFor(entry, name) {
   const federation = createInstance({ name, plugins: [nodeRemotes()], remotes: [{ name: "unkernel_remote", entry, type: "script" }] });
@@ -58,7 +65,9 @@ export const cpuMask = (first, count) => (((1n << BigInt(count)) - 1n) << BigInt
  * KERNEL_ARGS adds kernel arguments; PLACEMENT picks the policy (default "numa");
  * CPUS_PER_MEMBER sets the size (default 8), PAIR_MEMORY_MIB the guest RAM
  * (default 1536), PAIR_TIMEOUT_S the limit on one guest command (default 600);
- * GUEST_JIT=0 turns the JIT off.
+ * GUEST_JIT=0 turns the JIT off. PAIR_LIVE and PAIR_LIVE_SECONDS: see the top of this file.
+ * body also gets `meter`, the pair's pagerMeter, and `sample(window, { top })`,
+ * which takes a window and names its hottest units in one guest shell.
  */
 export async function withPair({ self, kernelPath, manifest = "dist/node/mf-manifest.json", memoryMiB = Number(process.env.PAIR_MEMORY_MIB ?? 1536), disk }, body) {
   const leaf = process.env.FABRIC_PAIR_LEAF && JSON.parse(process.env.FABRIC_PAIR_LEAF);
@@ -151,6 +160,7 @@ export async function withPair({ self, kernelPath, manifest = "dist/node/mf-mani
     const disks = disk ? [new (await import("../../federation/cluster-disk.mjs")).ClusterFileDisk(disk)] : undefined;
     const vm = await machine.boot({ kernel, cpus, memoryMiB, fabric: { transport, primaryCpus: perMember, ...(disks && { disks }),
       policy, bootArgs: kernelArgs, jit: process.env.GUEST_JIT !== "0", bootTimeoutMs: 600_000, log } });
+    const booted = performance.now();
     try {
       const sh = async (command, input) => {
         const result = await vm.exec("sh", ["-ec", command], { timeout: Number(process.env.PAIR_TIMEOUT_S ?? 600) * 1000, input });
@@ -159,43 +169,106 @@ export async function withPair({ self, kernelPath, manifest = "dist/node/mf-mani
       };
       assert.equal(await sh("cat /sys/devices/system/node/node0/cpulist /sys/devices/system/node/node1/cpulist"), `0-${perMember - 1}\n${perMember}-${cpus - 1}`);
       const nodeDistance = await sh("cat /sys/devices/system/node/node0/distance");
-      // user + nice + system jiffies per member, from the per-CPU lines of /proc/stat.
-      const busy = async () => (await sh("grep '^cpu[0-9]' /proc/stat")).split("\n").reduce((sum, line) => {
-        const [name, user, nice, system] = line.split(/\s+/);
-        sum[Number(name.slice(3)) < perMember ? 0 : 1] += Number(user) + Number(nice) + Number(system);
-        return sum;
-      }, [0, 0]);
-      const digests = new Map();
-      /**
-       * Time `command` and count the pages both pagers fetched for it. Its
-       * last output line must be the sha256 of its work; phases sharing
-       * `work` must agree on it. `hottest` also returns that many hot pages.
-       * `faultOffsets` asks both pagers for a four-byte histogram of those pages.
-       */
-      async function measure(name, command, { work = name, hottest, faultOffsets = false } = {}) {
-        if (typeof faultOffsets !== "boolean") throw new TypeError("Expected a boolean faultOffsets option");
-        const options = { hottest, ...(faultOffsets && { faultOffsets }) };
-        const [before, busyBefore, started] = [await vm.fabric.stats(options), await busy(), performance.now()];
-        const digest = (await sh(command)).split("\n").at(-1);
-        const seconds = Math.round((performance.now() - started) / 10) / 100;
-        const [after, busyAfter] = [await vm.fabric.stats(options), await busy()];
-        checkWork(digests, name, work, digest);
-        const sides = [after.primary, after.secondary], both = key => sides.reduce((n, side) => n + Number(side?.[key] ?? 0), 0);
-        const delta = key => both(key) - [before.primary, before.secondary].reduce((n, side) => n + Number(side?.[key] ?? 0), 0);
-        return { phase: name, work, digest, seconds, waits: delta("waited"), waitSeconds: Math.round(delta("waitNs") / 1e7) / 100,
-          sentMiB: Math.round(delta("wireBytesSent") / 1048576), readFaults: both("readFaults"), writeFaults: both("writeFaults"),
-          busyJiffies: busyAfter.map((n, i) => n - busyBefore[i]),
-          ...(hottest && { hottest: sides.flatMap(side => side.hottest ?? []) }),
-          ...(faultOffsets && { faultOffsets: sides.map(side => side.faultOffsets) }) };
+      const busy = async () => memberJiffies(await sh("grep '^cpu[0-9]' /proc/stat"), perMember);
+      // The only reader of the pagers' counters: their fault counts reset on every read.
+      const meter = pagerMeter(options => vm.fabric.stats(options));
+      // Take a window now, in call order, then look inside the guest. One shell
+      // reads /proc/kw_what at a time: it holds one page number for every reader.
+      let sampling = Promise.resolve();
+      const sample = (window, options) => {
+        const taken = window.take();
+        const job = sampling.then(async () => lookInside(await taken, sh, { perMember, ...options }));
+        sampling = job.catch(() => {});
+        return job;
+      };
+      const liveSeconds = Number(process.env.PAIR_LIVE_SECONDS ?? 5);
+      const live = process.env.PAIR_LIVE && await liveSampler({ path: process.env.PAIR_LIVE, seconds: liveSeconds, meter, sample, booted, log,
+        start: { script: fileURLToPath(self), cpus, perMember, transport: !remote ? "unix" : vm.fabric.transport.kind } });
+      try {
+        const digests = new Map();
+        /**
+         * Time `command` and count the pages both pagers fetched for it. Its
+         * last output line must be the sha256 of its work; phases sharing
+         * `work` must agree on it. `hottest` also returns that many hot pages
+         * of each side. `faultOffsets` asks both pagers for a four-byte
+         * histogram of the pages they report as hot.
+         */
+        async function measure(name, command, { work = name, hottest, faultOffsets = false } = {}) {
+          if (typeof faultOffsets !== "boolean") throw new TypeError("Expected a boolean faultOffsets option");
+          // The live file's phase starts and ends at the reads next to this window's.
+          live?.cut(name);
+          const window = await meter.open({ faultOffsets });
+          const [busyBefore, started] = [await busy(), performance.now()];
+          const digest = (await sh(command)).split("\n").at(-1);
+          const seconds = Math.round((performance.now() - started) / 10) / 100;
+          const closed = window.close();
+          live?.cut(null);
+          const [counts, busyAfter] = [await closed, await busy()];
+          checkWork(digests, name, work, digest);
+          return { phase: name, work, digest, seconds, waits: counts.waited, waitSeconds: Math.round(counts.waitNs / 1e7) / 100,
+            sentMiB: Math.round(counts.wireBytesSent / 1048576), readFaults: counts.readFaults, writeFaults: counts.writeFaults,
+            busyJiffies: busyAfter.map((n, i) => n - busyBefore[i]),
+            ...(hottest && { hottest: counts.hottest.flatMap(side => side.slice(0, hottest)) }),
+            ...(faultOffsets && { faultOffsets: counts.faultOffsets }) };
+        }
+        const report = () => ({ kernel: { path: kernelPath, sha256: createHash("sha256").update(kernel).digest("hex") }, kernelArgs: kernelArgs.join(" "),
+          policy, guest: { cpus, perMember, memoryMiB, transport: !remote ? "unix" : `${vm.fabric.transport.kind} ${vm.fabric.transport.paging ?? "streams"} to ${address}`, jit: process.env.GUEST_JIT !== "0", nodeDistance },
+          // Live samples run guest shells beside the measured commands.
+          ...(live && { liveSampleSeconds: liveSeconds }) });
+        const result = await body({ vm, sh, measure, report, meter, sample, cpus, perMember, log,
+          masks: { primary: cpuMask(0, perMember), secondary: cpuMask(perMember, perMember) } });
+        await live?.stop();
+        return result;
+      } catch (error) {
+        // No last look inside a guest that may have stopped answering.
+        await live?.stop({ last: false });
+        throw error;
       }
-      const report = () => ({ kernel: { path: kernelPath, sha256: createHash("sha256").update(kernel).digest("hex") }, kernelArgs: kernelArgs.join(" "),
-        policy, guest: { cpus, perMember, memoryMiB, transport: !remote ? "unix" : `${vm.fabric.transport.kind} ${vm.fabric.transport.paging ?? "streams"} to ${address}`, jit: process.env.GUEST_JIT !== "0", nodeDistance } });
-      return await body({ vm, sh, measure, report, cpus, perMember, log,
-        masks: { primary: cpuMask(0, perMember), secondary: cpuMask(perMember, perMember) } });
     } finally { await vm.stop(); }
   } finally {
     // A child ended by a signal has a signalCode and no exitCode.
     await new Promise(done => child.exitCode !== null || child.signalCode !== null ? done() : (child.once("exit", done), setTimeout(() => child.kill("SIGKILL"), 5000)));
     await rm(work, { recursive: true, force: true });
   }
+}
+
+/**
+ * The PAIR_LIVE file: a start line, then one line per interval of what both
+ * members did, cut every `seconds` and whenever cut() names the next phase.
+ */
+async function liveSampler({ path, seconds, meter, sample, booted, log, start }) {
+  const window = await meter.open();
+  let { busy, kwmove, at: last } = await sample(window, { top: 0 });
+  let phase = null, stopped = false, timer, chain = Promise.resolve();
+  const write = record => appendFile(path, JSON.stringify(record) + "\n");
+  const round = (n, places) => Math.round(n * 10 ** places) / 10 ** places;
+  await write({ type: "start", at: new Date().toISOString(), seconds, ...start });
+  const schedule = () => { timer = setTimeout(() => cut(phase), seconds * 1000); };
+  // End the current interval with a read now and start `next`; the line is written once the guest has been asked about it.
+  function cut(next) {
+    clearTimeout(timer);
+    if (stopped) return chain;
+    const taken = sample(window, { top: 10 }), interval = phase;
+    phase = next;
+    chain = chain.then(async () => {
+      const s = await taken, faults = s.readFaults + s.writeFaults;
+      const record = { type: "sample", t: round((s.at - booted) / 1000, 1), dt: round((s.at - last) / 1000, 2), phase: interval,
+        faults, readFaults: s.readFaults, writeFaults: s.writeFaults, waits: s.waited, waitUs: s.waited ? round(s.waitNs / s.waited / 1000, 1) : 0,
+        sentMiB: round(s.wireBytesSent / 1048576, 2), busyJiffies: s.busy.map((n, i) => n - busy[i]),
+        kwmove: Object.fromEntries(Object.entries(s.kwmove).map(([key, value]) => [key, value - (kwmove[key] ?? 0)])),
+        top: s.units.map(unit => ({ unit: unit.page, share: share(unit.faults, faults), faults: unit.faults, ...(unit.pages && { holds: holds(unit.pages) }) })),
+        kinds: kindShares(addKinds({}, s.units), faults) };
+      [busy, kwmove, last] = [s.busy, s.kwmove, s.at];
+      await write(record);
+    }).catch(error => log(`[live] sample failed: ${error.message}`));
+    schedule();
+    return chain;
+  }
+  schedule();
+  return { cut, async stop({ last = true } = {}) {
+    if (last) await cut(phase);
+    stopped = true;
+    clearTimeout(timer);
+    await write({ type: "stop", t: round((performance.now() - booted) / 1000, 1) }).catch(() => {});
+  } };
 }
