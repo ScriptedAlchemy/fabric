@@ -127,14 +127,14 @@ index 97b2921e4..6ce6841e8 100644
 +/*
 + * A fabric guest's hosts trade memory in 64 KiB units of sixteen guest pages,
 + * one writer at a time. Two processes on different hosts that each own a page
-+ * of one unit pull it back and forth. With kw.fabric_units=1 every anonymous
++ * of one unit pull it back and forth. Unless kw.fabric_units=0, every anonymous
 + * page a process faults in comes from a unit that holds only that mm's pages:
 + * the first fault allocates and zeroes a whole unit, later faults take its
 + * remaining pages in order. Fork's copies of pinned pages keep the ordinary
 + * allocator (they are charged to the parent), as do VMA memory policies.
 + */
 +#define KW_UNIT_ORDER	4
-+static bool kw_fabric_units __ro_after_init;
++static bool kw_fabric_units __ro_after_init = true;
 +
 +static int __init kw_fabric_units_param(char *arg)
 +{
@@ -211,7 +211,7 @@ index 97b2921e4..6ce6841e8 100644
 +	struct folio *folio;
 +	struct page *page;
 +
-+	page = kw_fabric_units ? kw_unit_page(mm) : NULL;
++	page = kw_fabric_units && nr_online_nodes > 1 ? kw_unit_page(mm) : NULL;
 +	if (!page)
 +		return folio_prealloc(mm, vma, addr, need_zero);
 +	folio = page_folio(page);

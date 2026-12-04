@@ -27,8 +27,8 @@ index d6b5f1cca..5f6f13a6c 100644
  		this_cpu_inc(kw_move_stats.policy_hysteresis);
  }
  
-+/* kw.fabric_spill=1: a fork child with no idle CPU on its member starts on another member. */
-+bool kw_fabric_spill __read_mostly;
++/* A fork child with no idle CPU on its member starts on another member; kw.fabric_spill=0 turns it off. */
++bool kw_fabric_spill __read_mostly = true;
 +
 +static int __init kw_fabric_spill_setup(char *s)
 +{
@@ -72,7 +72,7 @@ index 489a60b01..59a5aa94f 100644
 +/*
 + * A fork child has no memory of its own yet, so now is the cheap time to
 + * send it to another member; once it runs, moving it drags its memory after
-+ * it one unit at a time. With kw.fabric_spill=1, a child that Linux would
++ * it one unit at a time. Unless kw.fabric_spill=0, a child that Linux would
 + * queue behind other work goes to an idle CPU of its own member if there is
 + * one, else to an idle CPU of another member. Meant for use with a member
 + * distance above 30 (kw.numa_distance), where Linux no longer spreads forks

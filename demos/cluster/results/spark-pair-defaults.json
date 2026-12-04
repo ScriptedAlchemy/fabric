@@ -1,0 +1,281 @@
+{
+ "scope": "The consolidated NUMA residency kernel with no boot arguments, on the two ASUS GX10 Sparks at 20+20 vCPUs, one 4096 MiB wasm32 guest, JIT, direct RDMA paging with a 200 us page hold. The stage and the build disk copy are on the shared NVMe-over-TCP volume. Also the one experiment dropped before consolidating.",
+ "method": "On the first Spark: demos/fabric/independent-jobs.mjs with JOB_ROUNDS=6 (arms one, two, two, one) then demos/fabric/cargo-build.mjs (arms one, two, two, two, one), PAIR_POLICY={\"holdUs\":200}, no KERNEL_ARGS. The dropped experiment ran cargo-build.mjs six free arms with kw.fabric_exec_home=1 and six without, on one kernel with the other four switches given explicitly.",
+ "kernels": {
+  "consolidated": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e",
+  "execHomeExperiment": "13d2299f0b5393c8abdcede6f29d4495cc519671d20172c5af6aac0632594e00"
+ },
+ "consolidated": {
+  "independentJobs": [
+   {
+    "arm": "one",
+    "seconds": 6.5,
+    "waits": 23944,
+    "waitSeconds": 2.28,
+    "sentMiB": 760,
+    "busyJiffies": [
+     11995,
+     0
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 6.67,
+    "waits": 48184,
+    "waitSeconds": 6.17,
+    "sentMiB": 1580,
+    "busyJiffies": [
+     5879,
+     6224
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 4.27,
+    "waits": 50437,
+    "waitSeconds": 4.98,
+    "sentMiB": 1684,
+    "busyJiffies": [
+     5636,
+     6026
+    ]
+   },
+   {
+    "arm": "one",
+    "seconds": 6.29,
+    "waits": 26547,
+    "waitSeconds": 2.74,
+    "sentMiB": 844,
+    "busyJiffies": [
+     11642,
+     0
+    ]
+   }
+  ],
+  "cargo": [
+   {
+    "arm": "one",
+    "seconds": 35.99,
+    "waits": 4814,
+    "waitSeconds": 0.38,
+    "sentMiB": 155,
+    "busyJiffies": [
+     3653,
+     0
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 13.55,
+    "waits": 466410,
+    "waitSeconds": 26.6,
+    "sentMiB": 15397,
+    "busyJiffies": [
+     4994,
+     594
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 15.61,
+    "waits": 457317,
+    "waitSeconds": 24.33,
+    "sentMiB": 15026,
+    "busyJiffies": [
+     5496,
+     835
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 13.34,
+    "waits": 421790,
+    "waitSeconds": 20.59,
+    "sentMiB": 13840,
+    "busyJiffies": [
+     5219,
+     590
+    ]
+   },
+   {
+    "arm": "one",
+    "seconds": 9.55,
+    "waits": 3391,
+    "waitSeconds": 0.31,
+    "sentMiB": 113,
+    "busyJiffies": [
+     3777,
+     4
+    ]
+   }
+  ]
+ },
+ "execHomeExperiment": {
+  "on": [
+   {
+    "arm": "two",
+    "seconds": 29.93,
+    "waits": 437607,
+    "waitSeconds": 25.67,
+    "sentMiB": 14368,
+    "busyJiffies": [
+     5331,
+     795
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 16.76,
+    "waits": 779358,
+    "waitSeconds": 50.84,
+    "sentMiB": 25836,
+    "busyJiffies": [
+     5249,
+     1392
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 14.51,
+    "waits": 462859,
+    "waitSeconds": 23.94,
+    "sentMiB": 15229,
+    "busyJiffies": [
+     5266,
+     621
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 13.38,
+    "waits": 435025,
+    "waitSeconds": 23.8,
+    "sentMiB": 14212,
+    "busyJiffies": [
+     5037,
+     1100
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 19.11,
+    "waits": 553699,
+    "waitSeconds": 43.01,
+    "sentMiB": 18198,
+    "busyJiffies": [
+     6413,
+     827
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 12.61,
+    "waits": 256360,
+    "waitSeconds": 13.24,
+    "sentMiB": 8404,
+    "busyJiffies": [
+     4618,
+     406
+    ]
+   }
+  ],
+  "off": [
+   {
+    "arm": "two",
+    "seconds": 21.69,
+    "waits": 932287,
+    "waitSeconds": 41.75,
+    "sentMiB": 30896,
+    "busyJiffies": [
+     4872,
+     1046
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 13.27,
+    "waits": 316299,
+    "waitSeconds": 17.88,
+    "sentMiB": 10380,
+    "busyJiffies": [
+     4853,
+     854
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 11.75,
+    "waits": 135829,
+    "waitSeconds": 7.23,
+    "sentMiB": 4421,
+    "busyJiffies": [
+     4641,
+     224
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 12.28,
+    "waits": 252884,
+    "waitSeconds": 10.74,
+    "sentMiB": 8296,
+    "busyJiffies": [
+     4034,
+     428
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 15.35,
+    "waits": 409930,
+    "waitSeconds": 28.92,
+    "sentMiB": 13454,
+    "busyJiffies": [
+     5796,
+     672
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 12.22,
+    "waits": 241303,
+    "waitSeconds": 11,
+    "sentMiB": 7903,
+    "busyJiffies": [
+     4210,
+     305
+    ]
+   }
+  ],
+  "pinned": [
+   {
+    "arm": "one",
+    "seconds": 9.33,
+    "waits": 4066,
+    "waitSeconds": 0.2,
+    "sentMiB": 132,
+    "busyJiffies": [
+     3578,
+     0
+    ]
+   },
+   {
+    "arm": "one",
+    "seconds": 9.48,
+    "waits": 6032,
+    "waitSeconds": 0.41,
+    "sentMiB": 193,
+    "busyJiffies": [
+     3715,
+     0
+    ]
+   }
+  ],
+  "verdict": "Dropped. An exec moved to an idle CPU of the first member when it had one. Free builds took 12.6-29.9 s with it against 11.8-21.7 s without, and the 40 s run it was meant to prevent did not recur in either set."
+ },
+ "reading": [
+  "With no boot arguments the forty jobs took 4.3 and 6.7 s over both Sparks against 6.3 and 6.5 s on one, and the free cargo build 13.3-15.6 s against 9.6 s pinned: the defaults behave as the explicit switches did.",
+  "The first pinned cargo arm took 36.0 s with almost no page fetches; it was the first read of the build disk from the shared volume after the stage moved there.",
+  "Two arms per job configuration. The jobs result is noisier here than in spark-pair-rdma.json."
+ ]
+}

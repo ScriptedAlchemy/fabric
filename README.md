@@ -318,6 +318,19 @@ When the saved guest still has offline CPUs, supply a destination worker for eac
 
 **Guest RAM.** The published SMP bundle uses a 32-bit Wasm memory, so one guest stops at 4 GiB. `scripts/build-kernel.sh --numa-memory64` builds a wasm64 kernel that booted with 16 GiB. The tested Node versions accept up to 16 GiB per shared memory64. Unkernel currently boots a guest on one Wasm memory. Node can reserve multiple banks in one module: `node demos/fabric/memory-banks.mjs 200 16` tests shared Wasm atomics at the boundaries of a 200 GiB address space. It requires WABT’s `wat2wasm`. [Guest RAM measurements](demos/cluster/BENCHMARKS.md#guest-ram-beyond-4-gib)
 
+### How the guest keeps work on one host
+
+Hosts trade guest memory in 64 KiB units, and a unit can be written on one host at a time. A unit that tasks on two hosts both write moves back and forth on every write, so the NUMA fabric kernels (`--numa`, `--numa-residency`, `--numa-residency-memory64`, `--fabric-group`) arrange for that to be rare. All of it is on by default:
+
+- A task's kernel stack and its `task_struct` each fill a unit of their own, and so do each CPU's emulator state and each host's allocator bookkeeping.
+- A process takes its anonymous memory in whole units, so two processes never share one. `kw.fabric_units=0` turns this off.
+- Linux treats the hosts as far apart (distance 40) and no longer places new processes or wake-ups across them. A fork child goes to another host only when its own has no idle CPU, which is the one moment a move costs no memory. `kw.numa_distance=20` and `kw.fabric_spill=0` restore Linux's own spreading.
+- A process with threads keeps them all on the host where it made its first: threads share one address space. `kw.fabric_threads=0` turns this off. A multi-threaded program therefore uses one host's CPUs.
+
+Pass a kernel argument through the fabric option `bootArgs: ["kw.fabric_units=0"]`. `/proc/kw_what` names what a page frame holds, `demos/fabric/hot-pages.mjs` and `demos/fabric/what-is-hot.mjs` list the units two hosts fetch from each other most, and `/proc/kwmove` counts `fork_spills`, `thread_kept`, `unit_refills` and `unit_fallbacks`.
+
+On two DGX Sparks at 20+20 vCPUs over direct RDMA with the 200 µs hold, forty independent CPU-bound jobs finished in a median 4.2 s against 6.5 to 8.1 s on one Spark ([record](demos/cluster/results/spark-pair-rdma.json)). A cold Cargo build of one Rspack crate, which is mostly serial, took 12 to 16 s left free in most runs against 9.3 to 9.6 s pinned to one Spark, and 38 to 40 s before these changes ([record](demos/cluster/results/spark-pair-cargo.json), [defaults](demos/cluster/results/spark-pair-defaults.json)). A job that fits one host is still fastest on one host.
+
 ### Lend a quiesced region
 
 The Node remote exposes `serveQuiescentMemory` and `openMetalCodec` through `./memory`. A lender stops every local read, write and growth of a shared Wasm memory, then lends it to one Linux pager. The borrower faults pages in on demand. At `pager.close()` the lender revokes every grant, stages the dirty pages and copies them back only after the last revocation succeeds. A connection lost midway leaves the lent memory exactly as it was ([test](test/memory-provider.test.mjs)).

@@ -8,13 +8,13 @@ index 6659a2ef8..1f2faabf7 100644
  static unsigned int kw_split_cpu __initdata;
 +/*
 + * kw.numa_distance=N: how far apart Linux takes two members to be (the
-+ * default is 20). Above 30 it stops placing forks, execs and wake-ups
++ * default is 40). Above 30 it stops placing forks, execs and wake-ups
 + * across members. The periodic and new-idle balancers still move running
 + * tasks across, and each one then pulls its memory after it a 64 KiB unit
 + * at a time; pair it with kw.fabric_spill so a full member sheds at fork.
 + */
 +#include <linux/numa_memblks.h>
-+static unsigned int kw_distance __initdata;
++static unsigned int kw_distance __initdata = 40;
 +
 +static int __init kw_numa_distance(char *s)
 +{

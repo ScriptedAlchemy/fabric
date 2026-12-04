@@ -30,8 +30,8 @@ index 5f6f13a6c..c49049402 100644
  }
  __setup("kw.fabric_spill=", kw_fabric_spill_setup);
  
-+/* kw.fabric_threads=1: a process's threads all run on the member where it made its first. */
-+bool kw_fabric_threads __read_mostly;
++/* A process's threads all run on the member where it made its first; kw.fabric_threads=0 turns it off. */
++bool kw_fabric_threads __read_mostly = true;
 +
 +static int __init kw_fabric_threads_setup(char *s)
 +{
@@ -104,7 +104,7 @@ index 59a5aa94f..f51c307bb 100644
 +/*
 + * Threads share one address space. On different members every write one
 + * makes to memory another uses moves a 64 KiB unit between hosts, which no
-+ * layout can avoid. With kw.fabric_threads=1 a process that has threads
++ * layout can avoid. Unless kw.fabric_threads=0, a process that has threads
 + * keeps them all on the member where it made its first one; returns that
 + * member, or -1 for a single-threaded task, a kernel thread, or the rule off.
 + */
