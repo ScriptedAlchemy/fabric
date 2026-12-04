@@ -1,0 +1,383 @@
+{
+ "scope": "Whole-unit task structures (fabric-task-unit.patch) and what the members still fetch. Local runs are one guest over two endpoints on a Mac (unix transport, 8+8 vCPUs, 1536 MiB, JIT). Two-machine runs are a Mac primary and one ASUS GX10 Spark secondary over wired Ethernet, plain TCP, about 0.8 ms round trip: not the Spark pair and not RDMA, so their seconds do not predict the Sparks.",
+ "method": "Local: demos/fabric/hot-pages.mjs, four alternating pairs of two kernels built from one tree with and without the patch (TASK_UNIT=0), all three boot switches on. Two machines: demos/fabric/independent-jobs.mjs on the patched kernel, switches on and off alternately, two runs each. Attribution: demos/fabric/what-is-hot.mjs, one local run per configuration, read while the jobs ran.",
+ "kernels": {
+  "withoutTaskUnit": "2d66b13e0bff0b24da7fcaab05e05208871a35267fd10e8d20cc56a77881536e",
+  "withTaskUnit": "659ebaee1555e0a5203e914c0615acf44c103750b44eac98ed2007a30cb27bcc"
+ },
+ "bootSwitches": "kw.fabric_units=1 kw.numa_distance=40 kw.fabric_spill=1",
+ "localPairs": {
+  "withoutTaskUnit": [
+   {
+    "oneSeconds": 1.59,
+    "twoSeconds": 3.53,
+    "twoFetchFaults": 106598
+   },
+   {
+    "oneSeconds": 1.5,
+    "twoSeconds": 3.44,
+    "twoFetchFaults": 106920
+   },
+   {
+    "oneSeconds": 1.46,
+    "twoSeconds": 3.67,
+    "twoFetchFaults": 131978
+   },
+   {
+    "oneSeconds": 1.46,
+    "twoSeconds": 3.3,
+    "twoFetchFaults": 98270
+   }
+  ],
+  "withTaskUnit": [
+   {
+    "oneSeconds": 1.49,
+    "twoSeconds": 2.08,
+    "twoFetchFaults": 57439
+   },
+   {
+    "oneSeconds": 1.61,
+    "twoSeconds": 1.96,
+    "twoFetchFaults": 50060
+   },
+   {
+    "oneSeconds": 1.5,
+    "twoSeconds": 2.55,
+    "twoFetchFaults": 71432
+   },
+   {
+    "oneSeconds": 1.52,
+    "twoSeconds": 2.68,
+    "twoFetchFaults": 80657
+   }
+  ]
+ },
+ "twoMachines": {
+  "switchesOn": [
+   [
+    {
+     "arm": "one",
+     "seconds": 2.38,
+     "waits": 6942,
+     "waitSeconds": 6.56,
+     "sentMiB": 247,
+     "busyJiffies": [
+      1374,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 12.33,
+     "waits": 67956,
+     "waitSeconds": 69.96,
+     "sentMiB": 2303,
+     "busyJiffies": [
+      2099,
+      1302
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 10.4,
+     "waits": 60090,
+     "waitSeconds": 62.3,
+     "sentMiB": 2031,
+     "busyJiffies": [
+      2176,
+      1942
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 2.53,
+     "waits": 7844,
+     "waitSeconds": 7.19,
+     "sentMiB": 314,
+     "busyJiffies": [
+      1331,
+      0
+     ]
+    }
+   ],
+   [
+    {
+     "arm": "one",
+     "seconds": 4.83,
+     "waits": 16480,
+     "waitSeconds": 15.02,
+     "sentMiB": 597,
+     "busyJiffies": [
+      1949,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 11.84,
+     "waits": 62404,
+     "waitSeconds": 64.81,
+     "sentMiB": 2115,
+     "busyJiffies": [
+      2222,
+      1481
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 13.31,
+     "waits": 67715,
+     "waitSeconds": 68.04,
+     "sentMiB": 2281,
+     "busyJiffies": [
+      2175,
+      1458
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 2.85,
+     "waits": 7868,
+     "waitSeconds": 7.4,
+     "sentMiB": 305,
+     "busyJiffies": [
+      1375,
+      0
+     ]
+    }
+   ]
+  ],
+  "switchesOff": [
+   [
+    {
+     "arm": "one",
+     "seconds": 5.35,
+     "waits": 16747,
+     "waitSeconds": 16.83,
+     "sentMiB": 626,
+     "busyJiffies": [
+      1746,
+      5
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 20.22,
+     "waits": 102128,
+     "waitSeconds": 104.02,
+     "sentMiB": 3437,
+     "busyJiffies": [
+      2127,
+      1933
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 34.4,
+     "waits": 182954,
+     "waitSeconds": 198.28,
+     "sentMiB": 6740,
+     "busyJiffies": [
+      4094,
+      2427
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 4.6,
+     "waits": 18192,
+     "waitSeconds": 18.15,
+     "sentMiB": 643,
+     "busyJiffies": [
+      1964,
+      6
+     ]
+    }
+   ],
+   [
+    {
+     "arm": "one",
+     "seconds": 5.02,
+     "waits": 17609,
+     "waitSeconds": 16.32,
+     "sentMiB": 603,
+     "busyJiffies": [
+      1777,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 23.32,
+     "waits": 124699,
+     "waitSeconds": 124.15,
+     "sentMiB": 4322,
+     "busyJiffies": [
+      2684,
+      1849
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 20.04,
+     "waits": 94527,
+     "waitSeconds": 98.54,
+     "sentMiB": 3321,
+     "busyJiffies": [
+      3186,
+      1666
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 9.02,
+     "waits": 31491,
+     "waitSeconds": 29.01,
+     "sentMiB": 1107,
+     "busyJiffies": [
+      2095,
+      10
+     ]
+    }
+   ]
+  ]
+ },
+ "whatIsHot": {
+  "defaultSwitchesOff": {
+   "fetchFaults": 111129,
+   "top25Share": 99.2,
+   "kinds": [
+    {
+     "name": "anon",
+     "share": 59.1
+    },
+    {
+     "name": "kernel (unnamed)",
+     "share": 23.8
+    },
+    {
+     "name": "free",
+     "share": 11.8
+    },
+    {
+     "name": "reserved",
+     "share": 4.3
+    },
+    {
+     "name": "slab task_struct",
+     "share": 0.1
+    },
+    {
+     "name": "slab kmalloc-64",
+     "share": 0
+    },
+    {
+     "name": "slab kmalloc-16",
+     "share": 0
+    },
+    {
+     "name": "slab kmalloc-128",
+     "share": 0
+    },
+    {
+     "name": "slab kmalloc-96",
+     "share": 0
+    },
+    {
+     "name": "slab kmem_cache_node",
+     "share": 0
+    },
+    {
+     "name": "slab pool_workqueue",
+     "share": 0
+    },
+    {
+     "name": "slab maple_node",
+     "share": 0
+    }
+   ]
+  },
+  "switchesOnWithoutTaskUnit": {
+   "fetchFaults": 175738,
+   "top25Share": 82.6,
+   "kinds": [
+    {
+     "name": "reserved",
+     "share": 34.2
+    },
+    {
+     "name": "slab task_struct",
+     "share": 22
+    },
+    {
+     "name": "slab pool_workqueue",
+     "share": 12.8
+    },
+    {
+     "name": "slab sighand_cache",
+     "share": 7.3
+    },
+    {
+     "name": "file rootfs",
+     "share": 3
+    },
+    {
+     "name": "pagetable",
+     "share": 0.9
+    },
+    {
+     "name": "kernel (unnamed)",
+     "share": 0.8
+    },
+    {
+     "name": "free",
+     "share": 0.6
+    },
+    {
+     "name": "slab mm_struct",
+     "share": 0.5
+    },
+    {
+     "name": "slab signal_cache",
+     "share": 0.5
+    }
+   ]
+  },
+  "switchesOnWithTaskUnit": {
+   "fetchFaults": 142511,
+   "top25Share": 75.2,
+   "kinds": [
+    {
+     "name": "reserved",
+     "share": 60.3
+    },
+    {
+     "name": "file rootfs",
+     "share": 11.9
+    },
+    {
+     "name": "kernel (unnamed)",
+     "share": 1.6
+    },
+    {
+     "name": "slab mm_struct",
+     "share": 1
+    },
+    {
+     "name": "free",
+     "share": 0.3
+    },
+    {
+     "name": "pagetable",
+     "share": 0.1
+    }
+   ]
+  }
+ },
+ "reading": [
+  "Locally the patch won all four pairs: sixteen jobs over two members took 1.96-2.68 s against 3.30-3.67 s, with 50-81 thousand fetch faults against 98-132 thousand. One member alone took 1.5-1.6 s.",
+  "Across the Mac and the Spark, sixteen jobs took 10.4-13.3 s with the switches on; see twoMachines for the runs with them off. The Mac alone took 2.4-4.8 s.",
+  "Before the patch two units holding task_struct slabs carried about 40% of the fetches. After it no slab cache is above 1%; the largest remaining unit mixes page cache with early boot allocations, and about 30% is static kernel data.",
+  "The attribution splits a unit's fetches evenly over its sixteen pages and is one run per configuration."
+ ]
+}

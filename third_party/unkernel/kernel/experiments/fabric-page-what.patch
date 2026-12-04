@@ -1,0 +1,127 @@
+diff --git a/arch/wasm/kernel/Makefile b/arch/wasm/kernel/Makefile
+index b772b6c7a..b1780ee21 100644
+--- a/arch/wasm/kernel/Makefile
++++ b/arch/wasm/kernel/Makefile
+@@ -3,6 +3,7 @@
+ extra-y += vmlinux.lds
+ 
+ obj-y += cpu.o
++obj-$(CONFIG_NUMA) += kw_what.o
+ obj-y += entry.o
+ obj-y += head.o
+ obj-y += irq.o
+diff --git a/arch/wasm/kernel/kw_what.c b/arch/wasm/kernel/kw_what.c
+new file mode 100644
+index 000000000..c9b808a20
+--- /dev/null
++++ b/arch/wasm/kernel/kw_what.c
+@@ -0,0 +1,109 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * /proc/kw_what: what a physical page is used for right now. Write a page
++ * frame number, read one line back. A fabric guest's hosts report which
++ * 64 KiB units they fetch from each other most; this names what the kernel
++ * keeps there, so the unit can be given to one host or split up.
++ *
++ *   stack pid <n> comm <name> cpu <n>   a task's kernel stack
++ *   slab <cache>                        objects of that cache
++ *   file <fs> ino <n> <name>            page cache of that file
++ *   anon | pagetable | free | reserved | kernel
++ */
++#include <linux/dcache.h>
++#include <linux/fs.h>
++#include <linux/mm.h>
++#include <linux/mutex.h>
++#include <linux/pagemap.h>
++#include <linux/proc_fs.h>
++#include <linux/sched/signal.h>
++#include <linux/sched/task_stack.h>
++#include <linux/uaccess.h>
++#include "../../../mm/slab.h"
++
++static DEFINE_MUTEX(kw_what_lock);
++static char kw_what_line[192] = "none\n";
++
++static void kw_what(unsigned long pfn)
++{
++	struct task_struct *g, *t;
++	struct folio *folio;
++	struct page *page;
++	void *addr;
++
++	if (!pfn_valid(pfn)) {
++		strscpy(kw_what_line, "invalid\n");
++		return;
++	}
++	page = pfn_to_page(pfn);
++	addr = page_address(page);
++	rcu_read_lock();
++	for_each_process_thread(g, t) {
++		void *stack = task_stack_page(t);
++
++		if (stack && addr >= stack && addr < stack + THREAD_SIZE) {
++			snprintf(kw_what_line, sizeof(kw_what_line), "stack pid %d comm %s cpu %d\n",
++				 task_pid_nr(t), t->comm, task_cpu(t));
++			rcu_read_unlock();
++			return;
++		}
++	}
++	rcu_read_unlock();
++	folio = page_folio(page);
++	if (PageBuddy(page)) {
++		strscpy(kw_what_line, "free\n");
++	} else if (PageReserved(page)) {
++		strscpy(kw_what_line, "reserved\n");
++	} else if (folio_test_slab(folio)) {
++		struct slab *slab = page_slab(page);
++
++		snprintf(kw_what_line, sizeof(kw_what_line), "slab %s\n", slab ? slab->slab_cache->name : "?");
++	} else if (PageTable(page)) {
++		strscpy(kw_what_line, "pagetable\n");
++	} else if (folio_test_anon(folio)) {
++		strscpy(kw_what_line, "anon\n");
++	} else if (folio_mapping(folio) && folio_mapping(folio)->host) {
++		struct inode *inode = folio_mapping(folio)->host;
++		struct dentry *dentry = d_find_alias(inode);
++
++		snprintf(kw_what_line, sizeof(kw_what_line), "file %s ino %llu %pd\n", inode->i_sb->s_id,
++			 (unsigned long long)inode->i_ino, dentry);
++		dput(dentry);
++	} else {
++		snprintf(kw_what_line, sizeof(kw_what_line), "kernel refs %d\n", folio_ref_count(folio));
++	}
++}
++
++static ssize_t kw_what_write(struct file *file, const char __user *buf, size_t count, loff_t *ppos)
++{
++	unsigned long pfn;
++	int ret = kstrtoul_from_user(buf, count, 0, &pfn);
++
++	if (ret)
++		return ret;
++	mutex_lock(&kw_what_lock);
++	kw_what(pfn);
++	mutex_unlock(&kw_what_lock);
++	return count;
++}
++
++static ssize_t kw_what_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
++{
++	ssize_t ret;
++
++	mutex_lock(&kw_what_lock);
++	ret = simple_read_from_buffer(buf, count, ppos, kw_what_line, strlen(kw_what_line));
++	mutex_unlock(&kw_what_lock);
++	return ret;
++}
++
++static const struct proc_ops kw_what_ops = {
++	.proc_write = kw_what_write,
++	.proc_read = kw_what_read,
++};
++
++static int __init kw_what_init(void)
++{
++	return proc_create("kw_what", 0600, NULL, &kw_what_ops) ? 0 : -ENOMEM;
++}
++late_initcall(kw_what_init);

@@ -54,7 +54,7 @@ out="${KERNEL_OUT:-$root/build}"
 mkdir -p "$out"
 node "$root/scripts/extract-userland.mjs" "$root/node_modules/unkernel/dist/unkernel.wasm" "$out/userland"
 
-docker run --rm --platform linux/arm64 -e JOBS="${JOBS:-10}" -e OUTPUT="$output" -e BASE="$base" -e CPU_ONLINE="$cpu_online" -e STACK_UNIT="${STACK_UNIT:-1}" \
+docker run --rm --platform linux/arm64 -e JOBS="${JOBS:-10}" -e OUTPUT="$output" -e BASE="$base" -e CPU_ONLINE="$cpu_online" -e STACK_UNIT="${STACK_UNIT:-1}" -e TASK_UNIT="${TASK_UNIT:-1}" \
   -v "${KERNEL_VOLUME:-unkernel-build}":/work -v "$root:/lab:ro" -v "$out:/out" \
   debian:trixie bash -euxo pipefail -c '
 export DEBIAN_FRONTEND=noninteractive
@@ -113,6 +113,9 @@ if [ "$BASE" != unkernel.wasm ] || [ "$CPU_ONLINE" = 1 ]; then
     # STACK_UNIT=0 builds the control for measuring the whole-unit stack patch.
     if [ "$STACK_UNIT" != 0 ]; then git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-stack-page.patch"; fi
     git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-numa-distance.patch"
+    git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-page-what.patch"
+    # TASK_UNIT=0 builds the control for measuring whole-unit task structures.
+    if [ "$TASK_UNIT" != 0 ]; then git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-task-unit.patch"; fi
   fi
   if [[ "$BASE" = unkernel-numa-locality.wasm || "$BASE" = unkernel-numa-residency*.wasm || "$BASE" = unkernel-fabric-group.wasm ]]; then
     git -C "$scratch/src" apply "$PWD/kernel/experiments/fabric-wasi-locality.patch"
