@@ -129,6 +129,10 @@ try {
         const federation = createInstance({ name: `smoke_${transport}`, plugins: [nodeRemotes()],
           remotes: [{ name: "unkernel_remote", entry: manifest.href, type: "script" }] });
         const machine = await federation.loadRemote("unkernel_remote/machine");
+        for (const request of [() => machine.boot({ execution: "hardware" }),
+          () => machine.run("true", [], { execution: "hardware" }), () => machine.join({ execution: "hardware" })]) {
+          await assert.rejects(request(), /use runLinuxImage/);
+        }
         const shape = { cpus: 3, memory: { byteLength: 160 * 1048576 } };
         for (const incompatible of [{ cpus: 2 }, { memoryMiB: 128 }]) {
           await assert.rejects(machine.boot({ restore: shape, ...incompatible, fabric: {} }),

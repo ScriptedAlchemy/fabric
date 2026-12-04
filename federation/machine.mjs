@@ -10,12 +10,18 @@ import * as host from "#unkernel-fabric";
 import { ComputeError, connect } from "./fabric/client.mjs";
 import { runCommand } from "./fabric/run.mjs";
 
-export const { FabricUnavailableError } = host;
+export const { FabricUnavailableError, runLinuxImage } = host;
 export { encodeSnapshot, decodeSnapshot } from "unkernel";
 export { ComputeError, connect };
 export { CpuOnlineError } from "./fabric/cpu-online.mjs";
 export { createComputePool } from "./compute-pool.mjs";
 export { runIndependent } from "./fabric/batch.mjs";
+
+function checkExecution(options) {
+  if (options?.execution === "hardware" || options?.fabric?.execution === "hardware") {
+    throw new FabricUnavailableError("native-linux-image", "use runLinuxImage() to boot a hardware VM on one host");
+  }
+}
 
 function isKernel(value) {
   return value instanceof Uint8Array || value instanceof ArrayBuffer || value instanceof URL ||
@@ -33,7 +39,11 @@ function isKernel(value) {
  *   CpuOnlineError (code "unsupported"). CPUs are never removed.
  */
 export async function boot(kernel, options) {
-  if (!isKernel(kernel)) [kernel, options] = [kernel?.kernel, kernel];
+  checkExecution(options);
+  if (!isKernel(kernel)) {
+    checkExecution(kernel);
+    [kernel, options] = [kernel?.kernel, kernel];
+  }
   options ??= {};
   if (__UNKERNEL_USER_PAGE_GRANTS__) {
     if (options.fabric) throw new FabricUnavailableError("user-page-grants", "the software pager covers one inline guest CPU");
@@ -55,12 +65,14 @@ export async function boot(kernel, options) {
  * is stopped on success, failure and `signal` abort. The result carries
  * stdout, stderr, exitCode, timing and `placement` (hosts, vCPUs, transport).
  */
-export function run(command, args, options) {
+export async function run(command, args, options) {
+  checkExecution(options);
   return runCommand(boot, host.hostName, command, args, options);
 }
 
 /** Contribute this host's vCPUs and pages to a guest booted by a primary. */
 export async function join(options = {}) {
+  checkExecution(options);
   if (!options.fabric) throw new TypeError("join() needs fabric options");
   return host.joinFabric(options.kernel, options);
 }

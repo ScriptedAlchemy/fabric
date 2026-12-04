@@ -14,6 +14,7 @@ import { openGroupPeer } from "./group-peer.mjs";
 import { openPeer } from "./transport.mjs";
 
 export { probeCapabilities as capabilities };
+export { runLinuxImage } from "./linux-image.mjs";
 
 export { FabricUnavailableError, readAsset };
 export { remoteBase } from "./assets.mjs";
