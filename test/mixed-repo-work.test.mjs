@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { readMixedReceipt, verifyCargoEvents } from "../demos/fabric/mixed-repo-work.mjs";
 
-const historical = JSON.parse(readFileSync(new URL("../demos/cluster/results/ownership-cost-audit-40-core-balanced.json", import.meta.url)));
-const libs = Object.entries(historical.runs[0].coldLibrarySHA256).sort(([a], [b]) => a.localeCompare(b, "en"));
+const libs = [
+  ["bitflags", "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143"],
+  ["css_module_lexer", "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174"],
+  ["memchr", "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608"],
+  ["rustc_hash", "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89"],
+  ["smallvec", "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"],
+];
 const rows = [...libs, ["runtime.js", "c560e90f83625680acaf3bc5198a2c6713b24f33a1af84008ed8a2b844ea329f"],
   ["source.tar", "4a07d6866c8683aa14933af1fcf73fee44c1299903d826ff37646af8e8d41d15"]].map(row => row.join(" ")).join("\n");
 const digest = createHash("sha256").update(rows + "\n").digest("hex");
