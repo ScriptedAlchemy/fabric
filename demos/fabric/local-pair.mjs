@@ -170,19 +170,23 @@ export async function withPair({ self, kernelPath, manifest = "dist/node/mf-mani
        * Time `command` and count the pages both pagers fetched for it. Its
        * last output line must be the sha256 of its work; phases sharing
        * `work` must agree on it. `hottest` also returns that many hot pages.
+       * `faultOffsets` asks both pagers for a four-byte histogram of those pages.
        */
-      async function measure(name, command, { work = name, hottest } = {}) {
-        const [before, busyBefore, started] = [await vm.fabric.stats({ hottest }), await busy(), performance.now()];
+      async function measure(name, command, { work = name, hottest, faultOffsets = false } = {}) {
+        if (typeof faultOffsets !== "boolean") throw new TypeError("Expected a boolean faultOffsets option");
+        const options = { hottest, ...(faultOffsets && { faultOffsets }) };
+        const [before, busyBefore, started] = [await vm.fabric.stats(options), await busy(), performance.now()];
         const digest = (await sh(command)).split("\n").at(-1);
         const seconds = Math.round((performance.now() - started) / 10) / 100;
-        const [after, busyAfter] = [await vm.fabric.stats({ hottest }), await busy()];
+        const [after, busyAfter] = [await vm.fabric.stats(options), await busy()];
         checkWork(digests, name, work, digest);
         const sides = [after.primary, after.secondary], both = key => sides.reduce((n, side) => n + Number(side?.[key] ?? 0), 0);
         const delta = key => both(key) - [before.primary, before.secondary].reduce((n, side) => n + Number(side?.[key] ?? 0), 0);
         return { phase: name, work, digest, seconds, waits: delta("waited"), waitSeconds: Math.round(delta("waitNs") / 1e7) / 100,
           sentMiB: Math.round(delta("wireBytesSent") / 1048576), readFaults: both("readFaults"), writeFaults: both("writeFaults"),
           busyJiffies: busyAfter.map((n, i) => n - busyBefore[i]),
-          ...(hottest && { hottest: sides.flatMap(side => side.hottest ?? []) }) };
+          ...(hottest && { hottest: sides.flatMap(side => side.hottest ?? []) }),
+          ...(faultOffsets && { faultOffsets: sides.map(side => side.faultOffsets) }) };
       }
       const report = () => ({ kernel: { path: kernelPath, sha256: createHash("sha256").update(kernel).digest("hex") }, kernelArgs: kernelArgs.join(" "),
         policy, guest: { cpus, perMember, memoryMiB, transport: !remote ? "unix" : `${vm.fabric.transport.kind} ${vm.fabric.transport.paging ?? "streams"} to ${address}`, jit: process.env.GUEST_JIT !== "0", nodeDistance } });

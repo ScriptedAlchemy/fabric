@@ -23,11 +23,25 @@ if (process.send) {
   socket.pause();
   socket._handle.readStop();
   const memory = allocate();
-  const pager = addon.attach(memory, socket._handle.fd, false);
+  const pager = addon.attach(memory, socket._handle.fd, false, false, true);
+  const profile = pager.stats(true, 5, true).faultOffsets;
+  if (process.platform === "darwin" && !profile) throw new Error("macOS pager did not return a fault-offset histogram");
   const finish = once(process, "message");
+  const prior = new Int32Array(memory.buffer, regions * regionBytes - 8, 1);
+  assert.equal(Atomics.load(prior, 0), 0);
   Atomics.store(word(memory, last), 0, 37);
   process.send("owned");
   await finish;
+  if (profile) {
+    const { rows, pageBytes, fetches } = pager.stats(true, 5, true).faultOffsets;
+    const page = regions * regionBytes / pageBytes - 1;
+    assert.equal(fetches, 1);
+    assert.deepEqual(rows.sort((a, b) => a[1] - b[1]), [
+      [page, pageBytes - 8, 1, 0, 1],
+      [page, pageBytes - 4, 0, 1, 0],
+    ]);
+    assert.deepEqual(pager.stats(true, 5, true).faultOffsets.rows, []);
+  }
   await pager.close();
   socket.destroy();
   process.disconnect();

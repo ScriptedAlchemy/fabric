@@ -135,14 +135,14 @@ class DarwinFaults {
     if (sendEvent(fd, &ready, 1) != 1) _exit(75);
   }
   int descriptor() const { return events[0]; }
-  bool next(uint32_t& page, bool& writing) {
+  bool next(size_t& offset, bool& writing) {
     Fault f{};
     ssize_t n = read(events[0], &f, sizeof(f));
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return false;
     check(n == sizeof(f), "read guest fault");
-    page = (f.address - start) / granule;
+    offset = f.address - start;
     writing = f.write;
-    pending.emplace(page, f.reply);
+    pending.emplace(offset / granule, f.reply);
     return true;
   }
   void wake(uint32_t page) {

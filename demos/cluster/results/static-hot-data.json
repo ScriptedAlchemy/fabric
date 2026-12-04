@@ -1,0 +1,1559 @@
+{
+ "scope": "Local socket measurement of static kernel data layout on one Mac, two endpoints, unix transport, 8+8 vCPUs, 1536 MiB, guest JIT on, numa placement. Phase two is sixteen independent awk jobs unpinned across both members. Fetch counts are pager payloads. Seconds are local-socket wall times and move between runs. staticFetchShare counts payloads whose first attributed fault is inside the static image and inside each endpoint's 100 hottest units, divided by all payloads; a static unit outside that shortlist is absent from the numerator. A fetch is attributed to the first pending demand in its 4-byte bucket, so separating a reader from a writer moves the same payload from the reader's symbol to the writer's. This is not a Spark or RDMA result.",
+ "method": [
+  "Control image built before either layout patch: KERNEL_OUT=$PWD/build/control KERNEL_VOLUME=unkernel-build-static scripts/build-kernel.sh --numa-residency",
+  "Read-mostly image: define __read_mostly as .data..read_mostly and ALIGN(65536) that section on both sides. Measured by alternating node demos/fabric/hot-pages.mjs <wasm> <map> /tmp/pin-static/pin. readMostlyRuns is chronological: candidate-1, control-2, candidate-2, control-3, candidate-3, control-4, candidate-4, then the file named control-1. The patch was removed after the runs.",
+  "Writer image, against the same control and not stacked on the read-mostly patch: jiffies_64, jiffies_lock and jiffies_seq in .data..fabric_jiffies; vm_zone_stat and vm_node_stat in .data..fabric_vmstat; irq_desc in .data..fabric_irq_desc; tasklist_lock in .data..fabric_tasklist; each group ALIGN(65536). Alternating control then candidate, four pairs. The patch was removed after the runs."
+ ],
+ "kernelSha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e",
+ "kernels": {
+  "control": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e",
+  "readMostly": "a0f898a022279e2f5e04aa555e6d81e51b53e0b578ed15424edd8d0f3c539918",
+  "writers": "57f7b41017ca07d6abba95f084a6b15ccf26cf8ae45faa982f07b681f4d3424c"
+ },
+ "verdict": {
+  "readMostly": "NOT fewer phase-two fetches. The moved read-mostly symbols (__per_cpu_offset, nr_cpu_ids, kw_spin_unfair, tick_do_timer_cpu, __num_online_cpus) fell from hundreds of fetches to a few, and total fetches did not fall with them.",
+  "writers": "NOT fewer phase-two fetches. irq_desc fetches fell to zero in every candidate run. Total fetches were higher on the candidate in three of the four pairs."
+ },
+ "controlSymbolsByFetches": [
+  {
+   "symbol": "__per_cpu_offset",
+   "fetches": 3972,
+   "reads": 16215,
+   "writes": 0,
+   "fetchShare": 6.3
+  },
+  {
+   "symbol": "jiffies_seq",
+   "fetches": 1603,
+   "reads": 8360,
+   "writes": 1217,
+   "fetchShare": 2.6
+  },
+  {
+   "symbol": "memory_cgrp_subsys_enabled_key",
+   "fetches": 1531,
+   "reads": 3553,
+   "writes": 0,
+   "fetchShare": 2.4
+  },
+  {
+   "symbol": "kw_lock_sleepers",
+   "fetches": 1345,
+   "reads": 2785,
+   "writes": 1689,
+   "fetchShare": 2.1
+  },
+  {
+   "symbol": "irq_desc",
+   "fetches": 1270,
+   "reads": 3386,
+   "writes": 1,
+   "fetchShare": 2
+  },
+  {
+   "symbol": "jiffies_64",
+   "fetches": 1247,
+   "reads": 3153,
+   "writes": 927,
+   "fetchShare": 2
+  },
+  {
+   "symbol": "timekeeper_data",
+   "fetches": 952,
+   "reads": 5152,
+   "writes": 2603,
+   "fetchShare": 1.5
+  },
+  {
+   "symbol": "nr_cpu_ids",
+   "fetches": 893,
+   "reads": 2714,
+   "writes": 0,
+   "fetchShare": 1.4
+  },
+  {
+   "symbol": "rcu_state",
+   "fetches": 716,
+   "reads": 1497,
+   "writes": 4718,
+   "fetchShare": 1.1
+  },
+  {
+   "symbol": "wasm_irq_chip",
+   "fetches": 693,
+   "reads": 1630,
+   "writes": 0,
+   "fetchShare": 1.1
+  },
+  {
+   "symbol": "kw_spin_unfair",
+   "fetches": 620,
+   "reads": 1448,
+   "writes": 0,
+   "fetchShare": 1
+  },
+  {
+   "symbol": "mem_section",
+   "fetches": 620,
+   "reads": 2773,
+   "writes": 0,
+   "fetchShare": 1
+  },
+  {
+   "symbol": "tick_do_timer_cpu",
+   "fetches": 568,
+   "reads": 1613,
+   "writes": 16,
+   "fetchShare": 0.9
+  },
+  {
+   "symbol": "__num_online_cpus",
+   "fetches": 560,
+   "reads": 1205,
+   "writes": 0,
+   "fetchShare": 0.9
+  },
+  {
+   "symbol": "unmapped static range",
+   "fetches": 553,
+   "reads": 3103,
+   "writes": 0,
+   "fetchShare": 0.9
+  },
+  {
+   "symbol": "kw_irq_bank",
+   "fetches": 381,
+   "reads": 858,
+   "writes": 413,
+   "fetchShare": 0.6
+  },
+  {
+   "symbol": "vm_node_stat",
+   "fetches": 335,
+   "reads": 389,
+   "writes": 1137,
+   "fetchShare": 0.5
+  },
+  {
+   "symbol": "init_css_set",
+   "fetches": 273,
+   "reads": 737,
+   "writes": 313,
+   "fetchShare": 0.4
+  },
+  {
+   "symbol": "wasm_host_irqs",
+   "fetches": 225,
+   "reads": 235,
+   "writes": 225,
+   "fetchShare": 0.4
+  },
+  {
+   "symbol": "node_data",
+   "fetches": 220,
+   "reads": 464,
+   "writes": 0,
+   "fetchShare": 0.4
+  },
+  {
+   "symbol": "vm_zone_stat",
+   "fetches": 215,
+   "reads": 241,
+   "writes": 676,
+   "fetchShare": 0.3
+  },
+  {
+   "symbol": "cd",
+   "fetches": 200,
+   "reads": 425,
+   "writes": 0,
+   "fetchShare": 0.3
+  },
+  {
+   "symbol": "__cpu_online_mask",
+   "fetches": 199,
+   "reads": 482,
+   "writes": 0,
+   "fetchShare": 0.3
+  },
+  {
+   "symbol": "last_jiffies_update",
+   "fetches": 179,
+   "reads": 948,
+   "writes": 1235,
+   "fetchShare": 0.3
+  },
+  {
+   "symbol": "sys_call_table",
+   "fetches": 173,
+   "reads": 219,
+   "writes": 0,
+   "fetchShare": 0.3
+  }
+ ],
+ "readMostlyRuns": [
+  {
+   "run": "candidate-1",
+   "kernelSha256": "a0f898a022279e2f5e04aa555e6d81e51b53e0b578ed15424edd8d0f3c539918",
+   "seconds": 2.09,
+   "faults": 39148,
+   "reads": 24710,
+   "writes": 14438,
+   "fetches": 13166,
+   "staticFaultShare": 47.2,
+   "staticFetchShare": 34.5,
+   "dropped": 0,
+   "unattributedFetches": 0,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 13,
+     "reads": 49,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 249,
+     "reads": 662,
+     "writes": 0
+    },
+    "kw_spin_unfair": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 5,
+     "reads": 15,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    },
+    "rcu_state": {
+     "fetches": 315,
+     "reads": 801,
+     "writes": 1068
+    },
+    "timekeeper_data": {
+     "fetches": 325,
+     "reads": 1407,
+     "writes": 325
+    },
+    "jiffies_64": {
+     "fetches": 321,
+     "reads": 929,
+     "writes": 259
+    },
+    "jiffies_seq": {
+     "fetches": 362,
+     "reads": 2021,
+     "writes": 207
+    },
+    "jiffies_lock": {
+     "fetches": 17,
+     "reads": 16,
+     "writes": 196
+    },
+    "vm_node_stat": {
+     "fetches": 88,
+     "reads": 102,
+     "writes": 322
+    },
+    "kw_lock_sleepers": {
+     "fetches": 377,
+     "reads": 813,
+     "writes": 460
+    },
+    "tasklist_lock": {
+     "fetches": 8,
+     "reads": 10,
+     "writes": 56
+    }
+   }
+  },
+  {
+   "run": "control-2",
+   "kernelSha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e",
+   "seconds": 1.8,
+   "faults": 40562,
+   "reads": 24876,
+   "writes": 15686,
+   "fetches": 14418,
+   "staticFaultShare": 46.4,
+   "staticFetchShare": 31.9,
+   "dropped": 0,
+   "unattributedFetches": 0,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 888,
+     "reads": 3604,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 161,
+     "reads": 461,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 256,
+     "reads": 588,
+     "writes": 0
+    },
+    "kw_spin_unfair": {
+     "fetches": 121,
+     "reads": 280,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 103,
+     "reads": 200,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 134,
+     "reads": 409,
+     "writes": 0
+    },
+    "rcu_state": {
+     "fetches": 136,
+     "reads": 296,
+     "writes": 1003
+    },
+    "timekeeper_data": {
+     "fetches": 148,
+     "reads": 792,
+     "writes": 511
+    },
+    "jiffies_64": {
+     "fetches": 206,
+     "reads": 513,
+     "writes": 149
+    },
+    "jiffies_seq": {
+     "fetches": 287,
+     "reads": 1419,
+     "writes": 198
+    },
+    "jiffies_lock": {
+     "fetches": 9,
+     "reads": 11,
+     "writes": 145
+    },
+    "vm_node_stat": {
+     "fetches": 87,
+     "reads": 88,
+     "writes": 284
+    },
+    "kw_lock_sleepers": {
+     "fetches": 232,
+     "reads": 504,
+     "writes": 292
+    },
+    "tasklist_lock": {
+     "fetches": 5,
+     "reads": 3,
+     "writes": 60
+    }
+   }
+  },
+  {
+   "run": "candidate-2",
+   "kernelSha256": "a0f898a022279e2f5e04aa555e6d81e51b53e0b578ed15424edd8d0f3c539918",
+   "seconds": 2.1,
+   "faults": 46390,
+   "reads": 28344,
+   "writes": 18046,
+   "fetches": 16054,
+   "staticFaultShare": 46.8,
+   "staticFetchShare": 34.4,
+   "dropped": 0,
+   "unattributedFetches": 1,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 32,
+     "reads": 89,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 1,
+     "reads": 1,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 345,
+     "reads": 939,
+     "writes": 0
+    },
+    "kw_spin_unfair": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 3,
+     "reads": 14,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 9,
+     "reads": 0,
+     "writes": 37
+    },
+    "rcu_state": {
+     "fetches": 370,
+     "reads": 847,
+     "writes": 1252
+    },
+    "timekeeper_data": {
+     "fetches": 489,
+     "reads": 1967,
+     "writes": 422
+    },
+    "jiffies_64": {
+     "fetches": 385,
+     "reads": 1005,
+     "writes": 302
+    },
+    "jiffies_seq": {
+     "fetches": 521,
+     "reads": 2896,
+     "writes": 369
+    },
+    "jiffies_lock": {
+     "fetches": 14,
+     "reads": 22,
+     "writes": 248
+    },
+    "vm_node_stat": {
+     "fetches": 75,
+     "reads": 88,
+     "writes": 331
+    },
+    "kw_lock_sleepers": {
+     "fetches": 370,
+     "reads": 762,
+     "writes": 530
+    },
+    "tasklist_lock": {
+     "fetches": 27,
+     "reads": 32,
+     "writes": 111
+    }
+   }
+  },
+  {
+   "run": "control-3",
+   "kernelSha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e",
+   "seconds": 1.89,
+   "faults": 40856,
+   "reads": 24720,
+   "writes": 16136,
+   "fetches": 14448,
+   "staticFaultShare": 44.1,
+   "staticFetchShare": 30.9,
+   "dropped": 0,
+   "unattributedFetches": 0,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 793,
+     "reads": 3019,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 132,
+     "reads": 402,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 273,
+     "reads": 600,
+     "writes": 0
+    },
+    "kw_spin_unfair": {
+     "fetches": 135,
+     "reads": 340,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 104,
+     "reads": 230,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 147,
+     "reads": 394,
+     "writes": 0
+    },
+    "rcu_state": {
+     "fetches": 120,
+     "reads": 274,
+     "writes": 1059
+    },
+    "timekeeper_data": {
+     "fetches": 151,
+     "reads": 911,
+     "writes": 501
+    },
+    "jiffies_64": {
+     "fetches": 264,
+     "reads": 574,
+     "writes": 165
+    },
+    "jiffies_seq": {
+     "fetches": 200,
+     "reads": 844,
+     "writes": 152
+    },
+    "jiffies_lock": {
+     "fetches": 10,
+     "reads": 9,
+     "writes": 172
+    },
+    "vm_node_stat": {
+     "fetches": 107,
+     "reads": 121,
+     "writes": 256
+    },
+    "kw_lock_sleepers": {
+     "fetches": 165,
+     "reads": 355,
+     "writes": 209
+    },
+    "tasklist_lock": {
+     "fetches": 6,
+     "reads": 7,
+     "writes": 60
+    }
+   }
+  },
+  {
+   "run": "candidate-3",
+   "kernelSha256": "a0f898a022279e2f5e04aa555e6d81e51b53e0b578ed15424edd8d0f3c539918",
+   "seconds": 1.98,
+   "faults": 44411,
+   "reads": 26825,
+   "writes": 17586,
+   "fetches": 15503,
+   "staticFaultShare": 39.5,
+   "staticFetchShare": 28.8,
+   "dropped": 0,
+   "unattributedFetches": 0,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 19,
+     "reads": 78,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 283,
+     "reads": 830,
+     "writes": 0
+    },
+    "kw_spin_unfair": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 4,
+     "reads": 20,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 7
+    },
+    "rcu_state": {
+     "fetches": 280,
+     "reads": 709,
+     "writes": 908
+    },
+    "timekeeper_data": {
+     "fetches": 330,
+     "reads": 1293,
+     "writes": 356
+    },
+    "jiffies_64": {
+     "fetches": 304,
+     "reads": 916,
+     "writes": 268
+    },
+    "jiffies_seq": {
+     "fetches": 341,
+     "reads": 1882,
+     "writes": 215
+    },
+    "jiffies_lock": {
+     "fetches": 14,
+     "reads": 15,
+     "writes": 184
+    },
+    "vm_node_stat": {
+     "fetches": 83,
+     "reads": 88,
+     "writes": 267
+    },
+    "kw_lock_sleepers": {
+     "fetches": 370,
+     "reads": 778,
+     "writes": 451
+    },
+    "tasklist_lock": {
+     "fetches": 53,
+     "reads": 51,
+     "writes": 85
+    }
+   }
+  },
+  {
+   "run": "control-4",
+   "kernelSha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e",
+   "seconds": 2.17,
+   "faults": 45974,
+   "reads": 28075,
+   "writes": 17899,
+   "fetches": 15817,
+   "staticFaultShare": 41.1,
+   "staticFetchShare": 28.2,
+   "dropped": 0,
+   "unattributedFetches": 0,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 860,
+     "reads": 3766,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 203,
+     "reads": 688,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 340,
+     "reads": 848,
+     "writes": 0
+    },
+    "kw_spin_unfair": {
+     "fetches": 100,
+     "reads": 215,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 83,
+     "reads": 180,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 114,
+     "reads": 350,
+     "writes": 0
+    },
+    "rcu_state": {
+     "fetches": 130,
+     "reads": 294,
+     "writes": 947
+    },
+    "timekeeper_data": {
+     "fetches": 165,
+     "reads": 738,
+     "writes": 495
+    },
+    "jiffies_64": {
+     "fetches": 232,
+     "reads": 620,
+     "writes": 166
+    },
+    "jiffies_seq": {
+     "fetches": 201,
+     "reads": 1016,
+     "writes": 177
+    },
+    "jiffies_lock": {
+     "fetches": 19,
+     "reads": 15,
+     "writes": 225
+    },
+    "vm_node_stat": {
+     "fetches": 68,
+     "reads": 63,
+     "writes": 224
+    },
+    "kw_lock_sleepers": {
+     "fetches": 323,
+     "reads": 662,
+     "writes": 414
+    },
+    "tasklist_lock": {
+     "fetches": 25,
+     "reads": 27,
+     "writes": 67
+    }
+   }
+  },
+  {
+   "run": "candidate-4",
+   "kernelSha256": "a0f898a022279e2f5e04aa555e6d81e51b53e0b578ed15424edd8d0f3c539918",
+   "seconds": 1.89,
+   "faults": 42053,
+   "reads": 24346,
+   "writes": 17707,
+   "fetches": 15745,
+   "staticFaultShare": 35.7,
+   "staticFetchShare": 26.1,
+   "dropped": 0,
+   "unattributedFetches": 0,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 33,
+     "reads": 117,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 260,
+     "reads": 596,
+     "writes": 0
+    },
+    "kw_spin_unfair": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 6,
+     "reads": 23,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 3,
+     "reads": 4,
+     "writes": 4
+    },
+    "rcu_state": {
+     "fetches": 266,
+     "reads": 594,
+     "writes": 1034
+    },
+    "timekeeper_data": {
+     "fetches": 308,
+     "reads": 1135,
+     "writes": 323
+    },
+    "jiffies_64": {
+     "fetches": 344,
+     "reads": 775,
+     "writes": 141
+    },
+    "jiffies_seq": {
+     "fetches": 135,
+     "reads": 540,
+     "writes": 101
+    },
+    "jiffies_lock": {
+     "fetches": 18,
+     "reads": 14,
+     "writes": 179
+    },
+    "vm_node_stat": {
+     "fetches": 127,
+     "reads": 135,
+     "writes": 248
+    },
+    "kw_lock_sleepers": {
+     "fetches": 282,
+     "reads": 589,
+     "writes": 350
+    },
+    "tasklist_lock": {
+     "fetches": 11,
+     "reads": 7,
+     "writes": 134
+    }
+   }
+  },
+  {
+   "run": "control-1",
+   "kernelSha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e",
+   "seconds": 2.24,
+   "faults": 48462,
+   "reads": 29746,
+   "writes": 18716,
+   "fetches": 17125,
+   "staticFaultShare": 46.5,
+   "staticFetchShare": 33.2,
+   "dropped": 0,
+   "unattributedFetches": 0,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 1011,
+     "reads": 3781,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 179,
+     "reads": 494,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 346,
+     "reads": 825,
+     "writes": 0
+    },
+    "kw_spin_unfair": {
+     "fetches": 194,
+     "reads": 441,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 154,
+     "reads": 311,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 155,
+     "reads": 444,
+     "writes": 3
+    },
+    "rcu_state": {
+     "fetches": 169,
+     "reads": 297,
+     "writes": 1087
+    },
+    "timekeeper_data": {
+     "fetches": 262,
+     "reads": 1225,
+     "writes": 686
+    },
+    "jiffies_64": {
+     "fetches": 291,
+     "reads": 721,
+     "writes": 178
+    },
+    "jiffies_seq": {
+     "fetches": 370,
+     "reads": 1876,
+     "writes": 310
+    },
+    "jiffies_lock": {
+     "fetches": 21,
+     "reads": 30,
+     "writes": 251
+    },
+    "vm_node_stat": {
+     "fetches": 73,
+     "reads": 90,
+     "writes": 247
+    },
+    "kw_lock_sleepers": {
+     "fetches": 323,
+     "reads": 646,
+     "writes": 400
+    },
+    "tasklist_lock": {
+     "fetches": 28,
+     "reads": 27,
+     "writes": 112
+    }
+   }
+  }
+ ],
+ "writerRuns": [
+  {
+   "run": "control-1",
+   "kernelSha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e",
+   "seconds": 1.83,
+   "faults": 42971,
+   "reads": 26062,
+   "writes": 16909,
+   "fetches": 15418,
+   "staticFaultShare": 45,
+   "staticFetchShare": 31.7,
+   "dropped": 0,
+   "unattributedFetches": 0,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 889,
+     "reads": 3482,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 152,
+     "reads": 470,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 261,
+     "reads": 636,
+     "writes": 0
+    },
+    "kw_spin_unfair": {
+     "fetches": 153,
+     "reads": 333,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 151,
+     "reads": 285,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 117,
+     "reads": 341,
+     "writes": 0
+    },
+    "rcu_state": {
+     "fetches": 151,
+     "reads": 332,
+     "writes": 1014
+    },
+    "timekeeper_data": {
+     "fetches": 120,
+     "reads": 503,
+     "writes": 497
+    },
+    "jiffies_64": {
+     "fetches": 264,
+     "reads": 591,
+     "writes": 164
+    },
+    "jiffies_seq": {
+     "fetches": 259,
+     "reads": 1278,
+     "writes": 221
+    },
+    "jiffies_lock": {
+     "fetches": 11,
+     "reads": 8,
+     "writes": 163
+    },
+    "vm_node_stat": {
+     "fetches": 108,
+     "reads": 143,
+     "writes": 305
+    },
+    "kw_lock_sleepers": {
+     "fetches": 262,
+     "reads": 498,
+     "writes": 326
+    },
+    "tasklist_lock": {
+     "fetches": 34,
+     "reads": 29,
+     "writes": 98
+    }
+   }
+  },
+  {
+   "run": "writers-1",
+   "kernelSha256": "57f7b41017ca07d6abba95f084a6b15ccf26cf8ae45faa982f07b681f4d3424c",
+   "seconds": 2,
+   "faults": 43267,
+   "reads": 26388,
+   "writes": 16879,
+   "fetches": 15044,
+   "staticFaultShare": 44,
+   "staticFetchShare": 30.2,
+   "dropped": 0,
+   "unattributedFetches": 0,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 857,
+     "reads": 3338,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 162,
+     "reads": 439,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    },
+    "kw_spin_unfair": {
+     "fetches": 142,
+     "reads": 336,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 131,
+     "reads": 314,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 180,
+     "reads": 424,
+     "writes": 3
+    },
+    "rcu_state": {
+     "fetches": 146,
+     "reads": 333,
+     "writes": 1137
+    },
+    "timekeeper_data": {
+     "fetches": 193,
+     "reads": 1114,
+     "writes": 531
+    },
+    "jiffies_64": {
+     "fetches": 214,
+     "reads": 610,
+     "writes": 184
+    },
+    "jiffies_seq": {
+     "fetches": 244,
+     "reads": 1233,
+     "writes": 113
+    },
+    "jiffies_lock": {
+     "fetches": 6,
+     "reads": 5,
+     "writes": 167
+    },
+    "vm_node_stat": {
+     "fetches": 78,
+     "reads": 78,
+     "writes": 83
+    },
+    "kw_lock_sleepers": {
+     "fetches": 264,
+     "reads": 537,
+     "writes": 333
+    },
+    "tasklist_lock": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    }
+   }
+  },
+  {
+   "run": "control-2",
+   "kernelSha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e",
+   "seconds": 2.13,
+   "faults": 49959,
+   "reads": 32296,
+   "writes": 17663,
+   "fetches": 15929,
+   "staticFaultShare": 50.3,
+   "staticFetchShare": 36.2,
+   "dropped": 0,
+   "unattributedFetches": 0,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 1063,
+     "reads": 4465,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 252,
+     "reads": 831,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 341,
+     "reads": 983,
+     "writes": 0
+    },
+    "kw_spin_unfair": {
+     "fetches": 208,
+     "reads": 503,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 143,
+     "reads": 304,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 151,
+     "reads": 427,
+     "writes": 0
+    },
+    "rcu_state": {
+     "fetches": 166,
+     "reads": 421,
+     "writes": 1157
+    },
+    "timekeeper_data": {
+     "fetches": 254,
+     "reads": 1499,
+     "writes": 637
+    },
+    "jiffies_64": {
+     "fetches": 303,
+     "reads": 857,
+     "writes": 197
+    },
+    "jiffies_seq": {
+     "fetches": 343,
+     "reads": 1780,
+     "writes": 276
+    },
+    "jiffies_lock": {
+     "fetches": 7,
+     "reads": 6,
+     "writes": 231
+    },
+    "vm_node_stat": {
+     "fetches": 59,
+     "reads": 71,
+     "writes": 288
+    },
+    "kw_lock_sleepers": {
+     "fetches": 426,
+     "reads": 941,
+     "writes": 531
+    },
+    "tasklist_lock": {
+     "fetches": 25,
+     "reads": 26,
+     "writes": 62
+    }
+   }
+  },
+  {
+   "run": "writers-2",
+   "kernelSha256": "57f7b41017ca07d6abba95f084a6b15ccf26cf8ae45faa982f07b681f4d3424c",
+   "seconds": 2.12,
+   "faults": 50271,
+   "reads": 29069,
+   "writes": 21202,
+   "fetches": 19498,
+   "staticFaultShare": 35.5,
+   "staticFetchShare": 24.6,
+   "dropped": 0,
+   "unattributedFetches": 2,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 895,
+     "reads": 3306,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 177,
+     "reads": 549,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    },
+    "kw_spin_unfair": {
+     "fetches": 174,
+     "reads": 385,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 154,
+     "reads": 285,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 171,
+     "reads": 349,
+     "writes": 1
+    },
+    "rcu_state": {
+     "fetches": 180,
+     "reads": 366,
+     "writes": 1140
+    },
+    "timekeeper_data": {
+     "fetches": 81,
+     "reads": 343,
+     "writes": 392
+    },
+    "jiffies_64": {
+     "fetches": 245,
+     "reads": 590,
+     "writes": 73
+    },
+    "jiffies_seq": {
+     "fetches": 116,
+     "reads": 498,
+     "writes": 98
+    },
+    "jiffies_lock": {
+     "fetches": 6,
+     "reads": 6,
+     "writes": 198
+    },
+    "vm_node_stat": {
+     "fetches": 113,
+     "reads": 116,
+     "writes": 117
+    },
+    "kw_lock_sleepers": {
+     "fetches": 320,
+     "reads": 686,
+     "writes": 401
+    },
+    "tasklist_lock": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    }
+   }
+  },
+  {
+   "run": "control-3",
+   "kernelSha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e",
+   "seconds": 2.26,
+   "faults": 49467,
+   "reads": 31166,
+   "writes": 18301,
+   "fetches": 15885,
+   "staticFaultShare": 49.9,
+   "staticFetchShare": 36.4,
+   "dropped": 0,
+   "unattributedFetches": 0,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 993,
+     "reads": 3874,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 232,
+     "reads": 686,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 324,
+     "reads": 765,
+     "writes": 1
+    },
+    "kw_spin_unfair": {
+     "fetches": 132,
+     "reads": 300,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 140,
+     "reads": 334,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 161,
+     "reads": 428,
+     "writes": 14
+    },
+    "rcu_state": {
+     "fetches": 169,
+     "reads": 302,
+     "writes": 1254
+    },
+    "timekeeper_data": {
+     "fetches": 267,
+     "reads": 1420,
+     "writes": 682
+    },
+    "jiffies_64": {
+     "fetches": 382,
+     "reads": 870,
+     "writes": 280
+    },
+    "jiffies_seq": {
+     "fetches": 526,
+     "reads": 2896,
+     "writes": 384
+    },
+    "jiffies_lock": {
+     "fetches": 35,
+     "reads": 38,
+     "writes": 271
+    },
+    "vm_node_stat": {
+     "fetches": 66,
+     "reads": 68,
+     "writes": 269
+    },
+    "kw_lock_sleepers": {
+     "fetches": 325,
+     "reads": 670,
+     "writes": 430
+    },
+    "tasklist_lock": {
+     "fetches": 17,
+     "reads": 14,
+     "writes": 135
+    }
+   }
+  },
+  {
+   "run": "writers-3",
+   "kernelSha256": "57f7b41017ca07d6abba95f084a6b15ccf26cf8ae45faa982f07b681f4d3424c",
+   "seconds": 1.94,
+   "faults": 48609,
+   "reads": 29356,
+   "writes": 19253,
+   "fetches": 16672,
+   "staticFaultShare": 41.6,
+   "staticFetchShare": 28.1,
+   "dropped": 0,
+   "unattributedFetches": 0,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 878,
+     "reads": 3744,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 198,
+     "reads": 584,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    },
+    "kw_spin_unfair": {
+     "fetches": 128,
+     "reads": 291,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 118,
+     "reads": 273,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 156,
+     "reads": 483,
+     "writes": 6
+    },
+    "rcu_state": {
+     "fetches": 229,
+     "reads": 522,
+     "writes": 1305
+    },
+    "timekeeper_data": {
+     "fetches": 246,
+     "reads": 1213,
+     "writes": 608
+    },
+    "jiffies_64": {
+     "fetches": 313,
+     "reads": 902,
+     "writes": 154
+    },
+    "jiffies_seq": {
+     "fetches": 217,
+     "reads": 1097,
+     "writes": 180
+    },
+    "jiffies_lock": {
+     "fetches": 11,
+     "reads": 9,
+     "writes": 206
+    },
+    "vm_node_stat": {
+     "fetches": 79,
+     "reads": 80,
+     "writes": 87
+    },
+    "kw_lock_sleepers": {
+     "fetches": 226,
+     "reads": 473,
+     "writes": 290
+    },
+    "tasklist_lock": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    }
+   }
+  },
+  {
+   "run": "control-4",
+   "kernelSha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e",
+   "seconds": 2.13,
+   "faults": 48821,
+   "reads": 31533,
+   "writes": 17288,
+   "fetches": 15600,
+   "staticFaultShare": 51.3,
+   "staticFetchShare": 36.2,
+   "dropped": 0,
+   "unattributedFetches": 0,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 1027,
+     "reads": 4394,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 257,
+     "reads": 727,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 344,
+     "reads": 1002,
+     "writes": 0
+    },
+    "kw_spin_unfair": {
+     "fetches": 127,
+     "reads": 312,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 126,
+     "reads": 282,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 139,
+     "reads": 417,
+     "writes": 2
+    },
+    "rcu_state": {
+     "fetches": 230,
+     "reads": 442,
+     "writes": 1293
+    },
+    "timekeeper_data": {
+     "fetches": 311,
+     "reads": 1730,
+     "writes": 787
+    },
+    "jiffies_64": {
+     "fetches": 298,
+     "reads": 835,
+     "writes": 286
+    },
+    "jiffies_seq": {
+     "fetches": 475,
+     "reads": 2406,
+     "writes": 336
+    },
+    "jiffies_lock": {
+     "fetches": 19,
+     "reads": 21,
+     "writes": 235
+    },
+    "vm_node_stat": {
+     "fetches": 102,
+     "reads": 107,
+     "writes": 275
+    },
+    "kw_lock_sleepers": {
+     "fetches": 332,
+     "reads": 676,
+     "writes": 402
+    },
+    "tasklist_lock": {
+     "fetches": 20,
+     "reads": 17,
+     "writes": 126
+    }
+   }
+  },
+  {
+   "run": "writers-4",
+   "kernelSha256": "57f7b41017ca07d6abba95f084a6b15ccf26cf8ae45faa982f07b681f4d3424c",
+   "seconds": 2.57,
+   "faults": 52059,
+   "reads": 32083,
+   "writes": 19976,
+   "fetches": 17241,
+   "staticFaultShare": 45.8,
+   "staticFetchShare": 32.6,
+   "dropped": 0,
+   "unattributedFetches": 0,
+   "focus": {
+    "__per_cpu_offset": {
+     "fetches": 1015,
+     "reads": 3869,
+     "writes": 0
+    },
+    "nr_cpu_ids": {
+     "fetches": 194,
+     "reads": 580,
+     "writes": 0
+    },
+    "irq_desc": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    },
+    "kw_spin_unfair": {
+     "fetches": 128,
+     "reads": 310,
+     "writes": 0
+    },
+    "__num_online_cpus": {
+     "fetches": 156,
+     "reads": 314,
+     "writes": 0
+    },
+    "tick_do_timer_cpu": {
+     "fetches": 164,
+     "reads": 408,
+     "writes": 8
+    },
+    "rcu_state": {
+     "fetches": 211,
+     "reads": 471,
+     "writes": 1087
+    },
+    "timekeeper_data": {
+     "fetches": 347,
+     "reads": 1722,
+     "writes": 782
+    },
+    "jiffies_64": {
+     "fetches": 363,
+     "reads": 1118,
+     "writes": 283
+    },
+    "jiffies_seq": {
+     "fetches": 581,
+     "reads": 2659,
+     "writes": 389
+    },
+    "jiffies_lock": {
+     "fetches": 13,
+     "reads": 21,
+     "writes": 288
+    },
+    "vm_node_stat": {
+     "fetches": 93,
+     "reads": 95,
+     "writes": 100
+    },
+    "kw_lock_sleepers": {
+     "fetches": 310,
+     "reads": 666,
+     "writes": 375
+    },
+    "tasklist_lock": {
+     "fetches": 0,
+     "reads": 0,
+     "writes": 0
+    }
+   }
+  }
+ ]
+}

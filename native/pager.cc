@@ -40,6 +40,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <unordered_map>
 #include <random>
 #include <stdexcept>
 #include <system_error>
@@ -117,6 +118,24 @@ struct PageProfile {
   Access desired = NONE;
   uint8_t context = 0;
   bool upgrade = false;
+  uint64_t faultEpoch = 0, firstFaultBucket = 0;
+};
+constexpr size_t faultBucketBytes = 4;
+struct FaultBucket {
+  uint32_t reads = 0, writes = 0, fetches = 0;
+};
+struct FaultOffsets {
+  std::unordered_map<uint64_t, FaultBucket> buckets;
+  uint64_t dropped = 0, unattributedFetches = 0;
+
+  void record(uint64_t bucket, Access access) {
+    auto it = buckets.find(bucket);
+    if (it == buckets.end()) {
+      if (buckets.size() >= 262144) { ++dropped; return; }
+      it = buckets.try_emplace(bucket).first;
+    }
+    ++(access == READ ? it->second.reads : it->second.writes);
+  }
 };
 struct OwnershipObservation {
   uint8_t context = 0;
@@ -208,6 +227,11 @@ class Pager {
   uint32_t modelRestored = 0;
   std::atomic<uint64_t> grantSamples{0}, costChangedDecisions{0};
   std::vector<PageProfile> profile;
+  bool exactFaultAddress = true;
+  std::atomic<bool> profileOffsets{false};
+  std::mutex offsetMutex;
+  uint64_t faultEpoch = 0;
+  FaultOffsets offsets;
   Pager(std::shared_ptr<BackingStore> memory, std::shared_ptr<Wire> link, bool primary, bool ahead, bool measure,
         bool compress, unsigned maxReadAhead, OwnershipMode ownership,
         std::optional<std::span<const uint8_t>> seed, int pollUs, unsigned holdUs, bool adaptive, bool latencyAware)
@@ -264,7 +288,21 @@ class Pager {
     uffdio_api api{};
     api.api = UFFD_API;
     api.features = UFFD_FEATURE_PAGEFAULT_FLAG_WP;
+    exactFaultAddress = false;
+#ifdef UFFD_FEATURE_EXACT_ADDRESS
+    api.features |= UFFD_FEATURE_EXACT_ADDRESS;
+    int apiResult = ioctl(uffd, UFFDIO_API, &api);
+    if (apiResult == 0) exactFaultAddress = (api.features & UFFD_FEATURE_EXACT_ADDRESS) != 0;
+    else {
+      check(errno == EINVAL, "UFFDIO_API");
+      api = {};
+      api.api = UFFD_API;
+      api.features = UFFD_FEATURE_PAGEFAULT_FLAG_WP;
+      check(ioctl(uffd, UFFDIO_API, &api) == 0, "UFFDIO_API");
+    }
+#else
     check(ioctl(uffd, UFFDIO_API, &api) == 0, "UFFDIO_API");
+#endif
     uffdio_register reg{};
     reg.range = {addressInt, length};
     reg.mode = UFFDIO_REGISTER_MODE_MISSING | UFFDIO_REGISTER_MODE_WP;
@@ -707,10 +745,22 @@ class Pager {
         std::chrono::steady_clock::now().time_since_epoch()).count();
   }
 
-  void demand(uint32_t page, Access access) {
+  void demand(uint32_t page, Access access, size_t offset) {
     if (profile.empty()) return;
     auto& sample = profile[page];
-    (access == READ ? sample.reads : sample.writes).fetch_add(1, std::memory_order_relaxed);
+    auto& count = access == READ ? sample.reads : sample.writes;
+    if (profileOffsets.load(std::memory_order_relaxed)) {
+      std::lock_guard lock(offsetMutex);
+      if (profileOffsets.load(std::memory_order_relaxed)) {
+        const uint64_t bucket = offset / faultBucketBytes;
+        offsets.record(bucket, access);
+        if (!sample.started) {
+          sample.firstFaultBucket = bucket;
+          sample.faultEpoch = faultEpoch;
+        }
+      }
+      count.fetch_add(1, std::memory_order_relaxed);
+    } else count.fetch_add(1, std::memory_order_relaxed);
     sample.desired = std::max(sample.desired, access);
     if (!sample.started) {
       sample.started = nanos();
@@ -718,6 +768,19 @@ class Pager {
       sample.upgrade = pages[page].owner == SHARED && access == WRITE;
       ++activeDemands;
     }
+  }
+
+  void receivedPage(uint32_t page) {
+    ++received;
+    if (!profileOffsets.load(std::memory_order_relaxed)) return;
+    std::lock_guard lock(offsetMutex);
+    if (!profileOffsets.load(std::memory_order_relaxed)) return;
+    const auto& sample = profile[page];
+    if (sample.started && sample.faultEpoch == faultEpoch) {
+      const auto bucket = offsets.buckets.find(sample.firstFaultBucket);
+      if (bucket != offsets.buckets.end()) { ++bucket->second.fetches; return; }
+    }
+    ++offsets.unattributedFetches;
   }
 
   void granted(uint32_t page) {
@@ -755,9 +818,9 @@ class Pager {
 
   void onFault() {
 #ifdef __APPLE__
-    uint32_t page;
+    size_t offset;
     bool writing;
-    if (!darwin->next(page, writing)) return;
+    if (!darwin->next(offset, writing)) return;
     tookFault = true;
     Access access = writing ? WRITE : READ;
 #else
@@ -769,9 +832,9 @@ class Pager {
     require(msg.event == UFFD_EVENT_PAGEFAULT, "unexpected userfaultfd event");
     auto offset = msg.arg.pagefault.address - reinterpret_cast<uintptr_t>(base);
     require(offset < length, "fault outside Wasm memory");
-    uint32_t page = offset / pageSize;
     Access access = msg.arg.pagefault.flags & (UFFD_PAGEFAULT_FLAG_WRITE | UFFD_PAGEFAULT_FLAG_WP) ? WRITE : READ;
 #endif
+    uint32_t page = offset / pageSize;
     auto& p = pages[page];
     bool missing = primary ? p.owner == SECONDARY : p.owner == PRIMARY;
     bool needsPeer = missing || (p.owner == SHARED && access == WRITE);
@@ -806,7 +869,7 @@ class Pager {
       resetWindow();
       newRead = false;
     }
-    if (needsPeer) demand(page, access);
+    if (needsPeer) demand(page, access, offset);
     if (ahead && access == WRITE) p.writeCooldown = 8;
     else if (p.writeCooldown) --p.writeCooldown;
     if (primary) {
@@ -850,7 +913,7 @@ class Pager {
                 (op == RETURN_READ && p.recall == RECALL_READ) ||
                 (op == INVALIDATED && p.recall == INVALIDATE), "unexpected recall response");
         if (op == INVALIDATED) protect(page, false);
-        else { install(page, data, op == RETURN_READ); ++received; }
+        else { install(page, data, op == RETURN_READ); receivedPage(page); }
         p.owner.store(op == RETURN_READ ? SHARED : PRIMARY, std::memory_order_relaxed);
         if (p.owner == PRIMARY) won(p); else p.acquired = 0;
         if (p.owner == PRIMARY || p.local == READ) p.local = NONE;
@@ -880,7 +943,7 @@ class Pager {
         install(page, data, op == GRANT_READ);
         p.owner.store(op == GRANT_READ ? SHARED : SECONDARY, std::memory_order_relaxed);
         if (op == GRANT_WRITE) won(p); else p.acquired = 0;
-        ++received;
+        receivedPage(page);
       } else if (op == UPGRADE) {
         require(p.owner == SHARED, "upgrading a missing page");
         protect(page, false);
@@ -1223,6 +1286,7 @@ void attach(const FunctionCallbackInfo<Value>& args) {
           return;
         }
         const unsigned limit = compact ? a[1].As<Uint32>()->Value() : 0;
+        const bool includeOffsets = a.Length() > 2 && a[2]->IsTrue();
         std::array<Fault, 100> top;
         unsigned kept = 0;
         auto faults = Array::New(i);
@@ -1232,6 +1296,14 @@ void attach(const FunctionCallbackInfo<Value>& args) {
         };
         uint64_t reads = 0, writes = 0;
         size_t active = 0;
+        FaultOffsets offsets;
+        // A reset cuts the page counts and the optional offset histogram at
+        // the same boundary while offset profiling is active.
+        std::unique_lock lock(p->offsetMutex);
+        if (p->profileOffsets.load(std::memory_order_relaxed)) {
+          offsets = std::move(p->offsets);
+          p->offsets = {};
+        }
         for (size_t page = 0; page < p->profile.size(); ++page) {
           auto& sample = p->profile[page];
           if (!sample.reads.load(std::memory_order_relaxed) && !sample.writes.load(std::memory_order_relaxed)) continue;
@@ -1250,6 +1322,10 @@ void attach(const FunctionCallbackInfo<Value>& args) {
             std::push_heap(top.begin(), top.begin() + kept, hotter);
           }
         }
+        ++p->faultEpoch;
+        p->profileOffsets.store(includeOffsets && p->exactFaultAddress && !p->profile.empty(),
+                                std::memory_order_relaxed);
+        lock.unlock();
         if (compact) {
           std::sort_heap(top.begin(), top.begin() + kept, hotter);
           for (unsigned n = 0; n < kept; ++n) append(top[n]);
@@ -1258,6 +1334,36 @@ void attach(const FunctionCallbackInfo<Value>& args) {
           result->Set(c, String::NewFromUtf8Literal(i, "writeFaults"), Number::New(i, writes)).Check();
           result->Set(c, String::NewFromUtf8Literal(i, "faultedPages"), Number::New(i, active)).Check();
         } else result->Set(c, String::NewFromUtf8Literal(i, "faults"), faults).Check();
+        if (includeOffsets) {
+          Local<Value> histogram = Null(i);
+          if (p->exactFaultAddress && !p->profile.empty()) {
+            auto summary = Object::New(i);
+            auto rows = Array::New(i);
+            const size_t bucketsPerPage = p->pageSize / faultBucketBytes;
+            uint64_t fetches = offsets.unattributedFetches;
+            std::array<uint32_t, 100> selected;
+            for (unsigned n = 0; n < kept; ++n) selected[n] = top[n].page;
+            const auto end = selected.begin() + kept;
+            std::sort(selected.begin(), end);
+            for (const auto& [id, bucket] : offsets.buckets) {
+              fetches += bucket.fetches;
+              const uint32_t page = id / bucketsPerPage;
+              if (!std::binary_search(selected.begin(), end, page)) continue;
+              const size_t offset = id % bucketsPerPage * faultBucketBytes;
+              Local<Value> fields[] = {Number::New(i, page), Number::New(i, offset),
+                Number::New(i, bucket.reads), Number::New(i, bucket.writes), Number::New(i, bucket.fetches)};
+              rows->Set(c, rows->Length(), Array::New(i, fields, 5)).Check();
+            }
+            summary->Set(c, String::NewFromUtf8Literal(i, "pageBytes"), Number::New(i, p->pageSize)).Check();
+            summary->Set(c, String::NewFromUtf8Literal(i, "bucketBytes"), Number::New(i, faultBucketBytes)).Check();
+            summary->Set(c, String::NewFromUtf8Literal(i, "dropped"), Number::New(i, offsets.dropped)).Check();
+            summary->Set(c, String::NewFromUtf8Literal(i, "unattributedFetches"), Number::New(i, offsets.unattributedFetches)).Check();
+            summary->Set(c, String::NewFromUtf8Literal(i, "fetches"), Number::New(i, fetches)).Check();
+            summary->Set(c, String::NewFromUtf8Literal(i, "rows"), rows).Check();
+            histogram = summary;
+          }
+          result->Set(c, String::NewFromUtf8Literal(i, "faultOffsets"), histogram).Check();
+        }
       }
       a.GetReturnValue().Set(result);
     }, External::New(isolate, pager.get())).ToLocalChecked();
