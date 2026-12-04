@@ -1,0 +1,351 @@
+{
+ "scope": "Two physical machines: a Mac (primary, 8 vCPUs) and one ASUS GX10 Spark (secondary, 8 vCPUs) over wired Ethernet with two plain TCP streams, round trip about 0.8 ms. One 1536 MiB guest, JIT, plain two-node Linux placement. This is not the Spark pair and not RDMA: a page fetch here costs about 1 ms, some 15-30 times the RDMA path, so the seconds do not predict the Sparks; the fetch counts and the direction of each change are what carry over.",
+ "method": "demos/fabric/local-pair.mjs with PAIR_REMOTE set. independent-jobs.mjs (sixteen small jobs: arm one pinned to the Mac, arm two unpinned) in the order default, all, default, all; then home-host.mjs (serial compress job) default then all. Each arm is a fresh boot and every arm verified its output digest.",
+ "kernelSha256": "458ac822a41131d3a4b687847a54bb0399dfeb2bf9c9837d0e089b30ff5b2f90",
+ "guest": {
+  "cpus": 16,
+  "perMember": 8,
+  "memoryMiB": 1536,
+  "transport": "tcp to 192.168.231.63",
+  "jit": true,
+  "nodeDistance": "10 20"
+ },
+ "arguments": {
+  "default": "",
+  "all": "kw.fabric_units=1 kw.numa_distance=40 kw.fabric_spill=1"
+ },
+ "independentJobs": {
+  "default": [
+   [
+    {
+     "arm": "one",
+     "seconds": 6.64,
+     "waits": 24973,
+     "waitSeconds": 21.87,
+     "sentMiB": 878,
+     "busyJiffies": [
+      1998,
+      12
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 20.42,
+     "waits": 123358,
+     "waitSeconds": 135.45,
+     "sentMiB": 4465,
+     "busyJiffies": [
+      4036,
+      2148
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 26.81,
+     "waits": 156888,
+     "waitSeconds": 159.1,
+     "sentMiB": 5506,
+     "busyJiffies": [
+      3231,
+      2141
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 9.16,
+     "waits": 44100,
+     "waitSeconds": 40.21,
+     "sentMiB": 1494,
+     "busyJiffies": [
+      2234,
+      8
+     ]
+    }
+   ],
+   [
+    {
+     "arm": "one",
+     "seconds": 5.99,
+     "waits": 21812,
+     "waitSeconds": 20.12,
+     "sentMiB": 776,
+     "busyJiffies": [
+      1863,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 38.99,
+     "waits": 181688,
+     "waitSeconds": 193.05,
+     "sentMiB": 6728,
+     "busyJiffies": [
+      4578,
+      2039
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 29.52,
+     "waits": 132680,
+     "waitSeconds": 138.7,
+     "sentMiB": 4826,
+     "busyJiffies": [
+      3994,
+      1624
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 8.76,
+     "waits": 38326,
+     "waitSeconds": 36.71,
+     "sentMiB": 1323,
+     "busyJiffies": [
+      2422,
+      0
+     ]
+    }
+   ]
+  ],
+  "all": [
+   [
+    {
+     "arm": "one",
+     "seconds": 3.76,
+     "waits": 13107,
+     "waitSeconds": 12.08,
+     "sentMiB": 485,
+     "busyJiffies": [
+      1678,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 25.78,
+     "waits": 135483,
+     "waitSeconds": 140.2,
+     "sentMiB": 4959,
+     "busyJiffies": [
+      4512,
+      1848
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 22.23,
+     "waits": 111056,
+     "waitSeconds": 110.57,
+     "sentMiB": 3962,
+     "busyJiffies": [
+      4139,
+      1318
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 2.77,
+     "waits": 7109,
+     "waitSeconds": 6.6,
+     "sentMiB": 296,
+     "busyJiffies": [
+      1346,
+      0
+     ]
+    }
+   ],
+   [
+    {
+     "arm": "one",
+     "seconds": 5.09,
+     "waits": 17072,
+     "waitSeconds": 16.67,
+     "sentMiB": 596,
+     "busyJiffies": [
+      1998,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 26.39,
+     "waits": 120364,
+     "waitSeconds": 128.41,
+     "sentMiB": 4340,
+     "busyJiffies": [
+      4618,
+      808
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 16.59,
+     "waits": 103882,
+     "waitSeconds": 113.14,
+     "sentMiB": 3682,
+     "busyJiffies": [
+      3455,
+      1597
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 3.36,
+     "waits": 10160,
+     "waitSeconds": 9.54,
+     "sentMiB": 368,
+     "busyJiffies": [
+      1579,
+      0
+     ]
+    }
+   ]
+  ]
+ },
+ "serialJob": {
+  "default": [
+   {
+    "arm": "home",
+    "seconds": 3.77,
+    "waits": 13322,
+    "waitSeconds": 11.11,
+    "sentMiB": 478,
+    "busyJiffies": [
+     101,
+     3
+    ]
+   },
+   {
+    "arm": "away",
+    "seconds": 6.38,
+    "waits": 18737,
+    "waitSeconds": 15.27,
+    "sentMiB": 648,
+    "busyJiffies": [
+     9,
+     133
+    ]
+   },
+   {
+    "arm": "free",
+    "seconds": 16.25,
+    "waits": 50945,
+    "waitSeconds": 42.34,
+    "sentMiB": 1714,
+    "busyJiffies": [
+     170,
+     58
+    ]
+   },
+   {
+    "arm": "free",
+    "seconds": 3.11,
+    "waits": 8181,
+    "waitSeconds": 6.75,
+    "sentMiB": 282,
+    "busyJiffies": [
+     114,
+     8
+    ]
+   },
+   {
+    "arm": "away",
+    "seconds": 11.04,
+    "waits": 34349,
+    "waitSeconds": 28.92,
+    "sentMiB": 1150,
+    "busyJiffies": [
+     13,
+     153
+    ]
+   },
+   {
+    "arm": "home",
+    "seconds": 3.5,
+    "waits": 7593,
+    "waitSeconds": 6.37,
+    "sentMiB": 266,
+    "busyJiffies": [
+     120,
+     8
+    ]
+   }
+  ],
+  "all": [
+   {
+    "arm": "home",
+    "seconds": 1.17,
+    "waits": 1849,
+    "waitSeconds": 1.47,
+    "sentMiB": 63,
+    "busyJiffies": [
+     94,
+     0
+    ]
+   },
+   {
+    "arm": "away",
+    "seconds": 11.44,
+    "waits": 35986,
+    "waitSeconds": 30.94,
+    "sentMiB": 1217,
+    "busyJiffies": [
+     24,
+     217
+    ]
+   },
+   {
+    "arm": "free",
+    "seconds": 0.84,
+    "waits": 446,
+    "waitSeconds": 0.3,
+    "sentMiB": 15,
+    "busyJiffies": [
+     84,
+     0
+    ]
+   },
+   {
+    "arm": "free",
+    "seconds": 1.26,
+    "waits": 2526,
+    "waitSeconds": 2.4,
+    "sentMiB": 109,
+    "busyJiffies": [
+     98,
+     0
+    ]
+   },
+   {
+    "arm": "away",
+    "seconds": 15.08,
+    "waits": 45062,
+    "waitSeconds": 39.16,
+    "sentMiB": 1592,
+    "busyJiffies": [
+     17,
+     238
+    ]
+   },
+   {
+    "arm": "home",
+    "seconds": 1.8,
+    "waits": 4260,
+    "waitSeconds": 3.68,
+    "sentMiB": 166,
+    "busyJiffies": [
+     96,
+     0
+    ]
+   }
+  ]
+ },
+ "reading": [
+  "Serial job left free: 3.1 and 16.3 s by default (8-51 thousand fetches), 0.8 and 1.3 s with the three switches (0.4-2.5 thousand). It now behaves like the job pinned to its home machine.",
+  "Sixteen jobs over both machines: 20.4-39.0 s by default (123-182 thousand fetches), 16.6-26.4 s with the switches (104-135 thousand). A modest gain, far smaller than the 2.8x seen over a local socket.",
+  "The same sixteen jobs on the Mac alone took 2.8-9.2 s, so spreading over both machines is still several times slower than one on this link.",
+  "Two runs per setting. The machines differ in CPU speed, so the two members are not symmetric."
+ ]
+}

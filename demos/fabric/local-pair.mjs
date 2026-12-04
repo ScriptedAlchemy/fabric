@@ -1,6 +1,10 @@
-// The one way to run a measurement on a local two-member guest: one guest over
-// two endpoints on this machine (unix transport), the second a child process
-// running the same script. A harness calls withPair() and gets the guest, a
+// The one way to run a measurement on a two-member guest: one guest over two
+// endpoints, the second a child process running the same script. By default
+// both are on this machine (unix transport). With PAIR_REMOTE and
+// PAIR_REMOTE_STAGE the second runs on another machine over two plain TCP
+// streams on a trusted LAN: PAIR_REMOTE is the command that runs a shell line
+// there (an SSH wrapper), PAIR_REMOTE_STAGE a copy of this checkout with
+// bin/node, and PAIR_REMOTE_ADDRESS the address this machine reaches it on. A harness calls withPair() and gets the guest, a
 // shell, CPU masks and measure(); it never boots, spawns or cleans up itself.
 //
 // measure() is the only timed step, and it refuses work it cannot check: the
@@ -12,7 +16,10 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { once } from "node:events";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
+import { createInterface } from "node:readline";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInstance } from "@module-federation/enhanced/runtime";
@@ -51,8 +58,21 @@ export async function withPair({ self, kernelPath, manifest = "dist/node/mf-mani
   const policy = { placement: process.env.PLACEMENT ?? "numa" };
   if (leaf) {
     const machine = await machineFor(leaf.entry, "pair_leaf");
+    let transport = { kind: "unix", directory: leaf.directory };
+    if (leaf.listen) {
+      // Two listeners; the primary learns the ports from one line of output and connects to each once.
+      const servers = await Promise.all(["control", "paging"].map(async () => {
+        const server = createServer({ noDelay: true }).listen(0, leaf.listen);
+        await once(server, "listening");
+        return server;
+      }));
+      console.log("PAIR_READY " + JSON.stringify(servers.map(server => server.address().port)));
+      const [control, paging] = await Promise.all(servers.map(async server => (await once(server, "connection"))[0]));
+      servers.forEach(server => server.close());
+      transport = { kind: "sockets", control, paging };
+    }
     await machine.join({ kernel: new Uint8Array(await readFile(leaf.kernel)),
-      fabric: { transport: { kind: "unix", directory: leaf.directory }, maxMemoryMiB: leaf.memoryMiB, policy, log } });
+      fabric: { transport, maxMemoryMiB: leaf.memoryMiB, policy, log } });
     process.exit(0);
   }
   if (!kernelPath) throw new TypeError("withPair needs a kernel image path");
@@ -63,11 +83,35 @@ export async function withPair({ self, kernelPath, manifest = "dist/node/mf-mani
   const work = await mkdtemp(join(tmpdir(), "uk-pair-"));
   const directory = join(work, "leaf");
   await mkdir(directory, { mode: 0o700 });
-  const child = spawn(process.execPath, [fileURLToPath(self)], { stdio: ["ignore", "inherit", "inherit"],
-    env: { ...process.env, FABRIC_PAIR_LEAF: JSON.stringify({ entry, kernel: resolve(kernelPath), directory, memoryMiB }) } });
+  const remote = process.env.PAIR_REMOTE, stage = process.env.PAIR_REMOTE_STAGE, address = process.env.PAIR_REMOTE_ADDRESS;
+  let child, transport = { kind: "unix", directory };
+  if (remote) {
+    if (!stage || !address) throw new TypeError("PAIR_REMOTE needs PAIR_REMOTE_STAGE and PAIR_REMOTE_ADDRESS");
+    // The same script, kernel and manifest at the same relative paths in the remote stage.
+    const here = resolve("."), relative = path => resolve(path).slice(here.length + 1);
+    const leafSpec = { entry: pathToFileURL(join(stage, relative(fileURLToPath(new URL(entry))))).href, kernel: join(stage, relative(kernelPath)), memoryMiB, listen: address };
+    const quote = value => `'${String(value).replace(/'/g, "'\\''")}'`;
+    const env = ["PLACEMENT", "GUEST_JIT"].filter(key => process.env[key] !== undefined).map(key => `${key}=${quote(process.env[key])}`).join(" ");
+    child = spawn("sh", ["-c", `${remote} ${quote(`cd ${quote(stage)} && ${env} FABRIC_PAIR_LEAF=${quote(JSON.stringify(leafSpec))} bin/node ${quote(relative(fileURLToPath(self)))}`)}`],
+      { stdio: ["ignore", "pipe", "inherit"] });
+    const lines = createInterface({ input: child.stdout });
+    const ports = await new Promise((ready, failed) => {
+      lines.on("line", line => line.startsWith("PAIR_READY ") ? ready(JSON.parse(line.slice(11))) : log(line));
+      child.once("exit", code => failed(new Error(`the remote endpoint exited with ${code} before it was ready`)));
+    });
+    const [control, paging] = await Promise.all(ports.map(async port => {
+      const socket = connect({ host: address, port, noDelay: true });
+      await once(socket, "connect");
+      return socket;
+    }));
+    transport = { kind: "sockets", control, paging };
+  } else {
+    child = spawn(process.execPath, [fileURLToPath(self)], { stdio: ["ignore", "inherit", "inherit"],
+      env: { ...process.env, FABRIC_PAIR_LEAF: JSON.stringify({ entry, kernel: resolve(kernelPath), directory, memoryMiB }) } });
+  }
   try {
     const machine = await machineFor(entry, "pair_primary");
-    const vm = await machine.boot({ kernel, cpus, memoryMiB, fabric: { transport: { kind: "unix", directory }, primaryCpus: perMember,
+    const vm = await machine.boot({ kernel, cpus, memoryMiB, fabric: { transport, primaryCpus: perMember,
       policy, bootArgs: kernelArgs, jit: process.env.GUEST_JIT !== "0", bootTimeoutMs: 600_000, log } });
     try {
       const sh = async (command, input) => {
@@ -103,7 +147,7 @@ export async function withPair({ self, kernelPath, manifest = "dist/node/mf-mani
           ...(hottest && { hottest: sides.flatMap(side => side.hottest ?? []) }) };
       }
       const report = () => ({ kernel: { path: kernelPath, sha256: createHash("sha256").update(kernel).digest("hex") }, kernelArgs: kernelArgs.join(" "),
-        policy, guest: { cpus, perMember, memoryMiB, transport: "unix", jit: process.env.GUEST_JIT !== "0", nodeDistance } });
+        policy, guest: { cpus, perMember, memoryMiB, transport: remote ? `tcp to ${address}` : "unix", jit: process.env.GUEST_JIT !== "0", nodeDistance } });
       return await body({ vm, sh, measure, report, cpus, perMember, log,
         masks: { primary: cpuMask(0, perMember), secondary: cpuMask(perMember, perMember) } });
     } finally { await vm.stop(); }
