@@ -1,0 +1,217 @@
+{
+  "scope": "Production N-way Wasm page directory on one M1 Ultra using three Unix stream sockets. No guest, codec execution, RDMA, or cross-machine throughput measured.",
+  "method": "HANDOFF_FRAGMENT_BYTES={0,1024} HANDOFF_ROUNDS=320 HANDOFF_REPETITIONS=6 node demos/cluster/directory-handoff.mjs 6b78138. Ran 1024 first, then 0 (natural reads). Alternated baseline/current order on successive repetitions, checking a different sentinel for each handoff. Units are the mean microseconds per page in each repetition.",
+  "kernels": "No guest kernel is loaded in this transport-only trial.",
+  "baseline": "6b781389d3196404681753fdf71b7953d6b3692e",
+  "node": "26.12.1",
+  "rows": [
+    {
+      "fragmentLimitBytes": 0,
+      "payloadBytes": 65536,
+      "pagesPerBatch": 1,
+      "baselineUsPerPage": [
+        198.34,
+        153.48,
+        138.92,
+        204.4,
+        205.02,
+        237.14
+      ],
+      "boundedAssemblyUsPerPage": [
+        153.2,
+        148.13,
+        124.86,
+        133.22,
+        129.04,
+        155.28
+      ],
+      "medianUsPerPage": [
+        201.37,
+        140.68
+      ],
+      "pairedWins": 6
+    },
+    {
+      "fragmentLimitBytes": 0,
+      "payloadBytes": 65536,
+      "pagesPerBatch": 8,
+      "baselineUsPerPage": [
+        133.81,
+        143.03,
+        137.98,
+        139.37,
+        137.86,
+        151.81
+      ],
+      "boundedAssemblyUsPerPage": [
+        120.02,
+        116.07,
+        117.82,
+        116.58,
+        118.81,
+        116.0
+      ],
+      "medianUsPerPage": [
+        138.68,
+        117.2
+      ],
+      "pairedWins": 6
+    },
+    {
+      "fragmentLimitBytes": 0,
+      "payloadBytes": 2048,
+      "pagesPerBatch": 1,
+      "baselineUsPerPage": [
+        15.68,
+        16.77,
+        14.53,
+        12.63,
+        23.65,
+        27.31
+      ],
+      "boundedAssemblyUsPerPage": [
+        18.63,
+        14.6,
+        14.37,
+        14.28,
+        25.61,
+        19.51
+      ],
+      "medianUsPerPage": [
+        16.23,
+        16.61
+      ],
+      "pairedWins": 3
+    },
+    {
+      "fragmentLimitBytes": 0,
+      "payloadBytes": 2048,
+      "pagesPerBatch": 8,
+      "baselineUsPerPage": [
+        10.68,
+        7.37,
+        7.08,
+        8.15,
+        7.88,
+        7.49
+      ],
+      "boundedAssemblyUsPerPage": [
+        11.31,
+        7.57,
+        6.81,
+        7.19,
+        7.02,
+        6.89
+      ],
+      "medianUsPerPage": [
+        7.69,
+        7.11
+      ],
+      "pairedWins": 4
+    },
+    {
+      "fragmentLimitBytes": 1024,
+      "payloadBytes": 65536,
+      "pagesPerBatch": 1,
+      "baselineUsPerPage": [
+        406.92,
+        289.66,
+        265.62,
+        242.19,
+        257.55,
+        326.03
+      ],
+      "boundedAssemblyUsPerPage": [
+        178.83,
+        155.59,
+        141.13,
+        136.79,
+        138.18,
+        137.66
+      ],
+      "medianUsPerPage": [
+        277.64,
+        139.66
+      ],
+      "pairedWins": 6
+    },
+    {
+      "fragmentLimitBytes": 1024,
+      "payloadBytes": 65536,
+      "pagesPerBatch": 8,
+      "baselineUsPerPage": [
+        316.72,
+        286.44,
+        271.25,
+        280.65,
+        282.92,
+        282.06
+      ],
+      "boundedAssemblyUsPerPage": [
+        123.54,
+        123.44,
+        133.65,
+        131.18,
+        133.11,
+        133.14
+      ],
+      "medianUsPerPage": [
+        282.49,
+        132.15
+      ],
+      "pairedWins": 6
+    },
+    {
+      "fragmentLimitBytes": 1024,
+      "payloadBytes": 2048,
+      "pagesPerBatch": 1,
+      "baselineUsPerPage": [
+        18.51,
+        19.19,
+        19.07,
+        14.33,
+        18.17,
+        16.71
+      ],
+      "boundedAssemblyUsPerPage": [
+        18.03,
+        20.99,
+        20.32,
+        20.33,
+        19.52,
+        19.57
+      ],
+      "medianUsPerPage": [
+        18.34,
+        19.95
+      ],
+      "pairedWins": 1
+    },
+    {
+      "fragmentLimitBytes": 1024,
+      "payloadBytes": 2048,
+      "pagesPerBatch": 8,
+      "baselineUsPerPage": [
+        8.86,
+        8.21,
+        7.53,
+        8.14,
+        8.25,
+        7.97
+      ],
+      "boundedAssemblyUsPerPage": [
+        10.54,
+        9.14,
+        13.03,
+        8.92,
+        7.87,
+        7.9
+      ],
+      "medianUsPerPage": [
+        8.18,
+        9.03
+      ],
+      "pairedWins": 2
+    }
+  ]
+}

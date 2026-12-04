@@ -232,7 +232,11 @@ export async function withPair({ self, kernelPath, manifest = "dist/node/mf-mani
     } finally { await vm.stop(); }
   } finally {
     // A child ended by a signal has a signalCode and no exitCode.
-    await new Promise(done => child.exitCode !== null || child.signalCode !== null ? done() : (child.once("exit", done), setTimeout(() => child.kill("SIGKILL"), 5000)));
+    if (child.exitCode === null && child.signalCode === null) {
+      const deadline = setTimeout(() => child.kill("SIGKILL"), 5000);
+      try { await once(child, "exit"); }
+      finally { clearTimeout(deadline); }
+    }
     await rm(work, { recursive: true, force: true });
   }
 }
