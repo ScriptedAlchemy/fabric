@@ -1,0 +1,90 @@
+import Darwin
+import Foundation
+import Virtualization
+
+func fail(_ message: String, _ status: Int32 = 1) -> Never {
+    FileHandle.standardError.write(Data(("unkernel-vz: " + message + "\n").utf8))
+    exit(status)
+}
+
+struct Probe: Encodable {
+    let supported = VZVirtualMachine.isSupported
+    let architecture = "arm64"
+    let minCpus = VZVirtualMachineConfiguration.minimumAllowedCPUCount
+    let maxCpus = VZVirtualMachineConfiguration.maximumAllowedCPUCount
+    let minMemoryBytes = VZVirtualMachineConfiguration.minimumAllowedMemorySize
+    let maxMemoryBytes = VZVirtualMachineConfiguration.maximumAllowedMemorySize
+}
+
+func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineConfiguration {
+    let allowed = ["--kernel", "--initrd", "--root", "--append", "--cpus", "--memory-mib"]
+    var options: [String: String] = [:]
+    var pairs = args.makeIterator()
+    while let option = pairs.next() {
+        guard allowed.contains(option), options[option] == nil, let value = pairs.next() else {
+            fail("unexpected, duplicated or incomplete option \(option)", 2)
+        }
+        options[option] = value
+    }
+    let probe = Probe()
+    guard probe.supported else { fail("hardware virtualization is unavailable") }
+    guard let kernel = options["--kernel"], !kernel.isEmpty else { fail("--kernel is required", 2) }
+    guard let cpus = Int(options["--cpus"] ?? ""), (probe.minCpus...probe.maxCpus).contains(cpus) else {
+        fail("--cpus must be between \(probe.minCpus) and \(probe.maxCpus)", 2)
+    }
+    let mib: UInt64 = 1024 * 1024
+    guard let memory = UInt64(options["--memory-mib"] ?? ""), memory <= probe.maxMemoryBytes / mib,
+          memory * mib >= probe.minMemoryBytes else { fail("--memory-mib is outside the host limit", 2) }
+
+    let config = VZVirtualMachineConfiguration()
+    config.cpuCount = cpus
+    config.memorySize = memory * mib
+    let loader = VZLinuxBootLoader(kernelURL: URL(fileURLWithPath: kernel))
+    if let initrd = options["--initrd"] { loader.initialRamdiskURL = URL(fileURLWithPath: initrd) }
+    loader.commandLine = options["--append"] ?? ""
+    config.bootLoader = loader
+    if let path = options["--root"] {
+        let disk = try VZDiskImageStorageDeviceAttachment(url: URL(fileURLWithPath: path), readOnly: true)
+        config.storageDevices = [VZVirtioBlockDeviceConfiguration(attachment: disk)]
+    }
+    let console = VZVirtioConsoleDeviceSerialPortConfiguration()
+    console.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: .standardInput, fileHandleForWriting: .standardOutput)
+    config.serialPorts = [console]
+    config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
+    try config.validate()
+    return config
+}
+
+final class Lifecycle: NSObject, VZVirtualMachineDelegate {
+    func guestDidStop(_ vm: VZVirtualMachine) { exit(0) }
+    func virtualMachine(_ vm: VZVirtualMachine, didStopWithError error: Error) { fail(error.localizedDescription) }
+}
+
+let args = CommandLine.arguments.dropFirst()
+if args.elementsEqual(["probe"]) {
+    FileHandle.standardOutput.write(try JSONEncoder().encode(Probe()))
+    FileHandle.standardOutput.write(Data([10]))
+    exit(0)
+}
+guard args.first == "boot" else { fail("expected probe or boot", 2) }
+
+// VZ ties the VM to this process. Terminating it also handles a wedged guest.
+let parent = getppid()
+guard parent > 1 else { fail("launcher exited") }
+let launcher = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .main)
+launcher.setEventHandler { exit(1) }
+launcher.activate()
+guard getppid() == parent else { fail("launcher exited") }
+
+do {
+    let config = try bootConfiguration(args.dropFirst())
+    let vm = VZVirtualMachine(configuration: config, queue: .main)
+    let lifecycle = Lifecycle()
+    vm.delegate = lifecycle
+    DispatchQueue.main.async {
+        vm.start { result in
+            if case .failure(let error) = result { fail(error.localizedDescription) }
+        }
+    }
+    withExtendedLifetime((vm, lifecycle, launcher)) { dispatchMain() }
+} catch { fail(error.localizedDescription) }

@@ -69,7 +69,18 @@ test("native artifacts resolve from disk and HTTP remotes after digest checks", 
   await assert.rejects(resolveNative("bad", { base }), /digest/);
   assert.match((await resolveNative("absent", { base })).reason, /ships no absent/);
 
+  const downloading = Promise.withResolvers();
+  const stalled = Promise.withResolvers();
+  let requests = 0;
   const server = createServer(async (request, response) => {
+    if (request.url.startsWith("/stall/")) {
+      stalled.resolve();
+      return;
+    }
+    if (request.url.endsWith("/tool")) {
+      if (++requests === 2) downloading.resolve();
+      await downloading.promise;
+    }
     try { response.end(await readFile(join(directory, decodeURIComponent(request.url)))); }
     catch { response.writeHead(404).end(); }
   }).listen(0, "127.0.0.1");
@@ -77,7 +88,13 @@ test("native artifacts resolve from disk and HTTP remotes after digest checks", 
   t.after(() => new Promise(resolve => server.close(resolve)));
   const cache = join(directory, "cache");
   const http = new URL(`http://127.0.0.1:${server.address().port}/`);
-  const { path } = await resolveNative("tool", { base: http, cache });
+  const [{ path }, second] = await Promise.all([resolveNative("tool", { base: http, cache }), resolveNative("tool", { base: http, cache })]);
+  assert.equal(second.path, path);
+  const abort = new AbortController();
+  const held = resolveNative("tool", { base: new URL("stall/", http), cache, signal: abort.signal });
+  await stalled.promise;
+  abort.abort(new Error("cancel native manifest"));
+  await assert.rejects(held, /cancel native manifest/);
   assert.deepEqual(await readFile(path), bytes);
   assert.equal((await stat(cache)).mode & 0o777, 0o700);
   assert.equal((await stat(path)).mode & 0o777, 0o700);

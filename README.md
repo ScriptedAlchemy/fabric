@@ -55,6 +55,37 @@ A publisher can also expose a startup module, a saved machine, or a compute prov
 The Omarchy remote runs the 4.5.0 ARM64 installer shell in Node or Chromium and the installed Hyprland desktop in Chromium. [Run Omarchy and view the captured display](demos/omarchy/README.md).
 
 
+### Boot a native Linux image on one host
+
+A Node consumer can import the same machine remote and call `runLinuxImage` to boot a hardware VM on the importing host. Apple Silicon uses the signed Virtualization.framework helper packaged by `npm run build:native`. ARM64 or x86-64 Linux uses the matching `qemu-system-aarch64` or `qemu-system-x86_64`, util-linux `setpriv`, and a readable/writable `/dev/kvm`. Supply a Linux kernel for the host architecture with virtio console support. The root disk, if supplied, is a read-only raw image. Browser and distributed guests use the existing Wasm `boot` API.
+
+```js
+const guest = await machine.runLinuxImage({
+  kernel: "images/Image",
+  root: "images/root.ext4",
+  append: "console=hvc0 root=/dev/vda ro init=/init",
+  cpus: 1, memoryMiB: 768,
+  readyText: "FABRIC_READY", // printed by this image's /init
+  onConsole: bytes => process.stdout.write(bytes),
+  signal: AbortSignal.timeout(60_000),
+});
+try {
+  await guest.ready;
+  await guest.write("hello\n");
+  console.log(await guest.exited);
+} finally {
+  await guest.stop();
+}
+```
+
+`kernel`, `initrd` and `root` accept an absolute local path, a file or HTTP(S) URL, a manifest-relative path, or bytes. Downloaded images use private temporary files for the life of the VM. Readiness matches literal console bytes across chunks. Omit `readyText` to wait only for the launcher process. The exit receipt reports the hypervisor process status; guest applications can report their own outcomes on the console.
+
+The same ARM64 LinuxKit 6.12.76 kernel booted through this API on an M1 Ultra (Virtualization.framework) and a GX10 (QEMU 8.2.2 with KVM). Both guests reported one CPU, echoed a freshly generated value over the console, powered down cleanly and preserved their root disk digest. A separate HTTP-registered remote on the Mac booted Alpine from a manifest-relative kernel and initrd with no disk.
+
+A live guest has one kernel execution model. Unkernel's portable kernel is compiled to Wasm and executes ARM64 user programs through its instruction translator. A hardware VM boots an architecture-specific Linux kernel and lets its vCPUs execute guest instructions directly. The two backends can share application binaries and read-only filesystems when the guest ABI and drivers match. Their CPU registers, page tables and snapshot formats differ.
+
+A distributed native ARM64 backend would need a common virtual board, one owner for each running vCPU, cross-host interrupt and timer delivery, and host-enforced page revocation before transferring write access. A browser contributing a vCPU to that same guest would also need to emulate the board's privileged ARM64 state. Federation can discover and negotiate those capabilities. The current remote exposes hardware boot on one host and coherent multi-member boot through Wasm. For a working example of those responsibilities on x86 see [GiantVM's vCPU threads](https://github.com/GiantVM/GVM-qemu/blob/da3f3b05d23b/accel/kvm/kvm-accel-ops.c) and [distributed page ownership](https://github.com/GiantVM/GVM-kernel/blob/46e1874790e0/arch/x86/kvm/ivy.c).
+
 ### Import and compute
 
 Three decisions stay separate:

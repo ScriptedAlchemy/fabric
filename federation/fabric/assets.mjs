@@ -18,10 +18,10 @@ export function remoteBase(base) {
   return new URL(registered);
 }
 
-export async function readAsset(name, base) {
+export async function readAsset(name, base, signal) {
   const url = new URL(name, remoteBase(base));
-  if (url.protocol === "file:") return new Uint8Array(await readFile(url));
-  const response = await fetch(url);
+  if (url.protocol === "file:") return new Uint8Array(await readFile(url, { signal }));
+  const response = await fetch(url, { signal });
   if (!response.ok) throw new Error(`Failed to fetch ${url.href} (HTTP ${response.status})`);
   return new Uint8Array(await response.arrayBuffer());
 }

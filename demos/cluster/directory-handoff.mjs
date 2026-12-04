@@ -8,7 +8,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { routePages } from "../../federation/fabric/page-directory.mjs";
 
-const rounds = 1024;
+const rounds = Number(process.env.HANDOFF_ROUNDS ?? 1024);
+const repetitions = Number(process.env.HANDOFF_REPETITIONS ?? 9);
+const fragmentBytes = Number(process.env.HANDOFF_FRAGMENT_BYTES ?? 0);
+assert(Number.isSafeInteger(rounds) && rounds > 0 && Number.isSafeInteger(repetitions) && repetitions > 0);
+assert(Number.isSafeInteger(fragmentBytes) && fragmentBytes >= 0);
 const hello = 0x554b4603;
 const directory = await mkdtemp(join(tmpdir(), "uk-handoff-"));
 
@@ -51,6 +55,18 @@ async function measure(route, bytes, lanes) {
       const client = net.connect(path);
       sockets.push(client);
       await Promise.all([accepted, once(client, "connect")]);
+    }
+    if (fragmentBytes) {
+      for (const socket of connections) {
+        const stream = socket[Symbol.asyncIterator]();
+        socket[Symbol.asyncIterator] = async function* () {
+          for await (const chunk of stream) {
+            for (let offset = 0; offset < chunk.length; offset += fragmentBytes) {
+              yield chunk.subarray(offset, offset + fragmentBytes);
+            }
+          }
+        };
+      }
     }
     const routing = route(connections[0], connections.slice(1), controller.signal);
     routing.catch(() => sockets.forEach(socket => socket.destroy()));
@@ -113,9 +129,9 @@ try {
   }
   for (const bytes of [65536, 2048]) {
     for (const lanes of [1, 8]) {
-      for (let rep = 0; rep < 9; rep++) {
+      for (let rep = 0; rep < repetitions; rep++) {
         for (const { name, route } of rep % 2 ? [...arms].reverse() : arms) {
-          console.log(JSON.stringify({ name, bytes, lanes, rep, rounds, ...await measure(route, bytes, lanes) }));
+          console.log(JSON.stringify({ name, bytes, lanes, rep, rounds, fragmentBytes, ...await measure(route, bytes, lanes) }));
         }
       }
     }

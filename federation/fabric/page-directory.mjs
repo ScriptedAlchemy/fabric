@@ -180,29 +180,47 @@ export async function routePages(upstream, members, signal, onRegionOwners, onPr
     settle();
   }
   async function consume(socket) {
-    let bytes = Buffer.alloc(0);
-    for await (const chunk of socket) {
-      bytes = bytes.length ? Buffer.concat([bytes, chunk]) : chunk;
-      while (bytes.length >= 8) {
-        const header = bytes.readUInt32BE(), op = header & 0x7fffffff, encoded = header >= compressed;
-        const page = bytes.readUInt32BE(4);
-        let size = 0;
-        if (op === HELLO || op === LZ4) size = 24;
-        else if (payloadOps.has(op)) {
-          check(ready.has(socket), "page before directory handshake");
-          if (encoded && bytes.length < 12) break;
-          size = encoded ? bytes.readUInt32BE(8) + 4 : pageSize;
-          check(!encoded || (codec === LZ4 && size > 4 && size < pageSize), "invalid compressed page");
+    let partial, filled = 0;
+    for await (let chunk of socket) {
+      while (chunk.length) {
+        let frame = chunk;
+        if (partial) {
+          const copied = chunk.copy(partial, filled, 0, partial.length - filled);
+          filled += copied;
+          chunk = chunk.subarray(copied);
+          if (filled < partial.length) break;
+          frame = partial;
+          partial = undefined;
         }
-        check(!encoded || payloadOps.has(op), "invalid compressed control frame");
-        if (bytes.length < 8 + size) break;
-        let body;
-        if (size) {
-          const frame = bytes.subarray(0, 8 + size);
-          body = { sentAs: 0, frame, bytes: frame.subarray(8), compressed: encoded };
+        let needed = 8;
+        if (frame.length >= needed) {
+          const header = frame.readUInt32BE(), op = header & 0x7fffffff, encoded = header >= compressed;
+          check(!encoded || payloadOps.has(op), "invalid compressed control frame");
+          if (op === HELLO || op === LZ4) needed += 24;
+          else if (payloadOps.has(op)) {
+            check(ready.has(socket), "page before directory handshake");
+            if (encoded) {
+              needed += 4;
+              if (frame.length >= needed) {
+                const length = frame.readUInt32BE(8);
+                check(codec === LZ4 && length > 0 && length + 4 < pageSize, "invalid compressed page");
+                needed += length;
+              }
+            } else needed += pageSize;
+          }
         }
-        receive(socket, op, page, body);
-        bytes = bytes.subarray(8 + size);
+        if (frame.length < needed) {
+          // Fill the validated frame in place when a stream splits a page over many reads.
+          partial = Buffer.allocUnsafe(needed);
+          filled = frame.copy(partial);
+          if (frame === chunk) break;
+          continue;
+        }
+        if (frame === chunk) chunk = chunk.subarray(needed);
+        frame = frame.subarray(0, needed);
+        const header = frame.readUInt32BE();
+        const body = needed > 8 ? { sentAs: 0, frame, bytes: frame.subarray(8), compressed: header >= compressed } : undefined;
+        receive(socket, header & 0x7fffffff, frame.readUInt32BE(4), body);
         if (frameDrains.size) {
           // Each input waits only for the outputs its frame filled.
           const wait = Promise.all(frameDrains);
@@ -211,7 +229,7 @@ export async function routePages(upstream, members, signal, onRegionOwners, onPr
         }
       }
     }
-    check(finished && !bytes.length, "participant disconnected from the page directory");
+    check(finished && !partial, "participant disconnected from the page directory");
   }
   async function prepareMember(socket, member, signal) {
     const available = () => check(layout && ready.has(upstream) && !finished && !stopped.size, "Page directory is closing or uninitialized");

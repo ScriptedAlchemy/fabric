@@ -1,0 +1,531 @@
+{
+  "scope": "Two simultaneous real project builds in fresh Linux guests on one 20-core NVIDIA GB10 Spark and one 40-core guest distributed evenly across two physical Sparks. A separate native ARM64 control uses the same compiler, source and commands on the primary.",
+  "method": [
+    "Every arm uses runMixedRepoWork at the same pinned revision. The two guest layouts started in counterbalanced L-A / A-L order. Each trial has a fresh empty tmpfs Cargo target, derived from the same checkout and read-only prepared dependencies. Host OS block caches are uncontrolled; this does not measure cold physical media. Native ran after the four guest arms.",
+    "endToEndSeconds is measured on primary with a monotonic clock from process launch to exit after validation and teardown. phase.seconds is the host-timed concurrent compute and checks including final manifest digest; per-job start/end and overlap use /proc/uptime inside that OS. End-to-end includes staging the fixture in the guest and clean-checkout/toolchain/fixture verification; one-time distribution/build of host runtime is stated separately.",
+    "Aggregate waits, waitSeconds, busyJiffies, faults and sentMiB are the pagerMeter window on both members for measured work only. sentMiB is rounded to the nearest MiB. Whole-session NIC deltas are hardware port counts and can include unrelated activity. Local Linux has no remote pager.",
+    "Unrestricted guest task placement; local guest sees one node. The distributed guest sees CPUs 0–19 and 20–39 in two NUMA nodes on distinct Spark hosts. One GPU per Spark is present; both jobs run on CPUs.",
+    "One 51,539,607,552-byte ext4 image, verified checkout revision, attached read-only both at host device and via ext4 ro,noload, with a shared flock; all outputs in private tmpfs. Native uses a fresh private Linux mount/network/PID namespace, a capability-limited process with only chroot and discretionary read/search (the immutable tree contains mixed-owner 0700 directories), the same immutable root and tmpfs outputs.",
+    "An initial diagnostic correctly rejected five historical Rust checksums from a different benchmark. Native Linux and the local guest independently reproduced all five same hashes pinned in rspack-direct-hold.json. No diagnostic session contributes timing below; the two paired blocks were started afresh after pinning that manifest.",
+    "The pinned two-member launcher installs a five-second SIGKILL deadline when awaiting leaf exit, which can remain referenced after the child exits. Whole-session times include that harness effect. Using the primary’s output mtime and subsequent CPU-pressure sample gives 6.25/6.08 s after printing the final (post-stop) aggregate result versus 0.72/0.66 s for local; these intervals also contain the next SSH/check startup and are not exact exit latency. The measured work phase excludes teardown."
+  ],
+  "kernelSha256": "991cda5447ce587e7b44993216df29bfba7761c2098647e2a2960bbec757dd1e",
+  "inputs": {
+    "runtimeCommit": "954f9fb77ab58381c2e4785f48221a2a883a8d38",
+    "rspackCommit": "07c8868736de8abeb1706f99b1ad2f2ce4d893e7",
+    "moduleFederationCommit": "b554a6fa98cbf0798edd8c4dbee214866335654a",
+    "bundleSourceSha256": "820007da481b57feda1d3cd3a3867033e852fb79a6f5b5bbf3b194f4c4da8f1d",
+    "fixtureBytes": 4552092,
+    "rustc": "rustc 1.102.0-nightly (8eb778d04 2026-11-12)",
+    "esbuild": "0.28.1 linux-arm64",
+    "federationBundleCommit": "dfbd5a8af06f187ba22732b34e230642d6431eab",
+    "measurementModuleSha256": "bdc34dfd562495cc29abb5b5bc6d2482d584096e9c7186a6ca27bc8e551d68ee",
+    "outputChecks": "Each accepted invocation checked five fresh Cargo compiler-artifact events, exact package IDs and file paths, all five rlibs, runtime byte size, deterministic source archive byte size/content, gzip decompression and combined seven-row digest; independent guests verify disjoint rows and the coordinator checks their union."
+  },
+  "preparation": {
+    "rsbuildAndPackageSeconds": 1.962854583049193,
+    "stagedBytesPerHost": 10871194,
+    "perHost": {
+      "primary": {
+        "installSeconds": 3.4346246669301763,
+        "files": {
+          "dist/node/unkernel.wasm": "991cda5447ce587e7b44993216df29bfba7761c2098647e2a2960bbec757dd1e",
+          "native/pager.cc": "85de8d185f1e4c85c0f873519da8f37ebf40307e2b12c3a75b1c7a206345ff0b",
+          "dist/node/native/linux-arm64/pager.node": "e516035c7a1696e7522dfa4b775b28f657909d0768dd3249eff34348d8914d2d"
+        }
+      },
+      "secondary": {
+        "installSeconds": 3.7376293330453336,
+        "files": {
+          "dist/node/unkernel.wasm": "991cda5447ce587e7b44993216df29bfba7761c2098647e2a2960bbec757dd1e",
+          "native/pager.cc": "85de8d185f1e4c85c0f873519da8f37ebf40307e2b12c3a75b1c7a206345ff0b",
+          "dist/node/native/linux-arm64/pager.node": "58615a4dc998dfbefa2cd4c26f5eff9475b6a607a07fc3ad53e656a97dbde4c6"
+        }
+      }
+    }
+  },
+  "runs": [
+    {
+      "name": "local-1",
+      "startUtc": "2026-12-04T19:38:26+00:00",
+      "endUtc": "2026-12-04T19:38:41+00:00",
+      "endToEndSeconds": 11.385408021997137,
+      "host": {
+        "primary": {
+          "load1mBeforeAfter": [
+            4.87,
+            5.72
+          ],
+          "memAvailableKiBBeforeAfter": [
+            111849920,
+            111410688
+          ],
+          "cpuPsiAvg10BeforeAfter": [
+            0.09,
+            0.78
+          ],
+          "cpuBusyPercent": 28.4,
+          "rdmaPortTxBytes": 0,
+          "rdmaPortRxBytes": 0
+        },
+        "secondary": {
+          "load1mBeforeAfter": [
+            0.66,
+            0.66
+          ],
+          "memAvailableKiBBeforeAfter": [
+            116536000,
+            116554048
+          ],
+          "cpuPsiAvg10BeforeAfter": [
+            0.0,
+            0.0
+          ],
+          "cpuBusyPercent": 1.3,
+          "rdmaPortTxBytes": 0,
+          "rdmaPortRxBytes": 0
+        }
+      },
+      "phase": {
+        "guest": {
+          "cpus": 20,
+          "online": "0-19",
+          "nodes": "0",
+          "memoryMiB": 16384,
+          "memoryKiB": 16291840,
+          "jit": true
+        },
+        "digest": "bf72b52ffb53eb9dbe08649640309dd96e442b2f67d25e38eca5ecb5fceec38e",
+        "seconds": 9.341049871000001,
+        "overlapSeconds": 0.71,
+        "rustSeconds": 9.33,
+        "moduleFederationSeconds": 0.71
+      }
+    },
+    {
+      "name": "aggregate-1",
+      "startUtc": "2026-12-04T19:38:41+00:00",
+      "endUtc": "2026-12-04T19:39:04+00:00",
+      "endToEndSeconds": 19.08346298900142,
+      "host": {
+        "primary": {
+          "load1mBeforeAfter": [
+            5.72,
+            5.95
+          ],
+          "memAvailableKiBBeforeAfter": [
+            111549760,
+            111764800
+          ],
+          "cpuPsiAvg10BeforeAfter": [
+            0.63,
+            0.72
+          ],
+          "cpuBusyPercent": 20.2,
+          "rdmaPortTxBytes": 600108432,
+          "rdmaPortRxBytes": 209493444
+        },
+        "secondary": {
+          "load1mBeforeAfter": [
+            0.66,
+            0.61
+          ],
+          "memAvailableKiBBeforeAfter": [
+            116549312,
+            116580672
+          ],
+          "cpuPsiAvg10BeforeAfter": [
+            0.0,
+            0.0
+          ],
+          "cpuBusyPercent": 2.0,
+          "rdmaPortTxBytes": 209494052,
+          "rdmaPortRxBytes": 600109072
+        }
+      },
+      "phase": {
+        "kernelArgs": "",
+        "policy": {
+          "placement": "numa",
+          "holdUs": 200,
+          "compression": "off",
+          "ownership": "off"
+        },
+        "guest": {
+          "cpus": 40,
+          "perMember": 20,
+          "memoryMiB": 16384,
+          "transport": "direct RDMA",
+          "jit": true,
+          "nodeDistance": "10 40"
+        },
+        "digest": "bf72b52ffb53eb9dbe08649640309dd96e442b2f67d25e38eca5ecb5fceec38e",
+        "seconds": 9.89,
+        "waits": 2582,
+        "waitSeconds": 0.16,
+        "sentMiB": 81,
+        "readFaults": 1533,
+        "writeFaults": 1387,
+        "busyJiffies": [
+          3708,
+          0
+        ],
+        "overlapSeconds": 0.73,
+        "rustSeconds": 9.88,
+        "moduleFederationSeconds": 0.73
+      }
+    },
+    {
+      "name": "aggregate-2",
+      "startUtc": "2026-12-04T19:39:04+00:00",
+      "endUtc": "2026-12-04T19:39:26+00:00",
+      "endToEndSeconds": 18.978271284002403,
+      "host": {
+        "primary": {
+          "load1mBeforeAfter": [
+            5.71,
+            7.89
+          ],
+          "memAvailableKiBBeforeAfter": [
+            111726080,
+            111016512
+          ],
+          "cpuPsiAvg10BeforeAfter": [
+            0.59,
+            0.69
+          ],
+          "cpuBusyPercent": 22.1,
+          "rdmaPortTxBytes": 753539392,
+          "rdmaPortRxBytes": 231308916
+        },
+        "secondary": {
+          "load1mBeforeAfter": [
+            0.56,
+            0.54
+          ],
+          "memAvailableKiBBeforeAfter": [
+            116567168,
+            116104896
+          ],
+          "cpuPsiAvg10BeforeAfter": [
+            0.0,
+            0.0
+          ],
+          "cpuBusyPercent": 3.6,
+          "rdmaPortTxBytes": 272958380,
+          "rdmaPortRxBytes": 923065628
+        }
+      },
+      "phase": {
+        "kernelArgs": "",
+        "policy": {
+          "placement": "numa",
+          "holdUs": 200,
+          "compression": "off",
+          "ownership": "off"
+        },
+        "guest": {
+          "cpus": 40,
+          "perMember": 20,
+          "memoryMiB": 16384,
+          "transport": "direct RDMA",
+          "jit": true,
+          "nodeDistance": "10 40"
+        },
+        "digest": "bf72b52ffb53eb9dbe08649640309dd96e442b2f67d25e38eca5ecb5fceec38e",
+        "seconds": 9.67,
+        "waits": 2053,
+        "waitSeconds": 0.13,
+        "sentMiB": 64,
+        "readFaults": 1344,
+        "writeFaults": 1099,
+        "busyJiffies": [
+          3746,
+          0
+        ],
+        "overlapSeconds": 0.74,
+        "rustSeconds": 9.66,
+        "moduleFederationSeconds": 0.74
+      }
+    },
+    {
+      "name": "local-2",
+      "startUtc": "2026-12-04T19:39:26+00:00",
+      "endUtc": "2026-12-04T19:39:41+00:00",
+      "endToEndSeconds": 11.29126334600005,
+      "host": {
+        "primary": {
+          "load1mBeforeAfter": [
+            7.89,
+            10.69
+          ],
+          "memAvailableKiBBeforeAfter": [
+            110691072,
+            108391744
+          ],
+          "cpuPsiAvg10BeforeAfter": [
+            0.74,
+            1.9
+          ],
+          "cpuBusyPercent": 46.3,
+          "rdmaPortTxBytes": 5541251692,
+          "rdmaPortRxBytes": 4534929820
+        },
+        "secondary": {
+          "load1mBeforeAfter": [
+            0.54,
+            0.84
+          ],
+          "memAvailableKiBBeforeAfter": [
+            115768000,
+            115160320
+          ],
+          "cpuPsiAvg10BeforeAfter": [
+            0.0,
+            0.0
+          ],
+          "cpuBusyPercent": 9.6,
+          "rdmaPortTxBytes": 4071799284,
+          "rdmaPortRxBytes": 4808901244
+        }
+      },
+      "phase": {
+        "guest": {
+          "cpus": 20,
+          "online": "0-19",
+          "nodes": "0",
+          "memoryMiB": 16384,
+          "memoryKiB": 16291840,
+          "jit": true
+        },
+        "digest": "bf72b52ffb53eb9dbe08649640309dd96e442b2f67d25e38eca5ecb5fceec38e",
+        "seconds": 9.282016846000001,
+        "overlapSeconds": 0.78,
+        "rustSeconds": 9.27,
+        "moduleFederationSeconds": 0.78
+      }
+    },
+    {
+      "name": "native-1",
+      "startUtc": "2026-12-04T19:39:41+00:00",
+      "endUtc": "2026-12-04T19:39:45+00:00",
+      "endToEndSeconds": 0.7407033210038207,
+      "host": {
+        "primary": {
+          "load1mBeforeAfter": [
+            10.69,
+            10.71
+          ],
+          "memAvailableKiBBeforeAfter": [
+            108319488,
+            107877120
+          ],
+          "cpuPsiAvg10BeforeAfter": [
+            1.74,
+            1.6
+          ],
+          "cpuBusyPercent": 21.0,
+          "rdmaPortTxBytes": 54201424,
+          "rdmaPortRxBytes": 45095488
+        },
+        "secondary": {
+          "load1mBeforeAfter": [
+            0.84,
+            0.77
+          ],
+          "memAvailableKiBBeforeAfter": [
+            115233728,
+            115156224
+          ],
+          "cpuPsiAvg10BeforeAfter": [
+            0.0,
+            0.0
+          ],
+          "cpuBusyPercent": 2.9,
+          "rdmaPortTxBytes": 17530372,
+          "rdmaPortRxBytes": 131383776
+        }
+      },
+      "phase": {
+        "host": {
+          "cpus": 20,
+          "arch": "arm64"
+        },
+        "digest": "bf72b52ffb53eb9dbe08649640309dd96e442b2f67d25e38eca5ecb5fceec38e",
+        "seconds": 0.513349782,
+        "overlapSeconds": 0.04,
+        "rustSeconds": 0.51,
+        "moduleFederationSeconds": 0.04
+      }
+    }
+  ],
+  "independentDispatch": {
+    "order": "After the four single/shared guest controls and native reference. One execution.",
+    "method": "Two independent 20-vCPU, 8192 MiB Unkernel guests. Primary compiles Rust from the same read-only disk, secondary builds MF and packages sources from the same 4.55 MB fixture in tmpfs. Its GNU tar is byte-identical to the prepared disk (241a4105e9efc361cbb54aa314b7449540f85bd1d97637b4db2dae6191033dc5). No shared pages. On the primary, one coordinator clock times all events. Both child processes signal ready after preparation, then both receive GO; FINISHED follows the last computed checksum, verified before exit. Observed overlap includes short control-plane delay and measures the two launched command windows, not instruction-level concurrency.",
+    "utcStart": "2026-12-04T19:39:47+00:00",
+    "utcEnd": "2026-12-04T19:39:59+00:00",
+    "endToEndSeconds": 11.51622151999618,
+    "barrierToLastFinishedSeconds": 9.492573183997592,
+    "coordinatorCommandOverlapSeconds": 0.6835254999969038,
+    "readyAtSeconds": {
+      "rust": 1.059301018001861,
+      "mf": 1.9347147730004508
+    },
+    "releasedAtSeconds": {
+      "rust": 1.93471976499859,
+      "mf": 1.9347420850026538
+    },
+    "finishedAtSeconds": {
+      "mf": 2.6182675849995576,
+      "rust": 11.427292948996183
+    },
+    "jobs": {
+      "mf": {
+        "guest": {
+          "cpus": 20,
+          "online": "0-19",
+          "nodes": "0",
+          "memoryMiB": 8192,
+          "memoryKiB": 8046868,
+          "jit": true
+        },
+        "kernel": {
+          "sha256": "991cda5447ce587e7b44993216df29bfba7761c2098647e2a2960bbec757dd1e"
+        },
+        "job": "mf",
+        "seconds": 0.68,
+        "artifacts": {
+          "runtime.js": "c560e90f83625680acaf3bc5198a2c6713b24f33a1af84008ed8a2b844ea329f",
+          "source.tar": "4a07d6866c8683aa14933af1fcf73fee44c1299903d826ff37646af8e8d41d15"
+        },
+        "digest": "20233a6da5a18ef5c2fb01ce8308ae523ede10ab3150afccbcf40f8c33ff7555"
+      },
+      "rust": {
+        "guest": {
+          "cpus": 20,
+          "online": "0-19",
+          "nodes": "0",
+          "memoryMiB": 8192,
+          "memoryKiB": 8046868,
+          "jit": true
+        },
+        "kernel": {
+          "sha256": "991cda5447ce587e7b44993216df29bfba7761c2098647e2a2960bbec757dd1e"
+        },
+        "job": "rust",
+        "seconds": 9.49,
+        "artifacts": {
+          "bitflags": "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+          "css_module_lexer": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+          "memchr": "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+          "rustc_hash": "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+          "smallvec": "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"
+        },
+        "digest": "939293ad9d7d83bcb4afaa892bb7b667d7c80faff7058ac123cfc6946d112118"
+      }
+    },
+    "host": {
+      "primary": {
+        "load1mBeforeAfter": [
+          10.71,
+          10.68
+        ],
+        "memAvailableKiBBeforeAfter": [
+          107900608,
+          107929728
+        ]
+      },
+      "secondary": {
+        "load1mBeforeAfter": [
+          0.77,
+          1.46
+        ],
+        "memAvailableKiBBeforeAfter": [
+          114809984,
+          113016896
+        ]
+      }
+    }
+  },
+  "reproduce": {
+    "fixture": "python3 demos/fabric/mf-runtime-build.py --help lists archive-generation inputs. Set MF_FIXTURE to the resulting archive, BUILD_DISK to the prepared offline Rspack ext4 image, and use the same KERNEL and MANIFEST on both nodes.",
+    "single": "flock -s -n \"$BUILD_DISK\" env LOCAL_CPUS=20 LOCAL_MEMORY_MIB=16384 node demos/fabric/mixed-repo-control.mjs guest \"$KERNEL\" \"$MANIFEST\"",
+    "paired": "Use demos/fabric/local-pair.mjs PAIR_REMOTE, PAIR_REMOTE_STAGE, PAIR_REMOTE_ADDRESS and PAIR_RDMA for the two connected endpoints; set CPUS_PER_MEMBER=20 PAIR_MEMORY_MIB=16384 GUEST_JIT=1 PLACEMENT=numa PAIR_POLICY to {\"holdUs\":200,\"compression\":\"off\",\"ownership\":\"off\"}, then flock -s -n \"$BUILD_DISK\" node demos/fabric/mixed-repo-work.mjs \"$KERNEL\" \"$MANIFEST\".",
+    "native": "Inside a new private mount/network/PID namespace on the primary, mount the same image -o loop,ro,noload on an empty ROOT; bind /proc /dev /sys under ROOT, mount -t tmpfs -o size=3G,mode=1777 tmpfs \"$ROOT/tmp\". Run setpriv --clear-groups --bounding-set=-all,+sys_chroot,+dac_read_search --inh-caps=-all,+sys_chroot,+dac_read_search --ambient-caps=-all,+sys_chroot,+dac_read_search --no-new-privs node demos/fabric/mixed-repo-control.mjs native \"$ROOT\". Hold the shared read lock for this session. All mounts disappear at namespace exit.",
+    "independent": "For standalone MF, GNU tar tools archive on B is produced with tar -chf \"$MIXED_TAR_TOOLS\" -C / usr/bin/tar lib/ld-linux-aarch64.so.1 lib/aarch64-linux-gnu/libacl.so.1 lib/aarch64-linux-gnu/libselinux.so.1 lib/aarch64-linux-gnu/libc.so.6 lib/aarch64-linux-gnu/libpcre2-8.so.0. On the primary, start independent SSH or local pipes for node demos/fabric/mixed-repo-control.mjs rust \"$KERNEL\" \"$MANIFEST\" on A and mf \"$KERNEL\" \"$MANIFEST\" on B, both LOCAL_CPUS=20 LOCAL_MEMORY_MIB=8192. Wait for both MIXED_READY, send GO and a newline to both, read MIXED_FINISHED then verify the JSON reports and zero exit statuses."
+  },
+  "order": [
+    "local-1",
+    "aggregate-1",
+    "aggregate-2",
+    "local-2",
+    "native-1"
+  ],
+  "pairedComparisons": [
+    {
+      "local": "local-1",
+      "distributed": "aggregate-1",
+      "distributedOverLocalWork": 1.0588,
+      "distributedOverLocalSession": 1.6761
+    },
+    {
+      "local": "local-2",
+      "distributed": "aggregate-2",
+      "distributedOverLocalWork": 1.0418,
+      "distributedOverLocalSession": 1.6808
+    }
+  ],
+  "manualPlacement": {
+    "method": "One additional coherent 40-vCPU guest on the same kernel after other arms. Explicitly pin the entire Rust job to CPUs 0-19 and the entire MF job to 20-39; verify each task affinity via /proc/self/status. No application source changes. Same exact validated outputs and inputs.",
+    "sourceCommit": "a119562940c6fec682c03d3669410d36ca732a52",
+    "pinSha256": "bd64f90f659f66030e1247d05c641f62af49b49e04fe310dafc6651fc9c33b15",
+    "command": "Compile gcc -O2 -static -o pin demos/fabric/pin.c on AArch64 Linux, then add MIXED_PIN=./pin to the paired invocation.",
+    "utcStart": "2026-12-04T19:41:35+00:00",
+    "utcEnd": "2026-12-04T19:42:10+00:00",
+    "endToEndSeconds": 30.079719118002686,
+    "phase": {
+      "seconds": 19.58,
+      "digest": "bf72b52ffb53eb9dbe08649640309dd96e442b2f67d25e38eca5ecb5fceec38e",
+      "manualPlacement": {
+        "rust": "fffff",
+        "mf": "fffff00000"
+      },
+      "waits": 24886,
+      "waitSeconds": 1.86,
+      "sentMiB": 821,
+      "readFaults": 14082,
+      "writeFaults": 13181,
+      "busyJiffies": [
+        7310,
+        120
+      ],
+      "overlapSeconds": 1.38
+    },
+    "rustSeconds": 19.55,
+    "moduleFederationSeconds": 1.38,
+    "load1mBeforeAfter": {
+      "primary": [
+        13.53,
+        20.28
+      ],
+      "secondary": [
+        8.03,
+        5.25
+      ]
+    }
+  },
+  "verifiedArtifacts": {
+    "libraries": {
+      "bitflags": "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+      "css_module_lexer": "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+      "memchr": "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+      "rustc_hash": "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+      "smallvec": "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7"
+    },
+    "runtime.js": "c560e90f83625680acaf3bc5198a2c6713b24f33a1af84008ed8a2b844ea329f",
+    "source.tar": "4a07d6866c8683aa14933af1fcf73fee44c1299903d826ff37646af8e8d41d15",
+    "manifest": "bf72b52ffb53eb9dbe08649640309dd96e442b2f67d25e38eca5ecb5fceec38e",
+    "runtimeBytes": 75385,
+    "sourceTarBytes": 368640
+  }
+}

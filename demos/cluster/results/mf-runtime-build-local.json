@@ -1,0 +1,190 @@
+{
+  "scope": "Local AArch64 Linux build of a browser IIFE from the pinned Module Federation runtime, runtime-core, sdk and error-codes TypeScript sources. One host, one guest vCPU, and a hardware-virtualized Linux ARM64 Docker Desktop reference. This esbuild target packages the runtime API; the workload excludes installation, the upstream tsdown package-release pipeline and cross-host paging.",
+  "method": "Run demos/fabric/mf-runtime-build.mjs once per arm per pair, guest first on odd pairs and native first on even pairs. Each fresh environment stages the same offline fixture into RAM, warms once, then runs twelve independent production builds and checks each output digest. Timing uses Linux /proc/uptime (10 ms granularity) for the entire twelve-build batch, including shell, compiler and hash process startup. Guest boot, container creation, staging and the post-run API assertions are excluded.",
+  "source": {
+    "repository": "https://github.com/module-federation/core",
+    "commit": "b554a6fa98cbf0798edd8c4dbee214866335654a",
+    "entry": "packages/runtime/src/index.ts",
+    "version": "2.9.4",
+    "files": 70
+  },
+  "linuxArm64Esbuild": {
+    "version": "0.28.1",
+    "sha256": "51e829ba36f36be6d9aea6e329ddc4f9350302339b16aaca96a3cb97f64a8ebb"
+  },
+  "fixtureSha256": "820007da481b57feda1d3cd3a3867033e852fb79a6f5b5bbf3b194f4c4da8f1d",
+  "bundle": {
+    "bytes": 75385,
+    "sha256": "c560e90f83625680acaf3bc5198a2c6713b24f33a1af84008ed8a2b844ea329f",
+    "verified": "After the twelve timed builds in each arm, the driver retrieved the emitted JavaScript, checked its SHA-256, and executed it in a fresh host JS context. createInstance reported version 2.9.4, getInstance found the same instance and loadShare returned a factory whose exported answer was 42."
+  },
+  "host": "Apple M1 Ultra Mac Studio, Node v26.12.1, Docker Desktop Linux/ARM64 29.4.1",
+  "kernelSha256": "8afc36c85611cf3cae1b3909ff10df1fe476e377dd9d4b2b5afd7602e323894a",
+  "guest": {
+    "cpus": 1,
+    "memoryMiB": 768,
+    "jit": true,
+    "worker": false,
+    "gomaxprocs": 1,
+    "jitCompiles": [
+      476,
+      459,
+      470,
+      481,
+      473
+    ],
+    "jitFailures": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "reference": {
+    "imageId": "sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2",
+    "platform": "linux/arm64",
+    "cpus": 1,
+    "cpuset": "0",
+    "memoryMiB": 768,
+    "gomaxprocs": 1
+  },
+  "rounds": 5,
+  "buildsPerTimedBatch": 12,
+  "guestBatchMs": [
+    6330,
+    6200,
+    6090,
+    6740,
+    6420
+  ],
+  "nativeBatchMs": [
+    230,
+    230,
+    240,
+    240,
+    240
+  ],
+  "guestMedianMsPerBuild": 527.5,
+  "nativeMedianMsPerBuild": 20.0,
+  "medianPairedGuestToNativeElapsedRatio": 26.96,
+  "multiEntry": {
+    "scope": "Four browser IIFEs from the same fixture, built with four separate esbuild processes or one multi-entry esbuild process. Both modes use the same names, outbase, production defines and esbuild flags; splitting is disabled.",
+    "method": "Run mf-runtime-build.mjs with separate-first on odd rounds and batch-first on even rounds. Both modes warm once then run five full four-entry builds each in the same fresh guest or native container. Repeat six times per environment. Each timed four-entry job verifies all four expected SHA-256s. After each round, compare corresponding files byte-for-byte and repeat the browser runtime API smoke test. Timing is for the entire five-job batch, including output verification. It does not separate process startup from parsing, linking or other work shared between entries.",
+    "entries": [
+      {
+        "entry": "packages/runtime/src/index.ts",
+        "bytes": 75385,
+        "sha256": "c560e90f83625680acaf3bc5198a2c6713b24f33a1af84008ed8a2b844ea329f"
+      },
+      {
+        "entry": "packages/runtime-core/src/index.ts",
+        "bytes": 75654,
+        "sha256": "30753d5f23b47ed433cb85c0cc7be0aabf480091a1d0dfbec28b429a14b31918"
+      },
+      {
+        "entry": "packages/sdk/src/index.ts",
+        "bytes": 17724,
+        "sha256": "9c64d2835bd22d0a99548278db8704828c07fa1d75c12fdc4df2efae847f531e"
+      },
+      {
+        "entry": "packages/error-codes/src/browser.ts",
+        "bytes": 857,
+        "sha256": "32e8b454fc0883137091fdd41a1f7b830f1d96666597c633ac4db27b55184e92"
+      }
+    ],
+    "guest": {
+      "fiveJobsSeparateMs": [
+        6390,
+        6150,
+        6320,
+        6280,
+        6010,
+        6160
+      ],
+      "fiveJobsBatchMs": [
+        4110,
+        4100,
+        4250,
+        4240,
+        4260,
+        3920
+      ],
+      "medianSeparateMsPerJob": 1244.0,
+      "medianBatchMsPerJob": 835.0,
+      "medianPairedSpeedup": 1.494,
+      "medianPairedElapsedReductionPct": 33.04,
+      "roundsFaster": 6
+    },
+    "native": {
+      "fiveJobsSeparateMs": [
+        220,
+        220,
+        230,
+        220,
+        280,
+        220
+      ],
+      "fiveJobsBatchMs": [
+        170,
+        190,
+        150,
+        160,
+        170,
+        160
+      ],
+      "medianSeparateMsPerJob": 44.0,
+      "medianBatchMsPerJob": 33.0,
+      "medianPairedSpeedup": 1.375,
+      "medianPairedElapsedReductionPct": 27.27,
+      "roundsFaster": 6
+    }
+  },
+  "directAppleVirtualization": {
+    "host": "Apple M1 Ultra, macOS 27.2.1 (26B131)",
+    "framework": {
+      "name": "Apple Virtualization.framework",
+      "loadedMachOUuid": "ae36738a-5d2d-3650-ba45-41eda6fd11a8",
+      "loadedTextSectionBytes": 2512904,
+      "loadedTextSectionSha256": "60dcb931d9a4a68c2a0b4402f7d77c77c938fae1f04993d2f8ded7a55c238f8e",
+      "hashScope": "__TEXT,__text in the framework image loaded from the macOS dyld shared cache."
+    },
+    "kernel": {
+      "source": "/Applications/Docker.app/Contents/Resources/linuxkit/kernel",
+      "sha256": "c3df5eaab7dfb14dabb608a4843916bf6128bd13b610e1fdd37616c9de14a184",
+      "uname": "aarch64 6.12.76-linuxkit",
+      "commandLine": "console=hvc0 root=/dev/vda rootfstype=ext4 ro init=/init panic=2 loglevel=5"
+    },
+    "rootDisk": {
+      "bytes": 25165824,
+      "sha256": "400a80cd00ad73fa1dec2e5b585bee2e6f331e80f0ef01445c6ff8998ace98c3",
+      "busyboxSha256": "999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22",
+      "initSha256": "00a0d318c9626206edd7e45ca3fe739e74d093a6b20bf98ed1f5ea1fa26cd8ac",
+      "hashScope": "The same read-only ext4 image verified before and after all five boots. Regenerating ext4 creates fresh filesystem metadata."
+    },
+    "fixtureSha256": "820007da481b57feda1d3cd3a3867033e852fb79a6f5b5bbf3b194f4c4da8f1d",
+    "cpuCount": 1,
+    "memoryMiB": 768,
+    "networkDevices": 0,
+    "gomaxprocs": 1,
+    "recipe": [
+      "Create the fixture with demos/fabric/mf-runtime-build.py. Put it at /fixture.tar.gz in a root directory with static ARM64 BusyBox, its shell and utilities linked under /bin, executable /init and dev, proc, sys and tmp directories.",
+      "Create root.ext4 with truncate -s 24m root.ext4 and mke2fs -q -t ext4 -F -d root -m 0 root.ext4. In debugfs -w root.ext4, cd /dev and create mknod console c 5 1 and mknod null c 1 3.",
+      "Compile a temporary Swift command-line helper importing Virtualization with xcrun swiftc, ad hoc sign with codesign --force --sign - --entitlements entitlements.plist and set com.apple.security.virtualization to true. Configure VZLinuxBootLoader with the kernel and command line above, one read-only VZVirtioBlockDeviceConfiguration, a serial console and a virtio entropy device. Validate VZVirtualMachineConfiguration, then start VZVirtualMachine and wait for guestDidStop.",
+      "In /init mount proc, sysfs and tmpfs (/tmp), verify CPU online list 0, extract /fixture.tar.gz on tmpfs and check the esbuild binary SHA-256. Run sh ./build.sh once to warm and twelve times between reads of /proc/uptime. Compare every build.sh result to the expected bundle SHA-256. Check final byte size, emit results to the serial console and power off. Start five fresh VMs using the same disk."
+    ],
+    "timedBuildsPerBoot": 12,
+    "warmupBuildsPerBoot": 1,
+    "batchMs": [
+      200,
+      210,
+      210,
+      200,
+      210
+    ],
+    "medianMsPerBuild": 17.5,
+    "outputsVerified": 65,
+    "cleanPoweroffs": 5,
+    "comparison": "The independently measured Unkernel JIT median was 527.5 ms/build and the Docker Desktop reference was 20 ms/build on this Mac. The direct VZ arm used another Linux kernel and ran later. Timing includes build.sh and digest checks on tmpfs, with 10 ms batch-clock resolution. Boot and staging are excluded. This proves single-host native ARM64 Linux execution only. Cross-host coherent memory, vCPU migration and a production Fabric backend are outside this measurement."
+  }
+}

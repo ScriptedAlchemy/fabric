@@ -3,7 +3,7 @@
 // every host platform the remote should serve.
 //   node scripts/build-native.mjs [dist directory]
 // Linux: pager.node (userfaultfd), rdma-link (libibverbs, when its header exists).
-// macOS: pager.node (Mach VM) and metal-codec.node.
+// macOS: pager.node (Mach VM), metal-codec.node and unkernel-vz (Apple Silicon).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -33,6 +33,11 @@ const targets = {
       command: ["c++", "-std=c++20", "-O2", join(root, "native/rdma-link.cc"), "-libverbs"] },
   ],
   darwin: [
+    ...(process.arch === "arm64" ? [{
+      name: "unkernel-vz", file: "unkernel-vz",
+      command: ["xcrun", "swiftc", "-O", "-target", "arm64-apple-macos11.0", join(root, "third_party/unkernel/tools/unkernel-vz.swift")],
+      entitlements: join(root, "third_party/unkernel/tools/unkernel-vz.entitlements"),
+    }] : []),
     { name: "pager", file: "pager.node", abi: true, command: ["xcrun", "clang++", "-std=c++20", "-O2",
       "-bundle", "-undefined", "dynamic_lookup", "-lcompression", ...uvInclude, `-I${nodeInclude}`, join(root, "native/pager.cc")] },
     { name: "metal-codec", file: "metal-codec.node", abi: true, command: ["xcrun", "clang++", "-O3", "-std=c++17", "-fobjc-arc",
@@ -51,6 +56,10 @@ for (const target of targets) {
   const path = join(out, target.file);
   const [compiler, ...args] = target.command;
   execFileSync(compiler, [...args, "-o", path], { stdio: "inherit" });
+  if (target.entitlements) {
+    execFileSync("codesign", ["--force", "--sign", "-", "--entitlements", target.entitlements, path], { stdio: "inherit" });
+    execFileSync("codesign", ["--verify", "--strict", path], { stdio: "inherit" });
+  }
   const sha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
   manifest[key][target.name] = { file: target.file, sha256, ...(target.abi && { abi: process.versions.modules }) };
   console.log(`${key}/${target.file} ${sha256}`);

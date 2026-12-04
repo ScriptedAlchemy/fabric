@@ -9,6 +9,10 @@ export { FabricUnavailableError };
 
 export const hostName = "browser";
 
+export async function runLinuxImage() {
+  throw new FabricUnavailableError("native-linux-image", "a browser cannot launch a local hardware hypervisor");
+}
+
 export async function boot(kernel, { cpus, ...options } = {}) {
   if (options.onlineCpus !== undefined) throw new FabricUnavailableError("late-cpu-online", "this slice adds CPUs on Node hosts only");
   if (options.restore === undefined) {

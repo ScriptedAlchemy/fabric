@@ -82,6 +82,34 @@ test("directory upgrades a resident writer after revoking other readers and retu
   for (const e of participant) e.peer.end();
   await routing;
 });
+test("the directory reassembles split headers and pages and consumes the following frame", async t => {
+  const [root, a, b] = Array.from({ length: 3 }, () => endpoint());
+  const stream = root.router[Symbol.asyncIterator]();
+  root.router[Symbol.asyncIterator] = async function* () {
+    for await (const chunk of stream) {
+      // Cross both the 8-byte header and the 4-byte compressed-length field.
+      for (let offset = 0; offset < chunk.length; offset += 7) yield chunk.subarray(offset, offset + 7);
+    }
+  };
+  const routing = routePages(root.router, [a.router, b.router], t.signal);
+  await handshake(root, a, b);
+  const first = Buffer.alloc(65536, 42), second = Buffer.from([0, 0, 0, 3, 7, 11, 13]);
+  for (const page of [0, 1]) { a.send(1, undefined, page); await root.take(1, 0, page); }
+  const frames = Buffer.alloc(16 + first.length + second.length);
+  frames.writeUInt32BE(3);
+  first.copy(frames, 8);
+  frames.writeUInt32BE(0x80000003, 8 + first.length);
+  frames.writeUInt32BE(1, 12 + first.length);
+  second.copy(frames, 16 + first.length);
+  root.peer.write(frames);
+  assert.deepEqual(await a.take(3, first.length), first);
+  assert.deepEqual(await a.take(0x80000003, second.length, 1), second);
+  for (const e of [root, a, b]) e.send(13);
+  await Promise.all([root, a, b].map(e => e.take(13)));
+  for (const e of [root, a, b]) e.peer.end();
+  await routing;
+});
+
 test("a dirty page forwarded to a reader keeps its header while an upstream recall is queued", async () => {
   const [root, writer, reader] = Array.from({ length: 3 }, () => endpoint());
   const participants = [root, writer, reader];
