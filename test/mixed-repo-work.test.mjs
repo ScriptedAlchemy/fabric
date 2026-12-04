@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { readMixedReceipt, verifyCargoEvents } from "../demos/fabric/mixed-repo-work.mjs";
 
-const historical = JSON.parse(readFileSync(new URL("../demos/cluster/results/ownership-cost-audit-40-core-balanced.json", import.meta.url)));
-const libs = Object.entries(historical.runs[0].coldLibrarySHA256).sort(([a], [b]) => a.localeCompare(b, "en"));
+const historical = JSON.parse(readFileSync(new URL("../demos/cluster/results/rspack-direct-hold.json", import.meta.url)));
+const libs = Object.entries(historical.runs[0].librarySha256).sort(([a], [b]) => a.localeCompare(b, "en"));
 const rows = [...libs, ["runtime.js", "c560e90f83625680acaf3bc5198a2c6713b24f33a1af84008ed8a2b844ea329f"],
   ["source.tar", "4a07d6866c8683aa14933af1fcf73fee44c1299903d826ff37646af8e8d41d15"]].map(row => row.join(" ")).join("\n");
 const digest = createHash("sha256").update(rows + "\n").digest("hex");

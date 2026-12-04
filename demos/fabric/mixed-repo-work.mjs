@@ -13,13 +13,13 @@ const federation = "b554a6fa98cbf0798edd8c4dbee214866335654a";
 const fixtureSha = "820007da481b57feda1d3cd3a3867033e852fb79a6f5b5bbf3b194f4c4da8f1d";
 const bundleSha = "c560e90f83625680acaf3bc5198a2c6713b24f33a1af84008ed8a2b844ea329f";
 const sourceSha = "4a07d6866c8683aa14933af1fcf73fee44c1299903d826ff37646af8e8d41d15";
-// All five libraries in ownership-cost-audit-40-core-balanced.json, from the same locked offline build.
+// Native Linux/arm64 and Unkernel cold builds reproduced the five libraries in rspack-direct-hold.json.
 const libraries = {
-  bitflags: "1528e520068a8ed417453b7f5a04e1db9b4cac0b49be933fc66650a2c74e4a17",
-  css_module_lexer: "e681e1e7f02ef5df8d4837f7e6133e5d59324509c657968f66b05f3ce2634656",
-  memchr: "94c391c847c32d00556e10ae559c6ed3c61dcec0be6ec8db945e93045c3145c3",
-  rustc_hash: "127496db433225f3ec56b970d226a2ce99963e33b61adb14609ffdf4bcd4963a",
-  smallvec: "e0b8cb8ff95cc6d8cad6b87cdbd7b79a17d1911332708ffe99a61474de4e778f",
+  bitflags: "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
+  css_module_lexer: "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
+  memchr: "630e6bea99c95f71c8e9caf99ea9b8634d1d69b2b5277ac5037e0b175ba28608",
+  rustc_hash: "ba07dac34625ecc93e05d2bdea9b680c1a0470fdc8e59dbec008caaa7c389b89",
+  smallvec: "bf31791240c13b5392b4789471612d086329a84bb11f487624592a9544ef93c7",
 };
 
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
