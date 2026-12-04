@@ -1,10 +1,12 @@
 // BUILD_DISK=build.img T3_DISK=t3.ext4 CPUS_PER_MEMBER=20 PAIR_MEMORY_MIB=16384 node demos/fabric/coherent-rspack-t3.mjs kernel.wasm [manifest]
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { prepareMixedRepoJob } from "./mixed-repo-work.mjs";
-import { withPair } from "./local-pair.mjs";
+import { checkWork, withPair } from "./local-pair.mjs";
+import { loadNodeRemote } from "../../federation/node.mjs";
 
 const suite = "T3_OK 8c8e9dfb3650ed2085f17ab4f80a16c2f97d5c73 60/60 7a6e0d1d597c0983a7da011c3c93e32afb22c2ebbe959c66537780c605688023";
 const root = "/t3root";
@@ -54,12 +56,43 @@ sha256sum artifacts | cut -d' ' -f1`);
   } finally { await rust.cleanup(); }
 }
 
+async function singleHost(kernelPath, manifest, disk) {
+  const cpus = Number(process.env.CPUS_PER_MEMBER ?? 20), memoryMiB = Number(process.env.PAIR_MEMORY_MIB ?? 16384);
+  const kernel = await readFile(kernelPath);
+  const machine = await loadNodeRemote(pathToFileURL(resolve(manifest ?? "dist/node/mf-manifest.json")), "machine");
+  const vm = await machine.boot({ kernel, cpus, memoryMiB, jit: true,
+    disks: disk.map(spec => ({ kind: "file", ...spec })) });
+  try {
+    const sh = async command => {
+      const res = await vm.exec("sh", ["-ec", command], { timeout: Number(process.env.PAIR_TIMEOUT_S ?? 600) * 1000 });
+      assert.equal(res.exitCode, 0, res.stderr);
+      return res.stdout.trim();
+    };
+    const online = await sh("cat /sys/devices/system/cpu/online");
+    assert.equal(online, cpus === 1 ? "0" : "0-" + (cpus - 1));
+    assert.equal(await sh("cat /sys/devices/system/node/online"), "0");
+    assert.equal(vm.stats().jit.enabled, true);
+    const measure = async (name, command) => {
+      const start = performance.now();
+      const digest = (await sh(command)).split("\n").at(-1);
+      const seconds = Math.round((performance.now() - start) / 10) / 100;
+      checkWork(new Map(), name, name, digest);
+      return { phase: name, seconds, digest };
+    };
+    return { guest: { cpus, online, memoryMiB, transport: "one host", jit: true },
+      kernel: { sha256: createHash("sha256").update(kernel).digest("hex") }, ...await coherentWork({ sh, measure }) };
+  } finally { await vm.stop(); }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const [kernelPath, manifest] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const local = args[0] === "--local";
+  if (local) args.shift();
+  const [kernelPath, manifest] = args;
   const images = [process.env.BUILD_DISK, process.env.T3_DISK];
   if (!process.env.FABRIC_PAIR_LEAF && images.some(path => !path)) throw new Error("Set BUILD_DISK and T3_DISK to the two read-only images");
   const disk = images.map(path => ({ path, readOnly: true }));
-  console.log(JSON.stringify(await withPair({ self: import.meta.url, kernelPath, manifest, disk }, async ctx => ({
+  console.log(JSON.stringify(local ? await singleHost(kernelPath, manifest, disk) : await withPair({ self: import.meta.url, kernelPath, manifest, disk }, async ctx => ({
     ...ctx.report(), ...await coherentWork(ctx),
   })), null, 2));
 }

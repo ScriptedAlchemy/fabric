@@ -22,4 +22,4 @@ BUILD_DISK=/path/to/build.img T3_DISK=/path/to/t3.ext4 \
   node demos/fabric/coherent-rspack-t3.mjs /path/to/memory64-kernel.wasm
 ```
 
-The existing pair launcher selects the physical peer and direct RDMA through `PAIR_REMOTE` and `PAIR_RDMA`. The primary opens both disks read-only. The guest mounts them with `ro,noload` and writes both build outputs to tmpfs. The receipt checks the shared guest boot ID, overlapping job intervals, five expected cold `css-module-lexer` and dependency library hashes, and all 60 named T3 tests.
+Pass `--local` before the kernel path to run the same commands, disks and checks on one host with `CPUS_PER_MEMBER` guest CPUs. The existing pair launcher selects the physical peer and direct RDMA through `PAIR_REMOTE` and `PAIR_RDMA`. The primary opens both disks read-only. The guest mounts them with `ro,noload` and writes both build outputs to tmpfs. The receipt checks the shared guest boot ID, overlapping job intervals, five expected cold `css-module-lexer` and dependency library hashes, and all 60 named T3 tests.
