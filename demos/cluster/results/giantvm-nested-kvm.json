@@ -1,0 +1,163 @@
+{
+  "scope": "Runtime admission and shared-state check for a two-member GiantVM TCP guest on a single AMD EPYC server with nested KVM. Two real guest-host kernels booted. Neither pair reached the inner Linux init marker or completed the validation workload within the bound. This is not a throughput test on two physical machines or on Intel hardware.",
+  "method": [
+    "Between 19:43 and 20:03 UTC on 2026-12-04, use ordinary distro QEMU under an existing unprivileged account in an Ubuntu virtual machine. Give each of two isolated outer Linux VMs 4 vCPUs and 2048 MiB, including nested SVM, and link them on a private Ethernet segment carried by a Unix socket. Export only a read-only directory of public test inputs.",
+    "Build upstream GVM-kernel and current GVM-QEMU in network-isolated unprivileged build environments. Start one publisher-provided static QEMU and then one matching source-built QEMU per disposable host in separate two-node trials. Both target a 768 MiB inner VM with four CPUs split 0–1/2–3. Both receive the same ordinary Ubuntu kernel and initramfs workload. The initramfs was repacked between binaries; verification payloads were the same.",
+    "After boot, require four workers pinned to distinct Linux CPUs to increment an anonymous shared counter to 512, then require 32 verified hashes of the same 4 MiB file. Stop each two-node trial after 160 seconds or checked completion, collecting stage markers from both consoles. Use ordinary KVM/QEMU at identical nesting depth as a positive control. See demos/giantvm/README.md and hash-control.sh."
+  ],
+  "kernelSha256": "ca950f0cd7447b25faea39d65d09ebc6264729bb86fc1b2c2dd6758276020ecc",
+  "environment": {
+    "physical": "AMD EPYC 7742, single physical server; no Intel VMX",
+    "driverHost": "Ubuntu 24.04.5 x86_64 guest, 96 available CPUs, kvm_amd nested=1, kernel 7.0.0-28-generic",
+    "outerHypervisor": "Ubuntu QEMU 8.2.2, host CPU with SVM, KVM API 12",
+    "transport": "GiantVM TCP over private guest Ethernet, two virtio-net devices connected by a Unix socket",
+    "hostChanges": "No boot configuration, permission, group, existing VM, or physical-network changes."
+  },
+  "inputs": {
+    "guestHostKernelCommit": "46e1874790e0eceb59c3386bca027a8a743bb2db",
+    "guestHostKernelRelease": "7.1.0-rc3-g46e1874790e0",
+    "guestHostKernelConfigSha256": "ac0dacb2effcfd4687ed942cf275af5cba8a068bd16556fb0ec4ffc5f241ad26",
+    "guestHostKernelFlags": [
+      "CONFIG_KVM=y",
+      "CONFIG_KVM_X86=y",
+      "CONFIG_KVM_INTEL=y",
+      "CONFIG_KVM_AMD=y",
+      "CONFIG_KVM_DSM_IRQ_FORWARD=y",
+      "CONFIG_KVM_DSM=y",
+      "CONFIG_WERROR=n"
+    ],
+    "distributionKernel": "Ubuntu 6.8.0-147-generic",
+    "distributionKernelSha256": "41ba36d860aa0b0cd995f4ca8856d80249b244577e704929b55be13fbd1ebd2f",
+    "upstreamStaticQemu": {
+      "reportedVersion": "10.1.2 (v10.1.2-54-gf7a7c482a9)",
+      "archivedBytes": 49338559,
+      "archiveSha256": "95f481b53b528cb482f3321c77253e8be3cdea9b73dbde8788eada6a6fdd5242",
+      "elfSha256": "49bda42cc769e71410ad0bc2a315ac3619965a97acb21dd22377e3f87d8d411f"
+    },
+    "sourceQemu": {
+      "commit": "da3f3b05d23ba714a3e961f80c059c376007d7d7",
+      "reportedVersion": "10.1.2",
+      "elfSha256": "7a5aaba8e84744356aa73b4fef5a2436cfb4f55235027c073e581a535c8a263f",
+      "comment": "This revision includes changes to the DSM interrupt ABI since the downloadable binary."
+    }
+  },
+  "twoNodeTrials": [
+    {
+      "binary": "upstreamStaticQemu",
+      "stoppedUtc": "2026-12-04T19:54:57Z",
+      "kernelKvmApiPerMember": [
+        12,
+        12
+      ],
+      "createdVmPerMember": [
+        true,
+        true
+      ],
+      "peerPingPerMember": [
+        true,
+        true
+      ],
+      "pausedRemoteCpusPerMember": [
+        [
+          2,
+          3
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "dsmServerBytesPerMember": [
+        805306368,
+        805306368
+      ],
+      "outerMmuWarningGuestSeconds": [
+        38.45,
+        39.08
+      ],
+      "innerInitReached": false,
+      "disposition": "Ended at the 160 s limit; no validated counter or workload."
+    },
+    {
+      "binary": "sourceQemu",
+      "stoppedUtc": "2026-12-04T20:02:03Z",
+      "kernelKvmApiPerMember": [
+        12,
+        12
+      ],
+      "createdVmPerMember": [
+        true,
+        true
+      ],
+      "peerPingPerMember": [
+        true,
+        true
+      ],
+      "pausedRemoteCpusPerMember": [
+        [
+          2,
+          3
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "dsmServerBytesPerMember": [
+        805306368,
+        805306368
+      ],
+      "outerMmuWarningGuestSeconds": [
+        34.49,
+        34.93
+      ],
+      "innerInitReached": false,
+      "disposition": "Ended at the 160 s limit; no validated counter or workload."
+    }
+  ],
+  "controls": [
+    {
+      "type": "Ordinary Ubuntu kernels with distro QEMU at the same nesting depth",
+      "guestCpus": 4,
+      "guestMemoryMiB": 768,
+      "online": "0-3",
+      "sharedAtomicCount": 512,
+      "observedCpuIds": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "hashesChecked": 32,
+      "inputBytesPerHash": 4194304,
+      "eachInputSha256": "bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8",
+      "manifestSha256": "7a61c824b418b98b87b6742e9301f3e14b939bc7de8ac40679dc2f1eb564fdd5",
+      "guestHashPhaseSeconds": 0.26,
+      "samples": 1,
+      "exit": 0
+    },
+    {
+      "type": "Single-member GVM kernel with its source-built QEMU or the publisher binary, four local CPUs",
+      "outcome": "Both QEMU processes exited 139 before inner /init."
+    },
+    {
+      "type": "GVM host kernel paired with stock distro QEMU",
+      "outcome": "Reported an unknown KVM exit reason 45. The patched kernel defines this as KVM_EXIT_DSM_SEND_IRQ; this mix cannot establish a functioning DSM guest."
+    }
+  ],
+  "interpretation": [
+    "Nested KVM created VMs successfully on both members. The tested pair failed after DSM initialization, before a usable inner Linux guest. A positive control at the same depth passed, so neither lack of memory nor generic nested-KVM admission alone explains the result. The MMU warning is an observation, not an established root cause.",
+    "The published kernel gates DSM on KVM_INTEL, and official project documentation describes Intel EPT. AMD-only hardware cannot exercise its documented VMX path: explicit QEMU KVM and TCG admission checks rejected VMX, while SVM was available. An Intel VT-x/EPT system with nested VMX or two directly accessible Intel KVM hosts is needed to test that path.",
+    "Because the aggregate never completed the workload, there is no measured GiantVM speedup, slowdown, or comparable aggregate hash duration."
+  ],
+  "otherPlatformContext": {
+    "provider": "Parent experiment, single macOS machine, 4-vCPU Wasm Linux guest, same hash-control.sh, repository pin.c in place of taskset",
+    "hashPhaseSeconds": [
+      0.68,
+      0.69,
+      0.68
+    ],
+    "verifiedManifestSha256": "7a61c824b418b98b87b6742e9301f3e14b939bc7de8ac40679dc2f1eb564fdd5",
+    "comparison": "Different physical machine, host architecture, and runtime; these are separate observations, not a GiantVM relative performance measure."
+  }
+}
