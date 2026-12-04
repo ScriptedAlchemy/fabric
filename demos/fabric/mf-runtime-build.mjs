@@ -1,4 +1,4 @@
-// node demos/fabric/mf-runtime-build.mjs (guest|native) FIXTURE (KERNEL|LOCAL_ARM64_IMAGE)
+// node demos/fabric/mf-runtime-build.mjs (guest|native) FIXTURE (KERNEL|LOCAL_ARM64_IMAGE) [separate-first|batch-first]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -6,15 +6,18 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { createKernel } from "unkernel/node";
 
-const [arm, archive, runtime] = process.argv.slice(2);
-if (!["guest", "native"].includes(arm) || !archive || !runtime) {
-  throw new Error("Usage: mf-runtime-build.mjs (guest|native) FIXTURE (KERNEL|LOCAL_ARM64_IMAGE)");
+const [arm, archive, runtime, order] = process.argv.slice(2);
+if (!["guest", "native"].includes(arm) || !archive || !runtime || (order && !["separate-first", "batch-first"].includes(order))) {
+  throw new Error("Usage: mf-runtime-build.mjs (guest|native) FIXTURE (KERNEL|LOCAL_ARM64_IMAGE) [separate-first|batch-first]");
 }
 const fixture = readFileSync(archive);
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const bundleHash = "c560e90f83625680acaf3bc5198a2c6713b24f33a1af84008ed8a2b844ea329f";
 assert.equal(digest(fixture), "820007da481b57feda1d3cd3a3867033e852fb79a6f5b5bbf3b194f4c4da8f1d");
-const measure = `
+const measure = order
+  ? `export MF_BUILD_ORDER="${order === "batch-first" ? "batch separate" : "separate batch"}"\n`
+    + readFileSync(new URL("./mf-runtime-build.entries.sh", import.meta.url), "utf8")
+  : `
 export LC_ALL=C
 check() {
   [ "$(sh ./build.sh)" = "${bundleHash}  runtime.js" ]
@@ -49,10 +52,17 @@ if (arm === "guest") {
     "--tmpfs", "/job:rw,exec,size=256m", "-w", "/job", "-i", runtime,
     "sh", "-ec", "tar -xz\n" + measure], { input: fixture, encoding: "utf8", timeout: 120000 });
 }
-const split = result.indexOf("\n");
-const [start, end] = result.slice(0, split).split(" ").map(Number);
-assert.ok(end > start);
-const bytes = Buffer.from(result.slice(split + 1), "base64");
+const lines = result.trim().split("\n");
+const elapsed = {};
+for (let i = 0; i < (order ? 2 : 1); i++) {
+  const fields = lines.shift().split(" ");
+  const name = order ? fields.shift() : "build";
+  if (order) assert.ok(["separate", "batch"].includes(name) && !Object.hasOwn(elapsed, name));
+  const [start, end] = fields.map(Number);
+  assert.ok(end > start);
+  elapsed[name] = Math.round((end - start) * 1000);
+}
+const bytes = Buffer.from(lines.join(""), "base64");
 assert.equal(digest(bytes), bundleHash);
 assert.equal(bytes.length, 75385);
 const context = createContext({ console, URL, location: new URL("https://example.invalid/"), setTimeout, clearTimeout });
@@ -66,4 +76,5 @@ assert.equal(instance.version, "2.9.4");
 assert.equal(api.getInstance(entry => entry.name === instance.name), instance);
 const shared = await instance.loadShare("fixture");
 assert.equal(shared().answer, 42);
-console.log(JSON.stringify({ arm, builds: 12, batchMs: Math.round((end - start) * 1000), bundleHash, jit }));
+const timings = order ? { order, jobsPerMode: 5, elapsedMs: elapsed } : { builds: 12, batchMs: elapsed.build };
+console.log(JSON.stringify({ arm, ...timings, bundleHash, jit }));
