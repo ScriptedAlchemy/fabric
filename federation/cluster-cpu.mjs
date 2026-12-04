@@ -71,16 +71,17 @@ function otherWork() {
 }
 
 // One endpoint's receipt: pager counters, demand faults by kind, the hottest
-// pages and this host's process CPU time. Fault counters reset on each call.
-export function endpointStats(pager) {
-  const { faults = [], ...counters } = pager.stats(true, 5);
+// pages (five unless asked for more, at most 100) and this host's process CPU
+// time. Fault counters reset on each call.
+export function endpointStats(pager, hottest = 5) {
+  const { faults = [], ...counters } = pager.stats(true, hottest);
   if (!counters.hottest) {
     // Previously built native remotes return all nonempty rows.
     counters.readFaults = 0;
     counters.writeFaults = 0;
     for (const [, reads, writes] of faults) { counters.readFaults += reads; counters.writeFaults += writes; }
     counters.faultedPages = faults.length;
-    counters.hottest = faults.sort((a, b) => b[1] + b[2] - a[1] - a[2]).slice(0, 5);
+    counters.hottest = faults.sort((a, b) => b[1] + b[2] - a[1] - a[2]).slice(0, hottest);
   }
   const { user, system } = process.cpuUsage();
   return { host: hostname(), timeMs: now(), ...counters,
@@ -109,12 +110,13 @@ function startWorker(source, init, onMessage, onError) {
 }
 
 export async function bootClusterKernel(kernel, {
-  cpus, primaryCpus, memoryMiB, restore, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, placement, disks, modelPath, modelTransferFrom, jit: requestedJit,
+  cpus, primaryCpus, memoryMiB, restore, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, placement, bootArgs: extraBootArgs = [], disks, modelPath, modelTransferFrom, jit: requestedJit,
   policy, capabilities, log = console.error, onOutput, onProgress, validateCpuGrant, bootTimeoutMs = 120_000,
 }) {
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
   if (modelTransferFrom !== undefined && modelPath === undefined) throw new Error("modelTransferFrom needs an existing modelPath");
   if (typeof residencyAffinity !== "boolean") throw new TypeError("Expected a boolean residency affinity option");
+  if (!Array.isArray(extraBootArgs) || !extraBootArgs.every(arg => typeof arg === "string" && /^\S+$/.test(arg))) throw new TypeError("Expected bootArgs as an array of kernel arguments");
   if (placement !== undefined && (!["learned", "shadow"].includes(placement) || !residencyAffinity)) throw new TypeError('Expected placement "learned" or "shadow" together with residencyAffinity');
   if (requestedJit !== undefined && typeof requestedJit !== "boolean") throw new TypeError("Expected a boolean guest JIT option");
   if (typeof workerSource !== "string" || !workerSource) throw new TypeError("Missing cluster CPU worker source");
@@ -270,6 +272,8 @@ export async function bootClusterKernel(kernel, {
       if (hello.members) bootArgs.push("kw.fabric_members=" + layoutMembers.map(m => primaryCpus + m.first).join(","));
     }
     if (reserved.length) bootArgs.push("maxcpus=" + bootCpus);
+    // Kernel arguments the caller adds, such as an experiment's switch.
+    bootArgs.push(...extraBootArgs);
     vm = await createKernelOn({
       ...platform,
       spawnCpu: function spawnCpu(init) {
@@ -420,14 +424,15 @@ export async function bootClusterKernel(kernel, {
     }
     bootReady = true;
     // Both endpoints' counters, the secondary's over the control stream.
-    async function stats() {
+    async function stats({ hottest } = {}) {
+      if (hottest !== undefined && (!Number.isInteger(hottest) || hottest < 0 || hottest > 100)) throw new RangeError("Expected 0..100 hot pages");
       if (stopping) throw new Error("The fabric guest is stopping");
       const id = ++statsId;
       const remote = Promise.withResolvers();
       statsWaiters.set(id, remote);
       try {
-        channel.send({ type: "stats-request", id });
-        return { primary: endpointStats(pager), secondary: await remote.promise,
+        channel.send({ type: "stats-request", id, ...(hottest !== undefined && { hottest }) });
+        return { primary: endpointStats(pager, hottest), secondary: await remote.promise,
           ...(publisher && { residency: { abi, regions: memoryMiB * 16, ...publisher.stats(), ...(residencyFailure && { error: residencyFailure }) } }) };
       } finally { statsWaiters.delete(id); }
     }
@@ -495,7 +500,7 @@ export async function runClusterSecondary(kernel, {
           const { waitNs, waited } = pager.stats();
           stats = { waitNs, waited };
         } else if (pager) {
-          stats = { ...endpointStats(pager), workerCpus: workers.map((_, i) => memberFirst + i) };
+          stats = { ...endpointStats(pager, start.hottest), workerCpus: workers.map((_, i) => memberFirst + i) };
         }
         channel.send({ type: "stats", id: start.id, stats });
         continue;

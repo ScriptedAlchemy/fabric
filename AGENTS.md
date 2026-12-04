@@ -1,0 +1,18 @@
+# Working in this repository
+
+Each rule below is paired with what enforces it. If you are corrected for something not listed, fix it and add a row; if the rule is already here and nothing enforces it, add the enforcement in the same change.
+
+| Rule | Enforced by |
+|---|---|
+| A local two-member measurement boots, times and cleans up through `demos/fabric/local-pair.mjs`, not its own copy. | The scripts in `demos/fabric/` hold only a workload; `withPair()` is the only boot path they have. |
+| A timed phase proves its output: the command ends by printing a sha256, and phases doing the same work print the same one. | `measure()` in `local-pair.mjs` throws otherwise; `test/local-pair.test.mjs`. |
+| CPU masks are built with `cpuMask()`, never `1 << n`. | `test/local-pair.test.mjs` checks a 20+20 pair. |
+| A new record in `demos/cluster/results/` states its `scope`, its `method` and the hash of the kernel image it ran on. | `test/results-format.test.mjs`. Earlier records are listed in `demos/cluster/results/.grandfathered`; do not add to that list. |
+| A commit carries a passing suite. | `.githooks/pre-commit` (enable once per clone: `git config core.hooksPath .githooks`). |
+| A test that runs `git` in a temporary repository drops inherited `GIT_*` variables. | `test/rspack-checkout.test.mjs` does; a hook run that mutates the enclosing repository shows up as a failing commit. |
+
+Judgment calls, which nothing enforces:
+
+- Compare two kernel changes on images built from one tree that differ only in the change, in alternating runs, and report every run.
+- A result from a local socket is not a hardware result. Say which it is.
+- State what a number does not show next to the number.

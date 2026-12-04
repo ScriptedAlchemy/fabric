@@ -1,0 +1,179 @@
+{
+  "scope": "One guest over two local endpoints on a Mac (unix transport, 4+4 vCPUs, 768 MiB, no JIT). A serial build-like job: compress 300 files into tmpfs, then hash them. Page counts are real; seconds are local-socket times and say nothing about RDMA.",
+  "method": "node demos/fabric/home-host.mjs build/unkernel-numa-residency.wasm <pin>, PLACEMENT=numa then PLACEMENT=residency. Fresh boot per arm, order home/away/free/free/away/home. waits and sentMiB sum both pagers.",
+  "reading": [
+    "Pinned to either member the job is cheap; left free it pulls 3-4 times the pages of the home arm under plain Linux and 5-8 times under residency placement.",
+    "The cost is the job moving between members, more than which member it is on: away costs about twice home, free costs more than away.",
+    "Two runs per arm on one machine. Not a timing result."
+  ],
+  "numa": {
+    "policy": {
+      "placement": "numa"
+    },
+    "guest": {
+      "cpus": 8,
+      "perMember": 4,
+      "memoryMiB": 768,
+      "transport": "unix"
+    },
+    "results": [
+      {
+        "arm": "home",
+        "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+        "seconds": 1.37,
+        "waits": 4534,
+        "waitSeconds": 0.21,
+        "sentMiB": 153,
+        "busyJiffies": [
+          136,
+          5
+        ]
+      },
+      {
+        "arm": "away",
+        "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+        "seconds": 1.54,
+        "waits": 10641,
+        "waitSeconds": 0.55,
+        "sentMiB": 374,
+        "busyJiffies": [
+          5,
+          142
+        ]
+      },
+      {
+        "arm": "free",
+        "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+        "seconds": 1.89,
+        "waits": 18769,
+        "waitSeconds": 1.08,
+        "sentMiB": 720,
+        "busyJiffies": [
+          14,
+          159
+        ]
+      },
+      {
+        "arm": "free",
+        "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+        "seconds": 1.76,
+        "waits": 14579,
+        "waitSeconds": 0.75,
+        "sentMiB": 495,
+        "busyJiffies": [
+          26,
+          129
+        ]
+      },
+      {
+        "arm": "away",
+        "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+        "seconds": 1.51,
+        "waits": 9426,
+        "waitSeconds": 0.54,
+        "sentMiB": 326,
+        "busyJiffies": [
+          5,
+          138
+        ]
+      },
+      {
+        "arm": "home",
+        "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+        "seconds": 1.36,
+        "waits": 4805,
+        "waitSeconds": 0.25,
+        "sentMiB": 164,
+        "busyJiffies": [
+          130,
+          3
+        ]
+      }
+    ]
+  },
+  "residency": {
+    "policy": {
+      "placement": "residency"
+    },
+    "guest": {
+      "cpus": 8,
+      "perMember": 4,
+      "memoryMiB": 768,
+      "transport": "unix"
+    },
+    "results": [
+      {
+        "arm": "home",
+        "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+        "seconds": 1.4,
+        "waits": 6453,
+        "waitSeconds": 0.35,
+        "sentMiB": 220,
+        "busyJiffies": [
+          131,
+          2
+        ]
+      },
+      {
+        "arm": "away",
+        "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+        "seconds": 1.56,
+        "waits": 10670,
+        "waitSeconds": 0.57,
+        "sentMiB": 371,
+        "busyJiffies": [
+          4,
+          144
+        ]
+      },
+      {
+        "arm": "free",
+        "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+        "seconds": 3.11,
+        "waits": 44116,
+        "waitSeconds": 2.18,
+        "sentMiB": 1501,
+        "busyJiffies": [
+          226,
+          21
+        ]
+      },
+      {
+        "arm": "free",
+        "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+        "seconds": 2.27,
+        "waits": 24860,
+        "waitSeconds": 1.4,
+        "sentMiB": 945,
+        "busyJiffies": [
+          136,
+          57
+        ]
+      },
+      {
+        "arm": "away",
+        "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+        "seconds": 1.49,
+        "waits": 7966,
+        "waitSeconds": 0.42,
+        "sentMiB": 270,
+        "busyJiffies": [
+          2,
+          140
+        ]
+      },
+      {
+        "arm": "home",
+        "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+        "seconds": 1.39,
+        "waits": 5733,
+        "waitSeconds": 0.31,
+        "sentMiB": 196,
+        "busyJiffies": [
+          133,
+          1
+        ]
+      }
+    ]
+  }
+}

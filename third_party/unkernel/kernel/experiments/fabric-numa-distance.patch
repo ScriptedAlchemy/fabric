@@ -1,0 +1,41 @@
+diff --git a/arch/wasm/kernel/setup.c b/arch/wasm/kernel/setup.c
+index 6659a2ef8..1f2faabf7 100644
+--- a/arch/wasm/kernel/setup.c
++++ b/arch/wasm/kernel/setup.c
+@@ -41,6 +41,21 @@ static int kw_members_arg[MAX_NUMNODES] __initdata;
+ static unsigned int kw_first_cpu[MAX_NUMNODES] __initdata;
+ static unsigned int kw_members __initdata = 1;
+ static unsigned int kw_split_cpu __initdata;
++/*
++ * kw.numa_distance=N: how far apart Linux takes two members to be (the
++ * default is 20). Above 30 it stops placing forks, execs and wake-ups
++ * across members. The periodic and new-idle balancers still move running
++ * tasks across, and each one then pulls its memory after it a 64 KiB unit
++ * at a time; pair it with kw.fabric_spill so a full member sheds at fork.
++ */
++#include <linux/numa_memblks.h>
++static unsigned int kw_distance __initdata;
++
++static int __init kw_numa_distance(char *s)
++{
++	return s ? kstrtouint(s, 10, &kw_distance) : -EINVAL;
++}
++early_param("kw.numa_distance", kw_numa_distance);
+ 
+ static int __init kw_numa_split(char *s)
+ {
+@@ -115,6 +130,14 @@ static int __init kw_numa_init(void)
+ 		if (ret)
+ 			return ret;
+ 	}
++	if (kw_distance > LOCAL_DISTANCE && kw_distance < 255) {
++		unsigned int k;
++
++		for (m = 0; m < kw_members; m++)
++			for (k = 0; k < kw_members; k++)
++				if (m != k)
++					numa_set_distance(m, k, kw_distance);
++	}
+ 	return 0;
+ }
+ 

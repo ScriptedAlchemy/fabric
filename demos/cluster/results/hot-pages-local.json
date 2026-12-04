@@ -1,0 +1,2198 @@
+{
+ "scope": "Local profile of the pages two members fetch from each other. One guest over two local endpoints on a Mac (unix transport, 8+8 vCPUs, 1536 MiB, JIT, plain two-node Linux placement). Phase two runs sixteen independent awk jobs unpinned; phase one runs eight pinned to the primary. Page counts are real; seconds are local-socket times.",
+ "method": "node demos/fabric/hot-pages.mjs <kernel> <map> <pin>, alternating the stock residency kernel and the same kernel with fabric-stack-page.patch.",
+ "twoMemberPhase": {
+  "stock": [
+   {
+    "seconds": 45.88,
+    "faults": 1040651,
+    "top25Share": 95.9
+   },
+   {
+    "seconds": 51.78,
+    "faults": 1203365,
+    "top25Share": 95.5
+   },
+   {
+    "seconds": 35.4,
+    "faults": 772957,
+    "top25Share": 92.8
+   }
+  ],
+  "wholeUnitStacks": [
+   {
+    "seconds": 18.18,
+    "faults": 502786,
+    "top25Share": 92
+   },
+   {
+    "seconds": 12.22,
+    "faults": 310093,
+    "top25Share": 89.1
+   },
+   {
+    "seconds": 4.41,
+    "faults": 155118,
+    "top25Share": 82.9
+   },
+   {
+    "seconds": 15.98,
+    "faults": 399740,
+    "top25Share": 91.4
+   },
+   {
+    "seconds": 16.99,
+    "faults": 420644,
+    "top25Share": 93.1
+   }
+  ]
+ },
+ "reading": [
+  "Every run with whole-unit stacks beat every stock run: 4.4-18.2 s against 35.4-51.8 s, with 155-503 thousand fetches against 0.77-1.2 million.",
+  "The spread between runs is wide; it depends on which tasks Linux puts on which member.",
+  "The same sixteen jobs take about a second when eight run on one member, so most of the cost remains. The hottest page afterwards mixes several processes' private pages with kernel pages in one 64 KiB unit."
+ ],
+ "stockProfile": {
+  "policy": {
+   "placement": "numa"
+  },
+  "guest": {
+   "cpus": 16,
+   "perMember": 8,
+   "memoryMiB": 1536,
+   "transport": "unix"
+  },
+  "imageEnd": 20804010,
+  "phases": {
+   "idle": {
+    "seconds": 5.07,
+    "reads": 3498,
+    "writes": 3664,
+    "hostPageBytes": 65536,
+    "guestPageBytes": 4096,
+    "top25Share": 76,
+    "top": [
+     {
+      "page": 16,
+      "reads": 320,
+      "writes": 271,
+      "share": 8.3,
+      "holds": [
+       "irq_desc:12288",
+       "bit_wait_table:6144",
+       "folio_wait_table:6144",
+       "nf_conntrack_locks:4096",
+       "vm_node_stat:512",
+       "net_hotdata:384"
+      ]
+     },
+     {
+      "page": 315,
+      "reads": 251,
+      "writes": 208,
+      "share": 6.4,
+      "holds": [
+       "__log_buf:14704",
+       "in_lookup_hashtable:8192",
+       "object_map:4096",
+       "mem_cgroup_print_oom_meminfo.buf:4096",
+       "__dump_skip.zeroes:4096",
+       "kernfs_pr_cont_buf:4096"
+      ]
+     },
+     {
+      "page": 23215,
+      "reads": 169,
+      "writes": 282,
+      "share": 6.3,
+      "holds": [
+       "+1431.1 MiB past the image"
+      ],
+      "guestPages": [
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved"
+      ]
+     },
+     {
+      "page": 153,
+      "reads": 153,
+      "writes": 199,
+      "share": 4.9,
+      "holds": [
+       "_printk_rb_static_infos:47600",
+       "rcu_state:11520",
+       "cgrp_dfl_root:1600",
+       "migration_cpu_base:704",
+       "device_clocksource:456",
+       "init_time_ns:448"
+      ]
+     },
+     {
+      "page": 313,
+      "reads": 164,
+      "writes": 162,
+      "share": 4.6,
+      "holds": [
+       "__log_buf:50832",
+       "def_root_domain:4360",
+       "group_path:4096",
+       "vpanic.buf:1024",
+       "uidhash_table:1024",
+       "root_task_group:704"
+      ]
+     },
+     {
+      "page": 23206,
+      "reads": 135,
+      "writes": 135,
+      "share": 3.8,
+      "holds": [
+       "+1430.5 MiB past the image"
+      ],
+      "guestPages": [
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved"
+      ]
+     },
+     {
+      "page": 23200,
+      "reads": 129,
+      "writes": 138,
+      "share": 3.7,
+      "holds": [
+       "+1430.2 MiB past the image"
+      ],
+      "guestPages": [
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved"
+      ]
+     },
+     {
+      "page": 12291,
+      "reads": 123,
+      "writes": 127,
+      "share": 3.5,
+      "holds": [
+       "+748.3 MiB past the image"
+      ],
+      "guestPages": [
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "pagetable",
+       "kernel",
+       "kernel"
+      ]
+     },
+     {
+      "page": 23214,
+      "reads": 118,
+      "writes": 113,
+      "share": 3.2,
+      "holds": [
+       "+1431.0 MiB past the image"
+      ]
+     },
+     {
+      "page": 328,
+      "reads": 113,
+      "writes": 113,
+      "share": 3.2,
+      "holds": [
+       "+0.7 MiB past the image"
+      ]
+     },
+     {
+      "page": 162,
+      "reads": 91,
+      "writes": 90,
+      "share": 2.5,
+      "holds": [
+       "kw_prof_files:16688",
+       "kw_prof_keys:16384",
+       "kw_prof_path_buf:256",
+       "memory_start:8",
+       "memory_end:8",
+       "kw_prof_files_lock:4"
+      ]
+     },
+     {
+      "page": 23209,
+      "reads": 94,
+      "writes": 84,
+      "share": 2.5,
+      "holds": [
+       "+1430.7 MiB past the image"
+      ]
+     },
+     {
+      "page": 23201,
+      "reads": 80,
+      "writes": 80,
+      "share": 2.2,
+      "holds": [
+       "+1430.2 MiB past the image"
+      ]
+     },
+     {
+      "page": 17,
+      "reads": 82,
+      "writes": 69,
+      "share": 2.1,
+      "holds": [
+       "init_task:2432",
+       "init_sighand:2080",
+       "init_signals:1056",
+       "wasm_irq_chip:280",
+       "envp_init:272",
+       "argv_init:272"
+      ]
+     },
+     {
+      "page": 23204,
+      "reads": 74,
+      "writes": 73,
+      "share": 2.1,
+      "holds": [
+       "+1430.4 MiB past the image"
+      ]
+     },
+     {
+      "page": 23212,
+      "reads": 74,
+      "writes": 71,
+      "share": 2,
+      "holds": [
+       "+1430.9 MiB past the image"
+      ]
+     },
+     {
+      "page": 23213,
+      "reads": 61,
+      "writes": 69,
+      "share": 1.8,
+      "holds": [
+       "+1431.0 MiB past the image"
+      ]
+     },
+     {
+      "page": 154,
+      "reads": 64,
+      "writes": 63,
+      "share": 1.8,
+      "holds": [
+       "hvc_wasm_in:4120",
+       "cgrp_dfl_root:3712",
+       "cgroup_base_files:3240",
+       "memory_files:2808",
+       "dfl_files:2160",
+       "cgroup1_base_files:1512"
+      ]
+     },
+     {
+      "page": 23205,
+      "reads": 60,
+      "writes": 62,
+      "share": 1.7,
+      "holds": [
+       "+1430.5 MiB past the image"
+      ]
+     },
+     {
+      "page": 23208,
+      "reads": 61,
+      "writes": 58,
+      "share": 1.7,
+      "holds": [
+       "+1430.7 MiB past the image"
+      ]
+     },
+     {
+      "page": 23211,
+      "reads": 58,
+      "writes": 58,
+      "share": 1.6,
+      "holds": [
+       "+1430.8 MiB past the image"
+      ]
+     },
+     {
+      "page": 23203,
+      "reads": 57,
+      "writes": 57,
+      "share": 1.6,
+      "holds": [
+       "+1430.3 MiB past the image"
+      ]
+     },
+     {
+      "page": 23210,
+      "reads": 58,
+      "writes": 55,
+      "share": 1.6,
+      "holds": [
+       "+1430.8 MiB past the image"
+      ]
+     },
+     {
+      "page": 23207,
+      "reads": 54,
+      "writes": 55,
+      "share": 1.5,
+      "holds": [
+       "+1430.6 MiB past the image"
+      ]
+     },
+     {
+      "page": 23202,
+      "reads": 51,
+      "writes": 54,
+      "share": 1.5,
+      "holds": [
+       "+1430.3 MiB past the image"
+      ]
+     }
+    ]
+   },
+   "one": {
+    "seconds": 0.88,
+    "reads": 8237,
+    "writes": 8593,
+    "hostPageBytes": 65536,
+    "guestPageBytes": 4096,
+    "top25Share": 65.3,
+    "top": [
+     {
+      "page": 16,
+      "reads": 742,
+      "writes": 779,
+      "share": 9,
+      "holds": [
+       "irq_desc:12288",
+       "bit_wait_table:6144",
+       "folio_wait_table:6144",
+       "nf_conntrack_locks:4096",
+       "vm_node_stat:512",
+       "net_hotdata:384"
+      ]
+     },
+     {
+      "page": 315,
+      "reads": 788,
+      "writes": 645,
+      "share": 8.5,
+      "holds": [
+       "__log_buf:14704",
+       "in_lookup_hashtable:8192",
+       "object_map:4096",
+       "mem_cgroup_print_oom_meminfo.buf:4096",
+       "__dump_skip.zeroes:4096",
+       "kernfs_pr_cont_buf:4096"
+      ]
+     },
+     {
+      "page": 12287,
+      "reads": 525,
+      "writes": 581,
+      "share": 6.6,
+      "holds": [
+       "+748.1 MiB past the image"
+      ],
+      "guestPages": [
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved"
+      ]
+     },
+     {
+      "page": 153,
+      "reads": 358,
+      "writes": 313,
+      "share": 4,
+      "holds": [
+       "_printk_rb_static_infos:47600",
+       "rcu_state:11520",
+       "cgrp_dfl_root:1600",
+       "migration_cpu_base:704",
+       "device_clocksource:456",
+       "init_time_ns:448"
+      ]
+     },
+     {
+      "page": 23200,
+      "reads": 200,
+      "writes": 345,
+      "share": 3.2,
+      "holds": [
+       "+1430.2 MiB past the image"
+      ],
+      "guestPages": [
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved"
+      ]
+     },
+     {
+      "page": 23212,
+      "reads": 200,
+      "writes": 321,
+      "share": 3.1,
+      "holds": [
+       "+1430.9 MiB past the image"
+      ],
+      "guestPages": [
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved"
+      ]
+     },
+     {
+      "page": 12445,
+      "reads": 229,
+      "writes": 289,
+      "share": 3.1,
+      "holds": [
+       "+758.0 MiB past the image"
+      ],
+      "guestPages": [
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab"
+      ]
+     },
+     {
+      "page": 316,
+      "reads": 366,
+      "writes": 91,
+      "share": 2.7,
+      "holds": [
+       "nf_nat_locks:4096",
+       "vsock_bind_table:4032",
+       "vsock_connected_table:4016",
+       "init_net:2432",
+       "raw_v4_hashinfo:2112",
+       "usb_minors:2048"
+      ]
+     },
+     {
+      "page": 313,
+      "reads": 240,
+      "writes": 181,
+      "share": 2.5,
+      "holds": [
+       "__log_buf:50832",
+       "def_root_domain:4360",
+       "group_path:4096",
+       "vpanic.buf:1024",
+       "uidhash_table:1024",
+       "root_task_group:704"
+      ]
+     },
+     {
+      "page": 146,
+      "reads": 213,
+      "writes": 195,
+      "share": 2.4,
+      "holds": [
+       "_printk_rb_static_descs:18032",
+       "kw_prof:17472",
+       "cpuhp_hp_states:9440",
+       "ucounts_hashtable:8192",
+       "kw_cpus:2048",
+       "cpu_legacy_files:1728"
+      ]
+     },
+     {
+      "page": 23215,
+      "reads": 180,
+      "writes": 206,
+      "share": 2.3,
+      "holds": [
+       "+1431.1 MiB past the image"
+      ]
+     },
+     {
+      "page": 12459,
+      "reads": 132,
+      "writes": 168,
+      "share": 1.8,
+      "holds": [
+       "+758.8 MiB past the image"
+      ]
+     },
+     {
+      "page": 23208,
+      "reads": 142,
+      "writes": 148,
+      "share": 1.7,
+      "holds": [
+       "+1430.7 MiB past the image"
+      ]
+     },
+     {
+      "page": 17,
+      "reads": 125,
+      "writes": 123,
+      "share": 1.5,
+      "holds": [
+       "init_task:2432",
+       "init_sighand:2080",
+       "init_signals:1056",
+       "wasm_irq_chip:280",
+       "envp_init:272",
+       "argv_init:272"
+      ]
+     },
+     {
+      "page": 23214,
+      "reads": 116,
+      "writes": 115,
+      "share": 1.4,
+      "holds": [
+       "+1431.0 MiB past the image"
+      ]
+     },
+     {
+      "page": 154,
+      "reads": 128,
+      "writes": 93,
+      "share": 1.3,
+      "holds": [
+       "hvc_wasm_in:4120",
+       "cgrp_dfl_root:3712",
+       "cgroup_base_files:3240",
+       "memory_files:2808",
+       "dfl_files:2160",
+       "cgroup1_base_files:1512"
+      ]
+     },
+     {
+      "page": 23213,
+      "reads": 95,
+      "writes": 121,
+      "share": 1.3,
+      "holds": [
+       "+1431.0 MiB past the image"
+      ]
+     },
+     {
+      "page": 23206,
+      "reads": 90,
+      "writes": 112,
+      "share": 1.2,
+      "holds": [
+       "+1430.5 MiB past the image"
+      ]
+     },
+     {
+      "page": 162,
+      "reads": 102,
+      "writes": 95,
+      "share": 1.2,
+      "holds": [
+       "kw_prof_files:16688",
+       "kw_prof_keys:16384",
+       "kw_prof_path_buf:256",
+       "memory_start:8",
+       "memory_end:8",
+       "kw_prof_files_lock:4"
+      ]
+     },
+     {
+      "page": 23209,
+      "reads": 85,
+      "writes": 107,
+      "share": 1.1,
+      "holds": [
+       "+1430.7 MiB past the image"
+      ]
+     },
+     {
+      "page": 23201,
+      "reads": 88,
+      "writes": 101,
+      "share": 1.1,
+      "holds": [
+       "+1430.2 MiB past the image"
+      ]
+     },
+     {
+      "page": 12291,
+      "reads": 90,
+      "writes": 94,
+      "share": 1.1,
+      "holds": [
+       "+748.3 MiB past the image"
+      ]
+     },
+     {
+      "page": 323,
+      "reads": 89,
+      "writes": 91,
+      "share": 1.1,
+      "holds": [
+       "+0.3 MiB past the image"
+      ]
+     },
+     {
+      "page": 160,
+      "reads": 87,
+      "writes": 86,
+      "share": 1,
+      "holds": [
+       "kw_irq_bank:65536"
+      ]
+     },
+     {
+      "page": 23406,
+      "reads": 83,
+      "writes": 90,
+      "share": 1,
+      "holds": [
+       "+1443.0 MiB past the image"
+      ]
+     }
+    ]
+   },
+   "two": {
+    "seconds": 35.4,
+    "reads": 160876,
+    "writes": 612081,
+    "hostPageBytes": 65536,
+    "guestPageBytes": 4096,
+    "top25Share": 92.8,
+    "top": [
+     {
+      "page": 12553,
+      "reads": 18555,
+      "writes": 367293,
+      "share": 49.9,
+      "holds": [
+       "+764.7 MiB past the image"
+      ],
+      "guestPages": [
+       "free",
+       "free",
+       "free",
+       "free",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel"
+      ]
+     },
+     {
+      "page": 12554,
+      "reads": 6947,
+      "writes": 53685,
+      "share": 7.8,
+      "holds": [
+       "+764.8 MiB past the image"
+      ],
+      "guestPages": [
+       "free",
+       "free",
+       "free",
+       "free",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel"
+      ]
+     },
+     {
+      "page": 12451,
+      "reads": 25637,
+      "writes": 31797,
+      "share": 7.4,
+      "holds": [
+       "+758.3 MiB past the image"
+      ],
+      "guestPages": [
+       "kernel",
+       "slab",
+       "slab",
+       "kernel",
+       "kernel",
+       "pagetable",
+       "free",
+       "free",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab"
+      ]
+     },
+     {
+      "page": 12555,
+      "reads": 6646,
+      "writes": 45206,
+      "share": 6.7,
+      "holds": [
+       "+764.8 MiB past the image"
+      ],
+      "guestPages": [
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel"
+      ]
+     },
+     {
+      "page": 12558,
+      "reads": 4004,
+      "writes": 24108,
+      "share": 3.6,
+      "holds": [
+       "+765.0 MiB past the image"
+      ],
+      "guestPages": [
+       "free",
+       "free",
+       "free",
+       "free",
+       "free",
+       "free",
+       "free",
+       "free",
+       "free",
+       "free",
+       "free",
+       "free",
+       "free",
+       "free",
+       "free",
+       "free"
+      ]
+     },
+     {
+      "page": 12461,
+      "reads": 10093,
+      "writes": 15246,
+      "share": 3.3,
+      "holds": [
+       "+759.0 MiB past the image"
+      ],
+      "guestPages": [
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab"
+      ]
+     },
+     {
+      "page": 315,
+      "reads": 13396,
+      "writes": 5444,
+      "share": 2.4,
+      "holds": [
+       "__log_buf:14704",
+       "in_lookup_hashtable:8192",
+       "object_map:4096",
+       "mem_cgroup_print_oom_meminfo.buf:4096",
+       "__dump_skip.zeroes:4096",
+       "kernfs_pr_cont_buf:4096"
+      ]
+     },
+     {
+      "page": 12456,
+      "reads": 7413,
+      "writes": 10333,
+      "share": 2.3,
+      "holds": [
+       "+758.7 MiB past the image"
+      ],
+      "guestPages": [
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab"
+      ]
+     },
+     {
+      "page": 16,
+      "reads": 10339,
+      "writes": 6329,
+      "share": 2.2,
+      "holds": [
+       "irq_desc:12288",
+       "bit_wait_table:6144",
+       "folio_wait_table:6144",
+       "nf_conntrack_locks:4096",
+       "vm_node_stat:512",
+       "net_hotdata:384"
+      ]
+     },
+     {
+      "page": 153,
+      "reads": 5381,
+      "writes": 3411,
+      "share": 1.1,
+      "holds": [
+       "_printk_rb_static_infos:47600",
+       "rcu_state:11520",
+       "cgrp_dfl_root:1600",
+       "migration_cpu_base:704",
+       "device_clocksource:456",
+       "init_time_ns:448"
+      ]
+     },
+     {
+      "page": 11279,
+      "reads": 3671,
+      "writes": 2711,
+      "share": 0.8,
+      "holds": [
+       "+685.1 MiB past the image"
+      ]
+     },
+     {
+      "page": 23410,
+      "reads": 3427,
+      "writes": 2627,
+      "share": 0.8,
+      "holds": [
+       "+1443.3 MiB past the image"
+      ]
+     },
+     {
+      "page": 313,
+      "reads": 2414,
+      "writes": 1591,
+      "share": 0.5,
+      "holds": [
+       "__log_buf:50832",
+       "def_root_domain:4360",
+       "group_path:4096",
+       "vpanic.buf:1024",
+       "uidhash_table:1024",
+       "root_task_group:704"
+      ]
+     },
+     {
+      "page": 24562,
+      "reads": 1862,
+      "writes": 2027,
+      "share": 0.5,
+      "holds": [
+       "+1515.3 MiB past the image"
+      ]
+     },
+     {
+      "page": 23406,
+      "reads": 1374,
+      "writes": 1577,
+      "share": 0.4,
+      "holds": [
+       "+1443.0 MiB past the image"
+      ]
+     },
+     {
+      "page": 12444,
+      "reads": 1356,
+      "writes": 1339,
+      "share": 0.3,
+      "holds": [
+       "+757.9 MiB past the image"
+      ]
+     },
+     {
+      "page": 23200,
+      "reads": 1163,
+      "writes": 1232,
+      "share": 0.3,
+      "holds": [
+       "+1430.2 MiB past the image"
+      ]
+     },
+     {
+      "page": 23177,
+      "reads": 995,
+      "writes": 1381,
+      "share": 0.3,
+      "holds": [
+       "+1428.7 MiB past the image"
+      ]
+     },
+     {
+      "page": 17,
+      "reads": 1354,
+      "writes": 1011,
+      "share": 0.3,
+      "holds": [
+       "init_task:2432",
+       "init_sighand:2080",
+       "init_signals:1056",
+       "wasm_irq_chip:280",
+       "envp_init:272",
+       "argv_init:272"
+      ]
+     },
+     {
+      "page": 23214,
+      "reads": 1154,
+      "writes": 1160,
+      "share": 0.3,
+      "holds": [
+       "+1431.0 MiB past the image"
+      ]
+     },
+     {
+      "page": 23210,
+      "reads": 1165,
+      "writes": 1053,
+      "share": 0.3,
+      "holds": [
+       "+1430.8 MiB past the image"
+      ]
+     },
+     {
+      "page": 316,
+      "reads": 1548,
+      "writes": 661,
+      "share": 0.3,
+      "holds": [
+       "nf_nat_locks:4096",
+       "vsock_bind_table:4032",
+       "vsock_connected_table:4016",
+       "init_net:2432",
+       "raw_v4_hashinfo:2112",
+       "usb_minors:2048"
+      ]
+     },
+     {
+      "page": 162,
+      "reads": 1263,
+      "writes": 893,
+      "share": 0.3,
+      "holds": [
+       "kw_prof_files:16688",
+       "kw_prof_keys:16384",
+       "kw_prof_path_buf:256",
+       "memory_start:8",
+       "memory_end:8",
+       "kw_prof_files_lock:4"
+      ]
+     },
+     {
+      "page": 23215,
+      "reads": 1144,
+      "writes": 1002,
+      "share": 0.3,
+      "holds": [
+       "+1431.1 MiB past the image"
+      ]
+     },
+     {
+      "page": 23212,
+      "reads": 1141,
+      "writes": 989,
+      "share": 0.3,
+      "holds": [
+       "+1430.9 MiB past the image"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "wholeUnitStacksProfile": {
+  "policy": {
+   "placement": "numa"
+  },
+  "guest": {
+   "cpus": 16,
+   "perMember": 8,
+   "memoryMiB": 1536,
+   "transport": "unix"
+  },
+  "imageEnd": 21043626,
+  "phases": {
+   "idle": {
+    "seconds": 5.07,
+    "reads": 3933,
+    "writes": 4083,
+    "hostPageBytes": 65536,
+    "guestPageBytes": 4096,
+    "top25Share": 75.5,
+    "top": [
+     {
+      "page": 23211,
+      "reads": 251,
+      "writes": 374,
+      "share": 7.8,
+      "holds": [
+       "+1430.6 MiB past the image"
+      ],
+      "guestPages": [
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved"
+      ]
+     },
+     {
+      "page": 318,
+      "reads": 310,
+      "writes": 239,
+      "share": 6.8,
+      "holds": [
+       "preferred_node_policy:24576",
+       "__log_buf:14704",
+       "object_map:4096",
+       "printk_shared_pbufs:3072",
+       "panic_nbcon_pbufs:3072",
+       "node_memory_types:3056"
+      ]
+     },
+     {
+      "page": 316,
+      "reads": 195,
+      "writes": 186,
+      "share": 4.8,
+      "holds": [
+       "__log_buf:50832",
+       "def_root_domain:4360",
+       "group_path:4096",
+       "vpanic.buf:1024",
+       "uidhash_table:1024",
+       "root_task_group:704"
+      ]
+     },
+     {
+      "page": 155,
+      "reads": 173,
+      "writes": 172,
+      "share": 4.3,
+      "holds": [
+       "_printk_rb_static_infos:47600",
+       "rcu_state:11520",
+       "cgrp_dfl_root:1600",
+       "migration_cpu_base:704",
+       "device_clocksource:456",
+       "init_time_ns:448"
+      ]
+     },
+     {
+      "page": 23202,
+      "reads": 156,
+      "writes": 154,
+      "share": 3.9,
+      "holds": [
+       "+1430.1 MiB past the image"
+      ],
+      "guestPages": [
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved"
+      ]
+     },
+     {
+      "page": 12291,
+      "reads": 148,
+      "writes": 144,
+      "share": 3.6,
+      "holds": [
+       "+748.1 MiB past the image"
+      ],
+      "guestPages": [
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "kernel",
+       "slab",
+       "slab",
+       "kernel",
+       "kernel"
+      ]
+     },
+     {
+      "page": 23196,
+      "reads": 122,
+      "writes": 134,
+      "share": 3.2,
+      "holds": [
+       "+1429.7 MiB past the image"
+      ],
+      "guestPages": [
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved"
+      ]
+     },
+     {
+      "page": 18,
+      "reads": 131,
+      "writes": 122,
+      "share": 3.2,
+      "holds": [
+       "irq_desc:12288",
+       "bit_wait_table:6144",
+       "folio_wait_table:6144",
+       "nf_conntrack_locks:4096",
+       "vm_node_stat:512",
+       "net_hotdata:384"
+      ]
+     },
+     {
+      "page": 23206,
+      "reads": 126,
+      "writes": 127,
+      "share": 3.2,
+      "holds": [
+       "+1430.3 MiB past the image"
+      ]
+     },
+     {
+      "page": 23204,
+      "reads": 109,
+      "writes": 111,
+      "share": 2.7,
+      "holds": [
+       "+1430.2 MiB past the image"
+      ]
+     },
+     {
+      "page": 23207,
+      "reads": 82,
+      "writes": 138,
+      "share": 2.7,
+      "holds": [
+       "+1430.4 MiB past the image"
+      ]
+     },
+     {
+      "page": 23208,
+      "reads": 104,
+      "writes": 103,
+      "share": 2.6,
+      "holds": [
+       "+1430.4 MiB past the image"
+      ]
+     },
+     {
+      "page": 164,
+      "reads": 92,
+      "writes": 99,
+      "share": 2.4,
+      "holds": [
+       "kw_prof_files:16688",
+       "kw_prof_keys:16384",
+       "kw_prof_path_buf:256",
+       "kw_fabric_layout:16",
+       "memory_start:8",
+       "memory_end:8"
+      ]
+     },
+     {
+      "page": 23203,
+      "reads": 86,
+      "writes": 105,
+      "share": 2.4,
+      "holds": [
+       "+1430.1 MiB past the image"
+      ]
+     },
+     {
+      "page": 23197,
+      "reads": 94,
+      "writes": 95,
+      "share": 2.4,
+      "holds": [
+       "+1429.7 MiB past the image"
+      ]
+     },
+     {
+      "page": 23198,
+      "reads": 95,
+      "writes": 90,
+      "share": 2.3,
+      "holds": [
+       "+1429.8 MiB past the image"
+      ]
+     },
+     {
+      "page": 23199,
+      "reads": 89,
+      "writes": 87,
+      "share": 2.2,
+      "holds": [
+       "+1429.9 MiB past the image"
+      ]
+     },
+     {
+      "page": 23205,
+      "reads": 87,
+      "writes": 78,
+      "share": 2.1,
+      "holds": [
+       "+1430.2 MiB past the image"
+      ]
+     },
+     {
+      "page": 23209,
+      "reads": 82,
+      "writes": 74,
+      "share": 1.9,
+      "holds": [
+       "+1430.5 MiB past the image"
+      ]
+     },
+     {
+      "page": 12296,
+      "reads": 76,
+      "writes": 79,
+      "share": 1.9,
+      "holds": [
+       "+748.4 MiB past the image"
+      ]
+     },
+     {
+      "page": 23210,
+      "reads": 81,
+      "writes": 72,
+      "share": 1.9,
+      "holds": [
+       "+1430.6 MiB past the image"
+      ]
+     },
+     {
+      "page": 19,
+      "reads": 78,
+      "writes": 70,
+      "share": 1.8,
+      "holds": [
+       "init_task:2560",
+       "init_sighand:2080",
+       "init_signals:1056",
+       "wasm_irq_chip:280",
+       "envp_init:272",
+       "argv_init:272"
+      ]
+     },
+     {
+      "page": 23201,
+      "reads": 75,
+      "writes": 70,
+      "share": 1.8,
+      "holds": [
+       "+1430.0 MiB past the image"
+      ]
+     },
+     {
+      "page": 23200,
+      "reads": 73,
+      "writes": 70,
+      "share": 1.8,
+      "holds": [
+       "+1429.9 MiB past the image"
+      ]
+     },
+     {
+      "page": 394,
+      "reads": 69,
+      "writes": 72,
+      "share": 1.8,
+      "holds": [
+       "+4.6 MiB past the image"
+      ]
+     }
+    ]
+   },
+   "one": {
+    "seconds": 0.89,
+    "reads": 8000,
+    "writes": 8513,
+    "hostPageBytes": 65536,
+    "guestPageBytes": 4096,
+    "top25Share": 62.1,
+    "top": [
+     {
+      "page": 12505,
+      "reads": 586,
+      "writes": 903,
+      "share": 9,
+      "holds": [
+       "+761.5 MiB past the image"
+      ],
+      "guestPages": [
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab"
+      ]
+     },
+     {
+      "page": 318,
+      "reads": 893,
+      "writes": 595,
+      "share": 9,
+      "holds": [
+       "preferred_node_policy:24576",
+       "__log_buf:14704",
+       "object_map:4096",
+       "printk_shared_pbufs:3072",
+       "panic_nbcon_pbufs:3072",
+       "node_memory_types:3056"
+      ]
+     },
+     {
+      "page": 155,
+      "reads": 430,
+      "writes": 344,
+      "share": 4.7,
+      "holds": [
+       "_printk_rb_static_infos:47600",
+       "rcu_state:11520",
+       "cgrp_dfl_root:1600",
+       "migration_cpu_base:704",
+       "device_clocksource:456",
+       "init_time_ns:448"
+      ]
+     },
+     {
+      "page": 12287,
+      "reads": 323,
+      "writes": 342,
+      "share": 4,
+      "holds": [
+       "+747.9 MiB past the image"
+      ],
+      "guestPages": [
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved"
+      ]
+     },
+     {
+      "page": 18,
+      "reads": 301,
+      "writes": 269,
+      "share": 3.5,
+      "holds": [
+       "irq_desc:12288",
+       "bit_wait_table:6144",
+       "folio_wait_table:6144",
+       "nf_conntrack_locks:4096",
+       "vm_node_stat:512",
+       "net_hotdata:384"
+      ]
+     },
+     {
+      "page": 316,
+      "reads": 324,
+      "writes": 239,
+      "share": 3.4,
+      "holds": [
+       "__log_buf:50832",
+       "def_root_domain:4360",
+       "group_path:4096",
+       "vpanic.buf:1024",
+       "uidhash_table:1024",
+       "root_task_group:704"
+      ]
+     },
+     {
+      "page": 23196,
+      "reads": 235,
+      "writes": 301,
+      "share": 3.2,
+      "holds": [
+       "+1429.7 MiB past the image"
+      ],
+      "guestPages": [
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved"
+      ]
+     },
+     {
+      "page": 23204,
+      "reads": 205,
+      "writes": 243,
+      "share": 2.7,
+      "holds": [
+       "+1430.2 MiB past the image"
+      ],
+      "guestPages": [
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved"
+      ]
+     },
+     {
+      "page": 148,
+      "reads": 197,
+      "writes": 188,
+      "share": 2.3,
+      "holds": [
+       "_printk_rb_static_descs:18032",
+       "kw_prof:17472",
+       "cpuhp_hp_states:9440",
+       "ucounts_hashtable:8192",
+       "kw_cpus:2048",
+       "cpu_legacy_files:1728"
+      ]
+     },
+     {
+      "page": 11279,
+      "reads": 171,
+      "writes": 172,
+      "share": 2.1,
+      "holds": [
+       "+684.9 MiB past the image"
+      ]
+     },
+     {
+      "page": 23197,
+      "reads": 132,
+      "writes": 199,
+      "share": 2,
+      "holds": [
+       "+1429.7 MiB past the image"
+      ]
+     },
+     {
+      "page": 730,
+      "reads": 122,
+      "writes": 145,
+      "share": 1.6,
+      "holds": [
+       "+25.6 MiB past the image"
+      ]
+     },
+     {
+      "page": 19,
+      "reads": 131,
+      "writes": 126,
+      "share": 1.6,
+      "holds": [
+       "init_task:2560",
+       "init_sighand:2080",
+       "init_signals:1056",
+       "wasm_irq_chip:280",
+       "envp_init:272",
+       "argv_init:272"
+      ]
+     },
+     {
+      "page": 23211,
+      "reads": 112,
+      "writes": 128,
+      "share": 1.5,
+      "holds": [
+       "+1430.6 MiB past the image"
+      ]
+     },
+     {
+      "page": 23206,
+      "reads": 89,
+      "writes": 130,
+      "share": 1.3,
+      "holds": [
+       "+1430.3 MiB past the image"
+      ]
+     },
+     {
+      "page": 12291,
+      "reads": 111,
+      "writes": 106,
+      "share": 1.3,
+      "holds": [
+       "+748.1 MiB past the image"
+      ]
+     },
+     {
+      "page": 23205,
+      "reads": 91,
+      "writes": 100,
+      "share": 1.2,
+      "holds": [
+       "+1430.2 MiB past the image"
+      ]
+     },
+     {
+      "page": 11269,
+      "reads": 83,
+      "writes": 85,
+      "share": 1,
+      "holds": [
+       "+684.2 MiB past the image"
+      ]
+     },
+     {
+      "page": 387,
+      "reads": 83,
+      "writes": 83,
+      "share": 1,
+      "holds": [
+       "+4.1 MiB past the image"
+      ]
+     },
+     {
+      "page": 156,
+      "reads": 88,
+      "writes": 77,
+      "share": 1,
+      "holds": [
+       "hvc_wasm_in:4120",
+       "cgrp_dfl_root:3712",
+       "cgroup_base_files:3240",
+       "memory_files:2808",
+       "dfl_files:2160",
+       "cgroup1_base_files:1512"
+      ]
+     },
+     {
+      "page": 162,
+      "reads": 83,
+      "writes": 81,
+      "share": 1,
+      "holds": [
+       "kw_irq_bank:65536"
+      ]
+     },
+     {
+      "page": 23199,
+      "reads": 71,
+      "writes": 82,
+      "share": 0.9,
+      "holds": [
+       "+1429.9 MiB past the image"
+      ]
+     },
+     {
+      "page": 23202,
+      "reads": 72,
+      "writes": 79,
+      "share": 0.9,
+      "holds": [
+       "+1430.1 MiB past the image"
+      ]
+     },
+     {
+      "page": 23201,
+      "reads": 69,
+      "writes": 81,
+      "share": 0.9,
+      "holds": [
+       "+1430.0 MiB past the image"
+      ]
+     },
+     {
+      "page": 23403,
+      "reads": 66,
+      "writes": 82,
+      "share": 0.9,
+      "holds": [
+       "+1442.6 MiB past the image"
+      ]
+     }
+    ]
+   },
+   "two": {
+    "seconds": 16.99,
+    "reads": 161783,
+    "writes": 258861,
+    "hostPageBytes": 65536,
+    "guestPageBytes": 4096,
+    "top25Share": 93.1,
+    "top": [
+     {
+      "page": 24564,
+      "reads": 92476,
+      "writes": 193852,
+      "share": 68.1,
+      "holds": [
+       "+1515.2 MiB past the image"
+      ],
+      "guestPages": [
+       "free",
+       "free",
+       "kernel",
+       "kernel",
+       "free",
+       "free",
+       "free",
+       "free",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel"
+      ]
+     },
+     {
+      "page": 12544,
+      "reads": 16382,
+      "writes": 17998,
+      "share": 8.2,
+      "holds": [
+       "+763.9 MiB past the image"
+      ],
+      "guestPages": [
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab"
+      ]
+     },
+     {
+      "page": 23407,
+      "reads": 5592,
+      "writes": 4424,
+      "share": 2.4,
+      "holds": [
+       "+1442.9 MiB past the image"
+      ],
+      "guestPages": [
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "anon+mmap+lru",
+       "anon+mmap+lru",
+       "reserved",
+       "anon+mmap+lru",
+       "kernel",
+       "reserved"
+      ]
+     },
+     {
+      "page": 318,
+      "reads": 6357,
+      "writes": 2708,
+      "share": 2.2,
+      "holds": [
+       "preferred_node_policy:24576",
+       "__log_buf:14704",
+       "object_map:4096",
+       "printk_shared_pbufs:3072",
+       "panic_nbcon_pbufs:3072",
+       "node_memory_types:3056"
+      ]
+     },
+     {
+      "page": 12525,
+      "reads": 3781,
+      "writes": 4877,
+      "share": 2.1,
+      "holds": [
+       "+762.7 MiB past the image"
+      ],
+      "guestPages": [
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "kernel",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab",
+       "slab"
+      ]
+     },
+     {
+      "page": 11279,
+      "reads": 4487,
+      "writes": 2446,
+      "share": 1.6,
+      "holds": [
+       "+684.9 MiB past the image"
+      ],
+      "guestPages": [
+       "lru",
+       "lru",
+       "lru",
+       "lru",
+       "lru",
+       "lru",
+       "lru",
+       "lru",
+       "lru",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved",
+       "reserved"
+      ]
+     },
+     {
+      "page": 18,
+      "reads": 2789,
+      "writes": 1842,
+      "share": 1.1,
+      "holds": [
+       "irq_desc:12288",
+       "bit_wait_table:6144",
+       "folio_wait_table:6144",
+       "nf_conntrack_locks:4096",
+       "vm_node_stat:512",
+       "net_hotdata:384"
+      ]
+     },
+     {
+      "page": 155,
+      "reads": 2688,
+      "writes": 1776,
+      "share": 1.1,
+      "holds": [
+       "_printk_rb_static_infos:47600",
+       "rcu_state:11520",
+       "cgrp_dfl_root:1600",
+       "migration_cpu_base:704",
+       "device_clocksource:456",
+       "init_time_ns:448"
+      ]
+     },
+     {
+      "page": 24568,
+      "reads": 1861,
+      "writes": 2523,
+      "share": 1,
+      "holds": [
+       "+1515.4 MiB past the image"
+      ]
+     },
+     {
+      "page": 24567,
+      "reads": 926,
+      "writes": 2517,
+      "share": 0.8,
+      "holds": [
+       "+1515.4 MiB past the image"
+      ]
+     },
+     {
+      "page": 24562,
+      "reads": 966,
+      "writes": 1063,
+      "share": 0.5,
+      "holds": [
+       "+1515.1 MiB past the image"
+      ]
+     },
+     {
+      "page": 316,
+      "reads": 998,
+      "writes": 714,
+      "share": 0.4,
+      "holds": [
+       "__log_buf:50832",
+       "def_root_domain:4360",
+       "group_path:4096",
+       "vpanic.buf:1024",
+       "uidhash_table:1024",
+       "root_task_group:704"
+      ]
+     },
+     {
+      "page": 12505,
+      "reads": 642,
+      "writes": 926,
+      "share": 0.4,
+      "holds": [
+       "+761.5 MiB past the image"
+      ]
+     },
+     {
+      "page": 12287,
+      "reads": 676,
+      "writes": 674,
+      "share": 0.3,
+      "holds": [
+       "+747.9 MiB past the image"
+      ]
+     },
+     {
+      "page": 11269,
+      "reads": 517,
+      "writes": 730,
+      "share": 0.3,
+      "holds": [
+       "+684.2 MiB past the image"
+      ]
+     },
+     {
+      "page": 12529,
+      "reads": 588,
+      "writes": 653,
+      "share": 0.3,
+      "holds": [
+       "+763.0 MiB past the image"
+      ]
+     },
+     {
+      "page": 12291,
+      "reads": 649,
+      "writes": 590,
+      "share": 0.3,
+      "holds": [
+       "+748.1 MiB past the image"
+      ]
+     },
+     {
+      "page": 23196,
+      "reads": 521,
+      "writes": 715,
+      "share": 0.3,
+      "holds": [
+       "+1429.7 MiB past the image"
+      ]
+     },
+     {
+      "page": 23211,
+      "reads": 644,
+      "writes": 539,
+      "share": 0.3,
+      "holds": [
+       "+1430.6 MiB past the image"
+      ]
+     },
+     {
+      "page": 23205,
+      "reads": 560,
+      "writes": 571,
+      "share": 0.3,
+      "holds": [
+       "+1430.2 MiB past the image"
+      ]
+     },
+     {
+      "page": 23204,
+      "reads": 549,
+      "writes": 550,
+      "share": 0.3,
+      "holds": [
+       "+1430.2 MiB past the image"
+      ]
+     },
+     {
+      "page": 23396,
+      "reads": 473,
+      "writes": 595,
+      "share": 0.3,
+      "holds": [
+       "+1442.2 MiB past the image"
+      ]
+     },
+     {
+      "page": 23206,
+      "reads": 563,
+      "writes": 502,
+      "share": 0.3,
+      "holds": [
+       "+1430.3 MiB past the image"
+      ]
+     },
+     {
+      "page": 23209,
+      "reads": 539,
+      "writes": 468,
+      "share": 0.2,
+      "holds": [
+       "+1430.5 MiB past the image"
+      ]
+     },
+     {
+      "page": 23208,
+      "reads": 541,
+      "writes": 437,
+      "share": 0.2,
+      "holds": [
+       "+1430.4 MiB past the image"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "superseded": "The stock and patched kernels compared here were built from different commits, and the harness did not verify job output. See fabric-fixes-local.json stackControl for the controlled comparison, which was inconclusive."
+}

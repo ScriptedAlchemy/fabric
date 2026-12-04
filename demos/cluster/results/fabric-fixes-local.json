@@ -1,0 +1,306 @@
+{
+ "scope": "Local comparison of the candidate fixes on one kernel image, each switched by boot argument. One guest over two local endpoints on a Mac (unix transport, 8+8 vCPUs, 1536 MiB, JIT, plain two-node Linux placement). Phase one runs sixteen small independent jobs pinned to one member's eight CPUs; phase two runs the same sixteen unpinned over both. Fault counts are real; seconds are local-socket times.",
+ "kernelSha256": "458ac822a41131d3a4b687847a54bb0399dfeb2bf9c9837d0e089b30ff5b2f90",
+ "method": "node demos/fabric/hot-pages.mjs with KERNEL_ARGS, three rounds in the order default, units, farSpill, all. Every phase verified all sixteen outputs and the same digest.",
+ "arguments": {
+  "units": "kw.fabric_units=1",
+  "farSpill": "kw.numa_distance=40 kw.fabric_spill=1",
+  "all": "kw.fabric_units=1 kw.numa_distance=40 kw.fabric_spill=1"
+ },
+ "rounds": {
+  "default": [
+   {
+    "oneSeconds": 1.68,
+    "oneFetchFaults": 28424,
+    "twoSeconds": 8.24,
+    "twoFetchFaults": 220336
+   },
+   {
+    "oneSeconds": 2.03,
+    "oneFetchFaults": 41409,
+    "twoSeconds": 10.62,
+    "twoFetchFaults": 312235
+   },
+   {
+    "oneSeconds": 1.75,
+    "oneFetchFaults": 34127,
+    "twoSeconds": 6.41,
+    "twoFetchFaults": 185135
+   }
+  ],
+  "units": [
+   {
+    "oneSeconds": 1.72,
+    "oneFetchFaults": 30556,
+    "twoSeconds": 3.3,
+    "twoFetchFaults": 115516
+   },
+   {
+    "oneSeconds": 1.84,
+    "oneFetchFaults": 32188,
+    "twoSeconds": 4.95,
+    "twoFetchFaults": 160322
+   },
+   {
+    "oneSeconds": 2.11,
+    "oneFetchFaults": 44326,
+    "twoSeconds": 3.69,
+    "twoFetchFaults": 120552
+   }
+  ],
+  "farSpill": [
+   {
+    "oneSeconds": 1.81,
+    "oneFetchFaults": 17368,
+    "twoSeconds": 3.15,
+    "twoFetchFaults": 109997
+   },
+   {
+    "oneSeconds": 1.66,
+    "oneFetchFaults": 11456,
+    "twoSeconds": 4.57,
+    "twoFetchFaults": 129480
+   },
+   {
+    "oneSeconds": 1.68,
+    "oneFetchFaults": 13389,
+    "twoSeconds": 3.58,
+    "twoFetchFaults": 103145
+   }
+  ],
+  "all": [
+   {
+    "oneSeconds": 1.49,
+    "oneFetchFaults": 6804,
+    "twoSeconds": 2.87,
+    "twoFetchFaults": 100315
+   },
+   {
+    "oneSeconds": 1.68,
+    "oneFetchFaults": 11224,
+    "twoSeconds": 3,
+    "twoFetchFaults": 94934
+   },
+   {
+    "oneSeconds": 1.49,
+    "oneFetchFaults": 9372,
+    "twoSeconds": 2.92,
+    "twoFetchFaults": 87977
+   }
+  ]
+ },
+ "serialJob": {
+  "method": "node demos/fabric/home-host.mjs on the same image: 300 files compressed and hashed, pinned home, pinned away, or free.",
+  "default": [
+   {
+    "arm": "home",
+    "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+    "seconds": 0.91,
+    "waits": 7292,
+    "waitSeconds": 0.37,
+    "sentMiB": 254,
+    "busyJiffies": [
+     83,
+     3
+    ]
+   },
+   {
+    "arm": "away",
+    "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+    "seconds": 0.92,
+    "waits": 7350,
+    "waitSeconds": 0.42,
+    "sentMiB": 260,
+    "busyJiffies": [
+     3,
+     83
+    ]
+   },
+   {
+    "arm": "free",
+    "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+    "seconds": 1.23,
+    "waits": 12617,
+    "waitSeconds": 0.72,
+    "sentMiB": 423,
+    "busyJiffies": [
+     13,
+     86
+    ]
+   },
+   {
+    "arm": "free",
+    "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+    "seconds": 1.35,
+    "waits": 14059,
+    "waitSeconds": 0.87,
+    "sentMiB": 483,
+    "busyJiffies": [
+     17,
+     94
+    ]
+   },
+   {
+    "arm": "away",
+    "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+    "seconds": 1.05,
+    "waits": 7702,
+    "waitSeconds": 0.56,
+    "sentMiB": 260,
+    "busyJiffies": [
+     6,
+     97
+    ]
+   },
+   {
+    "arm": "home",
+    "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+    "seconds": 0.95,
+    "waits": 6152,
+    "waitSeconds": 0.37,
+    "sentMiB": 205,
+    "busyJiffies": [
+     92,
+     3
+    ]
+   }
+  ],
+  "all": [
+   {
+    "arm": "home",
+    "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+    "seconds": 0.83,
+    "waits": 941,
+    "waitSeconds": 0.11,
+    "sentMiB": 32,
+    "busyJiffies": [
+     82,
+     7
+    ]
+   },
+   {
+    "arm": "away",
+    "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+    "seconds": 1.17,
+    "waits": 9551,
+    "waitSeconds": 0.9,
+    "sentMiB": 324,
+    "busyJiffies": [
+     8,
+     98
+    ]
+   },
+   {
+    "arm": "free",
+    "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+    "seconds": 0.83,
+    "waits": 1839,
+    "waitSeconds": 0.22,
+    "sentMiB": 63,
+    "busyJiffies": [
+     80,
+     15
+    ]
+   },
+   {
+    "arm": "free",
+    "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+    "seconds": 0.8,
+    "waits": 1452,
+    "waitSeconds": 0.27,
+    "sentMiB": 49,
+    "busyJiffies": [
+     80,
+     5
+    ]
+   },
+   {
+    "arm": "away",
+    "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+    "seconds": 1.33,
+    "waits": 13160,
+    "waitSeconds": 1.26,
+    "sentMiB": 466,
+    "busyJiffies": [
+     5,
+     114
+    ]
+   },
+   {
+    "arm": "home",
+    "digest": "74c7cda3ca19101fb50d46cab96705bcb12ad31162d04d5679153ce8e3423eb6",
+    "seconds": 0.76,
+    "waits": 757,
+    "waitSeconds": 0.1,
+    "sentMiB": 26,
+    "busyJiffies": [
+     72,
+     7
+    ]
+   }
+  ]
+ },
+ "stackControl": {
+  "method": "Kernels built from one tree with and without fabric-stack-page.patch (STACK_UNIT=0), default arguments, four alternating pairs.",
+  "withoutStackPatch": [
+   {
+    "oneSeconds": 1.66,
+    "oneFetchFaults": 26081,
+    "twoSeconds": 4.97,
+    "twoFetchFaults": 175198
+   },
+   {
+    "oneSeconds": 2,
+    "oneFetchFaults": 37705,
+    "twoSeconds": 12.05,
+    "twoFetchFaults": 332657
+   },
+   {
+    "oneSeconds": 2,
+    "oneFetchFaults": 30120,
+    "twoSeconds": 36.35,
+    "twoFetchFaults": 805934
+   },
+   {
+    "oneSeconds": 1.8,
+    "oneFetchFaults": 36259,
+    "twoSeconds": 61.72,
+    "twoFetchFaults": 1691546
+   }
+  ],
+  "withStackPatch": [
+   {
+    "oneSeconds": 1.72,
+    "oneFetchFaults": 29022,
+    "twoSeconds": 13.58,
+    "twoFetchFaults": 370381
+   },
+   {
+    "oneSeconds": 1.83,
+    "oneFetchFaults": 36873,
+    "twoSeconds": 15.94,
+    "twoFetchFaults": 401738
+   },
+   {
+    "oneSeconds": 1.95,
+    "oneFetchFaults": 28477,
+    "twoSeconds": 27.7,
+    "twoFetchFaults": 632301
+   },
+   {
+    "oneSeconds": 1.7,
+    "oneFetchFaults": 31922,
+    "twoSeconds": 15.65,
+    "twoFetchFaults": 400060
+   }
+  ],
+  "verdict": "INCONCLUSIVE: the patch lost the first two pairs and won the last two."
+ },
+ "reading": [
+  "With every switch on, phase two took 2.9-3.0 s against 6.4-10.6 s by default and fetched 88-100 thousand faults against 185-312 thousand, in all three rounds.",
+  "Each fix alone landed between the two, in all three rounds.",
+  "The same work on one member took 1.5-2.1 s, so two members are still slower than one on this job.",
+  "The serial job left free pulled 49-63 MiB with every switch on against 423-483 MiB by default.",
+  "Three rounds on one Mac over a local socket. Not a hardware result."
+ ]
+}

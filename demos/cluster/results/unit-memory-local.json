@@ -1,0 +1,578 @@
+{
+ "scope": "Local check of kw.fabric_units=1 (fabric-unit-memory.patch): each process takes its anonymous pages from whole 64 KiB fabric units of its own. One guest over two local endpoints on a Mac (unix transport, 8+8 vCPUs, 1536 MiB, JIT, numa placement). Phase two runs sixteen independent awk jobs unpinned over both members. Page fetch counts are real; seconds are local-socket times and vary a lot between runs.",
+ "kernel": {
+  "image": "build/unit/unkernel-numa-residency.wasm",
+  "sha256": "85fe6d2d913c3447c241113de1f12fb84f176869fe4144324a39b5424b6c9bf3",
+  "build": "KERNEL_OUT=$PWD/build/unit KERNEL_VOLUME=unkernel-build-unit scripts/build-kernel.sh --numa-residency",
+  "base": "faster-fabric 855bb6e"
+ },
+ "method": "Same kernel image in every run; only the boot argument differs. KERNEL_ARGS=\"kw.fabric_units=1\" (on) or unset (off) UNIT_CHECK=<unit-check> node demos/fabric/hot-pages.mjs <kernel> <map> <pin>, alternating off/on, two batches of 6 pairs. Batch 1 had the MemFree assertion before the JSON was printed, so its off runs kept only the log lines (seconds, fetches, counters, check), not the hot-page kinds. Hot units are classified from /proc/kpageflags of their sixteen 4 KiB guest pages right after phase two: image = inside the kernel image; anon+kernel = at least one anon page and one non-anon page flagged kernel/slab/pagetable/reserved; no-anon = no anon page.",
+ "verdict": "VERIFIED fewer fetches locally: phase-two fetches median 295345 off vs 178692 on (-39.5%), mean 383666 vs 174698; one-sided permutation test on the 12 vs 12 runs p=0.006. The effect is in the tail: 6 of 12 off runs fetched more than 300k pages (up to 1030257), no on run fetched more than 191560; off runs that avoided the tail (145875-226295) overlap the on range (150232-191560). Units holding anon pages next to kernel pages were in the top 25 of every off run with page kinds (1-5 units, 2.8-45.7% of fetches) and of no on run. Seconds: median 15.11 off vs 5.93 on (p=0.026), but wall time varies widely in both modes. Not measured on the two Sparks.",
+ "statistics": {
+  "fetchesOffGreaterThanOn": {
+   "mannWhitneyU": 115,
+   "of": 144,
+   "permutationPOneSided": 0.006
+  },
+  "secondsOffGreaterThanOn": {
+   "mannWhitneyU": 106,
+   "of": 144,
+   "permutationPOneSided": 0.026
+  }
+ },
+ "correctness": "unit-check 8 children x 8 MiB x 4 rounds (fresh anonymous region per child plus a 1 MiB parent buffer rewritten after fork) ran after phase two in all 25 runs: every child verified its values and checksum in both modes, and the parent never saw a child write. MemFree after vs before: on -0.31..-1.71% (within the 5% criterion in all 13 on runs), off -4.16..-8.31% (outside 5% in 11 of 12 off runs). Counting the pages on per-CPU free lists (/proc/zoneinfo count:), free memory returned to within -0.06..-0.14% in both modes (batch 2): the stock path keeps freed order-0 pages on per-CPU lists, which MemFree does not count; it is not a leak, and with units on those lists drain because anonymous faults allocate order-4 blocks from the buddy allocator instead. unit_refills 1197-1241 and unit_fallbacks 0 at the end of phase two in every on run; both 0 in every off run.",
+ "summary": {
+  "off": {
+   "runs": 12,
+   "medianSeconds": 15.11,
+   "medianFetches": 295345,
+   "minFetches": 145875,
+   "maxFetches": 1030257,
+   "runsWithTop25Kinds": 6,
+   "medianTop25AnonKernelUnits": 2,
+   "medianTop25AnonKernelFetchSharePct": 6.7,
+   "medianTop25AnyAnonUnits": 2,
+   "medianTop25AnyAnonFetchSharePct": 6.7,
+   "medianMemFreeChangePct": -7.31,
+   "medianWithPerCpuListsChangePct": -0.08
+  },
+  "on": {
+   "runs": 12,
+   "medianSeconds": 5.93,
+   "medianFetches": 178692,
+   "minFetches": 150232,
+   "maxFetches": 191560,
+   "runsWithTop25Kinds": 12,
+   "medianTop25AnonKernelUnits": 0,
+   "medianTop25AnonKernelFetchSharePct": 0,
+   "medianTop25AnyAnonUnits": 0,
+   "medianTop25AnyAnonFetchSharePct": 0,
+   "medianMemFreeChangePct": -1.12,
+   "medianWithPerCpuListsChangePct": -0.1
+  }
+ },
+ "runs": [
+  {
+   "run": "batch1-off-1",
+   "kernelArg": "absent",
+   "seconds": 8.52,
+   "fetches": 222063,
+   "unitRefills": 0,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -8.31
+   }
+  },
+  {
+   "run": "batch1-on-1",
+   "kernelArg": "kw.fabric_units=1",
+   "seconds": 6.55,
+   "fetches": 188609,
+   "unitRefills": 1232,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -1.37
+   },
+   "reads": 96872,
+   "writes": 91737,
+   "top25Share": 72.2,
+   "top25Units": {
+    "no-anon": 18,
+    "image": 7
+   },
+   "top25FetchSharePct": {
+    "no-anon": 49.2,
+    "image": 22.9
+   }
+  },
+  {
+   "run": "batch1-off-2",
+   "kernelArg": "absent",
+   "seconds": 7.42,
+   "fetches": 226295,
+   "unitRefills": 0,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -7.77
+   }
+  },
+  {
+   "run": "batch1-on-2",
+   "kernelArg": "kw.fabric_units=1",
+   "seconds": 4.05,
+   "fetches": 155396,
+   "unitRefills": 1224,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -1.71
+   },
+   "reads": 79374,
+   "writes": 76022,
+   "top25Share": 68.1,
+   "top25Units": {
+    "no-anon": 18,
+    "image": 7
+   },
+   "top25FetchSharePct": {
+    "no-anon": 47.2,
+    "image": 21.1
+   }
+  },
+  {
+   "run": "batch1-off-3",
+   "kernelArg": "absent",
+   "seconds": 21.32,
+   "fetches": 516957,
+   "unitRefills": 0,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -7.25
+   }
+  },
+  {
+   "run": "batch1-on-3",
+   "kernelArg": "kw.fabric_units=1",
+   "seconds": 5.3,
+   "fetches": 179234,
+   "unitRefills": 1198,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -1.02
+   },
+   "reads": 92885,
+   "writes": 86349,
+   "top25Share": 74.5,
+   "top25Units": {
+    "no-anon": 16,
+    "image": 9
+   },
+   "top25FetchSharePct": {
+    "no-anon": 53.1,
+    "image": 21.3
+   }
+  },
+  {
+   "run": "batch1-off-4",
+   "kernelArg": "absent",
+   "seconds": 29.99,
+   "fetches": 604386,
+   "unitRefills": 0,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -5.31
+   }
+  },
+  {
+   "run": "batch1-on-4",
+   "kernelArg": "kw.fabric_units=1",
+   "seconds": 15.56,
+   "fetches": 185225,
+   "unitRefills": 1197,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -1.27
+   },
+   "reads": 96061,
+   "writes": 89164,
+   "top25Share": 70.5,
+   "top25Units": {
+    "no-anon": 17,
+    "image": 8
+   },
+   "top25FetchSharePct": {
+    "no-anon": 42.7,
+    "image": 27.7
+   }
+  },
+  {
+   "run": "batch1-off-5",
+   "kernelArg": "absent",
+   "seconds": 16.43,
+   "fetches": 417767,
+   "unitRefills": 0,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -6.95
+   }
+  },
+  {
+   "run": "batch1-on-5",
+   "kernelArg": "kw.fabric_units=1",
+   "seconds": 3.29,
+   "fetches": 150232,
+   "unitRefills": 1215,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -1.08
+   },
+   "reads": 77369,
+   "writes": 72863,
+   "top25Share": 70.2,
+   "top25Units": {
+    "no-anon": 17,
+    "image": 8
+   },
+   "top25FetchSharePct": {
+    "no-anon": 51.4,
+    "image": 19
+   }
+  },
+  {
+   "run": "batch1-off-6",
+   "kernelArg": "absent",
+   "seconds": 3.36,
+   "fetches": 145875,
+   "unitRefills": 0,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -6.57
+   }
+  },
+  {
+   "run": "batch1-on-6",
+   "kernelArg": "kw.fabric_units=1",
+   "seconds": 4.16,
+   "fetches": 178150,
+   "unitRefills": 1197,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -0.72
+   },
+   "reads": 92534,
+   "writes": 85616,
+   "top25Share": 68.1,
+   "top25Units": {
+    "no-anon": 18,
+    "image": 7
+   },
+   "top25FetchSharePct": {
+    "no-anon": 48.4,
+    "image": 19.6
+   }
+  },
+  {
+   "run": "off-1",
+   "kernelArg": "absent",
+   "seconds": 13.79,
+   "fetches": 364395,
+   "unitRefills": 0,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -7.79,
+    "withPerCpuListsChangePct": -0.08
+   },
+   "reads": 151360,
+   "writes": 213035,
+   "top25Share": 81.5,
+   "top25Units": {
+    "no-anon": 17,
+    "image": 6,
+    "anon+kernel": 2
+   },
+   "top25FetchSharePct": {
+    "no-anon": 66.9,
+    "image": 8.7,
+    "anon+kernel": 5.9
+   }
+  },
+  {
+   "run": "on-1",
+   "kernelArg": "kw.fabric_units=1",
+   "seconds": 20.44,
+   "fetches": 191145,
+   "unitRefills": 1225,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -1.64,
+    "withPerCpuListsChangePct": -0.11
+   },
+   "reads": 101874,
+   "writes": 89271,
+   "top25Share": 69.5,
+   "top25Units": {
+    "no-anon": 18,
+    "image": 7
+   },
+   "top25FetchSharePct": {
+    "no-anon": 41,
+    "image": 28.4
+   }
+  },
+  {
+   "run": "off-2",
+   "kernelArg": "absent",
+   "seconds": 4.28,
+   "fetches": 178349,
+   "unitRefills": 0,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -7.7,
+    "withPerCpuListsChangePct": -0.06
+   },
+   "reads": 93419,
+   "writes": 84930,
+   "top25Share": 73.5,
+   "top25Units": {
+    "no-anon": 17,
+    "anon+kernel": 1,
+    "image": 7
+   },
+   "top25FetchSharePct": {
+    "no-anon": 48.1,
+    "anon+kernel": 9.1,
+    "image": 16.3
+   }
+  },
+  {
+   "run": "on-2",
+   "kernelArg": "kw.fabric_units=1",
+   "seconds": 7.84,
+   "fetches": 160291,
+   "unitRefills": 1207,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -1.08,
+    "withPerCpuListsChangePct": -0.09
+   },
+   "reads": 83940,
+   "writes": 76351,
+   "top25Share": 68.5,
+   "top25Units": {
+    "no-anon": 17,
+    "image": 8
+   },
+   "top25FetchSharePct": {
+    "no-anon": 43.5,
+    "image": 25.1
+   }
+  },
+  {
+   "run": "off-3",
+   "kernelArg": "absent",
+   "seconds": 4.13,
+   "fetches": 162125,
+   "unitRefills": 0,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -4.16,
+    "withPerCpuListsChangePct": -0.08
+   },
+   "reads": 82825,
+   "writes": 79300,
+   "top25Share": 70.3,
+   "top25Units": {
+    "no-anon": 16,
+    "image": 8,
+    "anon+kernel": 1
+   },
+   "top25FetchSharePct": {
+    "no-anon": 45.8,
+    "image": 19.9,
+    "anon+kernel": 4.6
+   }
+  },
+  {
+   "run": "on-3",
+   "kernelArg": "kw.fabric_units=1",
+   "seconds": 8.76,
+   "fetches": 185953,
+   "unitRefills": 1215,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -1.08,
+    "withPerCpuListsChangePct": -0.12
+   },
+   "reads": 97920,
+   "writes": 88033,
+   "top25Share": 69.9,
+   "top25Units": {
+    "no-anon": 17,
+    "image": 8
+   },
+   "top25FetchSharePct": {
+    "no-anon": 44.1,
+    "image": 25.6
+   }
+  },
+  {
+   "run": "off-4",
+   "kernelArg": "absent",
+   "seconds": 26.97,
+   "fetches": 188190,
+   "unitRefills": 0,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -8.28,
+    "withPerCpuListsChangePct": -0.11
+   },
+   "reads": 100713,
+   "writes": 87477,
+   "top25Share": 73.6,
+   "top25Units": {
+    "no-anon": 17,
+    "image": 6,
+    "anon+kernel": 2
+   },
+   "top25FetchSharePct": {
+    "no-anon": 43.6,
+    "image": 27.1,
+    "anon+kernel": 2.8
+   }
+  },
+  {
+   "run": "on-4",
+   "kernelArg": "kw.fabric_units=1",
+   "seconds": 4.86,
+   "fetches": 174653,
+   "unitRefills": 1241,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -1.17,
+    "withPerCpuListsChangePct": -0.09
+   },
+   "reads": 88597,
+   "writes": 86056,
+   "top25Share": 65.4,
+   "top25Units": {
+    "no-anon": 18,
+    "image": 7
+   },
+   "top25FetchSharePct": {
+    "no-anon": 44.3,
+    "image": 20.8
+   }
+  },
+  {
+   "run": "off-5",
+   "kernelArg": "absent",
+   "seconds": 45.04,
+   "fetches": 1030257,
+   "unitRefills": 0,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -7.38,
+    "withPerCpuListsChangePct": -0.09
+   },
+   "reads": 294321,
+   "writes": 735936,
+   "top25Share": 93.2,
+   "top25Units": {
+    "no-anon": 15,
+    "anon+kernel": 4,
+    "image": 6
+   },
+   "top25FetchSharePct": {
+    "no-anon": 81.1,
+    "anon+kernel": 7.5,
+    "image": 4.5
+   }
+  },
+  {
+   "run": "on-5",
+   "kernelArg": "kw.fabric_units=1",
+   "seconds": 6.66,
+   "fetches": 191560,
+   "unitRefills": 1224,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -1.49,
+    "withPerCpuListsChangePct": -0.08
+   },
+   "reads": 96539,
+   "writes": 95021,
+   "top25Share": 66.9,
+   "top25Units": {
+    "no-anon": 18,
+    "image": 7
+   },
+   "top25FetchSharePct": {
+    "no-anon": 44.6,
+    "image": 22.2
+   }
+  },
+  {
+   "run": "off-6",
+   "kernelArg": "absent",
+   "seconds": 23.18,
+   "fetches": 547330,
+   "unitRefills": 0,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -7.11,
+    "withPerCpuListsChangePct": -0.09
+   },
+   "reads": 217220,
+   "writes": 330110,
+   "top25Share": 82.1,
+   "top25Units": {
+    "anon+kernel": 5,
+    "no-anon": 14,
+    "image": 6
+   },
+   "top25FetchSharePct": {
+    "anon+kernel": 45.7,
+    "no-anon": 28.5,
+    "image": 7.8
+   }
+  },
+  {
+   "run": "on-6",
+   "kernelArg": "kw.fabric_units=1",
+   "seconds": 3.57,
+   "fetches": 155932,
+   "unitRefills": 1215,
+   "unitFallbacks": 0,
+   "unitCheck": {
+    "failed": 0,
+    "memFreeChangePct": -0.31,
+    "withPerCpuListsChangePct": -0.14
+   },
+   "reads": 78983,
+   "writes": 76949,
+   "top25Share": 66.5,
+   "top25Units": {
+    "no-anon": 18,
+    "image": 7
+   },
+   "top25FetchSharePct": {
+    "no-anon": 45.5,
+    "image": 21.2
+   }
+  }
+ ],
+ "smokeRun": {
+  "note": "First on run, before the alternating batches; not in the medians.",
+  "kernelArg": "kw.fabric_units=1",
+  "seconds": 3.63,
+  "fetches": 143765,
+  "unitRefills": 1224,
+  "unitFallbacks": 0,
+  "unitCheck": {
+   "failed": 0,
+   "memFreeChangePct": -0.9
+  }
+ }
+}
