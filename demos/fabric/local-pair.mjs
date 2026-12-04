@@ -4,7 +4,10 @@
 // PAIR_REMOTE_STAGE the second runs on another machine over two plain TCP
 // streams on a trusted LAN: PAIR_REMOTE is the command that runs a shell line
 // there (an SSH wrapper), PAIR_REMOTE_STAGE a copy of this checkout with
-// bin/node, and PAIR_REMOTE_ADDRESS the address this machine reaches it on. A harness calls withPair() and gets the guest, a
+// bin/node, and PAIR_REMOTE_ADDRESS the address this machine reaches it on.
+// PAIR_RDMA='{"device":"rocep1s0f1","port":1,"gidIndex":5,"address":"10.203.0.1"}'
+// replaces the TCP streams with the pager's direct RDMA path; the queue
+// coordinates travel over the remote command's standard streams. A harness calls withPair() and gets the guest, a
 // shell, CPU masks and measure(); it never boots, spawns or cleans up itself.
 //
 // measure() is the only timed step, and it refuses work it cannot check: the
@@ -56,11 +59,24 @@ export const cpuMask = (first, count) => (((1n << BigInt(count)) - 1n) << BigInt
  */
 export async function withPair({ self, kernelPath, manifest = "dist/node/mf-manifest.json", memoryMiB = Number(process.env.PAIR_MEMORY_MIB ?? 1536) }, body) {
   const leaf = process.env.FABRIC_PAIR_LEAF && JSON.parse(process.env.FABRIC_PAIR_LEAF);
-  const policy = { placement: process.env.PLACEMENT ?? "numa" };
+  // PAIR_POLICY adds pager policy fields as JSON, for example {"holdUs":200}.
+  const policy = { placement: process.env.PLACEMENT ?? "numa", ...JSON.parse(process.env.PAIR_POLICY ?? "{}") };
   if (leaf) {
     const machine = await machineFor(leaf.entry, "pair_leaf");
     let transport = { kind: "unix", directory: leaf.directory };
-    if (leaf.listen) {
+    if (leaf.rdma) {
+      // Coordinates leave as PAIR_RDMA lines and arrive as JSON lines on stdin.
+      const arrived = new Map(), waiting = new Map();
+      createInterface({ input: process.stdin }).on("line", line => {
+        const { channel, coordinates } = JSON.parse(line);
+        if (waiting.has(channel)) { waiting.get(channel)(coordinates); waiting.delete(channel); } else arrived.set(channel, coordinates);
+      });
+      const directory = await mkdtemp(join(tmpdir(), "uk-pair-"));
+      transport = { kind: "rdma", paging: "direct", directory, ...leaf.rdma, exchange(channel, coordinates) {
+        console.log("PAIR_RDMA " + JSON.stringify({ channel, coordinates }));
+        return arrived.has(channel) ? arrived.get(channel) : new Promise(resolve => waiting.set(channel, resolve));
+      } };
+    } else if (leaf.listen) {
       // Two listeners; the primary learns the ports from one line of output and connects to each once.
       const servers = await Promise.all(["control", "paging"].map(async () => {
         const server = createServer({ noDelay: true }).listen(0, leaf.listen);
@@ -90,22 +106,38 @@ export async function withPair({ self, kernelPath, manifest = "dist/node/mf-mani
     if (!stage || !address) throw new TypeError("PAIR_REMOTE needs PAIR_REMOTE_STAGE and PAIR_REMOTE_ADDRESS");
     // The same script, kernel and manifest at the same relative paths in the remote stage.
     const here = resolve("."), relative = path => resolve(path).slice(here.length + 1);
-    const leafSpec = { entry: pathToFileURL(join(stage, relative(fileURLToPath(new URL(entry))))).href, kernel: join(stage, relative(kernelPath)), memoryMiB, listen: address };
+    const rdma = process.env.PAIR_RDMA && JSON.parse(process.env.PAIR_RDMA);
+    const { address: rdmaAddress, ...verbs } = rdma ?? {};
+    const leafSpec = { entry: pathToFileURL(join(stage, relative(fileURLToPath(new URL(entry))))).href, kernel: join(stage, relative(kernelPath)), memoryMiB,
+      ...(rdma ? { rdma: { ...verbs, peerAddress: rdmaAddress } } : { listen: address }) };
     const quote = value => `'${String(value).replace(/'/g, "'\\''")}'`;
-    const env = ["PLACEMENT", "GUEST_JIT"].filter(key => process.env[key] !== undefined).map(key => `${key}=${quote(process.env[key])}`).join(" ");
+    const env = ["PLACEMENT", "GUEST_JIT", "PAIR_POLICY"].filter(key => process.env[key] !== undefined).map(key => `${key}=${quote(process.env[key])}`).join(" ");
     child = spawn("sh", ["-c", `${remote} ${quote(`cd ${quote(stage)} && ${env} FABRIC_PAIR_LEAF=${quote(JSON.stringify(leafSpec))} bin/node ${quote(relative(fileURLToPath(self)))}`)}`],
-      { stdio: ["ignore", "pipe", "inherit"] });
+      { stdio: [rdma ? "pipe" : "ignore", "pipe", "inherit"] });
     const lines = createInterface({ input: child.stdout });
-    const ports = await new Promise((ready, failed) => {
-      lines.on("line", line => line.startsWith("PAIR_READY ") ? ready(JSON.parse(line.slice(11))) : log(line));
-      child.once("exit", code => failed(new Error(`the remote endpoint exited with ${code} before it was ready`)));
-    });
-    const [control, paging] = await Promise.all(ports.map(async port => {
-      const socket = connect({ host: address, port, noDelay: true });
-      await once(socket, "connect");
-      return socket;
-    }));
-    transport = { kind: "sockets", control, paging };
+    if (rdma) {
+      const arrived = new Map(), waiting = new Map();
+      lines.on("line", line => {
+        if (!line.startsWith("PAIR_RDMA ")) return log(line);
+        const { channel, coordinates } = JSON.parse(line.slice(10));
+        if (waiting.has(channel)) { waiting.get(channel)(coordinates); waiting.delete(channel); } else arrived.set(channel, coordinates);
+      });
+      transport = { kind: "rdma", paging: "direct", directory, ...verbs, peerAddress: address, exchange(channel, coordinates) {
+        child.stdin.write(JSON.stringify({ channel, coordinates }) + "\n");
+        return arrived.has(channel) ? arrived.get(channel) : new Promise(resolve => waiting.set(channel, resolve));
+      } };
+    } else {
+      const ports = await new Promise((ready, failed) => {
+        lines.on("line", line => line.startsWith("PAIR_READY ") ? ready(JSON.parse(line.slice(11))) : log(line));
+        child.once("exit", code => failed(new Error(`the remote endpoint exited with ${code} before it was ready`)));
+      });
+      const [control, paging] = await Promise.all(ports.map(async port => {
+        const socket = connect({ host: address, port, noDelay: true });
+        await once(socket, "connect");
+        return socket;
+      }));
+      transport = { kind: "sockets", control, paging };
+    }
   } else {
     child = spawn(process.execPath, [fileURLToPath(self)], { stdio: ["ignore", "inherit", "inherit"],
       env: { ...process.env, FABRIC_PAIR_LEAF: JSON.stringify({ entry, kernel: resolve(kernelPath), directory, memoryMiB }) } });
@@ -148,7 +180,7 @@ export async function withPair({ self, kernelPath, manifest = "dist/node/mf-mani
           ...(hottest && { hottest: sides.flatMap(side => side.hottest ?? []) }) };
       }
       const report = () => ({ kernel: { path: kernelPath, sha256: createHash("sha256").update(kernel).digest("hex") }, kernelArgs: kernelArgs.join(" "),
-        policy, guest: { cpus, perMember, memoryMiB, transport: remote ? `tcp to ${address}` : "unix", jit: process.env.GUEST_JIT !== "0", nodeDistance } });
+        policy, guest: { cpus, perMember, memoryMiB, transport: !remote ? "unix" : `${vm.fabric.transport.kind} ${vm.fabric.transport.paging ?? "streams"} to ${address}`, jit: process.env.GUEST_JIT !== "0", nodeDistance } });
       return await body({ vm, sh, measure, report, cpus, perMember, log,
         masks: { primary: cpuMask(0, perMember), secondary: cpuMask(perMember, perMember) } });
     } finally { await vm.stop(); }

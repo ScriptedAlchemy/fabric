@@ -1,0 +1,13 @@
+diff --git a/arch/wasm/include/asm/thread_info.h b/arch/wasm/include/asm/thread_info.h
+index 3f2a08be5..d81afeeeb 100644
+--- a/arch/wasm/include/asm/thread_info.h
++++ b/arch/wasm/include/asm/thread_info.h
+@@ -31,6 +31,8 @@
+  * and forth, as their stacks did. Aligned to the unit, each gets its own.
+  */
+ #define ARCH_MIN_TASKALIGN	(PAGE_SIZE << 4)
++/* The same for mm_struct, which every CPU running the process writes. */
++#define ARCH_MIN_MMSTRUCT_ALIGN	(PAGE_SIZE << 4)
+ #endif
+ #define THREAD_MASK		(~(THREAD_SIZE - 1))
+ 

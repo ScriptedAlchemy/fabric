@@ -1,0 +1,657 @@
+{
+ "scope": "The two ASUS GX10 Sparks, 20+20 vCPUs, one 4096 MiB wasm32 guest, JIT, plain two-node Linux placement, pages over the pager's direct RDMA path on the ConnectX link (rocep1s0f1, RoCE v2). Forty independent CPU-bound awk jobs, each about three seconds of CPU. Both machines otherwise idle. No Cargo or other real build was run.",
+ "method": "On the first Spark: demos/fabric/independent-jobs.mjs with JOB_ROUNDS=6, PAIR_RDMA and PAIR_REMOTE to the second. Arm one pins the forty jobs to one Spark's 20 CPUs; arm two leaves them free over both. Each arm is a fresh boot and verified its output digest. Configurations were run in the order listed in runs.",
+ "kernelSha256": "7b47afe8947417da407caf81b1f775fe70b8ca5b9d8e7d7fe168d09526599d5c",
+ "guest": {
+  "cpus": 40,
+  "perMember": 20,
+  "memoryMiB": 4096,
+  "transport": "rdma direct to 10.203.0.2",
+  "jit": true,
+  "nodeDistance": "10 40"
+ },
+ "bootSwitches": "kw.fabric_units=1 kw.numa_distance=40 kw.fabric_spill=1",
+ "hold": "policy.holdUs=200",
+ "runs": [
+  {
+   "switches": "on",
+   "hold": false,
+   "results": [
+    {
+     "arm": "one",
+     "seconds": 8.06,
+     "waits": 38614,
+     "waitSeconds": 3.95,
+     "sentMiB": 1242,
+     "busyJiffies": [
+      11707,
+      4
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 13.57,
+     "waits": 238331,
+     "waitSeconds": 15.56,
+     "sentMiB": 7625,
+     "busyJiffies": [
+      6273,
+      6989
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 15.99,
+     "waits": 233096,
+     "waitSeconds": 15.5,
+     "sentMiB": 7452,
+     "busyJiffies": [
+      6781,
+      7475
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 6.68,
+     "waits": 40295,
+     "waitSeconds": 3.37,
+     "sentMiB": 1293,
+     "busyJiffies": [
+      11592,
+      20
+     ]
+    }
+   ]
+  },
+  {
+   "switches": "on",
+   "hold": true,
+   "results": [
+    {
+     "arm": "one",
+     "seconds": 6.58,
+     "waits": 29761,
+     "waitSeconds": 3.87,
+     "sentMiB": 948,
+     "busyJiffies": [
+      11794,
+      9
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 4.18,
+     "waits": 44472,
+     "waitSeconds": 4.37,
+     "sentMiB": 1486,
+     "busyJiffies": [
+      5711,
+      5907
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 4.13,
+     "waits": 42889,
+     "waitSeconds": 4.26,
+     "sentMiB": 1429,
+     "busyJiffies": [
+      5904,
+      5727
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 6.48,
+     "waits": 32001,
+     "waitSeconds": 3.83,
+     "sentMiB": 1016,
+     "busyJiffies": [
+      11644,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "switches": "off",
+   "hold": false,
+   "results": [
+    {
+     "arm": "one",
+     "seconds": 7.97,
+     "waits": 72250,
+     "waitSeconds": 4.47,
+     "sentMiB": 2327,
+     "busyJiffies": [
+      11525,
+      7
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 17.6,
+     "waits": 1026710,
+     "waitSeconds": 27.84,
+     "sentMiB": 35526,
+     "busyJiffies": [
+      6436,
+      5879
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 48.21,
+     "waits": 2616619,
+     "waitSeconds": 73.55,
+     "sentMiB": 115719,
+     "busyJiffies": [
+      6326,
+      6471
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 6.67,
+     "waits": 44920,
+     "waitSeconds": 3.74,
+     "sentMiB": 1434,
+     "busyJiffies": [
+      11932,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "switches": "off",
+   "hold": true,
+   "results": [
+    {
+     "arm": "one",
+     "seconds": 6.94,
+     "waits": 45760,
+     "waitSeconds": 4.99,
+     "sentMiB": 1458,
+     "busyJiffies": [
+      11764,
+      3
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 4.34,
+     "waits": 62746,
+     "waitSeconds": 5.29,
+     "sentMiB": 2095,
+     "busyJiffies": [
+      5706,
+      5666
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 6.22,
+     "waits": 108309,
+     "waitSeconds": 10.44,
+     "sentMiB": 3560,
+     "busyJiffies": [
+      5615,
+      5753
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 6.61,
+     "waits": 39000,
+     "waitSeconds": 4.53,
+     "sentMiB": 1244,
+     "busyJiffies": [
+      11597,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "switches": "on",
+   "hold": true,
+   "results": [
+    {
+     "arm": "one",
+     "seconds": 6.63,
+     "waits": 25068,
+     "waitSeconds": 2.7,
+     "sentMiB": 795,
+     "busyJiffies": [
+      11475,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 3.77,
+     "waits": 43408,
+     "waitSeconds": 4.28,
+     "sentMiB": 1452,
+     "busyJiffies": [
+      5686,
+      5798
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 4.16,
+     "waits": 47787,
+     "waitSeconds": 4.14,
+     "sentMiB": 1572,
+     "busyJiffies": [
+      5564,
+      6574
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 7.19,
+     "waits": 25827,
+     "waitSeconds": 3.97,
+     "sentMiB": 821,
+     "busyJiffies": [
+      11641,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "switches": "on",
+   "hold": true,
+   "results": [
+    {
+     "arm": "one",
+     "seconds": 7.12,
+     "waits": 29563,
+     "waitSeconds": 4.21,
+     "sentMiB": 936,
+     "busyJiffies": [
+      11800,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 4.81,
+     "waits": 49278,
+     "waitSeconds": 5.18,
+     "sentMiB": 1637,
+     "busyJiffies": [
+      5794,
+      6003
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 5.66,
+     "waits": 48914,
+     "waitSeconds": 6.01,
+     "sentMiB": 1623,
+     "busyJiffies": [
+      6097,
+      6013
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 6.6,
+     "waits": 31356,
+     "waitSeconds": 3.68,
+     "sentMiB": 994,
+     "busyJiffies": [
+      11818,
+      0
+     ]
+    }
+   ]
+  }
+ ],
+ "shortJobsRun": {
+  "note": "One earlier run with one-second jobs, switches on, no hold.",
+  "results": [
+   {
+    "arm": "one",
+    "seconds": 2.48,
+    "waits": 15097,
+    "waitSeconds": 1.37,
+    "sentMiB": 480,
+    "busyJiffies": [
+     4091,
+     0
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 3.25,
+    "waits": 105859,
+    "waitSeconds": 5.58,
+    "sentMiB": 3438,
+    "busyJiffies": [
+     2193,
+     2410
+    ]
+   },
+   {
+    "arm": "two",
+    "seconds": 3.7,
+    "waits": 145388,
+    "waitSeconds": 7.42,
+    "sentMiB": 4729,
+    "busyJiffies": [
+     2101,
+     2414
+    ]
+   },
+   {
+    "arm": "one",
+    "seconds": 2.55,
+    "waits": 25654,
+    "waitSeconds": 1.85,
+    "sentMiB": 830,
+    "busyJiffies": [
+     4434,
+     5
+    ]
+   }
+  ]
+ },
+ "kernelVariants": {
+  "note": "Over TCP on the same link, switches on, the kernel with whole-unit mm_struct (mm) and with two read-mostly tables moved as well (rm) against the current kernel (boot), two rounds: no difference beyond run-to-run spread, so neither is applied by default.",
+  "boot": [
+   [
+    {
+     "arm": "one",
+     "seconds": 3.73,
+     "waits": 28578,
+     "waitSeconds": 9.89,
+     "sentMiB": 941,
+     "busyJiffies": [
+      4734,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 4.27,
+     "waits": 73637,
+     "waitSeconds": 22.33,
+     "sentMiB": 2489,
+     "busyJiffies": [
+      3720,
+      2207
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 3.69,
+     "waits": 81795,
+     "waitSeconds": 20.57,
+     "sentMiB": 2774,
+     "busyJiffies": [
+      3324,
+      2195
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 4.56,
+     "waits": 31929,
+     "waitSeconds": 11.93,
+     "sentMiB": 1067,
+     "busyJiffies": [
+      4756,
+      0
+     ]
+    }
+   ],
+   [
+    {
+     "arm": "one",
+     "seconds": 3.18,
+     "waits": 19464,
+     "waitSeconds": 6.08,
+     "sentMiB": 633,
+     "busyJiffies": [
+      4183,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 4.19,
+     "waits": 90435,
+     "waitSeconds": 22.55,
+     "sentMiB": 3089,
+     "busyJiffies": [
+      3384,
+      2782
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 3.52,
+     "waits": 78907,
+     "waitSeconds": 17.4,
+     "sentMiB": 2676,
+     "busyJiffies": [
+      3000,
+      2618
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 2.72,
+     "waits": 15616,
+     "waitSeconds": 4.76,
+     "sentMiB": 511,
+     "busyJiffies": [
+      4178,
+      0
+     ]
+    }
+   ]
+  ],
+  "mm": [
+   [
+    {
+     "arm": "one",
+     "seconds": 3.82,
+     "waits": 24962,
+     "waitSeconds": 8.58,
+     "sentMiB": 819,
+     "busyJiffies": [
+      4424,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 4.34,
+     "waits": 84483,
+     "waitSeconds": 20.02,
+     "sentMiB": 2876,
+     "busyJiffies": [
+      3386,
+      2802
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 4.16,
+     "waits": 76645,
+     "waitSeconds": 21.46,
+     "sentMiB": 2594,
+     "busyJiffies": [
+      3426,
+      2063
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 4.61,
+     "waits": 26426,
+     "waitSeconds": 10.78,
+     "sentMiB": 877,
+     "busyJiffies": [
+      4537,
+      0
+     ]
+    }
+   ],
+   [
+    {
+     "arm": "one",
+     "seconds": 3.55,
+     "waits": 24281,
+     "waitSeconds": 8.86,
+     "sentMiB": 798,
+     "busyJiffies": [
+      4365,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 4.21,
+     "waits": 64340,
+     "waitSeconds": 16.8,
+     "sentMiB": 2178,
+     "busyJiffies": [
+      3381,
+      1492
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 3.7,
+     "waits": 67341,
+     "waitSeconds": 16.69,
+     "sentMiB": 2277,
+     "busyJiffies": [
+      3394,
+      1942
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 3,
+     "waits": 23340,
+     "waitSeconds": 7.08,
+     "sentMiB": 769,
+     "busyJiffies": [
+      4401,
+      0
+     ]
+    }
+   ]
+  ],
+  "rm": [
+   [
+    {
+     "arm": "one",
+     "seconds": 2.64,
+     "waits": 14982,
+     "waitSeconds": 5.14,
+     "sentMiB": 498,
+     "busyJiffies": [
+      3917,
+      0
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 3.61,
+     "waits": 71007,
+     "waitSeconds": 18.21,
+     "sentMiB": 2425,
+     "busyJiffies": [
+      3177,
+      1816
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 3.63,
+     "waits": 75701,
+     "waitSeconds": 20.6,
+     "sentMiB": 2608,
+     "busyJiffies": [
+      3678,
+      2170
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 3.1,
+     "waits": 21053,
+     "waitSeconds": 7.49,
+     "sentMiB": 691,
+     "busyJiffies": [
+      4405,
+      0
+     ]
+    }
+   ],
+   [
+    {
+     "arm": "one",
+     "seconds": 2.45,
+     "waits": 14707,
+     "waitSeconds": 6.32,
+     "sentMiB": 487,
+     "busyJiffies": [
+      4165,
+      1
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 3.69,
+     "waits": 74024,
+     "waitSeconds": 20.15,
+     "sentMiB": 2527,
+     "busyJiffies": [
+      3544,
+      1970
+     ]
+    },
+    {
+     "arm": "two",
+     "seconds": 4.33,
+     "waits": 82324,
+     "waitSeconds": 22.47,
+     "sentMiB": 2804,
+     "busyJiffies": [
+      3393,
+      1911
+     ]
+    },
+    {
+     "arm": "one",
+     "seconds": 2.88,
+     "waits": 21750,
+     "waitSeconds": 7.24,
+     "sentMiB": 720,
+     "busyJiffies": [
+      4285,
+      0
+     ]
+    }
+   ]
+  ]
+ },
+ "reading": [
+  "With the switches and the 200 us hold, forty jobs over both Sparks took 3.8-5.7 s (six arms, median 4.2 s) against 6.5-8.1 s on one Spark (twelve arms): two Sparks finished the work about 1.6 times faster than one.",
+  "The hold is the larger part: with the switches off and the hold on the two arms took 4.3 and 6.2 s; with the switches on and no hold, 13.6 and 16.0 s; with neither, 17.6 and 48.2 s.",
+  "The switches cut fetches further and steady them: 43-49 thousand with both against 63-108 thousand with the hold alone.",
+  "One workload, built to be independent and CPU-bound. A build shares far more kernel state and has not been run in this configuration."
+ ]
+}

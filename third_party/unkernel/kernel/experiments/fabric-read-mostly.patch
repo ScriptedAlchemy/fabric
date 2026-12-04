@@ -1,0 +1,41 @@
+diff --git a/arch/wasm/kernel/irq.c b/arch/wasm/kernel/irq.c
+--- a/arch/wasm/kernel/irq.c
++++ b/arch/wasm/kernel/irq.c
+@@ -84,7 +84,7 @@ static void wasm_irq_noop(struct irq_data *data)
+ {
+ }
+ 
+-static struct irq_chip wasm_irq_chip = {
++static struct irq_chip wasm_irq_chip __section(".data..kw_fabric_read_mostly") = {
+ 	.name		= "wasm",
+ 	.irq_mask	= wasm_irq_noop,
+ 	.irq_unmask	= wasm_irq_noop,
+diff --git a/arch/wasm/kernel/vmlinux.lds.S b/arch/wasm/kernel/vmlinux.lds.S
+--- a/arch/wasm/kernel/vmlinux.lds.S
++++ b/arch/wasm/kernel/vmlinux.lds.S
+@@ -82,6 +82,12 @@ SECTIONS
+ 	.data..kw_irq0 : AT(ADDR(.data..kw_irq0) - LOAD_OFFSET) {
+ 		*(.data..kw_irq0)
+ 	}
++	/* The fabric keeps read copies in 64 KiB units. */
++	. = ALIGN(65536);
++	.data..kw_fabric_read_mostly : AT(ADDR(.data..kw_fabric_read_mostly) - LOAD_OFFSET) {
++		*(.data..kw_fabric_read_mostly)
++	}
++	. = ALIGN(65536);
+ 	_edata = .;
+ 
+ 	EXCEPTION_TABLE(16)
+diff --git a/mm/percpu.c b/mm/percpu.c
+--- a/mm/percpu.c
++++ b/mm/percpu.c
+@@ -3307,7 +3307,8 @@
+  * on the physical linear memory mapping which uses large page
+  * mappings on applicable archs.
+  */
+-unsigned long __per_cpu_offset[NR_CPUS] __read_mostly;
++unsigned long __per_cpu_offset[NR_CPUS]
++	__section(".data..kw_fabric_read_mostly");
+ EXPORT_SYMBOL(__per_cpu_offset);
+ 
+ void __init setup_per_cpu_areas(void)

@@ -9,9 +9,12 @@ import { readFile } from "node:fs/promises";
 import { withPair } from "./local-pair.mjs";
 
 const [kernelPath, pinPath, manifest] = process.argv.slice(2);
+// JOB_ROUNDS lengthens each job: passes over its array (default 1).
+const rounds = Number(process.env.JOB_ROUNDS ?? 1);
 export const jobs = `rm -f /tmp/out*
+n=$2; [ -n "$n" ] || n=1
 for j in $(seq $1); do
-  awk -v j=$j 'BEGIN { for (i = 0; i < 20000; i++) a[i] = i * j; for (i = 0; i < 20000; i++) s += a[i] % 7; print j, s }' > /tmp/out$j &
+  awk -v j=$j -v n=$n 'BEGIN { for (i = 0; i < 20000; i++) a[i] = i * j; for (r = 0; r < n; r++) for (i = 0; i < 20000; i++) s += a[i] % 7; print j, s }' > /tmp/out$j &
 done; wait
 [ "$(cat /tmp/out* | wc -l)" -eq $1 ] || { echo "only $(cat /tmp/out* | wc -l) of $1 jobs finished" >&2; exit 1; }
 cat /tmp/out* | sort -n | sha256sum | cut -d" " -f1`;
@@ -24,7 +27,7 @@ if (import.meta.url === new URL(process.argv[1], "file:").href) {
       await sh("cat > /tmp/pin && chmod +x /tmp/pin", new Uint8Array(await readFile(pinPath)));
       await sh("cat > /tmp/jobs.sh", jobs);
       header = report();
-      const result = { arm, ...await measure(arm, `${arm === "one" ? `/tmp/pin ${masks.primary} ` : ""}sh /tmp/jobs.sh ${cpus}`, { work: "jobs" }) };
+      const result = { arm, ...await measure(arm, `${arm === "one" ? `/tmp/pin ${masks.primary} ` : ""}sh /tmp/jobs.sh ${cpus} ${rounds}`, { work: "jobs" }) };
       log(JSON.stringify(result));
       return result;
     }));
