@@ -1,0 +1,719 @@
+{
+  "scope": "Native Linux ARM64 makespan of independent Rspack and T3 Code Git worktrees on one DGX Spark and a pool of two. Worktrees retain their own local state across edit/rebuild and test. These are separate Linux kernels with local memory. The fixture-ID HTTPS adapter and Docker environment are controlled benchmark infrastructure. There is no guest emulation, distributed RAM, or cross-host process migration in this experiment.",
+  "result": {
+    "eightWorktrees": "Three paired blocks. Median whole queue 85.306 s on A and 61.700 s on A+B. Per-worktree T3 cold run median 4.380 vs 4.364 s, full Cargo cold run median 74.718 vs 60.478 s. Improvement comes from overlapping more jobs and reduced compiler contention; the trial did not independently isolate those effects.",
+    "sixteenWorktrees": "One separate pair (two first). Whole queue 170.965 s on A and 88.631 s on A+B, 1.929x. Cold phase used 15.19 vs 29.82 CPU-equivalents on average and 18.38 vs 37.02 at the busiest sampled interval. Repeat counts and active host background load limit generalization."
+  },
+  "method": [
+    "The existing runIndependent scheduler dispatches a fixed, ordered backlog alternating a Rust and T3 worktree. Each Spark advertises 20 native cores and four concurrent five-core admissions. Cargo -j5, unpinned processes inside the shared per-host 0–19 CPU set; unrelated host services stay active. Full core availability alone does not imply 40 busy processes at all times.",
+    "Primary crossover uses one/two, two/one, one/two. A separately preregistered one-pair sensitivity increases the number of real worktrees. One and two mean A alone and A+B. The coordinator and its clock ran on A. Each arm starts with freshly created worktrees, unpopulated targets and no node_modules, with local offline sources/dependencies preseeded. OS caches were not flushed. All arms include checkout, install as applicable, build/test, output verification and dispatch. Staging of immutable fixtures, the long-lived environments, preparation of certificates and cleanup were outside timing.",
+    "Cold Rust worktrees clone an immutable shallow bare repo and use a registered detached Git worktree, sparse checkout, then cargo build --locked --offline --message-format=json -p rspack. Each full top-level library build emitted 565 compiler artifacts from an empty target (none fresh). Warm adds a public constant to crates/rspack/src/lib.rs, rebuilds the library (1 changed, 564 fresh), validates archive members and its changed SHA. CARGO_PROFILE_DEV_DEBUG=0 and CARGO_INCREMENTAL=0; dependencies are reused but rustc incremental codegen is disabled.",
+    "Cold T3 worktrees shallow-clone pinned tracked sources, perform a genuine filtered pnpm frozen offline install with lifecycle scripts disabled, and execute @t3tools/pstack src/check.test.ts and src/roles.test.ts under Vitest. Warm reruns those tests in the retained installation. Every report has the same digest for 60 passing case names, no skipped tests. The frozen registry and same prevalidated package store were available in all arms. This does not exercise network registry latency, a full T3 workspace install, or its entire test suite.",
+    "Warm tasks were sent back to the physical host that held their worktree. Cold and warm phases start/finish as a batch and are timed separately. Each worktree timeline entry is [ID, physical host, issued ms, finished ms], relative to that phase’s first issue on the coordinator. T3 entries additionally contain clone, frozen install and unit-test ms. Overlap requires at least one Cargo and one T3 request outstanding on the coordinator. Host cgroup CPU times include descendants. Memory is sampled every 3 s and includes the files held on tmpfs; anon is reported separately. PSI is cumulative cgroup time when at least one task was stalled; adjacent memory categories need not peak together."
+  ],
+  "kernelSha256": "89e37b195b6b72db7d94fb0b1a3c903e422165dbf4814f210438051164e8a9bc",
+  "hosts": {
+    "architecture": "NVIDIA GB10 Linux aarch64",
+    "hostKernelBoth": "7.0.0-1025-nvidia-64k",
+    "cpuLimitPerHost": 20,
+    "cpuSet": "0-19",
+    "cgroupMemoryLimitGiBPerHost": 64,
+    "workTmpfsLimitGiBPerHost": 46,
+    "transport": "Cluster-wired HTTPS for named jobs and receipts; source/toolchain/registry/targets accessed locally on each worker. Docker 29.6.2, one persistent network-disabled, read-only-root environment per physical host for all queues."
+  },
+  "software": {
+    "rspack": "07c8868736de8abeb1706f99b1ad2f2ce4d893e7",
+    "t3": "8c8e9dfb3650ed2085f17ab4f80a16c2f97d5c73",
+    "fixtureRecipe": "8930ed8",
+    "t3FixtureSha256": "76f67107be82e3ccd34d196e6ade7cba0c46097c4ce990c987787029d550b5b4",
+    "t3FixtureBytes": 364713750,
+    "t3CaseOracle": "T3_OK 8c8e9dfb3650ed2085f17ab4f80a16c2f97d5c73 60/60 7a6e0d1d597c0983a7da011c3c93e32afb22c2ebbe959c66537780c605688023",
+    "rustc": "1.102.0-nightly (8eb778d04 2026-11-12)",
+    "rustcSha256": "3f67749d3015628c5d492199e0468a0c2242b5ef22fca397fc0e8b43bdd56740",
+    "cargoSha256": "03bb69977091b512671d9914eba39b5af59352d177ecdcc6d37d664f82ba9207",
+    "node": "26.13.1",
+    "nodeSha256": "de21e5b6e081aa16f86413aeba8c77fac44670cb6fe2748cc7c00329e6e6aa3a",
+    "pnpm": "12.14.0",
+    "imageIdBoth": "sha256:527582890a367236b0804fc8ed181c62cdeb1b41cc3769f00f304a59393bd8e9",
+    "imageSizeBytes": 869427945,
+    "rustBase": "sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea",
+    "runIndependentSha256": "4f9fae113181b459a925d663a4500ebe7d9997adc9f5efd094f9a39d83f4cad5",
+    "mainHarnessRevision": "66b30cb",
+    "saturationHarnessRevision": "322100f"
+  },
+  "preparation": "Initial Spark A fixture staging began 20:23:36 UTC; committed native Rust fixture ready 20:29:51, T3 extracted on both by 20:31:42. Both dedicated environments running by 20:33:11. Preparation overlapped an unrelated coherent experiment and is reported as a time window rather than a dedicated startup measurement. Timed work started only after that experiment ended.",
+  "main": {
+    "worktreesPerKind": 4,
+    "medianSeconds": {
+      "one": {
+        "coldSeconds": 83.889,
+        "warmSeconds": 1.522,
+        "queueSeconds": 85.306
+      },
+      "two": {
+        "coldSeconds": 60.936,
+        "warmSeconds": 0.769,
+        "queueSeconds": 61.7
+      }
+    },
+    "pairedSpeedupsOneOverTwo": [
+      {
+        "coldSeconds": 1.359,
+        "warmSeconds": 1.951,
+        "queueSeconds": 1.367
+      },
+      {
+        "coldSeconds": 1.327,
+        "warmSeconds": 1.84,
+        "queueSeconds": 1.334
+      },
+      {
+        "coldSeconds": 1.378,
+        "warmSeconds": 2.024,
+        "queueSeconds": 1.386
+      }
+    ],
+    "runs": [
+      {
+        "layout": "one",
+        "startUtc": "2026-12-04T20:42:07.137Z",
+        "coldSeconds": 82.479,
+        "warmSeconds": 1.522,
+        "queueSeconds": 84.003,
+        "hosts": {
+          "a": {
+            "cpuSecondsCold": 1271.864,
+            "cpuSecondsWarm": 9.46,
+            "peakSampledGiB": 27.41,
+            "peakSampledAnonGiB": 9.78,
+            "peakSampledTmpfsGiB": 22.1,
+            "pressureSomeSeconds": {
+              "cpu": 5.852,
+              "memory": 0.0,
+              "io": 0.395
+            },
+            "load1": [11.63, 17.98],
+            "hostAvailableGiB": [106.1, 82.39],
+            "worktrees": 8
+          }
+        },
+        "cpuEquivalentMeanCold": 15.42,
+        "cpuEquivalentPeakSampled": 18.59,
+        "timelines": {
+          "cold": {
+            "medianRustJobSeconds": 74.826,
+            "medianT3JobSeconds": 4.37,
+            "mixedOverlapSeconds": 13.502,
+            "peakWorktreesRunning": 4,
+            "worktrees": [
+              ["rust-1", "a", 0, 75195],
+              ["rust-2", "a", 1, 75308],
+              ["rust-3", "a", 4435, 79005],
+              ["rust-4", "a", 9221, 82477],
+              ["t3-1", "a", 1, 4435, 3384, 381, 602],
+              ["t3-2", "a", 2, 4436, 3346, 415, 594],
+              ["t3-3", "a", 4436, 9221, 3440, 436, 831],
+              ["t3-4", "a", 75195, 79477, 3358, 289, 554]
+            ]
+          },
+          "warm": {
+            "medianRustJobSeconds": 0.696,
+            "medianT3JobSeconds": 0.508,
+            "mixedOverlapSeconds": 1.357,
+            "peakWorktreesRunning": 4,
+            "worktrees": [
+              ["rust-1", "a", 0, 770],
+              ["rust-2", "a", 0, 792],
+              ["rust-3", "a", 579, 1310],
+              ["rust-4", "a", 770, 1521],
+              ["t3-1", "a", 0, 583, 0, 0, 509],
+              ["t3-2", "a", 0, 579, 0, 0, 517],
+              ["t3-3", "a", 583, 1115, 0, 0, 460],
+              ["t3-4", "a", 792, 1357, 0, 0, 496]
+            ]
+          }
+        }
+      },
+      {
+        "layout": "two",
+        "startUtc": "2026-12-04T20:43:31.681Z",
+        "coldSeconds": 60.669,
+        "warmSeconds": 0.78,
+        "queueSeconds": 61.452,
+        "hosts": {
+          "a": {
+            "cpuSecondsCold": 554.874,
+            "cpuSecondsWarm": 4.572,
+            "peakSampledGiB": 17.21,
+            "peakSampledAnonGiB": 6.51,
+            "peakSampledTmpfsGiB": 11.06,
+            "pressureSomeSeconds": {
+              "cpu": 0.229,
+              "memory": 0.0,
+              "io": 0.086
+            },
+            "load1": [17.98, 16.31],
+            "hostAvailableGiB": [103.44, 93.49],
+            "worktrees": 4
+          },
+          "b": {
+            "cpuSecondsCold": 546.721,
+            "cpuSecondsWarm": 4.641,
+            "peakSampledGiB": 17.14,
+            "peakSampledAnonGiB": 6.37,
+            "peakSampledTmpfsGiB": 11.06,
+            "pressureSomeSeconds": {
+              "cpu": 0.142,
+              "memory": 0.0,
+              "io": 0.002
+            },
+            "load1": [1.59, 6.68],
+            "hostAvailableGiB": [111.04, 97.86],
+            "worktrees": 4
+          }
+        },
+        "cpuEquivalentMeanCold": 18.16,
+        "cpuEquivalentPeakSampled": 23.16,
+        "timelines": {
+          "cold": {
+            "medianRustJobSeconds": 59.658,
+            "medianT3JobSeconds": 4.45,
+            "mixedOverlapSeconds": 4.563,
+            "peakWorktreesRunning": 8,
+            "worktrees": [
+              ["rust-1", "a", 0, 60668],
+              ["rust-2", "a", 0, 60013],
+              ["rust-3", "b", 0, 59255],
+              ["rust-4", "b", 1, 59402],
+              ["t3-1", "a", 0, 4563, 3455, 378, 662],
+              ["t3-2", "a", 0, 4495, 3477, 371, 581],
+              ["t3-3", "b", 0, 4371, 3298, 364, 647],
+              ["t3-4", "b", 1, 4518, 3494, 369, 589]
+            ]
+          },
+          "warm": {
+            "medianRustJobSeconds": 0.69,
+            "medianT3JobSeconds": 0.506,
+            "mixedOverlapSeconds": 0.598,
+            "peakWorktreesRunning": 8,
+            "worktrees": [
+              ["rust-1", "a", 0, 779],
+              ["rust-2", "a", 0, 689],
+              ["rust-3", "b", 1, 757],
+              ["rust-4", "b", 1, 748],
+              ["t3-1", "a", 0, 598, 0, 0, 538],
+              ["t3-2", "a", 0, 551, 0, 0, 489],
+              ["t3-3", "b", 1, 592, 0, 0, 512],
+              ["t3-4", "b", 1, 543, 0, 0, 462]
+            ]
+          }
+        }
+      },
+      {
+        "layout": "two",
+        "startUtc": "2026-12-04T20:44:33.411Z",
+        "coldSeconds": 63.198,
+        "warmSeconds": 0.769,
+        "queueSeconds": 63.971,
+        "hosts": {
+          "a": {
+            "cpuSecondsCold": 571.39,
+            "cpuSecondsWarm": 4.766,
+            "peakSampledGiB": 17.15,
+            "peakSampledAnonGiB": 6.27,
+            "peakSampledTmpfsGiB": 11.06,
+            "pressureSomeSeconds": {
+              "cpu": 0.391,
+              "memory": 0.0,
+              "io": 0.122
+            },
+            "load1": [16.31, 15.7],
+            "hostAvailableGiB": [104.21, 80.43],
+            "worktrees": 4
+          },
+          "b": {
+            "cpuSecondsCold": 566.964,
+            "cpuSecondsWarm": 4.563,
+            "peakSampledGiB": 17.52,
+            "peakSampledAnonGiB": 6.8,
+            "peakSampledTmpfsGiB": 11.06,
+            "pressureSomeSeconds": {
+              "cpu": 0.22,
+              "memory": 0.0,
+              "io": 0.016
+            },
+            "load1": [6.68, 7.76],
+            "hostAvailableGiB": [108.62, 85.77],
+            "worktrees": 4
+          }
+        },
+        "cpuEquivalentMeanCold": 18.01,
+        "cpuEquivalentPeakSampled": 23.53,
+        "timelines": {
+          "cold": {
+            "medianRustJobSeconds": 62.557,
+            "medianT3JobSeconds": 4.348,
+            "mixedOverlapSeconds": 4.418,
+            "peakWorktreesRunning": 8,
+            "worktrees": [
+              ["rust-1", "b", 0, 61483],
+              ["rust-2", "b", 0, 62374],
+              ["rust-3", "a", 0, 63198],
+              ["rust-4", "a", 0, 62860],
+              ["t3-1", "b", 0, 4418, 3308, 418, 618],
+              ["t3-2", "b", 0, 4396, 3391, 353, 593],
+              ["t3-3", "a", 0, 4397, 3377, 373, 585],
+              ["t3-4", "a", 0, 4418, 3382, 368, 595]
+            ]
+          },
+          "warm": {
+            "medianRustJobSeconds": 0.678,
+            "medianT3JobSeconds": 0.529,
+            "mixedOverlapSeconds": 0.615,
+            "peakWorktreesRunning": 8,
+            "worktrees": [
+              ["rust-1", "b", 1, 740],
+              ["rust-2", "b", 1, 681],
+              ["rust-3", "a", 0, 768],
+              ["rust-4", "a", 0, 753],
+              ["t3-1", "b", 1, 557, 0, 0, 487],
+              ["t3-2", "b", 1, 615, 0, 0, 532],
+              ["t3-3", "a", 0, 590, 0, 0, 532],
+              ["t3-4", "a", 0, 569, 0, 0, 513]
+            ]
+          }
+        }
+      },
+      {
+        "layout": "one",
+        "startUtc": "2026-12-04T20:45:37.677Z",
+        "coldSeconds": 83.889,
+        "warmSeconds": 1.415,
+        "queueSeconds": 85.306,
+        "hosts": {
+          "a": {
+            "cpuSecondsCold": 1278.566,
+            "cpuSecondsWarm": 9.215,
+            "peakSampledGiB": 27.18,
+            "peakSampledAnonGiB": 9.64,
+            "peakSampledTmpfsGiB": 22.12,
+            "pressureSomeSeconds": {
+              "cpu": 6.74,
+              "memory": 0.0,
+              "io": 0.284
+            },
+            "load1": [15.7, 19.37],
+            "hostAvailableGiB": [91.36, 81.6],
+            "worktrees": 8
+          }
+        },
+        "cpuEquivalentMeanCold": 15.24,
+        "cpuEquivalentPeakSampled": 18.27,
+        "timelines": {
+          "cold": {
+            "medianRustJobSeconds": 75.364,
+            "medianT3JobSeconds": 4.51,
+            "mixedOverlapSeconds": 13.535,
+            "peakWorktreesRunning": 4,
+            "worktrees": [
+              ["rust-1", "a", 0, 76214],
+              ["rust-2", "a", 0, 75964],
+              ["rust-3", "a", 4548, 79438],
+              ["rust-4", "a", 9331, 83888],
+              ["t3-1", "a", 0, 4582, 3522, 373, 630],
+              ["t3-2", "a", 0, 4548, 3413, 406, 659],
+              ["t3-3", "a", 4582, 9331, 3491, 405, 773],
+              ["t3-4", "a", 75964, 80168, 3318, 284, 542]
+            ]
+          },
+          "warm": {
+            "medianRustJobSeconds": 0.685,
+            "medianT3JobSeconds": 0.49,
+            "mixedOverlapSeconds": 1.319,
+            "peakWorktreesRunning": 4,
+            "worktrees": [
+              ["rust-1", "a", 0, 739],
+              ["rust-2", "a", 1, 768],
+              ["rust-3", "a", 536, 1289],
+              ["rust-4", "a", 739, 1415],
+              ["t3-1", "a", 1, 536, 0, 0, 461],
+              ["t3-2", "a", 1, 589, 0, 0, 516],
+              ["t3-3", "a", 589, 1148, 0, 0, 488],
+              ["t3-4", "a", 768, 1320, 0, 0, 476]
+            ]
+          }
+        }
+      },
+      {
+        "layout": "one",
+        "startUtc": "2026-12-04T20:47:03.566Z",
+        "coldSeconds": 83.993,
+        "warmSeconds": 1.54,
+        "queueSeconds": 85.534,
+        "hosts": {
+          "a": {
+            "cpuSecondsCold": 1276.145,
+            "cpuSecondsWarm": 9.258,
+            "peakSampledGiB": 27.44,
+            "peakSampledAnonGiB": 9.82,
+            "peakSampledTmpfsGiB": 22.12,
+            "pressureSomeSeconds": {
+              "cpu": 6.314,
+              "memory": 0.0,
+              "io": 0.303
+            },
+            "load1": [19.37, 19.41],
+            "hostAvailableGiB": [103.03, 81.92],
+            "worktrees": 8
+          }
+        },
+        "cpuEquivalentMeanCold": 15.19,
+        "cpuEquivalentPeakSampled": 18.39,
+        "timelines": {
+          "cold": {
+            "medianRustJobSeconds": 74.596,
+            "medianT3JobSeconds": 4.362,
+            "mixedOverlapSeconds": 13.675,
+            "peakWorktreesRunning": 4,
+            "worktrees": [
+              ["rust-1", "a", 0, 74635],
+              ["rust-2", "a", 0, 75046],
+              ["rust-3", "a", 4393, 78948],
+              ["rust-4", "a", 9316, 83992],
+              ["t3-1", "a", 0, 4393, 3364, 419, 548],
+              ["t3-2", "a", 0, 4435, 3368, 395, 613],
+              ["t3-3", "a", 4435, 9316, 3484, 425, 895],
+              ["t3-4", "a", 74636, 78995, 3443, 307, 539]
+            ]
+          },
+          "warm": {
+            "medianRustJobSeconds": 0.709,
+            "medianT3JobSeconds": 0.485,
+            "mixedOverlapSeconds": 1.325,
+            "peakWorktreesRunning": 4,
+            "worktrees": [
+              ["rust-1", "a", 0, 787],
+              ["rust-2", "a", 0, 787],
+              ["rust-3", "a", 547, 1279],
+              ["rust-4", "a", 787, 1540],
+              ["t3-1", "a", 0, 554, 0, 0, 487],
+              ["t3-2", "a", 0, 547, 0, 0, 476],
+              ["t3-3", "a", 554, 1085, 0, 0, 477],
+              ["t3-4", "a", 787, 1325, 0, 0, 478]
+            ]
+          }
+        }
+      },
+      {
+        "layout": "two",
+        "startUtc": "2026-12-04T20:48:29.681Z",
+        "coldSeconds": 60.936,
+        "warmSeconds": 0.761,
+        "queueSeconds": 61.7,
+        "hosts": {
+          "a": {
+            "cpuSecondsCold": 553.715,
+            "cpuSecondsWarm": 4.715,
+            "peakSampledGiB": 17.54,
+            "peakSampledAnonGiB": 6.67,
+            "peakSampledTmpfsGiB": 11.05,
+            "pressureSomeSeconds": {
+              "cpu": 0.225,
+              "memory": 0.0,
+              "io": 0.137
+            },
+            "load1": [19.41, 15.12],
+            "hostAvailableGiB": [103.16, 93.02],
+            "worktrees": 4
+          },
+          "b": {
+            "cpuSecondsCold": 549.067,
+            "cpuSecondsWarm": 4.555,
+            "peakSampledGiB": 17.07,
+            "peakSampledAnonGiB": 6.36,
+            "peakSampledTmpfsGiB": 11.06,
+            "pressureSomeSeconds": {
+              "cpu": 0.263,
+              "memory": 0.0,
+              "io": 0.219
+            },
+            "load1": [0.77, 5.87],
+            "hostAvailableGiB": [111.02, 98.05],
+            "worktrees": 4
+          }
+        },
+        "cpuEquivalentMeanCold": 18.1,
+        "cpuEquivalentPeakSampled": 23.57,
+        "timelines": {
+          "cold": {
+            "medianRustJobSeconds": 60.236,
+            "medianT3JobSeconds": 4.386,
+            "mixedOverlapSeconds": 4.457,
+            "peakWorktreesRunning": 8,
+            "worktrees": [
+              ["rust-1", "a", 0, 60198],
+              ["rust-2", "a", 0, 60935],
+              ["rust-3", "b", 0, 60072],
+              ["rust-4", "b", 0, 60385],
+              ["t3-1", "a", 0, 4457, 3379, 395, 624],
+              ["t3-2", "a", 0, 4456, 3369, 399, 628],
+              ["t3-3", "b", 0, 4428, 3377, 363, 619],
+              ["t3-4", "b", 1, 4410, 3351, 406, 595]
+            ]
+          },
+          "warm": {
+            "medianRustJobSeconds": 0.658,
+            "medianT3JobSeconds": 0.501,
+            "mixedOverlapSeconds": 0.601,
+            "peakWorktreesRunning": 8,
+            "worktrees": [
+              ["rust-1", "a", 0, 711],
+              ["rust-2", "a", 1, 716],
+              ["rust-3", "b", 2, 710],
+              ["rust-4", "b", 3, 760],
+              ["t3-1", "a", 1, 553, 0, 0, 487],
+              ["t3-2", "a", 1, 602, 0, 0, 538],
+              ["t3-3", "b", 2, 556, 0, 0, 491],
+              ["t3-4", "b", 3, 575, 0, 0, 498]
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "saturation": {
+    "worktreesPerKind": 8,
+    "medianSeconds": {
+      "one": {
+        "coldSeconds": 168.195,
+        "warmSeconds": 2.768,
+        "queueSeconds": 170.965
+      },
+      "two": {
+        "coldSeconds": 86.934,
+        "warmSeconds": 1.694,
+        "queueSeconds": 88.631
+      }
+    },
+    "pairedSpeedupsOneOverTwo": [
+      {
+        "coldSeconds": 1.935,
+        "warmSeconds": 1.634,
+        "queueSeconds": 1.929
+      }
+    ],
+    "runs": [
+      {
+        "layout": "two",
+        "startUtc": "2026-12-04T20:52:32.846Z",
+        "coldSeconds": 86.934,
+        "warmSeconds": 1.694,
+        "queueSeconds": 88.631,
+        "hosts": {
+          "a": {
+            "cpuSecondsCold": 1268.694,
+            "cpuSecondsWarm": 10.416,
+            "peakSampledGiB": 30.97,
+            "peakSampledAnonGiB": 9.89,
+            "peakSampledTmpfsGiB": 25.87,
+            "pressureSomeSeconds": {
+              "cpu": 6.029,
+              "memory": 0.0,
+              "io": 0.514
+            },
+            "load1": [4.46, 16.45],
+            "hostAvailableGiB": [106.11, 78.39],
+            "worktrees": 9
+          },
+          "b": {
+            "cpuSecondsCold": 1324.03,
+            "cpuSecondsWarm": 8.574,
+            "peakSampledGiB": 26.96,
+            "peakSampledAnonGiB": 9.42,
+            "peakSampledTmpfsGiB": 18.38,
+            "pressureSomeSeconds": {
+              "cpu": 4.876,
+              "memory": 0.0,
+              "io": 0.227
+            },
+            "load1": [2.38, 12.07],
+            "hostAvailableGiB": [110.95, 91.27],
+            "worktrees": 7
+          }
+        },
+        "cpuEquivalentMeanCold": 29.82,
+        "cpuEquivalentPeakSampled": 37.02,
+        "timelines": {
+          "cold": {
+            "medianRustJobSeconds": 75.1,
+            "medianT3JobSeconds": 4.388,
+            "mixedOverlapSeconds": 18.305,
+            "peakWorktreesRunning": 8,
+            "worktrees": [
+              ["rust-1", "a", 0, 74551],
+              ["rust-2", "a", 1, 74282],
+              ["rust-3", "b", 3, 77380],
+              ["rust-4", "b", 4, 76679],
+              ["rust-5", "b", 4283, 81077],
+              ["rust-6", "a", 4426, 79308],
+              ["rust-7", "b", 8877, 84326],
+              ["rust-8", "a", 14040, 86932],
+              ["t3-1", "a", 1, 4472, 3364, 393, 637],
+              ["t3-2", "a", 2, 4426, 3346, 405, 614],
+              ["t3-3", "b", 4, 4307, 3259, 341, 639],
+              ["t3-4", "b", 5, 4283, 3327, 331, 557],
+              ["t3-5", "b", 4307, 8877, 3430, 367, 699],
+              ["t3-6", "a", 4472, 9338, 3632, 435, 733],
+              ["t3-7", "a", 9338, 14040, 3441, 395, 787],
+              ["t3-8", "a", 74282, 78548, 3274, 351, 555]
+            ]
+          },
+          "warm": {
+            "medianRustJobSeconds": 0.721,
+            "medianT3JobSeconds": 0.51,
+            "mixedOverlapSeconds": 1.617,
+            "peakWorktreesRunning": 8,
+            "worktrees": [
+              ["rust-1", "a", 0, 804],
+              ["rust-2", "a", 0, 749],
+              ["rust-3", "b", 1, 806],
+              ["rust-4", "b", 1, 796],
+              ["rust-5", "b", 564, 1331],
+              ["rust-6", "a", 574, 1273],
+              ["rust-7", "b", 796, 1535],
+              ["rust-8", "a", 804, 1617],
+              ["t3-1", "a", 0, 574, 0, 0, 507],
+              ["t3-2", "a", 1, 583, 0, 0, 516],
+              ["t3-3", "b", 1, 575, 0, 0, 494],
+              ["t3-4", "b", 1, 564, 0, 0, 491],
+              ["t3-5", "b", 575, 1138, 0, 0, 502],
+              ["t3-6", "a", 583, 1148, 0, 0, 500],
+              ["t3-7", "a", 749, 1340, 0, 0, 529],
+              ["t3-8", "a", 1148, 1693, 0, 0, 479]
+            ]
+          }
+        }
+      },
+      {
+        "layout": "one",
+        "startUtc": "2026-12-04T20:54:02.081Z",
+        "coldSeconds": 168.195,
+        "warmSeconds": 2.768,
+        "queueSeconds": 170.965,
+        "hosts": {
+          "a": {
+            "cpuSecondsCold": 2554.769,
+            "cpuSecondsWarm": 18.6,
+            "peakSampledGiB": 48.86,
+            "peakSampledAnonGiB": 9.24,
+            "peakSampledTmpfsGiB": 44.25,
+            "pressureSomeSeconds": {
+              "cpu": 13.64,
+              "memory": 0.001,
+              "io": 0.7
+            },
+            "load1": [16.45, 21.02],
+            "hostAvailableGiB": [103.79, 62.41],
+            "worktrees": 16
+          }
+        },
+        "cpuEquivalentMeanCold": 15.19,
+        "cpuEquivalentPeakSampled": 18.38,
+        "timelines": {
+          "cold": {
+            "medianRustJobSeconds": 76.22,
+            "medianT3JobSeconds": 4.489,
+            "mixedOverlapSeconds": 32.961,
+            "peakWorktreesRunning": 4,
+            "worktrees": [
+              ["rust-1", "a", 0, 77106],
+              ["rust-2", "a", 0, 77364],
+              ["rust-3", "a", 4420, 81580],
+              ["rust-4", "a", 9365, 87107],
+              ["rust-5", "a", 77364, 152768],
+              ["rust-6", "a", 81646, 157102],
+              ["rust-7", "a", 87107, 162142],
+              ["rust-8", "a", 96135, 168195],
+              ["t3-1", "a", 0, 4420, 3292, 408, 657],
+              ["t3-2", "a", 0, 4469, 3325, 430, 656],
+              ["t3-3", "a", 4469, 9365, 3490, 421, 907],
+              ["t3-4", "a", 77106, 81646, 3426, 361, 669],
+              ["t3-5", "a", 81580, 86005, 3425, 346, 592],
+              ["t3-6", "a", 86005, 91189, 3807, 444, 845],
+              ["t3-7", "a", 91189, 96135, 3498, 448, 919],
+              ["t3-8", "a", 152768, 157335, 3409, 496, 597]
+            ]
+          },
+          "warm": {
+            "medianRustJobSeconds": 0.704,
+            "medianT3JobSeconds": 0.491,
+            "mixedOverlapSeconds": 2.592,
+            "peakWorktreesRunning": 4,
+            "worktrees": [
+              ["rust-1", "a", 0, 772],
+              ["rust-2", "a", 0, 772],
+              ["rust-3", "a", 514, 1218],
+              ["rust-4", "a", 772, 1529],
+              ["rust-5", "a", 1201, 1994],
+              ["rust-6", "a", 1289, 2037],
+              ["rust-7", "a", 1794, 2556],
+              ["rust-8", "a", 2037, 2767],
+              ["t3-1", "a", 0, 581, 0, 0, 504],
+              ["t3-2", "a", 0, 514, 0, 0, 450],
+              ["t3-3", "a", 581, 1201, 0, 0, 547],
+              ["t3-4", "a", 772, 1289, 0, 0, 450],
+              ["t3-5", "a", 1218, 1794, 0, 0, 500],
+              ["t3-6", "a", 1529, 2066, 0, 0, 460],
+              ["t3-7", "a", 1994, 2592, 0, 0, 535],
+              ["t3-8", "a", 2066, 2591, 0, 0, 470]
+            ]
+          }
+        }
+      }
+    ],
+    "comparison": "One preregistered two-first pair, interpreted separately from the three eight-worktree pairs. Both use the same CPU and memory limits with a larger fixed queue. Host memory and CPU pressure and the case/artifact checks are reported for this pair individually."
+  },
+  "verificationTotals": {
+    "coldFullRspackLibraries": 40,
+    "editedRspackLibraries": 40,
+    "t3TestInvocations": 80,
+    "t3CasePasses": 4800,
+    "failures": 0
+  },
+  "verifiedRlibSha256ByWorktree": {
+    "rust-1": {
+      "cold": "f7a36bf18c95365285d304abe3d2c2901810f6ba7daf6f48742681dc0a38e4a8",
+      "warm": "c71b50c210ebff8a36ebb9d984519f175829b3bd24273c4ed63a97f644eefce8"
+    },
+    "rust-2": {
+      "cold": "3aa0e815464125346b3d69a3776162e3217e492150f63b858955662a28df66f0",
+      "warm": "d54a100f2995edd6f18bf5babbd7291e1b3190c3c72c2a2c1de918cdce25856e"
+    },
+    "rust-3": {
+      "cold": "debe44678f2a7e93ea1c7b1af1a5666d6ab3abd4ac62b8277b5cd877752c7833",
+      "warm": "07d3ca25041ef4b11f746bca819a023f5aa69ea4f1fa1e8c5053ac381f014c8f"
+    },
+    "rust-4": {
+      "cold": "8713f301e0f7816d37e6bfeccd03f28dd6a215ab03501eb7be1958d647aaea18",
+      "warm": "c3e631ac33968508d0438cf9d83dcd0037717fb26e319c94fa93580afd3501d4"
+    },
+    "rust-5": {
+      "cold": "3366c5f1d4af421264d55fcd6afeaf0ac8668061a46988dfec2dfc0bacfb4b5b",
+      "warm": "11fcd658571695746b4700e7a13b09643f89c4b39bcaaad3bfe224db549c1ce2"
+    },
+    "rust-6": {
+      "cold": "c4d06e385d37dda884d38f938f830c31b7e8b2d2f8d2a5b99e3cc713b0ba8da8",
+      "warm": "9429b5ec72f7ecde60051d0779a3f16efd8b8063043dedd8e583a3c5fd08e30f"
+    },
+    "rust-7": {
+      "cold": "09c3e24e2d993640c8f9d0c5ee662e9ef3445f514e027758589b80046cf2a7a1",
+      "warm": "d33d0ac74bd02a71e924d380ed2d78de2c6204ee3171576365e5e66f4e3a136e"
+    },
+    "rust-8": {
+      "cold": "e023f9225bef461488c7306e0f0d86490d7e8ae751140fd1e93daae55c02829c",
+      "warm": "39021ca6c51e2fd5f04972c0b6ac9056f8b6de4ada36ce776e57da2fc6829dbd"
+    }
+  },
+  "artifactNotes": "Each complete .rlib was hashed after every build. Absolute build paths can affect bytes: equality is required for the same worktree ID across all host assignments and layout repetitions. The top-level crate is a library build; the larger rspack_core and hundreds of build/proc-macro dependencies are included. Each named warm hash must differ from its own cold hash.",
+  "physicalCleanup": "All jobs exited, private worktrees were removed, both owned containers and derived images were deleted, and the authenticated adapters and private staging were removed from both hosts."
+}
