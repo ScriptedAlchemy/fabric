@@ -104,5 +104,27 @@
       "baseline": 134189,
       "adaptive": 171747.5
     }
+  },
+  "selectedTcpSmoke": {
+    "scope": "One functional run over two negotiated IPv4 loopback links on the same host. It does not measure a before/after change or trace individual read fragment sizes.",
+    "sourceSha256": "fbc574ded2a8ea227fa2a2503acaf81b510532a0e750aac7fcc932246892471f",
+    "workerSha256": "4d2c4ebc4e666a69eeba6920d15c8809f47d1c78f6089120c1f2df1d5b444ec4",
+    "method": "Same three-role driver and kernel. Each leaf and the primary exchanged authenticated private TCP offers with RDMA disabled, address 127.0.0.1 and encryption off. The primary verified online CPUs 0-2, one CPU on each negotiated TCP link and the pinned counter. All processes exited successfully.",
+    "utc": "2026-12-04T20:15:01+00:00",
+    "bootMs": 49701,
+    "completeElapsedMs": 58900,
+    "links": [
+      "tcp",
+      "tcp"
+    ],
+    "counter": "3 CPUs updated one heap counter to 3072",
+    "exits": [
+      0,
+      0,
+      0
+    ],
+    "primaryPagesSent": 118832,
+    "primaryPagesReceived": 97998,
+    "compressionNegotiated": false
   }
 }
