@@ -1,8 +1,8 @@
 diff --git a/arch/wasm/include/asm/processor.h b/arch/wasm/include/asm/processor.h
-index 9abc76442..20d5dfd8a 100644
+index 9abc76442..3deac386f 100644
 --- a/arch/wasm/include/asm/processor.h
 +++ b/arch/wasm/include/asm/processor.h
-@@ -39,6 +39,14 @@ extern bool kw_fabric_threads;
+@@ -39,6 +39,15 @@ extern bool kw_fabric_threads;
  void kw_record_thread_kept(void);
  struct task_struct;
  int kw_thread_home(struct task_struct *p);
@@ -14,11 +14,12 @@ index 9abc76442..20d5dfd8a 100644
 +bool kw_others_full(int node);
 +void kw_member_tick(int node);
 +extern unsigned int kw_fabric_full_pct;
++extern unsigned int kw_fabric_full_ms;
  int kw_record_fork_spill(int cpu);
  extern u32 kw_fabric_epoch;
  void kw_record_shadow(bool proposed_move);
 diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
-index 0056cce6c..a86d45439 100644
+index 0056cce6c..f2fe11464 100644
 --- a/arch/wasm/kernel/process.c
 +++ b/arch/wasm/kernel/process.c
 @@ -73,7 +73,7 @@ struct kw_move_stats {
@@ -30,7 +31,7 @@ index 0056cce6c..a86d45439 100644
  	unsigned long unit_refills, unit_fallbacks;
  	unsigned long released;		/* user tasks switched out where they may move */
  	unsigned long resumed;		/* ... and switched in on their stack's CPU */
-@@ -146,6 +146,33 @@ static int __init kw_fabric_threads_setup(char *s)
+@@ -146,6 +146,42 @@ static int __init kw_fabric_threads_setup(char *s)
  }
  __setup("kw.fabric_threads=", kw_fabric_threads_setup);
  
@@ -49,6 +50,15 @@ index 0056cce6c..a86d45439 100644
 +}
 +__setup("kw.fabric_full=", kw_fabric_full_setup);
 +
++/* kw.fabric_full_ms=<milliseconds>: how long a member stays past that before it counts as full. */
++unsigned int kw_fabric_full_ms __read_mostly = 200;
++
++static int __init kw_fabric_full_ms_setup(char *s)
++{
++	return !kstrtouint(s, 10, &kw_fabric_full_ms);
++}
++__setup("kw.fabric_full_ms=", kw_fabric_full_ms_setup);
++
 +/* A placement found its member full and was free to leave it. */
 +void kw_record_member_left(void)
 +{
@@ -64,7 +74,7 @@ index 0056cce6c..a86d45439 100644
  void kw_record_thread_kept(void)
  {
  	this_cpu_inc(kw_move_stats.thread_kept);
-@@ -240,6 +267,9 @@ static int kw_move_show(struct seq_file *m, void *v)
+@@ -240,6 +276,9 @@ static int kw_move_show(struct seq_file *m, void *v)
  		s.policy_hysteresis += READ_ONCE(c->policy_hysteresis);
  		s.fork_spills += READ_ONCE(c->fork_spills);
  		s.thread_kept += READ_ONCE(c->thread_kept);
@@ -74,7 +84,7 @@ index 0056cce6c..a86d45439 100644
  		s.unit_refills += READ_ONCE(c->unit_refills);
  		s.unit_fallbacks += READ_ONCE(c->unit_fallbacks);
  		s.released += READ_ONCE(c->released);
-@@ -262,7 +292,8 @@ static int kw_move_show(struct seq_file *m, void *v)
+@@ -262,7 +301,8 @@ static int kw_move_show(struct seq_file *m, void *v)
  		seq_printf(m, "%smoved_to_%d %lu", node ? " " : "", node, kw_fabric_moves(node));
  #endif
  	seq_putc(m, '\n');
@@ -84,11 +94,26 @@ index 0056cce6c..a86d45439 100644
  	seq_printf(m, "unit_refills %lu unit_fallbacks %lu\n", s.unit_refills, s.unit_fallbacks);
  	return 0;
  }
+diff --git a/include/linux/mmzone.h b/include/linux/mmzone.h
+index 94f9c3ff5..561b4c6b7 100644
+--- a/include/linux/mmzone.h
++++ b/include/linux/mmzone.h
+@@ -1476,6 +1476,10 @@ struct memory_failure_stats {
+  * per-zone basis.
+  */
+ typedef struct pglist_data {
++#ifdef CONFIG_WASM
++	/* Fabric: jiffies (never 0) since this member has had more work than it can run, or 0. Written by the member only. */
++	unsigned long kw_over_since;
++#endif
+ 	/*
+ 	 * node_zones contains just the zones for THIS node. Not all of the
+ 	 * zones may be populated, but it is the full list. It is referenced by
 diff --git a/kernel/sched/core.c b/kernel/sched/core.c
-index b244dfc55..84f76a9c3 100644
+index b244dfc55..672fc6af7 100644
 --- a/kernel/sched/core.c
 +++ b/kernel/sched/core.c
-@@ -3965,6 +3965,87 @@ static inline int fabric_idle_cpu(struct task_struct *p, int chosen, int prev_cp
+@@ -3965,6 +3965,104 @@ static inline int fabric_idle_cpu(struct task_struct *p, int chosen, int prev_cp
   * keeps them all on the member where it made its first one; returns that
   * member, or -1 for a single-threaded task, a kernel thread, or the rule off.
   */
@@ -141,6 +166,23 @@ index b244dfc55..84f76a9c3 100644
 +	 * counts as full at kw.fabric_full percent of its CPUs (default 150).
 +	 */
 +	full = running * 100 > cpus * kw_fabric_full_pct;
++	/*
++	 * And it has to stay there for kw.fabric_full_ms (default 200): forty
++	 * shells each starting a pipeline are over for a few milliseconds, and
++	 * sending short processes to another member costs more than they run for.
++	 */
++	if (full) {
++		unsigned long since = READ_ONCE(NODE_DATA(node)->kw_over_since);
++
++		if (!since) {
++			WRITE_ONCE(NODE_DATA(node)->kw_over_since, jiffies | 1);
++			full = !kw_fabric_full_ms;
++		} else {
++			full = time_after_eq(jiffies, since + msecs_to_jiffies(kw_fabric_full_ms));
++		}
++	} else if (READ_ONCE(NODE_DATA(node)->kw_over_since)) {
++		WRITE_ONCE(NODE_DATA(node)->kw_over_since, 0);
++	}
 +	if (READ_ONCE(kw_node_full[node]) != full)
 +		WRITE_ONCE(kw_node_full[node], full);
 +	return full;
@@ -176,7 +218,7 @@ index b244dfc55..84f76a9c3 100644
  int kw_thread_home(struct task_struct *p)
  {
  #if defined(CONFIG_WASM) && defined(CONFIG_NUMA)
-@@ -4001,6 +4082,31 @@ static inline int fabric_thread_cpu(struct task_struct *p, int chosen, int prev)
+@@ -4001,6 +4099,31 @@ static inline int fabric_thread_cpu(struct task_struct *p, int chosen, int prev)
  	return chosen;
  }
  
@@ -208,7 +250,7 @@ index b244dfc55..84f76a9c3 100644
  static inline int fabric_fork_spill(struct task_struct *p, int chosen, int prev)
  {
  #if defined(CONFIG_WASM) && defined(CONFIG_NUMA)
-@@ -4016,6 +4122,9 @@ static inline int fabric_fork_spill(struct task_struct *p, int chosen, int prev)
+@@ -4016,6 +4139,9 @@ static inline int fabric_fork_spill(struct task_struct *p, int chosen, int prev)
  	cpu = fabric_idle_on(here, chosen, prev, p->cpus_ptr);
  	if (cpu >= 0)
  		return cpu;
@@ -218,7 +260,7 @@ index b244dfc55..84f76a9c3 100644
  	for_each_online_node(node) {
  		if (node == here)
  			continue;
-@@ -4050,13 +4159,17 @@ static void stay_wake_target(struct task_struct *p, int cpu, int wake_flags)
+@@ -4050,13 +4176,17 @@ static void stay_wake_target(struct task_struct *p, int cpu, int wake_flags)
  			return;
  		if (cpu_rq(this_cpu)->nr_running == 1 &&
  		    cpumask_test_cpu(this_cpu, &p->cpus_mask)) {
@@ -238,7 +280,7 @@ index b244dfc55..84f76a9c3 100644
  			return;
  		}
  	}
-@@ -4078,6 +4191,8 @@ int select_task_rq(struct task_struct *p, int cpu, int *wake_flags)
+@@ -4078,6 +4208,8 @@ int select_task_rq(struct task_struct *p, int cpu, int *wake_flags)
  		if (*wake_flags & WF_FORK)
  			cpu = fabric_fork_spill(p, cpu, prev);
  		cpu = fabric_thread_cpu(p, cpu, prev);
@@ -247,7 +289,7 @@ index b244dfc55..84f76a9c3 100644
  		if (p->sched_class == &fair_sched_class)
  			cpu = fabric_idle_cpu(p, cpu, prev, p->cpus_ptr, *wake_flags, true);
  		*wake_flags |= WF_RQ_SELECTED;
-@@ -6139,6 +6254,7 @@ void sched_exec(void)
+@@ -6139,6 +6271,7 @@ void sched_exec(void)
  #endif
  	scoped_guard (raw_spinlock_irqsave, &p->pi_lock) {
  		dest_cpu = p->sched_class->select_task_rq(p, task_cpu(p), WF_EXEC);
