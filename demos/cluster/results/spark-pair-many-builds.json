@@ -1,0 +1,43 @@
+{
+ "scope": "Several separate cargo builds at once on the two ASUS GX10 Sparks: one 16384 MiB memory64 guest at 20+20 vCPUs, JIT, direct RDMA paging with a 200 us page hold, PLACEMENT=numa. Each build is a cold `cargo build -p css-module-lexer` with its own target directory in tmpfs, all started together from one shell. Hardware results, not local-socket results. Two rounds per arm; every run is listed. The Sparks also ran the owner's own containers throughout (about 20 on the first, one using a full core). Kernels E and F ran in separate invocations, not alternating, so the 3 to 5 s between their one-Spark arms may be the machines and not the patch. Does not show: builds of different sizes, a mix of builds and other jobs, automatic placement of whole jobs (the split arm places them by hand), or how much of the split arm's extra CPU time is spinning on locks.",
+ "method": [
+  "demos/fabric/scenarios.mjs with SCENARIOS=builds, ROUNDS=2, BUILDS=10 or 24, BUILD_DISK a fresh copy of the prepared Rspack disk, no KERNEL_ARGS.",
+  "Arms: one = everything held to the first member's CPUs; two = free, the kernel places each process; split = free guest, each build held to one member, alternating (ARMS names the arms).",
+  "Hot units: PAIR_LIVE every 5 s on the split arm, the ten most fetched units of each sample summed over the phase and named from the kernel's link map."
+ ],
+ "kernels": {
+  "E": "991cda5447ce587e7b44993216df29bfba7761c2098647e2a2960bbec757dd1e (fill-first at 100%, measured hold and send-back)",
+  "F": "a3fab147b6bbec365d84da169cc04ec4bcb163d0220e297c9a21e3dcec66c725 (E plus fabric-shared-words.patch: lock-sleeper counts by lock hash, one unit each; the full flags in a unit of their own)"
+ },
+ "runs": [
+  { "kernel": "E", "builds": 10, "arm": "one", "seconds": [53.7, 49.81, 48.04, 48.18] },
+  { "kernel": "E", "builds": 10, "arm": "two", "seconds": [82.74, 84.06], "fetches": [7502529, 6826676] },
+  { "kernel": "E", "builds": 10, "arm": "split", "seconds": [46.42, 52.14], "fetches": [2980306, 3087147] },
+  { "kernel": "E", "builds": 24, "arm": "one", "seconds": [106.14, 102.14], "fetches": [253985, 190507], "cpuSeconds": [1540, 1517] },
+  { "kernel": "E", "builds": 24, "arm": "two", "seconds": [137.78, 156.93], "fetches": [7247482, 10508373], "cpuSeconds": [2101, 2305] },
+  { "kernel": "E", "builds": 24, "arm": "split", "seconds": [101.33, 101.06, 104.62, 101.9], "fetches": [6788132, 5750244, 6636660, 6343084], "cpuSeconds": [2402, 2284, 2382, 2391] },
+  { "kernel": "F", "builds": 24, "arm": "one", "seconds": [109.93, 104.83], "fetches": [826187, 665996], "cpuSeconds": [1664, 1579] },
+  { "kernel": "F", "builds": 24, "arm": "split", "seconds": [98.29, 96.33], "fetches": [4760221, 4420638], "cpuSeconds": [2186, 2162] }
+ ],
+ "hotUnitsSplit24": {
+  "E": [
+   { "share": 9.3, "holds": "arch/wasm's kw_lock_sleepers and kw_csd_sleepers (with kw_prof_keys)" },
+   { "share": 5.9, "holds": "rcu_state, tk_fast_mono, cgrp_dfl_root" },
+   { "share": 3.6, "holds": "timekeeper_data, css_set_table, pid_cache, __per_cpu_offset" },
+   { "share": 3.3, "holds": "tasklist_lock, vm_node_stat, vm_zone_stat, jiffies_64, nr_files" }
+  ],
+  "F": [
+   { "share": 7.1, "holds": "rcu_state, tk_fast_mono, cgrp_dfl_root" },
+   { "share": 5.1, "holds": "tasklist_lock, vm_node_stat, vm_zone_stat, jiffies_64, nr_files" },
+   { "share": 5.0, "holds": "timekeeper_data, css_set_table, pid_cache, __per_cpu_offset" }
+  ],
+  "note": "The ten hottest units of each sample cover about a third of the fetches; the rest is a long tail."
+ },
+ "findings": [
+  "With the kernel placing single processes, several builds at once are slower on two Sparks than on one: 1.7 times for 10 builds, 1.3 to 1.5 times for 24. The measured hold needs eight seconds to judge and these jobs last one to two minutes.",
+  "Holding each build to one member removes the loss but hardly wins: 24 builds, too many for one Spark, take 101 to 105 s split against 102 to 106 s on one, and use about 55% more CPU time for the same work. Only about 280 CPU-seconds of that is counted waiting for pages.",
+  "The most fetched unit held the port's own count of CPUs asleep in a lock wait, which every unlock reads. Hashed by lock into 64 units, the split arm takes 96 to 98 s and a third fewer fetches.",
+  "The one-Spark arm made more fetches on kernel F (0.7 to 0.8 million against 0.2 million): the idle member's unlocks now read many count units, and each read costs the busy member a write fault later. Its time was 105 and 110 s against 102 and 106 s; see the scope for why that is not attributed.",
+  "What remains at the top is Linux's own shared state: RCU, timekeeping, the task list lock, memory statistics."
+ ]
+}

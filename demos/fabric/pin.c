@@ -1,10 +1,14 @@
 // pin <hex CPU mask> <command> [args...]: run a command with that CPU affinity.
-// The guest's BusyBox has no taskset. Build it static for AArch64 Linux:
+// pin job <command> [args...]: run it as a session of its own, as a shell or a
+// CI runner starts a job, with no affinity.
+// The guest's BusyBox has no taskset or setsid. Build it static for AArch64 Linux:
 //   gcc -O2 -static -o pin demos/fabric/pin.c
 #define _GNU_SOURCE
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 int main(int argc, char **argv)
@@ -14,6 +18,26 @@ int main(int argc, char **argv)
 
 	if (argc < 3)
 		return 2;
+	if (!strcmp(argv[1], "job")) {
+		// A process group leader cannot start a session; its child can.
+		if (setsid() < 0) {
+			int status;
+			pid_t child = fork();
+
+			if (child < 0) {
+				perror("fork");
+				return 1;
+			}
+			if (child) {
+				waitpid(child, &status, 0);
+				return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+			}
+			setsid();
+		}
+		execvp(argv[2], argv + 2);
+		perror(argv[2]);
+		return 127;
+	}
 	mask = strtoul(argv[1], NULL, 16);
 	CPU_ZERO(&set);
 	for (int cpu = 0; cpu < 64; cpu++)
