@@ -12,6 +12,8 @@
 // BUILD_DISK and VITEST_DISK supply their respective prepared images.
 //   node demos/fabric/scenarios.mjs <kernel> <static AArch64 pin> [manifest]
 // SCENARIOS picks a subset ("cpu,builds"); ROUNDS repeats each arm (default 1).
+// ARMS (default "one two") may name "split" for builds: the guest is free, but each
+// build is held to one member, alternating, which is what placing whole jobs would do.
 import { readFile } from "node:fs/promises";
 import { inBuildRoot, setup as mountBuildDisk } from "./cargo-guest.mjs";
 import { inGuestRoot, mountGuestDisk } from "./disk-guest.mjs";
@@ -45,7 +47,7 @@ done; wait
 cat /tmp/sh/* | sort | sha256sum | cut -d" " -f1` },
   // Runs inside the build disk's root, which has no find or ls. Each build has its own target directory.
   builds: { diskEnv: "BUILD_DISK", mount: `set -- tmpfs\n${mountBuildDisk}`, inRoot: inBuildRoot, script: `cd /work/rspack
-for b in $(seq ${builds}); do (CARGO_TARGET_DIR=/work/tgt/$b cargo build --locked --offline -p css-module-lexer >/work/tgt/log$b 2>&1 || echo failed > /work/tgt/failed$b) & done; wait
+for b in $(seq ${builds}); do (p=$PIN_A; [ $((b % 2)) = 0 ] || p=$PIN_B; CARGO_TARGET_DIR=/work/tgt/$b $p cargo build --locked --offline -p css-module-lexer >/work/tgt/log$b 2>&1 || echo failed > /work/tgt/failed$b) & done; wait
 for b in $(seq ${builds}); do [ ! -e /work/tgt/failed$b ] || { echo "build $b failed:" >&2; tail -5 /work/tgt/log$b >&2; exit 1; }; done
 libs=""
 for b in $(seq ${builds}); do for f in /work/tgt/$b/debug/*.rlib /work/tgt/$b/debug/*/*.rlib /work/tgt/$b/debug/*/*/*.rlib /work/tgt/$b/debug/*/*/*/*.rlib /work/tgt/$b/debug/*/*/*/*/*.rlib; do [ -f "$f" ] && libs="$libs $f"; done; done
@@ -64,6 +66,7 @@ const wanted = process.env.SCENARIOS?.split(",") ?? Object.keys(scenarios).filte
   const { diskEnv } = scenarios[name];
   return !diskEnv || process.env[diskEnv];
 });
+const armNames = (process.env.ARMS ?? "one two").split(" ");
 const results = [];
 let header;
 for (const name of wanted) {
@@ -71,14 +74,14 @@ for (const name of wanted) {
   if (!scenario) throw new Error(`Unknown scenario "${name}"`);
   const disk = scenario.diskEnv && process.env[scenario.diskEnv];
   if (scenario.diskEnv && !disk) throw new Error(`${name} needs ${scenario.diskEnv}`);
-  for (let round = 0; round < rounds; round++) for (const arm of round % 2 ? ["two", "one"] : ["one", "two"]) {
+  for (let round = 0; round < rounds; round++) for (const arm of round % 2 ? armNames.toReversed() : armNames) {
     arms.push(await withPair({ self: import.meta.url, kernelPath, manifest, disk }, async ({ sh, measure, report, masks, cpus, log }) => {
       await sh("cat > /tmp/pin && chmod +x /tmp/pin", new Uint8Array(await readFile(pinPath)));
       if (scenario.mount) await sh(scenario.mount);
       if (scenario.prepare) await sh(`set -- ${cpus}\n${scenario.prepare}`);
       header = report();
       let command;
-      if (scenario.inRoot) command = scenario.inRoot(`set -- ${cpus}\n${scenario.script}`, arm === "one" ? `/pin/pin ${masks.primary} ` : "");
+      if (scenario.inRoot) command = scenario.inRoot(`set -- ${cpus}\n${arm === "split" ? `PIN_A="/pin/pin ${masks.primary}" PIN_B="/pin/pin ${masks.secondary}"\n` : ""}${scenario.script}`, arm === "one" ? `/pin/pin ${masks.primary} ` : "");
       else {
         await sh("cat > /tmp/scenario.sh", scenario.script);
         command = `${arm === "one" ? `/tmp/pin ${masks.primary} ` : ""}sh /tmp/scenario.sh ${cpus}`;
@@ -91,7 +94,8 @@ for (const name of wanted) {
   }
   if (new Set(arms.map(a => a.digest)).size !== 1) throw new Error(`${name}: the arms produced different output`);
   const median = arm => { const s = arms.filter(a => a.arm === arm).map(a => a.seconds).sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
-  const summary = { scenario: name, oneSeconds: median("one"), twoSeconds: median("two"), twoOverOne: Math.round(median("two") / median("one") * 100) / 100, arms };
+  const free = armNames.find(arm => arm !== "one") ?? "two";
+  const summary = { scenario: name, oneSeconds: median("one"), twoSeconds: median(free), twoOverOne: Math.round(median(free) / median("one") * 100) / 100, arms };
   results.push(summary);
   process.stderr.write(`SCENARIO ${name}: one member ${summary.oneSeconds}s, two members ${summary.twoSeconds}s, ratio ${summary.twoOverOne}\n`);
 }
