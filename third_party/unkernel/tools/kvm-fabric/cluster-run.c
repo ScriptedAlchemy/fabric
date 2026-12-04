@@ -16,7 +16,9 @@
 #include <unistd.h>
 
 /* Both connected streams are supplied by the authenticated fabric link launcher. */
-enum { RAM_LINK = 3, CONTROL = 4, NCPU = 40, SPLIT = 20 };
+enum { RAM_LINK = 3, CONTROL = 4, NCPU = 40, SPLIT = 20, CONTROL_VERSION = 3 };
+static const uint64_t primary_cpu_mask = (UINT64_C(1) << SPLIT) - 1;
+static const uint64_t peer_cpu_mask = ((UINT64_C(1) << NCPU) - 1) ^ ((UINT64_C(1) << SPLIT) - 1);
 enum operation { READY = 1, START, AFFINITY, SGI, TLBI, UART, STOP, REPLY };
 struct frame {
     uint64_t op, a, b, c, d;
@@ -215,11 +217,19 @@ static void *receive(void *unused) {
                 die("invalid PSCI affinity");
             r = (int64_t)local_affinity(f.a, f.b);
             break;
-        case SGI:
-            if (f.a >= NCPU || !local(f.a) || f.b >= 16)
+        case SGI: {
+            uint64_t remote_targets = f.a;
+            if (!remote_targets || (remote_targets & ~(primary ? primary_cpu_mask : peer_cpu_mask)) || f.b >= 16) {
+                errno = EPROTO;
                 die("invalid SGI");
-            board_check(fabric_sgi_raise(&sgi, f.a, f.b), "receive SGI");
+            }
+            while (remote_targets) {
+                unsigned cpu = __builtin_ctzll(remote_targets);
+                board_check(fabric_sgi_raise(&sgi, cpu, f.b), "receive SGI");
+                remote_targets &= remote_targets - 1;
+            }
             break;
+        }
         case TLBI:
             if (fabric_tlbi_invalidate(&tlbi) < 0)
                 die("remote TLBI");
@@ -241,11 +251,13 @@ static void *receive(void *unused) {
     return NULL;
 }
 
-static int deliver(void *unused, unsigned target, unsigned irq) {
-    (void)unused;
+static int deliver(void *context, unsigned target, unsigned irq) {
+    struct frame *remote = context;
     if (local(target))
         return fabric_sgi_raise(&sgi, target, irq);
-    return (int)call((struct frame){SGI, target, irq, 0, 0});
+    remote->a |= UINT64_C(1) << target;
+    remote->b = irq;
+    return 0;
 }
 
 static void mmio(struct fabric_vcpu *cpu) {
@@ -264,9 +276,12 @@ static void mmio(struct fabric_vcpu *cpu) {
             die("unknown guest Fabric protocol");
         }
         atomic_fetch_or(&guest_features, (unsigned)val & 0xff);
-    } else if (addr == FABRIC_PV_BASE && wr && len == 8)
-        board_check(fabric_sgi_send(val, mpidrs, NCPU, deliver, NULL), "route SGI");
-    else if (addr == FABRIC_SGI_ACK && !wr && len == 4) {
+    } else if (addr == FABRIC_PV_BASE && wr && len == 8) {
+        struct frame remote = {.op = SGI};
+        board_check(fabric_sgi_send(val, mpidrs, NCPU, deliver, &remote), "route SGI");
+        if (remote.a)
+            call(remote);
+    } else if (addr == FABRIC_SGI_ACK && !wr && len == 4) {
         uint32_t bits;
         board_check(fabric_sgi_read(&sgi, cpu->id, &bits), "drain SGIs");
         val = bits;
@@ -343,6 +358,13 @@ int main(int argc, char **argv) {
         return 2;
     size_t bytes = (size_t)mib << 20;
     ram_end = FABRIC_RAM_BASE + bytes;
+    const char *numa_mode = getenv("FABRIC_KVM_NUMA");
+    bool use_numa = numa_mode && !strcmp(numa_mode, "1");
+    if (use_numa && mib < 256) {
+        fprintf(stderr, "NUMA requires at least 256 MiB of guest RAM\n");
+        return 2;
+    }
+    struct fabric_board_numa numa = {.primary_cpus = SPLIT, .primary_bytes = bytes / 2};
     if (fabric_kvm_open(&vm) < 0 || fabric_kvm_forward_psci(&vm) < 0)
         die("KVM/PSCI");
     int gic = fabric_gic_create(vm.vm_fd, NCPU + 1);
@@ -363,18 +385,19 @@ int main(int argc, char **argv) {
     fprintf(stderr, "counter Hz=%lu uncertainty=%lu ticks\n", (unsigned long)clock.frequency_hz,
             (unsigned long)clock.uncertainty_ticks);
     struct fabric_coherence *memory;
-    if (fabric_coherence_open(&memory, vm.vm_fd, 0, FABRIC_RAM_BASE, bytes, RAM_LINK, primary) < 0)
+    size_t primary_bytes = use_numa ? numa.primary_bytes : bytes;
+    if (fabric_coherence_open(&memory, vm.vm_fd, 0, FABRIC_RAM_BASE, bytes, primary_bytes, RAM_LINK, primary) < 0)
         die("coherent RAM");
     struct fabric_board_boot board = {0};
     if (primary)
         board_check(fabric_board_load(fabric_coherence_ram(memory), bytes, argv[2],
                                       !strcmp(argv[3], "-") ? NULL : argv[3], argv[5], mpidrs, NCPU,
-                                      NCPU + 1, &board),
+                                      NCPU + 1, use_numa ? &numa : NULL, &board),
                     "load native guest");
-    struct frame f = {READY, NCPU, mib, primary, 2};
+    struct frame f = {READY, NCPU, mib, primary, CONTROL_VERSION};
     transfer(&f, true);
     transfer(&f, false);
-    if (f.op != READY || f.a != NCPU || f.b != mib || f.c != !primary || f.d != 2) {
+    if (f.op != READY || f.a != NCPU || f.b != mib || f.c != !primary || f.d != CONTROL_VERSION) {
         errno = EPROTO;
         die("peer layout");
     }

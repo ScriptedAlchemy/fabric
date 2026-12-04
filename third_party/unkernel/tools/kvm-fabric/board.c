@@ -14,6 +14,7 @@
 
 #define MiB (UINT64_C(1) << 20)
 #define FDT_CAPACITY (64 * 1024)
+#define NUMA_ALIGNMENT (64 * 1024)
 #define GICR_SIZE_PER_CPU UINT64_C(0x20000)
 #define MPIDR_AFFINITY UINT64_C(0xff00ffffff)
 
@@ -46,7 +47,8 @@ static bool valid_cpu_count(unsigned count) {
 }
 
 static int make_dtb(void *dtb, size_t ram_size, const uint64_t *mpidrs,
-                    unsigned cpus, unsigned redistributors, const char *cmdline, uint64_t initrd, size_t initrd_size) {
+                    unsigned cpus, unsigned redistributors, const struct fabric_board_numa *numa,
+                    const char *cmdline, uint64_t initrd, size_t initrd_size) {
     char name[64];
     /* Write sequentially: node offsets never become stale when properties are added. */
 #define FDT(expr) do { if ((expr) < 0) return -ENOSPC; } while (0)
@@ -68,11 +70,30 @@ static int make_dtb(void *dtb, size_t ram_size, const uint64_t *mpidrs,
     }
     FDT(fdt_end_node(dtb));
 
-    FDT(fdt_begin_node(dtb, "memory@40000000"));
-    FDT(fdt_property_string(dtb, "device_type", "memory"));
-    const fdt64_t mem[] = { cpu_to_fdt64(FABRIC_RAM_BASE), cpu_to_fdt64(ram_size) };
-    FDT(fdt_property(dtb, "reg", mem, sizeof(mem)));
-    FDT(fdt_end_node(dtb));
+    unsigned memory_nodes = numa ? 2 : 1;
+    uint64_t first_size = numa ? numa->primary_bytes : ram_size;
+    uint64_t memory_base = FABRIC_RAM_BASE;
+    for (unsigned i = 0; i < memory_nodes; ++i) {
+        uint64_t size = i ? ram_size - first_size : first_size;
+        snprintf(name, sizeof(name), "memory@%llx", (unsigned long long)memory_base);
+        FDT(fdt_begin_node(dtb, name));
+        FDT(fdt_property_string(dtb, "device_type", "memory"));
+        const fdt64_t reg[] = { cpu_to_fdt64(memory_base), cpu_to_fdt64(size) };
+        FDT(fdt_property(dtb, "reg", reg, sizeof(reg)));
+        if (numa) FDT(fdt_property_u32(dtb, "numa-node-id", i));
+        FDT(fdt_end_node(dtb));
+        memory_base += size;
+    }
+    if (numa) {
+        const fdt32_t distance[] = { 0, 0, cpu_to_fdt32(10),
+                                      0, cpu_to_fdt32(1), cpu_to_fdt32(40),
+                                      cpu_to_fdt32(1), 0, cpu_to_fdt32(40),
+                                      cpu_to_fdt32(1), cpu_to_fdt32(1), cpu_to_fdt32(10) };
+        FDT(fdt_begin_node(dtb, "distance-map"));
+        FDT(fdt_property_string(dtb, "compatible", "numa-distance-map-v1"));
+        FDT(fdt_property(dtb, "distance-matrix", distance, sizeof(distance)));
+        FDT(fdt_end_node(dtb));
+    }
 
     FDT(fdt_begin_node(dtb, "cpus"));
     FDT(fdt_property_u32(dtb, "#address-cells", 2));
@@ -87,6 +108,7 @@ static int make_dtb(void *dtb, size_t ram_size, const uint64_t *mpidrs,
         FDT(fdt_property_string(dtb, "compatible", "arm,arm-v8"));
         FDT(fdt_property_string(dtb, "enable-method", "psci"));
         FDT(fdt_property_u64(dtb, "reg", id));
+        if (numa) FDT(fdt_property_u32(dtb, "numa-node-id", i >= numa->primary_cpus));
         FDT(fdt_end_node(dtb));
     }
     FDT(fdt_end_node(dtb));
@@ -153,9 +175,15 @@ static uint64_t read_le64(const unsigned char *buf) {
 int fabric_board_load(void *ram, size_t ram_size, const char *kernel,
                       const char *initrd, const char *bootargs,
                       const uint64_t *mpidrs, unsigned ncpus, unsigned redistributors,
+                      const struct fabric_board_numa *numa,
                       struct fabric_board_boot *out) {
     if (!ram || !kernel || !mpidrs || !out || (!ncpus || ncpus > redistributors || !valid_cpu_count(redistributors)) ||
         ram_size > UINT64_MAX - FABRIC_RAM_BASE) return -EINVAL;
+    if (numa && (!numa->primary_cpus || numa->primary_cpus >= ncpus ||
+                 !numa->primary_bytes || numa->primary_bytes >= ram_size ||
+                 numa->primary_bytes % NUMA_ALIGNMENT || ram_size % NUMA_ALIGNMENT)) return -EINVAL;
+    /* The primary stages the boot artifacts before any guest CPU can demand pages from its peer. */
+    size_t boot_ram = numa ? numa->primary_bytes : ram_size;
     uint8_t hdr[64];
     size_t file_size, initrd_size = 0;
     int fd = open_image(kernel, &file_size);
@@ -167,25 +195,25 @@ int fabric_board_load(void *ram, size_t ram_size, const char *kernel,
     uint64_t offset = read_le64(hdr + 8), image_size = read_le64(hdr + 16);
     if (!image_size) { close(fd); return -ENOEXEC; }
     uint64_t span = image_size > file_size ? image_size : file_size;
-    if (offset > ram_size || span > ram_size - offset) { close(fd); return -ENOSPC; }
+    if (offset > boot_ram || span > boot_ram - offset) { close(fd); return -ENOSPC; }
     memcpy((uint8_t *)ram + offset, hdr, sizeof(hdr));
     err = read_bytes(fd, (uint8_t *)ram + offset + sizeof(hdr), file_size - sizeof(hdr));
     close(fd);
     if (err) return err;
 
     uint64_t dt = (offset + span + 7) & ~UINT64_C(7);
-    if (dt > ram_size || FDT_CAPACITY > ram_size - dt) return -ENOSPC;
+    if (dt > boot_ram || FDT_CAPACITY > boot_ram - dt) return -ENOSPC;
     uint64_t rd = (dt + FDT_CAPACITY + 2 * MiB - 1) & ~(2 * MiB - 1);
     if (initrd) {
         fd = open_image(initrd, &initrd_size);
         if (fd < 0) return fd;
-        if (rd > ram_size || initrd_size > ram_size - rd ||
+        if (rd > boot_ram || initrd_size > boot_ram - rd ||
             rd + initrd_size > 32 * 1024 * MiB) err = -ENOSPC;
         else err = read_bytes(fd, (uint8_t *)ram + rd, initrd_size);
         close(fd);
         if (err) return err;
     }
-    err = make_dtb((uint8_t *)ram + dt, ram_size, mpidrs, ncpus, redistributors,
+    err = make_dtb((uint8_t *)ram + dt, ram_size, mpidrs, ncpus, redistributors, numa,
                    bootargs ? bootargs : "console=ttyAMA0", FABRIC_RAM_BASE + rd, initrd_size);
     if (err) return err;
     out->entry = FABRIC_RAM_BASE + offset;

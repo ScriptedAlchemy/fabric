@@ -49,6 +49,10 @@ python3 demos/cluster/native-kvm-pair.py \
 
 Use each provider's actual interface, port and GID index. The terminal receives guest output directly. Ctrl+C goes to the guest in interactive mode, Ctrl+] disconnects, and `poweroff -f` stops both fragments. For a noninteractive run use `--command 'cat /sys/devices/system/cpu/online'`. Its exit status propagates to the caller. Optional LZ4 page compression negotiates per pair with `--compression lz4`. The default is raw transmission.
 
+Use `--numa` or `kvmPair.numa: true` to expose two NUMA nodes to the guest. CPUs 0–19 and the first half of guest RAM start on the primary. CPUs 20–39 and the second half start on the peer. Linux applies its own CPU scheduling and local memory allocation, and both nodes keep access to all guest RAM. NUMA mode needs at least 256 MiB of guest RAM and a kernel built with `CONFIG_NUMA`. Verify the CPU lists and distances under `/sys/devices/system/node/` after boot.
+
+Use `--rdma-poll-us 40` or `kvmPair.rdmaPollUs: 40` to poll briefly for RDMA completions before blocking. Polling trades host CPU time for faster notification. Vary polling and NUMA independently when comparing runs.
+
 ## Execution and coherence
 
 Linux PSCI requests start each CPU on its owner. The guest GIC hook forwards interprocessor interrupts, and a private maintenance vCPU on each member completes remote stage-1 translation invalidations. KVM clock offset calibration aligns the virtual counter at startup. Longer-term clock drift is unmeasured. Both machines use the same guest physical addresses. The shmem pager allows concurrent read replicas when both sides support write-protect mode. A writer must acquire exclusive ownership and invalidate all remote readers first. The protocol fences the worker on a failed or invalid memory stream.

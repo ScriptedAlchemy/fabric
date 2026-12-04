@@ -23,6 +23,11 @@ test("the native pair validates its 20+20 layout and staged boot image before la
   await assert.rejects(runLinuxImage({ ...options, kernel: "https://invalid.example/Image" }), /staged paths/);
   await assert.rejects(runLinuxImage({ ...options, kvmPair: { primary: member } }), /peer needs a controller/);
   await assert.rejects(runLinuxImage({ ...options, kvmPair: { primary: { ...member, gidIndex: -1 }, peer: member } }), /gidIndex/);
+  await assert.rejects(runLinuxImage({ ...options, kvmPair: { ...options.kvmPair, numa: "yes" } }), /numa must be a boolean/);
+  await assert.rejects(runLinuxImage({ ...options, memoryMiB: 128, kvmPair: { ...options.kvmPair, numa: true } }), /at least 256 MiB/);
+  for (const rdmaPollUs of [-1, 101, 1.5]) {
+    await assert.rejects(runLinuxImage({ ...options, kvmPair: { ...options.kvmPair, rdmaPollUs } }), /rdmaPollUs/);
+  }
 });
 
 test("KVM boots the matching CPU with a read-only raw disk and virtio console", () => {

@@ -39,7 +39,7 @@ struct fabric_coherence {
     void *lz4;
     int (*compress)(const char *, char *, int, int);
     int (*decompress)(const char *, char *, int, int);
-    size_t page, pages, bytes;
+    size_t page, pages, bytes, primary_bytes;
     uint64_t gpa;
     uint32_t slot;
     int vm, stream, uffd, stop;
@@ -324,9 +324,10 @@ static void open_codec(struct fabric_coherence *c)
 
 static int hello(struct fabric_coherence *c, bool primary)
 {
-    uint64_t local[] = {htobe64(UINT64_C(0x4b564d44534d0003)), htobe64(c->gpa),
-        htobe64(c->bytes), htobe64(c->page), htobe64(primary), htobe64(c->read_sharing | (c->compression << 1))};
-    uint64_t other[6];
+    uint64_t local[] = {htobe64(UINT64_C(0x4b564d44534d0004)), htobe64(c->gpa),
+        htobe64(c->bytes), htobe64(c->page), htobe64(primary), htobe64(c->read_sharing | (c->compression << 1)),
+        htobe64(c->primary_bytes)};
+    uint64_t other[sizeof(local) / sizeof(local[0])];
     for (size_t off = 0; off < sizeof(local);) {
         ssize_t n = send(c->stream, (uint8_t *)local + off, sizeof(local)-off, MSG_NOSIGNAL);
         if (n < 0 && errno == EINTR)
@@ -376,11 +377,11 @@ static int cleanup(struct fabric_coherence *c)
 }
 
 int fabric_coherence_open(struct fabric_coherence **out, int vm, uint32_t slot,
-                          uint64_t gpa, size_t bytes, int socket, bool primary)
+                          uint64_t gpa, size_t bytes, size_t primary_bytes, int socket, bool primary)
 {
     long page = sysconf(_SC_PAGESIZE);
     if (!out || vm < 0 || socket < 0 || page <= 0 || !bytes || bytes % page ||
-        gpa % page || bytes > UINT64_MAX - gpa || bytes / page > UINT32_MAX)
+        gpa % page || primary_bytes > bytes || primary_bytes % page || bytes > UINT64_MAX - gpa || bytes / page > UINT32_MAX)
         return fail(EINVAL);
     *out = NULL;
     struct fabric_coherence *c = calloc(1, sizeof(*c));
@@ -392,6 +393,7 @@ int fabric_coherence_open(struct fabric_coherence **out, int vm, uint32_t slot,
     c->primary = primary;
     c->gpa = gpa;
     c->bytes = bytes;
+    c->primary_bytes = primary_bytes;
     c->page = c->stats.page_size = (size_t)page;
     c->pages = bytes / page;
     c->stream = fcntl(socket, F_DUPFD_CLOEXEC, 0);
@@ -401,8 +403,11 @@ int fabric_coherence_open(struct fabric_coherence **out, int vm, uint32_t slot,
     c->location = calloc(c->pages, sizeof(*c->location));
     if (!c->location)
         goto error;
+    size_t split = primary_bytes / c->page;
     if (primary)
-        memset(c->location, OWNED, c->pages);
+        memset(c->location, OWNED, split);
+    else
+        memset(c->location + split, OWNED, c->pages - split);
     int backing = memfd_create("kvm-fabric-ram", MFD_CLOEXEC);
     if (backing < 0)
         goto error;

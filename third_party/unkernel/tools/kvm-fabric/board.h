@@ -27,9 +27,15 @@ struct fabric_board_boot {
     uint64_t dtb;
 };
 
+struct fabric_board_numa {
+    unsigned primary_cpus;
+    size_t primary_bytes;
+};
+
 int fabric_board_load(void *ram, size_t ram_size, const char *kernel,
                       const char *initrd, const char *bootargs,
                       const uint64_t *mpidrs, unsigned ncpus, unsigned redistributors,
+                      const struct fabric_board_numa *numa,
                       struct fabric_board_boot *out);
 int fabric_gic_create(int vm_fd, unsigned ncpus);
 int fabric_gic_init(int gic_fd);
