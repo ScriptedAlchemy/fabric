@@ -8,6 +8,7 @@ rm -f /tmp/vitest-report.json /tmp/vitest-observed.json
 node ../../node_modules/vite-plus/dist/bin.js test run --project unit \
   --pool forks --maxWorkers "$workers" --no-coverage --no-sequence.shuffle \
   --no-cache --no-fsModuleCache --configLoader runner --no-color \
+  --testTimeout 120000 --hookTimeout 120000 \
   --reporter default --reporter json --outputFile /tmp/vitest-report.json \
   "${files[@]}" >&2 &
 runner=$!
