@@ -1,0 +1,27 @@
+{
+  "scope": "Two physical ARM64 Spark hosts, KVM on each, direct ConnectX RoCEv2 via rdma-link on 10.203.0.1 and 10.203.0.2. Bare-metal guest correctness stress.",
+  "method": "20 guest vCPUs per member run the same AArch64 program. Every vCPU waits for the opposite member to enter guest code, verifies its MPIDR and atomically increments the same word 128 times with LDAXR/STLXR. The two leader vCPUs also alternate 32 stores on that same page. Each member independently verifies the final counter is 5120 and the alternating sequence is 32. All workers and bridges exited zero in every run.",
+  "kernelSha256": "03ac695d130fe3b84d74a99197111c3602e1b0560f947538e6681febde548ce7",
+  "kernelDescription": "The 208 guest instruction bytes at fabric_vcpu_probe_start..fabric_vcpu_probe_end in the executed AArch64 ELF.",
+  "pageBytes": 65536,
+  "guestMemoryBytes": 2097152,
+  "hostKernel": "7.0.0-1025-nvidia-64k",
+  "device": "rocep1s0f1 port 1 GID index 5",
+  "memberOrder": [
+    "primary",
+    "peer"
+  ],
+  "runs": [
+    {"mode": "exclusive", "pagesSent": [166, 163], "pageFaults": [327, 254], "readGrants": [0, 0], "upgrades": [0, 0], "wireBytesSent": [10881656, 10685048]},
+    {"mode": "exclusive", "pagesSent": [64, 61], "pageFaults": [414, 96], "readGrants": [0, 0], "upgrades": [0, 0], "wireBytesSent": [4195352, 3998744]},
+    {"mode": "exclusive", "pagesSent": [76, 72], "pageFaults": [660, 111], "readGrants": [0, 0], "upgrades": [0, 0], "wireBytesSent": [4981968, 4719824]},
+    {"mode": "exclusive", "pagesSent": [261, 258], "pageFaults": [605, 343], "readGrants": [0, 0], "upgrades": [0, 0], "wireBytesSent": [17109096, 16912488]},
+    {"mode": "exclusive", "pagesSent": [210, 207], "pageFaults": [413, 469], "readGrants": [0, 0], "upgrades": [0, 0], "wireBytesSent": [13765944, 13569336]},
+    {"mode": "shared-read", "pagesSent": [177, 222], "pageFaults": [2197, 455], "readGrants": [170, 219], "upgrades": [168, 215], "wireBytesSent": [11606184, 14555304]},
+    {"mode": "shared-read", "pagesSent": [332, 94], "pageFaults": [642, 523], "readGrants": [327, 92], "upgrades": [324, 91], "wireBytesSent": [21764720, 6167168]},
+    {"mode": "shared-read", "pagesSent": [106, 140], "pageFaults": [295, 345], "readGrants": [101, 138], "upgrades": [98, 136], "wireBytesSent": [6950704, 9178936]},
+    {"mode": "shared-read", "pagesSent": [129, 99], "pageFaults": [355, 331], "readGrants": [121, 94], "upgrades": [118, 93], "wireBytesSent": [8457696, 6491632]},
+    {"mode": "shared-read", "pagesSent": [90, 114], "pageFaults": [258, 406], "readGrants": [87, 113], "upgrades": [83, 111], "wireBytesSent": [5901480, 7474344]},
+    {"mode": "exclusive", "pagesSent": [76, 73], "pageFaults": [121, 185], "readGrants": [0, 0], "upgrades": [0, 0], "wireBytesSent": [4981984, 4785376]}
+  ]
+}

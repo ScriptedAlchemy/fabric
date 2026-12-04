@@ -48,7 +48,7 @@ console.log(await machine.capabilities());
 const vm = await machine.boot({ cpus: 4, memoryMiB: 512 });
 ```
 
-The remote ships only a kernel built from the [`third_party/unkernel`](third_party/unkernel) subtree: `build/unkernel.wasm`, or a variant `build-kernel.sh` built, named by `UNKERNEL_KERNEL_FILE`. The build refuses the npm package's stock kernel, and any bundle without the `unkernel.smp-cpus` CPU limit `build-kernel.sh` records. `boot()` reads `unkernel.wasm` from beside the manifest, so the same build works from a directory, an HTTP origin or the browser's service-worker mount. [`demos/fabric/import-machine.mjs`](demos/fabric/import-machine.mjs) runs this against either kind of manifest. `bootNodeMachine()` and `loadNodeRemote()` remain as shorthands. Rsbuild emits CommonJS for the Node remote. The browser remote is an ES module container, so a standard consumer `import()`s it and preloads its module chunks with `modulepreload`, each resolved from the entry's URL. Both remotes share the Unkernel SDK at its exact version and fall back to their bundled copy.
+The remote ships only a kernel built from the [`third_party/unkernel`](third_party/unkernel) subtree: `build/unkernel.wasm`, or a variant `build-kernel.sh` built, named by `UNKERNEL_KERNEL_FILE`. The build refuses the npm package's stock kernel, and any bundle without the `unkernel.smp-cpus` CPU limit `build-kernel.sh` records. `boot()` loads its kernel from beside the manifest. For the bundled multicore guest, Rsbuild prepares and compresses the SMP variant once, so the same build works from a directory, an HTTP origin or the browser's service-worker mount. [`demos/fabric/import-machine.mjs`](demos/fabric/import-machine.mjs) runs this against either kind of manifest. `bootNodeMachine()` and `loadNodeRemote()` remain as shorthands. Rsbuild emits CommonJS for the Node remote. The browser remote is an ES module container, so a standard consumer `import()`s it and preloads its module chunks with `modulepreload`, each resolved from the entry's URL. Both remotes share the Unkernel SDK at its exact version and fall back to their bundled copy.
 
 A publisher can also expose a startup module, a saved machine, or a compute provider. The independent Python and Node remotes demonstrate all three service lifecycles on Node and in a browser. The layout example registers each physical machine separately and runs independent jobs across the available providers. [Build and run the examples](demos/services/README.md).
 
@@ -57,7 +57,7 @@ The Omarchy remote runs the 4.5.0 ARM64 installer shell in Node or Chromium and 
 
 ### Boot a native Linux image on one host
 
-A Node consumer can import the same machine remote and call `runLinuxImage` to boot a hardware VM on the importing host. Apple Silicon uses the signed Virtualization.framework helper packaged by `npm run build:native`. ARM64 or x86-64 Linux uses the matching `qemu-system-aarch64` or `qemu-system-x86_64`, util-linux `setpriv`, and a readable/writable `/dev/kvm`. Supply a Linux kernel for the host architecture with virtio console support. The root disk, if supplied, is a read-only raw image. Browser and distributed guests use the existing Wasm `boot` API.
+A Node consumer can import the same machine remote and call `runLinuxImage` to boot a hardware VM on the importing host. Apple Silicon uses the signed Virtualization.framework helper packaged by `npm run build:native`. ARM64 or x86-64 Linux uses the matching `qemu-system-aarch64` or `qemu-system-x86_64`, util-linux `setpriv`, and a readable/writable `/dev/kvm`. Supply a Linux kernel for the host architecture with virtio console support. The root disk, if supplied, is a read-only raw image. The Wasm `boot` API also supports browser execution and distributed guests.
 
 ```js
 const guest = await machine.runLinuxImage({
@@ -85,6 +85,31 @@ The same ARM64 LinuxKit 6.12.76 kernel booted through this API on an M1 Ultra (V
 A live guest has one kernel execution model. Unkernel's portable kernel is compiled to Wasm and executes ARM64 user programs through its instruction translator. A hardware VM boots an architecture-specific Linux kernel and lets its vCPUs execute guest instructions directly. The two backends can share application binaries and read-only filesystems when the guest ABI and drivers match. Their CPU registers, page tables and snapshot formats differ.
 
 A distributed native ARM64 backend would need a common virtual board, one owner for each running vCPU, cross-host interrupt and timer delivery, and host-enforced page revocation before transferring write access. A browser contributing a vCPU to that same guest would also need to emulate the board's privileged ARM64 state. Federation can discover and negotiate those capabilities. The current remote exposes hardware boot on one host and coherent multi-member boot through Wasm. For a working example of those responsibilities on x86 see [GiantVM's vCPU threads](https://github.com/GiantVM/GVM-qemu/blob/da3f3b05d23b/accel/kvm/kvm-accel-ops.c) and [distributed page ownership](https://github.com/GiantVM/GVM-kernel/blob/46e1874790e0/arch/x86/kvm/ivy.c).
+
+### Boot one native guest on two ARM64 hosts
+
+A Linux shell or agent in this experimental guest sees one process tree, one initramfs filesystem and 40 CPUs. Two ARM64 Linux KVM providers each execute 20 vCPUs. The guest scheduler places ordinary child processes. Each provider needs the native monitor and a working RDMA link. Prepare the hosts and patched guest kernel using the [native KVM guide](third_party/unkernel/tools/kvm-fabric/README.md).
+
+From a Node consumer that has already imported the machine remote:
+
+```js
+const member = alias => ({
+  controller: `ssh -T ${alias}`, directory: "/opt/fabric",
+  device: "rocep1s0f1", port: 1, gidIndex: 5,
+});
+const guest = await machine.runLinuxImage({
+  kvmPair: { primary: member("spark-a"), peer: member("spark-b") },
+  kernel: "Image", initrd: "shell.cpio.gz", memoryMiB: 256,
+  readyText: "FABRIC_SHELL_READY", onConsole: bytes => process.stdout.write(bytes),
+});
+await guest.ready;
+await guest.write("cat /sys/devices/system/cpu/online; uname -sm\n");
+// Other commands use the same shell until the guest shuts down.
+await guest.write("poweroff -f\n");
+await guest.exited;
+```
+
+The controller and device settings come from the operator. The two authenticated management commands establish the links, and the direct RDMA connections carry pages, interrupts and VM control. Image paths resolve on the primary. The current native board supports an initramfs root and serial console. General-purpose disk-backed builds, native Mac membership, and restoring a live native pair still require additional work. CPU 0 stays online to receive console interrupts. In the [matched unpinned trial](demos/cluster/results/native-kvm-unpinned-hash.json), Linux placed workers on both hosts, but 160 short hash invocations took a median 20.39 s on the pair and 0.07 s on a single Spark. Optional page compression is off by default. The [compression trial](demos/cluster/results/native-kvm-page-compression.json) ended before it could establish a speed or bandwidth improvement.
 
 ### Import and compute
 

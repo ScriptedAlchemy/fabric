@@ -15,6 +15,16 @@ test("native images reject distributed options before any host or image lookup",
   await assert.rejects(runLinuxImage({ kernel: "missing", signal }), error => error === signal.reason);
 });
 
+test("the native pair validates its 20+20 layout and staged boot image before launching", async () => {
+  const member = { controller: "ssh -T test", directory: "/opt/fabric", device: "test0" };
+  const options = { kernel: "Image", kvmPair: { primary: member, peer: member } };
+  await assert.rejects(runLinuxImage({ ...options, cpus: 20 }), /40 vCPUs/);
+  await assert.rejects(runLinuxImage({ ...options, root: "disk" }), /initramfs/);
+  await assert.rejects(runLinuxImage({ ...options, kernel: "https://invalid.example/Image" }), /staged paths/);
+  await assert.rejects(runLinuxImage({ ...options, kvmPair: { primary: member } }), /peer needs a controller/);
+  await assert.rejects(runLinuxImage({ ...options, kvmPair: { primary: { ...member, gidIndex: -1 }, peer: member } }), /gidIndex/);
+});
+
 test("KVM boots the matching CPU with a read-only raw disk and virtio console", () => {
   for (const [arch, machine] of [["x64", "q35"], ["arm64", "virt,gic-version=host"]]) {
     const path = "/tmp/image,ro=off";

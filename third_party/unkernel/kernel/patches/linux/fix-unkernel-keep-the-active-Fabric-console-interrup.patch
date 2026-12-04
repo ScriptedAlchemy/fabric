@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ScriptedAlchemy <25274700+ScriptedAlchemy@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 14:55:11 -0800
+Subject: [PATCH] fix(unkernel): keep the active Fabric console interrupt CPU
+ online
+
+---
+ drivers/irqchip/irq-gic-v3.c | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/irqchip/irq-gic-v3.c b/drivers/irqchip/irq-gic-v3.c
+--- a/drivers/irqchip/irq-gic-v3.c
++++ b/drivers/irqchip/irq-gic-v3.c
+@@ -1601,6 +1601,14 @@ static void fabric_uart_unmask(struct irq_data *d)
+ 	writel(1, fabric_sgi_doorbell + 0x20);
+ }
+ 
++static int fabric_uart_cpu_down(unsigned int cpu)
++{
++	if (cpu)
++		return 0;
++	pr_info_once("CPU0 must stay online to deliver the Fabric console interrupt\n");
++	return -EBUSY;
++}
++
+ static struct irq_chip fabric_uart_chip = {
+ 	.name = "Fabric-PL011",
+ 	.irq_mask = fabric_uart_mask,
+@@ -2351,8 +2359,13 @@ static int __init gic_of_init(struct device_node *node, struct device_node *pare
+ #ifdef CONFIG_ARM64
+ 	if (fabric_sgi_doorbell)
+ 		writel(0x46420101, fabric_sgi_doorbell + 0x18);
+-	if (fabric_uart_intid != ~0U)
++	if (fabric_uart_intid != ~0U) {
++		if (IS_ENABLED(CONFIG_HOTPLUG_CPU) &&
++		    cpuhp_setup_state_nocalls(CPUHP_AP_ONLINE_DYN, "irqchip/fabric-uart:online",
++					      NULL, fabric_uart_cpu_down) < 0)
++			panic("Cannot keep the Fabric console interrupt CPU online");
+ 		writel(0x46420104, fabric_sgi_doorbell + 0x18);
++	}
+ #endif
+ 	gic_populate_ppi_partitions(node);
+ 

@@ -54,7 +54,7 @@ export async function boot(kernel, { cpus, onlineCpus, ...options } = {}) {
     cpus ??= availableParallelism();
     if (kernel === undefined && __UNKERNEL_BUNDLED_CPU_LIMIT__) cpus = Math.min(cpus, __UNKERNEL_BUNDLED_CPU_LIMIT__);
   }
-  kernel ??= await readAsset("unkernel.wasm");
+  kernel ??= await readAsset(cpus > 1 && onlineCpus === undefined && !options.restore ? __UNKERNEL_BUNDLED_SMP_ASSET__ : "unkernel.wasm");
   if (onlineCpus === undefined) {
     if (!options.restore) return createKernel({ ...options, kernel, worker: true, cpus });
     if (!(kernel instanceof WebAssembly.Module)) kernel = await loadBytes(kernel);

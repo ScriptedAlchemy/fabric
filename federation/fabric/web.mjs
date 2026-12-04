@@ -19,7 +19,7 @@ export async function boot(kernel, { cpus, ...options } = {}) {
     cpus ??= globalThis.navigator?.hardwareConcurrency ?? 1;
     if (kernel === undefined && __UNKERNEL_BUNDLED_CPU_LIMIT__) cpus = Math.min(cpus, __UNKERNEL_BUNDLED_CPU_LIMIT__);
   }
-  return createKernel({ ...options, kernel: kernel ?? new URL("unkernel.wasm", __webpack_public_path__), worker: true, cpus });
+  return createKernel({ ...options, kernel: kernel ?? new URL(cpus > 1 && !options.restore ? __UNKERNEL_BUNDLED_SMP_ASSET__ : "unkernel.wasm", __webpack_public_path__), worker: true, cpus });
 }
 
 export function remoteBase() { return new URL(__webpack_public_path__); }

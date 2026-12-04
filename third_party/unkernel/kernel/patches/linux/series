@@ -39,3 +39,7 @@ wasm-kwserial-serial-ports-of-the-JavaScript-host.patch
 wasm-kwbt-a-Bluetooth-HCI-transport-to-the-JavaScrip.patch
 wasm-kwusb-a-USB-host-controller-served-by-the-JavaS.patch
 wasm-add-kw_defconfig.patch
+feat-unkernel-route-ARM64-guest-IPIs-across-KVM-prov.patch
+fix-unkernel-complete-TLB-invalidations-across-ARM64.patch
+fix-unkernel-deliver-the-PL011-interrupt-across-the-.patch
+fix-unkernel-keep-the-active-Fabric-console-interrup.patch

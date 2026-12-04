@@ -1,0 +1,65 @@
+{
+  "scope": "Functional Pilevisor ARM64 Linux boot on two QEMU TCG boards on one Apple M1 Ultra host, plus hardware KVM capability checks on both physical Sparks. No cross-Spark native execution or throughput comparison was performed.",
+  "upstream": "https://github.com/k-mrm/Pilevisor/tree/f2cac59db6c54ebff45e4ebb39d8b8cfacbf53e4",
+  "kernelSha256": "36c857728c7b8b7c323ecabc7118721cbca92475766340faf7c901863ded3c20",
+  "stockInitrdSha256": "1d34d51c50ffec842460f0e2ba9cf3768262eec404a0a9ffd94e1bf9bc5cbb6b",
+  "method": [
+    "Built the pinned, unmodified hypervisor as primary and secondary images in a disposable Debian arm64 container. The primary embeds the bundled prebuilt Linux 5.19.0-rc8+ kernel. Used make -j4, running vmm-boot.img then vmm.img serially. The QEMU variable was qemu-system-aarch64 -nic none for the make-time dummy DTB, and GCC 14 used -fpermissive -fno-pie -fno-stack-protector to build the old C source. The Makefile embeds upstream guest/virta.dtb.",
+    "Ran QEMU 10.0.13 twice with -accel tcg,thread=multi -cpu cortex-a72 -machine virt,gic-version=3,virtualization=on -smp 4 -m 1G -global virtio-mmio.force-legacy=false. Connected two virtio-net-device interfaces on virtio-mmio-bus.0 through QEMU socket netdev listen/connect over isolated loopback. The worker was started first. Each board logged its own UART output. One Linux guest received four vCPUs and 512 MiB from each board.",
+    "Stock initramfs booted to the console. For the shared-counter boot, compiled demos/pilevisor/shared-counter.c with the native arm64 gcc in rust:1.100.0-bookworm, -O2 -static -march=armv8-a -mno-outline-atomics. Replaced the input initramfs with a newc archive containing /dev/console, the static probe as /sbin/init and init linked to sbin/init. Zero-padded to the original length for the embedded DTB. Rebuilt the primary image and repeated the two-board boot. Also verified identical guest kernel and probe on a single ordinary 8-vCPU QEMU virt board.",
+    "On each physical Spark, probed the current KVM device with KVM_GET_API_VERSION, KVM_CREATE_VM and KVM_CHECK_EXTENSION(240) on both the system and new VM fds. SSH session user lacked device access on both; a scoped sudo -n check succeeded. Closed the empty VMs immediately. No host configuration changes."
+  ],
+  "stockBoot": [
+    {
+      "boardLog": "primary.log",
+      "line": "nr_nodes: 2 nr_vcpus: 8"
+    },
+    {
+      "boardLog": "primary.log",
+      "line": "[    5.891027] SMP: Total of 8 processors activated."
+    },
+    {
+      "boardLog": "primary.log",
+      "line": "Please press Enter to activate this console."
+    }
+  ],
+  "sharedCounter": [
+    {
+      "boardLog": "proof-primary.log",
+      "line": "PILEVISOR_WORKER cpu=0 pid=61 increments=128"
+    },
+    {
+      "boardLog": "proof-worker.log",
+      "line": "PILEVISOR_WORKER cpu=4 pid=62 increments=128"
+    },
+    {
+      "boardLog": "proof-primary.log",
+      "line": "PILEVISOR_COUNTER count=256 expected=256 result=PASS"
+    }
+  ],
+  "control": {
+    "boardLog": "control.log",
+    "line": "PILEVISOR_COUNTER count=256 expected=256 result=PASS"
+  },
+  "sparks": [
+    {
+      "name": "node-beta",
+      "arch": "aarch64",
+      "kernel": "7.0.0-1025-nvidia-64k",
+      "kvmApiVersion": 12,
+      "createVM": true,
+      "systemKvmCapArmEl2": 0,
+      "vmKvmCapArmEl2": 0
+    },
+    {
+      "name": "node-alpha",
+      "arch": "aarch64",
+      "kernel": "7.0.0-1025-nvidia-64k",
+      "kvmApiVersion": 12,
+      "createVM": true,
+      "systemKvmCapArmEl2": 0,
+      "vmKvmCapArmEl2": 0
+    }
+  ],
+  "limits": "Each worker checked its pinned CPU, incremented one MAP_SHARED anonymous atomic 128 times and exited. The parent waited for both and checked the total. This does not prove overlapping increments, arbitrary guest memory-order correctness, hardware acceleration or 40-core scaling. The guest emitted RCU stall diagnostics during the TCG run."
+}
