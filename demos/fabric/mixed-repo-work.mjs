@@ -75,42 +75,15 @@ export function verifyCargoEvents(events, hashes) {
   assert.equal(cold.size, Object.keys(libraries).length, "missing cold Cargo artifact");
 }
 
-/** nativeRoot is a read-only prepared root with /proc, /dev, /sys and private writable tmpfs /tmp already mounted. */
-export async function runMixedRepoWork({ sh, measure }, { fixturePath, nativeRoot } = {}) {
-  if (!fixturePath) throw new Error("Set MF_FIXTURE to the pinned Module Federation runtime fixture");
-  const bytes = await readFile(fixturePath);
-  assert.equal(sha(bytes), fixtureSha, "wrong Module Federation fixture");
-
-  const root = nativeRoot ?? "/buildroot";
-  assert.ok(root.startsWith("/") && root !== "/", "expected a dedicated build root");
-  const run = script => inBuildRoot(script).replace("chroot /buildroot ", () => `chroot ${quote(root)} `);
-  const dir = quote(root + work);
-  if (!nativeRoot) {
-    await sh(`mkdir -p /buildroot
-mount -t ext4 -o ro,noload /dev/wda /buildroot
-for fs in proc dev sys; do mount -o bind /$fs /buildroot/$fs; done
-mount -t tmpfs tmpfs /buildroot/tmp`);
-  }
-  await sh(`test "$(stat -f -c %T ${quote(root + "/tmp")})" = tmpfs && mkdir -m 700 ${dir}`);
-  try {
-    await sh(`cd ${dir}; cat >fixture.tar.gz && echo "${fixtureSha}  fixture.tar.gz" | sha256sum -c - && gzip -dc fixture.tar.gz >fixture.tar`, bytes);
-    await sh(run(`cd /work/rspack
-git_cmd() { git --no-optional-locks -c safe.directory=/work/rspack "$@"; }
-test "$(git_cmd rev-parse HEAD)" = ${rspack} && git_cmd diff --quiet HEAD -- || { echo "Unexpected Rspack checkout" >&2; exit 1; }
-test "$(rustc -V)" = 'rustc 1.102.0-nightly (8eb778d04 2026-11-12)'
-cd ${work}
-mkdir mf
-tar -xf fixture.tar -C mf`));
-    const result = await measure("mixed-repo-build", `set -eu
-cd ${dir}
-stamp() { read -r t rest </proc/uptime; echo "$t"; }
-(stamp >rust.start
+const stamp = 'stamp() { read -r t rest </proc/uptime; echo "$t"; }';
+function timedJob({ run }, job) {
+  if (job === "rust") return `stamp >rust.start
 ${run(cargo)}
 find target -name '*.rlib' -type f -exec sha256sum '{}' \\; >rlibs
 awk '{name=$2; sub(/^.*\\/lib/,"",name); sub(/(-[a-f0-9]+)?[.]rlib$/,"",name); print name,$1}' rlibs >hashes
 LC_ALL=C sort -u hashes >cargo.hash
-stamp >rust.end) >rust.log 2>&1 & rust=$!
-(stamp >mf.start
+stamp >rust.end`;
+  return `stamp >mf.start
 ${run(buildMF)}
 cd mf
 gzip -6 -c <source.tar >source.tar.gz
@@ -120,18 +93,93 @@ test "$(wc -c <runtime.js)" -eq 75385 && test "$(wc -c <roundtrip.tar)" -eq 3686
 bundle=$(sha256sum runtime.js)
 source=$(sha256sum roundtrip.tar)
 printf 'runtime.js %s\\nsource.tar %s\\n' "\${bundle%% *}" "\${source%% *}" >../mf.hash
-stamp >../mf.end) >mf.log 2>&1 & mf=$!
+stamp >../mf.end`;
+}
+
+async function workspace(sh, nativeRoot) {
+  const root = nativeRoot ?? "/buildroot";
+  assert.ok(root.startsWith("/"), "expected a dedicated build root");
+  const run = script => root === "/" ? `sh -ec ${quote(script)}` : inBuildRoot(script).replace("chroot /buildroot ", () => `chroot ${quote(root)} `);
+  const dir = quote(resolve(root, "." + work));
+  if (!nativeRoot) {
+    await sh(`mkdir -p /buildroot
+mount -t ext4 -o ro,noload /dev/wda /buildroot
+for fs in proc dev sys; do mount -o bind /$fs /buildroot/$fs; done
+mount -t tmpfs tmpfs /buildroot/tmp`);
+  }
+  await sh(`test "$(stat -f -c %T ${quote(resolve(root, "tmp"))})" = tmpfs && mkdir -m 700 ${dir}`);
+  return { dir, run, cleanup: () => sh(`rm -rf ${dir}`) };
+}
+
+async function prepareJob(sh, { dir, run }, job, fixturePath) {
+  if (job === "rust") {
+    await sh(run(`cd /work/rspack
+git_cmd() { git --no-optional-locks -c safe.directory=/work/rspack "$@"; }
+test "$(git_cmd rev-parse HEAD)" = ${rspack} && git_cmd diff --quiet HEAD -- || { echo "Unexpected Rspack checkout" >&2; exit 1; }
+test "$(rustc -V)" = 'rustc 1.102.0-nightly (8eb778d04 2026-11-12)'`));
+    return;
+  }
+  if (!fixturePath) throw new Error("Set MF_FIXTURE to the pinned Module Federation runtime fixture");
+  const bytes = await readFile(fixturePath);
+  assert.equal(sha(bytes), fixtureSha, "wrong Module Federation fixture");
+  await sh(`cd ${dir}; cat >fixture.tar.gz && echo "${fixtureSha}  fixture.tar.gz" | sha256sum -c - && gzip -dc fixture.tar.gz >fixture.tar`, bytes);
+  await sh(run(`cd ${work}; mkdir mf; tar -xf fixture.tar -C mf`));
+}
+
+async function checkRust(sh, dir) {
+  const proof = await sh(`cd ${dir}; cat cargo.json; echo CHECKSUMS; cat rlibs`);
+  verifyCargoEvents(...proof.split("\nCHECKSUMS\n"));
+}
+
+/** Prepare one guest per job. The caller owns the VM, the timing barrier and cleanup. */
+export async function prepareMixedRepoJob(sh, job, { nativeRoot, fixturePath } = {}) {
+  assert.ok(job === "mf" || job === "rust", "expected mf or rust");
+  assert.ok(job === "mf" || nativeRoot !== "/", "Rust needs a dedicated prepared root");
+  const ctx = await workspace(sh, nativeRoot);
+  try {
+    await prepareJob(sh, ctx, job, fixturePath);
+    const file = job === "rust" ? "cargo.hash" : "mf.hash";
+    const rows = job === "rust" ? Object.entries(libraries) : expectedRows.slice(-2);
+    return { cleanup: ctx.cleanup,
+      command: `set -eu\ncd ${ctx.dir}\n${stamp}\n(${timedJob(ctx, job)})\nsha256sum ${file} | cut -d' ' -f1`,
+      async verify(digest) {
+        const manifest = await sh(`cd ${ctx.dir}; cat ${file}`);
+        assert.equal(manifest, rows.map(row => row.join(" ")).join("\n"));
+        assert.equal(digest, sha(manifest + "\n"));
+        if (job === "rust") await checkRust(sh, ctx.dir);
+        const clock = await sh(`cd ${ctx.dir}; cat ${job}.start ${job}.end`);
+        const [first, last] = clock.split(/\s+/).map(Number);
+        assert.ok(Number.isFinite(first) && Number.isFinite(last) && last >= first);
+        return { job, seconds: Math.round((last - first) * 100) / 100, artifacts: Object.fromEntries(rows), digest };
+      } };
+  } catch (error) {
+    await ctx.cleanup();
+    throw error;
+  }
+}
+
+/** nativeRoot is a read-only prepared root with /proc, /dev, /sys and private writable tmpfs /tmp already mounted. */
+export async function runMixedRepoWork({ sh, measure }, { fixturePath, nativeRoot } = {}) {
+  assert.notEqual(nativeRoot, "/", "Rust needs a dedicated prepared root");
+  const ctx = await workspace(sh, nativeRoot);
+  try {
+    await prepareJob(sh, ctx, "rust");
+    await prepareJob(sh, ctx, "mf", fixturePath);
+    const result = await measure("mixed-repo-build", `set -eu
+cd ${ctx.dir}
+${stamp}
+(${timedJob(ctx, "rust")}) >rust.log 2>&1 & rust=$!
+(${timedJob(ctx, "mf")}) >mf.log 2>&1 & mf=$!
 status=0; wait "$rust" || status=1; wait "$mf" || status=1
 if [ "$status" -ne 0 ]; then cat rust.log mf.log >&2; exit 1; fi
 cat cargo.hash mf.hash >artifacts
 sha256sum artifacts | cut -d' ' -f1`, { work: "rspack-css-and-mf-runtime" });
-    const receipt = await sh(`cd ${dir}; cat artifacts; echo CLOCK; cat rust.start rust.end mf.start mf.end`);
+    const receipt = await sh(`cd ${ctx.dir}; cat artifacts; echo CLOCK; cat rust.start rust.end mf.start mf.end`);
     const checked = readMixedReceipt(receipt, result.digest);
-    const cargoProof = await sh(`cd ${dir}; cat cargo.json; echo CHECKSUMS; cat rlibs`);
-    verifyCargoEvents(...cargoProof.split("\nCHECKSUMS\n"));
+    await checkRust(sh, ctx.dir);
     return { ...result, ...checked };
   } finally {
-    await sh(`rm -rf ${dir}`);
+    await ctx.cleanup();
   }
 }
 
