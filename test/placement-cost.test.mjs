@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { crc32 } from "node:zlib";
-import { createPlacement, decodePlacement, defaultCoefficients, describeStratum, encodePlacement, legacyPolicyStride as maxMembers, placementLayout, memberIdentities, placementLoop, priceWake, readDecisions, strataCount, stratumOf, writePolicy } from "../federation/fabric/placement.mjs";
+import { createPlacement, decodePlacement, defaultCoefficients, describeStratum, encodePlacement, legacyPolicyStride as maxMembers, placementLayout, memberIdentities, placementLoop, priceWake, readDecisions, spillCost, strataCount, stratumOf, writePolicy } from "../federation/fabric/placement.mjs";
 import { checkGroupOwners, combineOwners, ownerSampler, regionPublisher } from "../federation/fabric/region-owners.mjs";
 import { openPageModel } from "../federation/page-model.mjs";
 
@@ -701,4 +701,19 @@ test("a wide policy prices every eligible member and restores its ordered pair",
   assert.throws(() => placementLayout(memory, exported, members + 1), /Invalid runtime/);
   const fresh = createPlacement({ identities: Array.from({ length: 256 }, (_, i) => "n" + i) });
   assert.equal(fresh.state().pairs.length, 0);
+});
+
+test("spillCost writes each member's wait into a kernel that exports the table", () => {
+  const memory = new WebAssembly.Memory({ initial: 3, maximum: 3, shared: true });
+  assert.equal(spillCost(memory, {}), undefined);
+  const header = new Uint32Array(memory.buffer, 65536, 2), waits = new BigUint64Array(memory.buffer, 65536 + 8, 4);
+  assert.throws(() => spillCost(memory, { kw_fabric_spill_cost: { value: 65536 } }), /spill-cost layout/);
+  header.set([1, 2]);
+  assert.throws(() => spillCost(memory, { kw_fabric_spill_cost: { value: 65544 } }), /spill-cost layout/);
+  // A memory64 kernel exports the address as a BigInt.
+  const spill = spillCost(memory, { kw_fabric_spill_cost: { value: 65536n } });
+  spill.wait(0, 1500.4);
+  spill.wait(1, 7);
+  spill.wait(2, 9);
+  assert.deepEqual([...waits], [1500n, 7n, 0n, 0n]);
 });

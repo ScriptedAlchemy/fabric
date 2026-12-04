@@ -1,0 +1,332 @@
+diff --git a/arch/wasm/Makefile b/arch/wasm/Makefile
+index 374d566cf..c91ab7f7b 100644
+--- a/arch/wasm/Makefile
++++ b/arch/wasm/Makefile
+@@ -45,6 +45,7 @@ LDFLAGS_vmlinux += --export-if-defined=kw_fabric_residency --export-if-defined=k
+ LDFLAGS_vmlinux += --export-if-defined=kw_fabric_residency_table --export-if-defined=kw_fabric_residency_regions
+ LDFLAGS_vmlinux += --export-if-defined=kw_fabric_policy --export-if-defined=kw_fabric_decisions
+ LDFLAGS_vmlinux += --export-if-defined=kw_fabric_members --export-if-defined=kw_fabric_layout --export-if-defined=kw_fabric_shadow_abi
++LDFLAGS_vmlinux += --export-if-defined=kw_fabric_spill_cost
+ LDFLAGS_vmlinux += --export=_end --export=kw_prof
+ LDFLAGS_vmlinux += --export-if-defined=kw_secondary_entry
+ LDFLAGS_vmlinux += --export-if-defined=kw_secondary_resume
+diff --git a/arch/wasm/include/asm/processor.h b/arch/wasm/include/asm/processor.h
+index 3deac386f..9e1a158e7 100644
+--- a/arch/wasm/include/asm/processor.h
++++ b/arch/wasm/include/asm/processor.h
+@@ -48,6 +48,24 @@ bool kw_others_full(int node);
+ void kw_member_tick(int node);
+ extern unsigned int kw_fabric_full_pct;
+ extern unsigned int kw_fabric_full_ms;
++/*
++ * What spreading work over members costs and buys, for kw_spill_check() in
++ * kernel/sched/core.c. The host writes wait_ns once a second and each member
++ * its own busy_ns once a window. The structure fills one 64 KiB unit so that
++ * those writes take nothing else from one member to another.
++ */
++struct kw_fabric_spill_cost {
++	u32 version;	/* 1 */
++	u32 members;	/* entries in each array */
++	u64 wait_ns[KW_FABRIC_MEMBERS];	/* host: how long the member's CPUs have waited for memory from another member */
++	u64 busy_ns[KW_FABRIC_MEMBERS];	/* member: its CPUs' time in tasks and in the kernel, waiting included */
++	u8 rest[65536 - 8 - 16 * KW_FABRIC_MEMBERS];
++};
++extern struct kw_fabric_spill_cost kw_fabric_spill_cost;
++extern bool kw_fabric_adapt;
++void kw_record_spill_hold(void);
++int kw_drain_target(int node);
++void kw_record_drained(void);
+ int kw_record_fork_spill(int cpu);
+ extern u32 kw_fabric_epoch;
+ void kw_record_shadow(bool proposed_move);
+diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
+index f2fe11464..0886c1b95 100644
+--- a/arch/wasm/kernel/process.c
++++ b/arch/wasm/kernel/process.c
+@@ -73,7 +73,7 @@ struct kw_move_stats {
+ 	unsigned long residency_samples, residency_redirects;
+ 	unsigned long shadow_decisions, shadow_proposed_moves;
+ 	unsigned long policy_decisions, policy_redirects, policy_explored, policy_hysteresis;
+-	unsigned long fork_spills, thread_kept, balance_kept, wake_kept, member_left;
++	unsigned long fork_spills, thread_kept, balance_kept, wake_kept, member_left, spill_holds, drained;
+ 	unsigned long unit_refills, unit_fallbacks;
+ 	unsigned long released;		/* user tasks switched out where they may move */
+ 	unsigned long resumed;		/* ... and switched in on their stack's CPU */
+@@ -170,6 +170,29 @@ static int __init kw_fabric_full_ms_setup(char *s)
+ }
+ __setup("kw.fabric_full_ms=", kw_fabric_full_ms_setup);
+ 
++struct kw_fabric_spill_cost kw_fabric_spill_cost __aligned(65536) = { .version = 1, .members = KW_FABRIC_MEMBERS };
++
++/* kw.fabric_adapt=0: a full member stays full however much spreading its work costs. */
++bool kw_fabric_adapt __read_mostly = true;
++
++static int __init kw_fabric_adapt_setup(char *s)
++{
++	return !kstrtobool(s, &kw_fabric_adapt);
++}
++__setup("kw.fabric_adapt=", kw_fabric_adapt_setup);
++
++/* A member measured that spreading cost more than it bought and holds its work. */
++void kw_record_spill_hold(void)
++{
++	this_cpu_inc(kw_move_stats.spill_holds);
++}
++
++/* A task was sent back to the busiest member during a hold. */
++void kw_record_drained(void)
++{
++	this_cpu_inc(kw_move_stats.drained);
++}
++
+ /* A placement found its member full and was free to leave it. */
+ void kw_record_member_left(void)
+ {
+@@ -279,6 +302,8 @@ static int kw_move_show(struct seq_file *m, void *v)
+ 		s.balance_kept += READ_ONCE(c->balance_kept);
+ 		s.wake_kept += READ_ONCE(c->wake_kept);
+ 		s.member_left += READ_ONCE(c->member_left);
++		s.spill_holds += READ_ONCE(c->spill_holds);
++		s.drained += READ_ONCE(c->drained);
+ 		s.unit_refills += READ_ONCE(c->unit_refills);
+ 		s.unit_fallbacks += READ_ONCE(c->unit_fallbacks);
+ 		s.released += READ_ONCE(c->released);
+@@ -301,8 +326,8 @@ static int kw_move_show(struct seq_file *m, void *v)
+ 		seq_printf(m, "%smoved_to_%d %lu", node ? " " : "", node, kw_fabric_moves(node));
+ #endif
+ 	seq_putc(m, '\n');
+-	seq_printf(m, "fork_spills %lu thread_kept %lu balance_kept %lu wake_kept %lu member_left %lu\n", s.fork_spills, s.thread_kept, s.balance_kept,
+-		   s.wake_kept, s.member_left);
++	seq_printf(m, "fork_spills %lu thread_kept %lu balance_kept %lu wake_kept %lu member_left %lu spill_holds %lu drained %lu\n", s.fork_spills, s.thread_kept, s.balance_kept,
++		   s.wake_kept, s.member_left, s.spill_holds, s.drained);
+ 	seq_printf(m, "unit_refills %lu unit_fallbacks %lu\n", s.unit_refills, s.unit_fallbacks);
+ 	return 0;
+ }
+diff --git a/include/linux/mmzone.h b/include/linux/mmzone.h
+index 561b4c6b7..b7f3a6f94 100644
+--- a/include/linux/mmzone.h
++++ b/include/linux/mmzone.h
+@@ -1479,6 +1479,16 @@ typedef struct pglist_data {
+ #ifdef CONFIG_WASM
+ 	/* Fabric: jiffies (never 0) since this member has had more work than it can run, or 0. Written by the member only. */
+ 	unsigned long kw_over_since;
++	/*
++	 * Fabric, kw_spill_check(): when this member next weighs spreading, until
++	 * when it holds its work (never 0, or 0), how its last windows came out
++	 * and the counters it last saw. Written by the member only.
++	 */
++	unsigned long kw_spill_check_at, kw_hold_until;
++	unsigned int kw_spill_bad, kw_spill_good, kw_spill_hold;
++	/* While it holds: the member its tasks go back to, plus one; 0 if it is that member. */
++	int kw_drain_to;
++	u64 kw_seen_wait, kw_seen_busy[MAX_NUMNODES];
+ #endif
+ 	/*
+ 	 * node_zones contains just the zones for THIS node. Not all of the
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+index 672fc6af7..caa25a6f1 100644
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -48,6 +48,7 @@
+ #include <linux/ioprio.h>
+ #include <linux/kallsyms.h>
+ #include <linux/kcov.h>
++#include <linux/kernel_stat.h>
+ #include <linux/kprobes.h>
+ #include <linux/llist_api.h>
+ #include <linux/mmu_context.h>
+@@ -4031,6 +4032,13 @@ static bool kw_member_count(int node)
+ 	} else if (READ_ONCE(NODE_DATA(node)->kw_over_since)) {
+ 		WRITE_ONCE(NODE_DATA(node)->kw_over_since, 0);
+ 	}
++	if (full) {
++		unsigned long hold = READ_ONCE(NODE_DATA(node)->kw_hold_until);
++
++		/* Spreading was measured to cost more than it bought: kw_spill_check(). */
++		if (hold && time_before(jiffies, hold))
++			full = false;
++	}
+ 	if (READ_ONCE(kw_node_full[node]) != full)
+ 		WRITE_ONCE(kw_node_full[node], full);
+ 	return full;
+@@ -4039,10 +4047,117 @@ static bool kw_member_count(int node)
+ #endif
+ }
+ 
++#if defined(CONFIG_WASM) && defined(CONFIG_NUMA)
++#define KW_SPILL_WINDOW		(4 * HZ)
++#define KW_SPILL_WINDOW_NS	((u64)KW_SPILL_WINDOW * (NSEC_PER_SEC / HZ))
++#define KW_SPILL_HOLD_MIN	10	/* seconds */
++#define KW_SPILL_HOLD_MAX	320
++
++/*
++ * Whether spreading pays, measured. A CPU that waits for memory from another
++ * member is accounted as busy, so what the other members really add is their
++ * CPU time less everything any member waited. Spreading pays only while
++ *
++ *	CPU time away from the busiest member > time waited on all members
++ *
++ * Forty CPU-bound processes pass that easily; a build's compilers, which
++ * share the kernel's own state and the page cache, do not, and no count of
++ * runnable tasks tells the two apart. Each member checks once a window.
++ * After two windows that cost more than they bought it holds its work, which
++ * means it does not count as full, for ten seconds and then tries again; the
++ * hold doubles up to 320 s each time the retry comes out the same way, and
++ * starts over after four windows that paid. During a hold the members that
++ * were not the busiest send what they run back to the one that was
++ * (kw_drain_tick() in fair.c): a few compilers left behind on a second
++ * member cost more in waiting than the CPUs they use there.
++ */
++static void kw_spill_check(int node)
++{
++	pg_data_t *pgdat = NODE_DATA(node);
++	unsigned long at = READ_ONCE(pgdat->kw_spill_check_at), hold;
++	u64 busy = 0, wait = 0, waited, away = 0, most = 0;
++	int cpu, other, home = node;
++
++	if (!kw_fabric_adapt || (at && time_before(jiffies, at)) ||
++	    cmpxchg(&pgdat->kw_spill_check_at, at, (jiffies + KW_SPILL_WINDOW) | 1) != at)
++		return;
++	for_each_cpu(cpu, cpumask_of_node(node)) {
++		const u64 *stat = kcpustat_cpu(cpu).cpustat;
++
++		busy += stat[CPUTIME_USER] + stat[CPUTIME_NICE] + stat[CPUTIME_SYSTEM] +
++			stat[CPUTIME_IRQ] + stat[CPUTIME_SOFTIRQ];
++	}
++	WRITE_ONCE(kw_fabric_spill_cost.busy_ns[node], busy);
++	for_each_online_node(other) {
++		u64 total = other == node ? busy : READ_ONCE(kw_fabric_spill_cost.busy_ns[other]);
++		u64 ran = total - pgdat->kw_seen_busy[other];
++
++		pgdat->kw_seen_busy[other] = total;
++		away += ran;
++		if (ran > most) {
++			most = ran;
++			home = other;
++		}
++		wait += READ_ONCE(kw_fabric_spill_cost.wait_ns[other]);
++	}
++	away -= most;
++	waited = wait - pgdat->kw_seen_wait;
++	pgdat->kw_seen_wait = wait;
++	/* The first check has only totals since boot. */
++	if (!at)
++		return;
++	/* While it holds, what is still away is finishing; there is nothing to weigh. */
++	hold = READ_ONCE(pgdat->kw_hold_until);
++	if (hold) {
++		if (time_before(jiffies, hold))
++			return;
++		WRITE_ONCE(pgdat->kw_drain_to, 0);
++		WRITE_ONCE(pgdat->kw_hold_until, 0);
++	}
++	/* Waiting under an eighth of a CPU is not worth a hold whatever it bought. */
++	if (waited > away && waited * 8 > KW_SPILL_WINDOW_NS) {
++		unsigned int secs = pgdat->kw_spill_hold ?: KW_SPILL_HOLD_MIN;
++
++		pgdat->kw_spill_good = 0;
++		if (++pgdat->kw_spill_bad < 2)
++			return;
++		pgdat->kw_spill_bad = 0;
++		pgdat->kw_spill_hold = min(secs * 2, KW_SPILL_HOLD_MAX);
++		WRITE_ONCE(pgdat->kw_drain_to, home == node ? 0 : home + 1);
++		WRITE_ONCE(pgdat->kw_hold_until, (jiffies + secs * HZ) | 1);
++		kw_record_spill_hold();
++		return;
++	}
++	pgdat->kw_spill_bad = 0;
++	/* A window pays when more than a CPU's worth ran away from the busiest member. */
++	if (away > KW_SPILL_WINDOW_NS && ++pgdat->kw_spill_good >= 4) {
++		pgdat->kw_spill_good = 0;
++		pgdat->kw_spill_hold = 0;
++	}
++}
++#endif
++
++/* The member that @node's tasks go back to while it holds, or -1. */
++int kw_drain_target(int node)
++{
++#if defined(CONFIG_WASM) && defined(CONFIG_NUMA)
++	pg_data_t *pgdat = NODE_DATA(node);
++	unsigned long hold = READ_ONCE(pgdat->kw_hold_until);
++	int to = READ_ONCE(pgdat->kw_drain_to);
++
++	if (to && hold && time_before(jiffies, hold) && node_online(to - 1))
++		return to - 1;
++#endif
++	return -1;
++}
++
+ /* Each tick of a CPU of @node keeps the member's flag current. */
+ void kw_member_tick(int node)
+ {
+ 	kw_member_count(node);
++#if defined(CONFIG_WASM) && defined(CONFIG_NUMA)
++	kw_spill_check(node);
++#endif
+ }
+ 
+ bool kw_member_full(int node)
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 7b96197e7..2b3fbfc7b 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -11145,6 +11145,7 @@ int can_migrate_task(struct task_struct *p, struct lb_env *env)
+ 			return 0;
+ 		/* The balancer takes work off a member only when it is full (kw.fabric_spill). */
+ 		if (kw_fabric_spill && cpu_to_node(env->dst_cpu) != cpu_to_node(env->src_cpu) &&
++		    kw_drain_target(cpu_to_node(env->src_cpu)) != cpu_to_node(env->dst_cpu) &&
+ 		    !kw_member_full(cpu_to_node(env->src_cpu))) {
+ 			kw_record_balance_kept();
+ 			return 0;
+@@ -15075,6 +15076,42 @@ static __latent_entropy void sched_balance_softirq(void)
+ /*
+  * Trigger the SCHED_SOFTIRQ if it is time to do periodic load balancing.
+  */
++/*
++ * While this CPU's member holds its work and is not the busiest member
++ * (kw_spill_check()), send the task running here back there, the way the
++ * balancer pushes a running task: this CPU's stopper moves it. A process
++ * with threads takes its home along, so its other threads follow as they
++ * wake or reach their own tick.
++ */
++static void kw_drain_tick(struct rq *rq)
++{
++#if defined(CONFIG_WASM) && defined(CONFIG_NUMA)
++	struct task_struct *p = rq->curr;
++	int home = kw_drain_target(cpu_to_node(cpu_of(rq))), cpu;
++	unsigned long flags;
++	bool push = false;
++
++	if (home < 0 || !p->mm || (p->flags & PF_KTHREAD) || p->sched_class != &fair_sched_class)
++		return;
++	cpu = cpumask_any_and_distribute(p->cpus_ptr, cpumask_of_node(home));
++	if (cpu >= nr_cpu_ids || !cpu_active(cpu))
++		return;
++	if (READ_ONCE(p->mm->kw_home) >= 0)
++		WRITE_ONCE(p->mm->kw_home, home);
++	raw_spin_rq_lock_irqsave(rq, flags);
++	if (!rq->active_balance) {
++		rq->active_balance = 1;
++		rq->push_cpu = cpu;
++		push = true;
++	}
++	raw_spin_rq_unlock_irqrestore(rq, flags);
++	if (push) {
++		stop_one_cpu_nowait(cpu_of(rq), active_load_balance_cpu_stop, rq, &rq->active_balance_work);
++		kw_record_drained();
++	}
++#endif
++}
++
+ void sched_balance_trigger(struct rq *rq)
+ {
+ 	/*
+@@ -15085,6 +15122,7 @@ void sched_balance_trigger(struct rq *rq)
+ 		return;
+ 
+ 	kw_member_tick(cpu_to_node(cpu_of(rq)));
++	kw_drain_tick(rq);
+ 
+ 	if (time_after_eq(jiffies, rq->next_balance))
+ 		raise_softirq(SCHED_SOFTIRQ);

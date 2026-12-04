@@ -14,7 +14,7 @@ import { ConsoleRing, ConsoleRingReader } from "../third_party/unkernel/js/core/
 import { reservedCpuSlots } from "./fabric/cpu-slots.mjs";
 import { checkCpuRequest, negotiateCpus } from "./fabric/cpus.mjs";
 import { decodePageModel, openPageModel } from "./page-model.mjs";
-import { legacyPolicyStride, memberIdentities, placementLayout, placementLoop } from "./fabric/placement.mjs";
+import { legacyPolicyStride, memberIdentities, placementLayout, placementLoop, spillCost } from "./fabric/placement.mjs";
 import { combineOwners, ownerSampler, regionPublisher, residencyViews } from "./fabric/region-owners.mjs";
 
 const platform = nodePlatform(bundledKernelUrl);
@@ -130,10 +130,27 @@ export async function bootClusterKernel(kernel, {
   const runningCpus = new Set();
   let vm, pager, stopWaking, closed, bootError;
   let stopping = false;
-  let store, modelTimer, residencyTimer, residencyFailure, learner, owners, publisher, receiver, modelPending = false, bootReady = false;
+  let store, modelTimer, residencyTimer, spillTimer, residencyFailure, learner, owners, publisher, receiver, modelPending = false, bootReady = false;
   const modelStatus = { restored: false, checkpoints: 0 };
   const statsWaiters = new Map();
-  let statsId = 0, samplingWaits = false;
+  let statsId = 0;
+
+  // A function that asks the other members for their pagers' cumulative wait
+  // counters and hands each to apply(member, { waitNs, waited }); it keeps one
+  // request in flight.
+  function remoteWaits(apply) {
+    let asked = false;
+    return () => {
+      if (asked) return;
+      asked = true;
+      statsWaiters.set(++statsId, { resolve(counters) {
+        asked = false;
+        if (counters?.members) counters.members.forEach((m, i) => { if (m.stats) apply(m.member ?? 1 + i, m.stats); });
+        else if (counters) apply(1, counters);
+      } });
+      channel.send({ type: "stats-request", id: statsId, counters: true });
+    };
+  }
 
   function saveModel(secondary) {
     store.save(pager.exportModel(), secondary, learner?.bytes());
@@ -147,6 +164,7 @@ export async function bootClusterKernel(kernel, {
     await stopWaking?.();
     clearInterval(modelTimer);
     clearInterval(residencyTimer);
+    clearInterval(spillTimer);
     owners?.stop();
     const finalModel = Boolean(store && pager && bootReady &&
       (exit.kind === "stopped" || (exit.kind === "halt" && exit.code === 0)));
@@ -301,6 +319,22 @@ export async function bootClusterKernel(kernel, {
           }
           if (!pager) {
             pager = store?.seed ? attach(init.memory, channel.fd, true, store.seed.primary) : attach(init.memory, channel.fd, true);
+            const spill = spillCost(init.memory, vm.kernel.exports);
+            if (spill) {
+              // Once a second the kernel learns how long each member has waited for memory.
+              const ask = remoteWaits((member, stats) => spill.wait(member, stats.waitNs));
+              spillTimer = setInterval(() => {
+                if (stopping) return;
+                try {
+                  spill.wait(0, pager.stats().waitNs);
+                  ask();
+                } catch (error) {
+                  clearInterval(spillTimer);
+                  log(`[fabric] Stopped reporting waits to the guest: ${error.message}`);
+                }
+              }, 1000);
+              spillTimer.unref();
+            }
             if (residencyAffinity) {
               if (typeof pager.residency !== "function") throw new Error("The primary pager lacks residency sampling");
               const { table, epoch } = residencyViews(init.memory.buffer, vm.kernel.exports, memoryMiB * 16, abi);
@@ -317,6 +351,7 @@ export async function bootClusterKernel(kernel, {
                   identities: memberIdentities([hostname(), ...(layoutMembers?.map(m => m.reserved ? "slot:" + m.slot : m.host) ?? [hello.host])]) });
                 if (placement === "shadow") learner.tick();
               }
+              const askLearnerWaits = remoteWaits((member, stats) => learner.wait(member, stats));
               residencyTimer = setInterval(() => {
                 try {
                   const native = pager.residency();
@@ -324,15 +359,7 @@ export async function bootClusterKernel(kernel, {
                   if (learner && !stopping) {
                     learner.wait(0, pager.stats());
                     learner.tick();
-                    if (!samplingWaits) {
-                      samplingWaits = true;
-                      statsWaiters.set(++statsId, { resolve(counters) {
-                        samplingWaits = false;
-                        if (counters?.members) counters.members.forEach((m, i) => { if (m.stats) learner.wait(m.member ?? 1 + i, m.stats); });
-                        else if (counters) learner.wait(1, counters);
-                      } });
-                      channel.send({ type: "stats-request", id: statsId, counters: true });
-                    }
+                    askLearnerWaits();
                   }
                   Atomics.add(epoch, 0, 1);
                 } catch (error) {

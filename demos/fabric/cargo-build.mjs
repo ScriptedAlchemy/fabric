@@ -10,6 +10,7 @@
 // it is mounted read-write for its journal, though the build writes only tmpfs.
 //   node demos/fabric/cargo-build.mjs <kernel> <static AArch64 pin> <build.img> [manifest]
 // CARGO_PACKAGE picks the crate (default css-module-lexer); ARMS the order (default "one two two one").
+// CARGO_JOBS fixes cargo's job count; unset, cargo takes the CPUs it may run on (all of them free, one member's when held).
 import { readFile } from "node:fs/promises";
 import { inBuildRoot, setup } from "./cargo-guest.mjs";
 import { withPair } from "./local-pair.mjs";
@@ -18,8 +19,9 @@ const [kernelPath, pinPath, disk, manifest] = process.argv.slice(2);
 const pkg = process.env.CARGO_PACKAGE ?? "css-module-lexer";
 // CARGO_TARGET=disk builds onto the disk image instead of tmpfs, for a build too large for guest RAM.
 const target = process.env.CARGO_TARGET === "disk" ? "disk" : "tmpfs";
+const jobs = process.env.CARGO_JOBS ? ` -j ${Number(process.env.CARGO_JOBS)}` : "";
 const build = `cd /work/rspack
-cargo build --locked --offline -p ${pkg} >/tmp/cargo.log 2>&1 || { tail -20 /tmp/cargo.log >&2; exit 1; }
+cargo build --locked --offline${jobs} -p ${pkg} >/tmp/cargo.log 2>&1 || { tail -20 /tmp/cargo.log >&2; exit 1; }
 cd /work/tgt
 # This root has no find or ls; newer Cargo layouts nest the libraries a few levels down.
 libs=""
