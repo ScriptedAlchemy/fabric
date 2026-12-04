@@ -1,0 +1,123 @@
+{
+ "scope": "The same consolidated kernel and tests as spark-pair-defaults.json, after both ASUS GX10 Sparks were restarted from the 64 KiB-page host kernel (7.0.0-1025-nvidia-64k) into the 4 KiB-page one (7.0.0-1025-nvidia). The pager's transfer unit is the host page, so it fell from 64 KiB to 4 KiB. 20+20 vCPUs, 4096 MiB wasm32 guest, JIT, plain two-node placement, direct RDMA with a 200 us hold, stage on the shared NVMe-over-TCP volume. Both machines idle.",
+ "method": "On the first Spark: demos/fabric/independent-jobs.mjs with JOB_ROUNDS=6 (arms one, two, two, one), then demos/fabric/cargo-build.mjs (arms one, two, two, two, one), no KERNEL_ARGS. Compare with spark-pair-defaults.json and spark-pair-rdma.json, taken on 64 KiB pages; those runs were on other days and partly under load, so this is not a paired comparison.",
+ "kernelSha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e",
+ "guest": {
+  "cpus": 40,
+  "perMember": 20,
+  "memoryMiB": 4096,
+  "transport": "rdma direct to 10.203.0.2",
+  "jit": true,
+  "nodeDistance": "10 40"
+ },
+ "hostPageBytes": 4096,
+ "independentJobs": [
+  {
+   "arm": "one",
+   "seconds": 6.29,
+   "waits": 26220,
+   "waitSeconds": 1.81,
+   "sentMiB": 53,
+   "busyJiffies": [
+    11410,
+    0
+   ]
+  },
+  {
+   "arm": "two",
+   "seconds": 4.09,
+   "waits": 58073,
+   "waitSeconds": 7.28,
+   "sentMiB": 138,
+   "busyJiffies": [
+    5832,
+    5789
+   ]
+  },
+  {
+   "arm": "two",
+   "seconds": 4.47,
+   "waits": 61287,
+   "waitSeconds": 6.36,
+   "sentMiB": 142,
+   "busyJiffies": [
+    5707,
+    5737
+   ]
+  },
+  {
+   "arm": "one",
+   "seconds": 6.56,
+   "waits": 28673,
+   "waitSeconds": 3.29,
+   "sentMiB": 58,
+   "busyJiffies": [
+    11400,
+    0
+   ]
+  }
+ ],
+ "cargo": [
+  {
+   "arm": "one",
+   "seconds": 13.76,
+   "waits": 1607,
+   "waitSeconds": 0.09,
+   "sentMiB": 3,
+   "busyJiffies": [
+    3650,
+    0
+   ]
+  },
+  {
+   "arm": "two",
+   "seconds": 13.58,
+   "waits": 398892,
+   "waitSeconds": 19.96,
+   "sentMiB": 831,
+   "busyJiffies": [
+    4637,
+    554
+   ]
+  },
+  {
+   "arm": "two",
+   "seconds": 18.09,
+   "waits": 821269,
+   "waitSeconds": 22.74,
+   "sentMiB": 1711,
+   "busyJiffies": [
+    4572,
+    1076
+   ]
+  },
+  {
+   "arm": "two",
+   "seconds": 16.27,
+   "waits": 580056,
+   "waitSeconds": 16.34,
+   "sentMiB": 1216,
+   "busyJiffies": [
+    4111,
+    679
+   ]
+  },
+  {
+   "arm": "one",
+   "seconds": 10.11,
+   "waits": 5365,
+   "waitSeconds": 0.4,
+   "sentMiB": 11,
+   "busyJiffies": [
+    3575,
+    0
+   ]
+  }
+ ],
+ "reading": [
+  "Forty jobs: 4.1 and 4.5 s over both Sparks against 6.3 and 6.6 s on one, the same as on 64 KiB pages (median 4.2 s there).",
+  "Cargo left free: 13.6, 16.3 and 18.1 s against 10.1 s pinned; on 64 KiB pages it was 12.7-15.6 s. No faster.",
+  "Bytes sent fell about twelve-fold (138-142 MiB against about 1.6 GiB for the jobs) while the number of fetches stayed the same or rose (399-821 thousand for cargo against 250-470 thousand). The cost of a fetch is the round trip, not the payload, and what crosses is data both hosts really use rather than neighbours in a large unit.",
+  "The first pinned cargo arm (13.8 s) was the first read of the build disk after the restart."
+ ]
+}
