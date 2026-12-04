@@ -22,7 +22,7 @@
   { "kernel": "A", "args": "", "scenario": "cpu", "one": [12.73, 13.17], "two": [9.49, 9.51] },
   { "kernel": "A", "args": "", "scenario": "compress", "one": [21.02, 22.52], "two": [19.36, 19.0] },
   { "kernel": "A", "args": "", "scenario": "shells", "one": [5.34, 4.31], "two": [54.9, 48.38] },
-  { "kernel": "A", "args": "kw.fabric_full=100000", "scenario": "shells", "oneMedian": 3.93, "twoMedian": 3.48 },
+  { "kernel": "A", "args": "kw.fabric_full=100000", "scenario": "shells", "one": [3.93, 3.62], "two": [3.48, 3.27] },
   { "kernel": "B", "args": "", "scenario": "cpu", "one": [9.42, 9.21], "two": [6.92, 7.4] },
   { "kernel": "B", "args": "", "scenario": "compress", "one": [16.77, 16.97], "two": [18.43, 15.94] },
   { "kernel": "B", "args": "", "scenario": "shells", "one": [3.59, 3.69], "two": [3.85, 3.57] }

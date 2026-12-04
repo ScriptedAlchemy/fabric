@@ -94,10 +94,12 @@ for (const name of wanted) {
     }));
   }
   if (new Set(arms.map(a => a.digest)).size !== 1) throw new Error(`${name}: the arms produced different output`);
-  const median = arm => { const s = arms.filter(a => a.arm === arm).map(a => a.seconds).sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
-  const free = armNames.find(arm => arm !== "one") ?? "two";
-  const summary = { scenario: name, oneSeconds: median("one"), twoSeconds: median(free), twoOverOne: Math.round(median(free) / median("one") * 100) / 100, arms };
-  results.push(summary);
-  process.stderr.write(`SCENARIO ${name}: one member ${summary.oneSeconds}s, two members ${summary.twoSeconds}s, ratio ${summary.twoOverOne}\n`);
+  // Every run is in `arms`; `medianSeconds` names each arm (the mean of the two middle runs for an even count).
+  const medianSeconds = Object.fromEntries(armNames.map(arm => {
+    const s = arms.filter(a => a.arm === arm).map(a => a.seconds).sort((a, b) => a - b), mid = s.length >> 1;
+    return [arm, Math.round((s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2) * 100) / 100];
+  }));
+  results.push({ scenario: name, medianSeconds, arms });
+  process.stderr.write(`SCENARIO ${name}: ${armNames.map(arm => `${arm} ${medianSeconds[arm]}s`).join(", ")}\n`);
 }
 console.log(JSON.stringify({ ...header, rounds, results }, null, 2));
