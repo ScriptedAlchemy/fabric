@@ -67,5 +67,77 @@
   ],
   "guestMedianMsPerBuild": 527.5,
   "nativeMedianMsPerBuild": 20.0,
-  "medianPairedGuestToNativeElapsedRatio": 26.96
+  "medianPairedGuestToNativeElapsedRatio": 26.96,
+  "multiEntry": {
+    "scope": "Four browser IIFEs from the same fixture, built with four separate esbuild processes or one multi-entry esbuild process. Both modes use the same names, outbase, production defines and esbuild flags; splitting is disabled.",
+    "method": "Run mf-runtime-build.mjs with separate-first on odd rounds and batch-first on even rounds. Both modes warm once then run five full four-entry builds each in the same fresh guest or native container. Repeat six times per environment. Each timed four-entry job verifies all four expected SHA-256s. After each round, compare corresponding files byte-for-byte and repeat the browser runtime API smoke test. Timing is for the entire five-job batch, including output verification. It does not separate process startup from parsing, linking or other work shared between entries.",
+    "entries": [
+      {
+        "entry": "packages/runtime/src/index.ts",
+        "bytes": 75385,
+        "sha256": "c560e90f83625680acaf3bc5198a2c6713b24f33a1af84008ed8a2b844ea329f"
+      },
+      {
+        "entry": "packages/runtime-core/src/index.ts",
+        "bytes": 75654,
+        "sha256": "30753d5f23b47ed433cb85c0cc7be0aabf480091a1d0dfbec28b429a14b31918"
+      },
+      {
+        "entry": "packages/sdk/src/index.ts",
+        "bytes": 17724,
+        "sha256": "9c64d2835bd22d0a99548278db8704828c07fa1d75c12fdc4df2efae847f531e"
+      },
+      {
+        "entry": "packages/error-codes/src/browser.ts",
+        "bytes": 857,
+        "sha256": "32e8b454fc0883137091fdd41a1f7b830f1d96666597c633ac4db27b55184e92"
+      }
+    ],
+    "guest": {
+      "fiveJobsSeparateMs": [
+        6390,
+        6150,
+        6320,
+        6280,
+        6010,
+        6160
+      ],
+      "fiveJobsBatchMs": [
+        4110,
+        4100,
+        4250,
+        4240,
+        4260,
+        3920
+      ],
+      "medianSeparateMsPerJob": 1244.0,
+      "medianBatchMsPerJob": 835.0,
+      "medianPairedSpeedup": 1.494,
+      "medianPairedElapsedReductionPct": 33.04,
+      "roundsFaster": 6
+    },
+    "native": {
+      "fiveJobsSeparateMs": [
+        220,
+        220,
+        230,
+        220,
+        280,
+        220
+      ],
+      "fiveJobsBatchMs": [
+        170,
+        190,
+        150,
+        160,
+        170,
+        160
+      ],
+      "medianSeparateMsPerJob": 44.0,
+      "medianBatchMsPerJob": 33.0,
+      "medianPairedSpeedup": 1.375,
+      "medianPairedElapsedReductionPct": 27.27,
+      "roundsFaster": 6
+    }
+  }
 }
