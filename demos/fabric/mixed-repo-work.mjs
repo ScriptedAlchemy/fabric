@@ -13,7 +13,7 @@ const federation = "b554a6fa98cbf0798edd8c4dbee214866335654a";
 const fixtureSha = "820007da481b57feda1d3cd3a3867033e852fb79a6f5b5bbf3b194f4c4da8f1d";
 const bundleSha = "c560e90f83625680acaf3bc5198a2c6713b24f33a1af84008ed8a2b844ea329f";
 const sourceSha = "4a07d6866c8683aa14933af1fcf73fee44c1299903d826ff37646af8e8d41d15";
-// Independently rebuilt on native Linux/arm64 and in Unkernel using the pinned checkout, toolchain and /tmp/mixed-repo/target.
+// Native Linux/arm64 and Unkernel cold builds reproduced the five libraries in rspack-direct-hold.json.
 const libraries = {
   bitflags: "cecd42767d8f55e668e4002a26d1d4523cfff1eab888cde6b7e73913477c4143",
   css_module_lexer: "f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174",
