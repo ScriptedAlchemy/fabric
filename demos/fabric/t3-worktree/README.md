@@ -23,3 +23,5 @@ BUILD_DISK=/path/to/build.img T3_DISK=/path/to/t3.ext4 \
 ```
 
 Pass `--local` before the kernel path to run the same commands, disks and checks on one host with `CPUS_PER_MEMBER` guest CPUs. The existing pair launcher selects the physical peer and direct RDMA through `PAIR_REMOTE` and `PAIR_RDMA`. The primary opens both disks read-only. The guest mounts them with `ro,noload` and writes both build outputs to tmpfs. The receipt checks the shared guest boot ID, overlapping job intervals, five expected cold `css-module-lexer` and dependency library hashes, and all 60 named T3 tests.
+
+With the committed kernel, this mixed job took 55.52 seconds on one Spark and 56.06 seconds across two. Both produced identical artifacts. The two-Spark guest recorded all its busy CPU time on its primary member. These are single runs of two overlapping jobs. [Timing and pager counters](../../cluster/results/rspack-t3-one-vs-two-sparks.json)
