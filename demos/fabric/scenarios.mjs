@@ -12,6 +12,9 @@
 // BUILD_DISK and VITEST_DISK supply their respective prepared images.
 //   node demos/fabric/scenarios.mjs <kernel> <static AArch64 pin> [manifest]
 // SCENARIOS picks a subset ("cpu,builds"); ROUNDS repeats each arm (default 1).
+// WARM=1 runs each arm's work once untimed first (builds only), so the timed run finds the
+// files it reads already cached on the members that read them: compute without disk or
+// first-read traffic. The record of each arm then says warm: true.
 // ARMS (default "one two") may name "split" for builds: the guest is free, but each
 // build is held to one member, alternating, which is what placing whole jobs would do;
 // "jobs": free, each build a session of its own, which the kernel places; and "roots":
@@ -81,6 +84,9 @@ const wanted = process.env.SCENARIOS?.split(",") ?? Object.keys(scenarios).filte
   return name !== "roots" && (!diskEnv || process.env[diskEnv]);
 });
 const armNames = (process.env.ARMS ?? "one two").split(" ");
+const warm = process.env.WARM === "1";
+// Between the warm-up and the timed run of builds: empty every target directory, from outside the roots.
+const resetBuilds = `for root in /buildroot /buildroot2; do [ ! -d $root/work/tgt ] || rm -rf $root/work/tgt/* ; done; rm -f /tmp/half* /tmp/halffailed*`;
 const results = [];
 let header;
 for (const name of wanted) {
@@ -105,8 +111,12 @@ for (const name of wanted) {
         await sh("cat > /tmp/scenario.sh", scenario.script);
         command = `${arm === "one" ? `/tmp/pin ${masks.primary} ` : ""}sh /tmp/scenario.sh ${cpus}`;
       }
+      if (warm && name === "builds") {
+        await sh(command);
+        await sh(resetBuilds);
+      }
       const { phase, work, ...measured } = await measure(arm, command, { work: name });
-      const result = { arm, ...measured, ...await scenario.readResult?.(sh) };
+      const result = { arm, ...(warm && name === "builds" && { warm: true }), ...measured, ...await scenario.readResult?.(sh) };
       log(JSON.stringify({ scenario: name, ...result }));
       return result;
     }));
