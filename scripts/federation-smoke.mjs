@@ -104,6 +104,10 @@ try {
   });
   const native = (await readdir(directory, { recursive: true })).filter(file => file.endsWith(".node"));
   assert.ok(native.every(file => file.startsWith(`node/native/${process.platform}-${process.arch}/`)), native.join());
+  const bundledKernel = new WebAssembly.Module(await readFile(join(directory, "node/unkernel.wasm")));
+  const hasPatch = WebAssembly.Module.customSections(bundledKernel, "unkernel.kernel.smp.kwpatch").length !== 0;
+  const cpuLimit = new DataView(WebAssembly.Module.customSections(bundledKernel, "unkernel.smp-cpus")[0]).getUint32(0, true);
+  const smpAsset = hasPatch ? "unkernel-smp.wasm.gz" : "unkernel.wasm";
   const browserManifest = JSON.parse(await readFile(join(directory, "web/mf-manifest.json"), "utf8"));
   assert.deepEqual(browserManifest.exposes.map(expose => expose.path).sort(), ["./machine", "./ownershipModel", "./persistentOwnershipModel"]);
 
@@ -181,7 +185,7 @@ try {
     }
     assert.ok(fetched.includes("/node/mf-manifest.json"));
     assert.ok(fetched.includes("/node/remoteEntry.js"));
-    assert.ok(fetched.includes("/node/unkernel.wasm"));
+    assert.ok(fetched.includes(`/node/${smpAsset}`));
     assert.ok(fetched.includes("/node/native/manifest.json"));
     if (process.platform === "darwin") assert.ok(fetched.includes("/node/native/darwin-arm64/metal-codec.node"));
 
@@ -247,12 +251,13 @@ try {
           assert.ok(resumed > 0.5, "Browser remote lost its trained weights");
           assert.ok(fetched.includes("/web/mf-manifest.json"));
           assert.ok(fetched.includes("/web/remoteEntry.js"));
-          assert.ok(fetched.includes("/web/unkernel.wasm"));
+          const bootAsset = cpuLimit > 1 && await page.evaluate(() => navigator.hardwareConcurrency > 1) ? smpAsset : "unkernel.wasm";
+          assert.ok(fetched.includes(`/web/${bootAsset}`));
           console.log("Chromium HTTP: Linux aarch64");
 
           await page.getByLabel("Local remote directory").setInputFiles(join(directory, "web"));
           await assertBoot();
-          for (const asset of ["mf-manifest.json", "remoteEntry.js", "unkernel.wasm"]) {
+          for (const asset of ["mf-manifest.json", "remoteEntry.js", bootAsset]) {
             assert.ok(diskResponses.some(response =>
               response.url().endsWith("/" + asset) && response.ok() && response.fromServiceWorker()),
             `Missing disk asset ${asset}. Saw: ${diskResponses.map(response => response.url()).join(", ")}`);

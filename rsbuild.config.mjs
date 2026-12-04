@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
@@ -24,6 +25,17 @@ const stateAlias = stateFile ? { "#unkernel-saved-state": stateFile } : {};
 
 const bundledModule = new WebAssembly.Module(readFileSync(kernelFile));
 const userPageGrants = WebAssembly.Module.imports(bundledModule).some(i => i.module === "unkernel" && i.name === "kw_host_user_page_grant");
+const hasSmpPatch = WebAssembly.Module.customSections(bundledModule, "unkernel.kernel.smp.kwpatch").length !== 0;
+const smpAssetName = hasSmpPatch ? "unkernel-smp.wasm.gz" : kernelAsset.to;
+const kernelAssets = [kernelAsset];
+if (hasSmpPatch) {
+  const { smpKernelFromBundle } = await import(join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/core.mjs"));
+  kernelAssets.push({ from: kernelFile, to: smpAssetName, async transform(bytes) {
+    const smp = await smpKernelFromBundle(bytes);
+    if (!smp) throw new Error("The bundled SMP patch disappeared during the build");
+    return gzipSync(smp, { level: 6 });
+  } });
+}
 const cpuSection = WebAssembly.Module.customSections(bundledModule, "unkernel.smp-cpus")[0];
 // scripts/build-kernel.sh records CONFIG_NR_CPUS in every bundle it builds.
 if (!cpuSection) {
@@ -53,7 +65,7 @@ function remote(environment, target, exposes, extra = {}) {
 }
 
 export default defineConfig({
-  source: { entry: {}, define: { __UNKERNEL_USER_PAGE_GRANTS__: JSON.stringify(userPageGrants), __UNKERNEL_PROVIDER_URL__: JSON.stringify(providerUrl ?? ""), __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit) } },
+  source: { entry: {}, define: { __UNKERNEL_BUNDLED_SMP_ASSET__: JSON.stringify(smpAssetName), __UNKERNEL_USER_PAGE_GRANTS__: JSON.stringify(userPageGrants), __UNKERNEL_PROVIDER_URL__: JSON.stringify(providerUrl ?? ""), __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit) } },
   output: { cleanDistPath: !process.env.UNKERNEL_BUILD_DIR },
   server: { cors: { origin: /^https?:\/\/127\.0\.0\.1(:\d+)?$/ } },
   environments: {
@@ -71,7 +83,7 @@ export default defineConfig({
         "./cluster": "./federation/cluster-cpu.mjs",
         "./provider": "./federation/provider.mjs",
       })],
-      output: { target: "node", module: false, copy: [kernelAsset, {
+      output: { target: "node", module: false, copy: [...kernelAssets, {
         from: "native/metal-codec.metal", to: "metal-page-codec.metal",
       }], distPath: { root: join(dist, "node") } },
     },
@@ -90,7 +102,7 @@ export default defineConfig({
       // module chunks with modulepreload, each resolved from the entry's URL.
       plugins: [remote("web", "web", { "./persistentOwnershipModel": "./federation/browser-ownership-model.mjs" },
         { library: { type: "module" } })],
-      output: { target: "web", module: true, minify: false, assetPrefix: "auto", copy: [kernelAsset], distPath: { root: join(dist, "web") } },
+      output: { target: "web", module: true, minify: false, assetPrefix: "auto", copy: kernelAssets, distPath: { root: join(dist, "web") } },
     },
     client: {
       source: { entry: { index: "./federation/client.mjs" } },

@@ -1,0 +1,65 @@
+{
+  "scope": "One Mac, 20-vCPU local Wasm guests. Time from federated boot through guest identity checks, then a separate 16 MiB in-guest SHA-256. This measures startup, not cross-host throughput.",
+  "method": "Build the same subtree kernel and federation source before and after moving SMP derivation to Rsbuild. For each entry, launch a fresh Node process running demos/fabric/local-guests.mjs against its disk manifest, verifying guest identities and the same SHA-256. One guest then two concurrent guests per process; four runs each in ABBA ABBA order. Shared workstation.",
+  "kernelSha256": "fab85faf9d6d49ea619fba6b5a35b609763fdb1ca2079a7507ce6b1d1036c54c",
+  "preparedAssetBytes": 4187637,
+  "workSha256": "080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e",
+  "runs": [
+    {
+      "kernel": "runtime",
+      "oneGuestReadyMs": 966.8,
+      "twoGuestsReadyMs": 1104.1,
+      "oneGuestWorkMs": 343.0,
+      "twoGuestsWorkMs": 346.4
+    },
+    {
+      "kernel": "prebuilt",
+      "oneGuestReadyMs": 722.1,
+      "twoGuestsReadyMs": 848.6,
+      "oneGuestWorkMs": 337.6,
+      "twoGuestsWorkMs": 329.8
+    },
+    {
+      "kernel": "prebuilt",
+      "oneGuestReadyMs": 704.0,
+      "twoGuestsReadyMs": 794.5,
+      "oneGuestWorkMs": 410.4,
+      "twoGuestsWorkMs": 360.3
+    },
+    {
+      "kernel": "runtime",
+      "oneGuestReadyMs": 809.3,
+      "twoGuestsReadyMs": 1067.0,
+      "oneGuestWorkMs": 327.1,
+      "twoGuestsWorkMs": 342.6
+    },
+    {
+      "kernel": "runtime",
+      "oneGuestReadyMs": 844.7,
+      "twoGuestsReadyMs": 1156.0,
+      "oneGuestWorkMs": 343.4,
+      "twoGuestsWorkMs": 338.4
+    },
+    {
+      "kernel": "prebuilt",
+      "oneGuestReadyMs": 709.3,
+      "twoGuestsReadyMs": 819.8,
+      "oneGuestWorkMs": 342.2,
+      "twoGuestsWorkMs": 342.6
+    },
+    {
+      "kernel": "prebuilt",
+      "oneGuestReadyMs": 705.8,
+      "twoGuestsReadyMs": 807.7,
+      "oneGuestWorkMs": 390.9,
+      "twoGuestsWorkMs": 396.8
+    },
+    {
+      "kernel": "runtime",
+      "oneGuestReadyMs": 803.6,
+      "twoGuestsReadyMs": 952.5,
+      "oneGuestWorkMs": 336.7,
+      "twoGuestsWorkMs": 336.8
+    }
+  ]
+}
