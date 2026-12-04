@@ -1,5 +1,5 @@
 {
-  "scope": "Production N-way Wasm page directory on one M1 Ultra using three Unix stream sockets. No guest, codec execution, RDMA, or cross-machine throughput measured.",
+  "scope": "Production N-way Wasm page directory on one M1 Ultra. The original all-stream candidate ran over three Unix sockets; the selected implementation was timed separately over three loopback IPv4 TCP sockets. No guest, codec execution, hardware LAN or RDMA in these measurements.",
   "method": "HANDOFF_FRAGMENT_BYTES={0,1024} HANDOFF_ROUNDS=320 HANDOFF_REPETITIONS=6 node demos/cluster/directory-handoff.mjs 6b78138. Ran 1024 first, then 0 (natural reads). Alternated baseline/current order on successive repetitions, checking a different sentinel for each handoff. Units are the mean microseconds per page in each repetition.",
   "kernels": "No guest kernel is loaded in this transport-only trial.",
   "baseline": "6b781389d3196404681753fdf71b7953d6b3692e",
@@ -213,5 +213,220 @@
       ],
       "pairedWins": 2
     }
-  ]
+  ],
+  "selection": "Kept the original receive behavior on Unix streams and small/mostly complete frames. Bounded assembly activates on IP sockets for large pages with at most one eighth assembled. The separate seven-boot check in directory-guest-fragments.json found no reproducible whole-guest gain from changing every stream.",
+  "selectedTcp": {
+    "method": "HANDOFF_TRANSPORT=tcp HANDOFF_FRAGMENT_BYTES={1024,0} HANDOFF_ROUNDS=320 HANDOFF_REPETITIONS=6 node demos/cluster/directory-handoff.mjs 6b78138. Alternating baseline and candidate within each pair; 0 uses natural reads. Per-page means in microseconds. A changing sentinel was verified on every transfer. Payload size 2048 only models a compressed envelope.",
+    "pageDirectorySha256": "fbc574ded2a8ea227fa2a2503acaf81b510532a0e750aac7fcc932246892471f",
+    "rows": [
+      {
+        "fragmentBytes": 1024,
+        "payloadBytes": 65536,
+        "lanes": 1,
+        "baseline": [
+          519.03,
+          459.3,
+          372.35,
+          393.55,
+          357.28,
+          341.93
+        ],
+        "selected": [
+          230.08,
+          199.97,
+          231.39,
+          264.43,
+          233.09,
+          233.25
+        ],
+        "medians": [
+          382.95,
+          232.24
+        ],
+        "pairedWins": 6
+      },
+      {
+        "fragmentBytes": 1024,
+        "payloadBytes": 65536,
+        "lanes": 8,
+        "baseline": [
+          279.6,
+          276.11,
+          269.34,
+          298.7,
+          278.95,
+          313.83
+        ],
+        "selected": [
+          108.44,
+          103.96,
+          107.8,
+          119.47,
+          118.88,
+          113.76
+        ],
+        "medians": [
+          279.27,
+          111.1
+        ],
+        "pairedWins": 6
+      },
+      {
+        "fragmentBytes": 1024,
+        "payloadBytes": 2048,
+        "lanes": 1,
+        "baseline": [
+          233.6,
+          289.4,
+          223.02,
+          220.73,
+          225.51,
+          228.26
+        ],
+        "selected": [
+          283.6,
+          245.9,
+          216.04,
+          225.16,
+          212.06,
+          197.2
+        ],
+        "medians": [
+          226.88,
+          220.6
+        ],
+        "pairedWins": 4
+      },
+      {
+        "fragmentBytes": 1024,
+        "payloadBytes": 2048,
+        "lanes": 8,
+        "baseline": [
+          33.67,
+          30.56,
+          31.61,
+          41.61,
+          30.87,
+          32.09
+        ],
+        "selected": [
+          31.85,
+          32.14,
+          49.89,
+          36.51,
+          31.09,
+          32.08
+        ],
+        "medians": [
+          31.85,
+          32.11
+        ],
+        "pairedWins": 3
+      },
+      {
+        "fragmentBytes": 0,
+        "payloadBytes": 65536,
+        "lanes": 1,
+        "baseline": [
+          332.49,
+          327.24,
+          340.84,
+          318.77,
+          299.91,
+          293.25
+        ],
+        "selected": [
+          366.33,
+          327.64,
+          315.15,
+          345.61,
+          319.28,
+          289.42
+        ],
+        "medians": [
+          323.0,
+          323.46
+        ],
+        "pairedWins": 2
+      },
+      {
+        "fragmentBytes": 0,
+        "payloadBytes": 65536,
+        "lanes": 8,
+        "baseline": [
+          105.4,
+          99.53,
+          98.6,
+          103.88,
+          91.81,
+          93.85
+        ],
+        "selected": [
+          99.42,
+          95.01,
+          102.09,
+          93.56,
+          94.93,
+          98.72
+        ],
+        "medians": [
+          99.06,
+          96.87
+        ],
+        "pairedWins": 3
+      },
+      {
+        "fragmentBytes": 0,
+        "payloadBytes": 2048,
+        "lanes": 1,
+        "baseline": [
+          214.54,
+          188.09,
+          175.52,
+          187.75,
+          186.99,
+          183.13
+        ],
+        "selected": [
+          194.48,
+          175.71,
+          183.66,
+          189.97,
+          192.69,
+          201.88
+        ],
+        "medians": [
+          187.37,
+          191.33
+        ],
+        "pairedWins": 2
+      },
+      {
+        "fragmentBytes": 0,
+        "payloadBytes": 2048,
+        "lanes": 8,
+        "baseline": [
+          29.6,
+          29.83,
+          28.63,
+          31.5,
+          30.15,
+          30.4
+        ],
+        "selected": [
+          31.29,
+          30.86,
+          32.39,
+          31.05,
+          31.11,
+          30.62
+        ],
+        "medians": [
+          29.99,
+          31.08
+        ],
+        "pairedWins": 1
+      }
+    ]
+  }
 }

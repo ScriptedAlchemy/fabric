@@ -10,6 +10,8 @@ import { routePages } from "../../federation/fabric/page-directory.mjs";
 
 const rounds = Number(process.env.HANDOFF_ROUNDS ?? 1024);
 const repetitions = Number(process.env.HANDOFF_REPETITIONS ?? 9);
+const transport = process.env.HANDOFF_TRANSPORT ?? "unix";
+assert(["unix", "tcp"].includes(transport));
 const fragmentBytes = Number(process.env.HANDOFF_FRAGMENT_BYTES ?? 0);
 assert(Number.isSafeInteger(rounds) && rounds > 0 && Number.isSafeInteger(repetitions) && repetitions > 0);
 assert(Number.isSafeInteger(fragmentBytes) && fragmentBytes >= 0);
@@ -46,16 +48,18 @@ async function measure(route, bytes, lanes) {
   const connections = [], sockets = [];
   const server = net.createServer(socket => connections.push(socket));
   const path = join(directory, "pager");
-  server.listen(path);
+  if (transport === "tcp") server.listen(0, "127.0.0.1");
+  else server.listen(path);
   await once(server, "listening");
   const controller = new AbortController();
   try {
     for (let i = 0; i < 3; i++) {
       const accepted = once(server, "connection");
-      const client = net.connect(path);
+      const client = transport === "tcp" ? net.connect(server.address().port, "127.0.0.1") : net.connect(path);
       sockets.push(client);
       await Promise.all([accepted, once(client, "connect")]);
     }
+    for (const socket of [...sockets, ...connections]) socket.setNoDelay(true);
     if (fragmentBytes) {
       for (const socket of connections) {
         const stream = socket[Symbol.asyncIterator]();
@@ -131,7 +135,7 @@ try {
     for (const lanes of [1, 8]) {
       for (let rep = 0; rep < repetitions; rep++) {
         for (const { name, route } of rep % 2 ? [...arms].reverse() : arms) {
-          console.log(JSON.stringify({ name, bytes, lanes, rep, rounds, fragmentBytes, ...await measure(route, bytes, lanes) }));
+          console.log(JSON.stringify({ name, bytes, lanes, rep, rounds, fragmentBytes, transport, ...await measure(route, bytes, lanes) }));
         }
       }
     }
