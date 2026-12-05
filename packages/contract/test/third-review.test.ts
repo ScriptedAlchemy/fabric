@@ -40,7 +40,14 @@ function otherView(state: "ready" | "unreachable", workspaces: readonly string[]
       seenVia: "lan",
     };
   }
-  return { state, id, name: "other", lastSeen: 1, why: "Disconnected", workspaces } as ProviderView;
+  return {
+    state,
+    id,
+    name: "other",
+    lastSeen: 1,
+    why: "Disconnected",
+    workspaces: workspaces.map((name) => parsed(contract.parseWorkspaceName(name))),
+  };
 }
 
 test("third review 1: placement authority belongs to the issued object, not its shape", () => {
@@ -446,10 +453,27 @@ test("dictionary safety class: missing prototype names remain absent", () => {
   assertPlainDictionary(Reflect.get(data as object, "nested") as object);
   assertPlainDictionary((Reflect.get(data as object, "list") as readonly object[])[0]!);
 
-  const owned = parsed(contract.validateAgainstSchema(
-    JSON.parse('{"type":"object","properties":{"constructor":{"type":"string"},"__proto__":{"type":"string"}}}'),
-    JSON.parse('{"constructor":"kept","__proto__":"kept"}'),
-  ));
+  const properties = { constructor: { type: "string" as const } };
+  Object.defineProperty(properties, "__proto__", {
+    value: { type: "string" },
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+  const ownedValue: Record<string, string> = Object.create(null);
+  Object.defineProperty(ownedValue, "constructor", {
+    value: "kept",
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(ownedValue, "__proto__", {
+    value: "kept",
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+  const owned = parsed(contract.validateAgainstSchema({ type: "object", properties }, ownedValue));
   assert.equal(Object.getPrototypeOf(owned), null);
   assert.equal(Reflect.get(owned as object, "constructor"), "kept");
   assert.equal(Reflect.get(owned as object, "__proto__"), "kept");

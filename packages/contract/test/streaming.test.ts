@@ -15,6 +15,7 @@ import type {
   ParseResult,
   ProviderId,
 } from "../src/index.ts";
+import { decodeJsonText } from "../src/validation.ts";
 import { doneOutcome, jobId, providerId } from "./fixtures.ts";
 
 function parsed<T>(result: ParseResult<T>): T {
@@ -35,7 +36,11 @@ function response(frames: readonly (JobEvent | JobOutcome)[], broken = false): C
     body,
     lines: () => readLines(body),
     text: async () => text,
-    json: async () => JSON.parse(text),
+    json: async () => {
+      const decoded = decodeJsonText(text);
+      if (!decoded.ok) throw new Error(decoded.error.message);
+      return decoded.value;
+    },
   };
 }
 

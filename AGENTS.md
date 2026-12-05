@@ -12,7 +12,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | A commit carries a passing suite. | `.githooks/pre-commit` (enable once per clone: `git config core.hooksPath .githooks`). |
 | A test that runs `git` in a temporary repository drops inherited `GIT_*` variables. | `test/rspack-checkout.test.mjs` does; a hook run that mutates the enclosing repository shows up as a failing commit. |
 | The portable workspace filesystem needs only a directory served by Fabric. | `scripts/filesystem-smoke.mjs` mounts a fresh directory in Node and Chromium guests and checks it from a native shell. |
-| A type crossing a machine boundary is parsed, not cast. | `packages/contract/test/*.test.ts` checks malformed input and error paths; `packages/contract/test/types.test-d.ts` fails type checking when an illegal state is accepted. |
+| A type crossing a machine boundary is parsed, not cast. | `call-site class: JSON.parse and contract casts stay inside the decoder` in `packages/contract/test/boundary-call-sites.test.ts`. |
 
 Judgment calls, which nothing enforces:
 

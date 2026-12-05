@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as api from "../src/index.ts";
-import { checkJsonData } from "../src/validation.ts";
+import { checkJsonData, decodeJsonText } from "../src/validation.ts";
 import type { ParseResult } from "../src/index.ts";
 import {
   artifactManifest,
@@ -162,7 +162,10 @@ for (const [name, valid] of cases) {
       for (const [inputKind, run] of [
         ["value", () => parseValue(input)],
         ["text", () => parseJson(text)],
-        ["value", () => parseValue(JSON.parse(text))],
+        ["value", () => {
+          const decoded = decodeJsonText(text);
+          return decoded.ok ? parseValue(decoded.value) : decoded;
+        }],
       ] as const) {
         let result: ParseResult<unknown>;
         try {

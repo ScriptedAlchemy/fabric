@@ -11,6 +11,7 @@ import {
   parseWorkspacePath,
 } from "../src/index.ts";
 import type { NegotiationResult, ParseResult } from "../src/index.ts";
+import { decodeJsonText } from "../src/validation.ts";
 import {
   capabilityDescriptor,
   doneOutcome,
@@ -19,6 +20,12 @@ import {
   offer,
   providerCapabilities,
 } from "./fixtures.ts";
+
+function decoded(text: string): unknown {
+  const result = decodeJsonText(text);
+  if (!result.ok) throw new Error(result.error.message);
+  return result.value;
+}
 
 function rejected(result: ParseResult<unknown> | NegotiationResult, path?: string) {
   assert.equal(result.ok, false);
@@ -63,7 +70,7 @@ test("finding 1: structured parsers reject hostile objects without throwing", ()
 });
 
 test("finding 2: every open-key dictionary has a null prototype", () => {
-  const job = parseJob({ ...guestJob, env: JSON.parse('{"__proto__":"safe"}') });
+  const job = parseJob({ ...guestJob, env: decoded('{"__proto__":"safe"}') });
   assert.equal(job.ok, true);
   if (job.ok) {
     assert.equal(Object.getPrototypeOf(job.value.env), null);
@@ -73,7 +80,7 @@ test("finding 2: every open-key dictionary has a null prototype", () => {
 
   const capabilities = parseProviderCapabilities({
     ...providerCapabilities,
-    contracts: JSON.parse('{"__proto__":[1]}'),
+    contracts: decoded('{"__proto__":[1]}'),
   });
   assert.equal(capabilities.ok, true);
   if (capabilities.ok) {
@@ -84,7 +91,7 @@ test("finding 2: every open-key dictionary has a null prototype", () => {
 
   const descriptor = parseCapabilityDescriptor(descriptorWith({
     type: "object",
-    properties: JSON.parse('{"__proto__":{"type":"string"}}'),
+    properties: decoded('{"__proto__":{"type":"string"}}'),
   }));
   assert.equal(descriptor.ok, true);
   if (descriptor.ok) {

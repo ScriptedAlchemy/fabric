@@ -9,6 +9,7 @@ import {
   parseReceipt,
 } from "../src/index.ts";
 import type { ParseResult } from "../src/index.ts";
+import { decodeJsonText } from "../src/validation.ts";
 import {
   capabilityDescriptor,
   doneOutcome,
@@ -29,6 +30,12 @@ function errorAt(result: ParseResult<unknown>, path: string) {
 
 function copy<T>(value: T): T {
   return structuredClone(value);
+}
+
+function decoded(text: string): unknown {
+  const result = decodeJsonText(text);
+  if (!result.ok) throw new Error(result.error.message);
+  return result.value;
 }
 
 test("parseJob accepts complete guest and process jobs", () => {
@@ -102,7 +109,10 @@ test("parseProviderCapabilities rejects contradictory and mismatched data", () =
 });
 
 test("parsers keep __proto__ keys as data instead of changing prototypes", () => {
-  const job = parseJob({ ...guestJob, env: JSON.parse('{"__proto__":"safe"}') });
+  const env = decodeJsonText('{"__proto__":"safe"}');
+  assert.equal(env.ok, true);
+  if (!env.ok) return;
+  const job = parseJob({ ...guestJob, env: env.value });
   assert.equal(job.ok, true);
   if (job.ok) {
     assert.equal(Object.hasOwn(job.value.env ?? {}, "__proto__"), true);
@@ -110,7 +120,7 @@ test("parsers keep __proto__ keys as data instead of changing prototypes", () =>
   }
   const capabilities = parseProviderCapabilities({
     ...providerCapabilities,
-    contracts: JSON.parse('{"__proto__":[1]}'),
+    contracts: decoded('{"__proto__":[1]}'),
   });
   assert.equal(capabilities.ok, true);
   if (capabilities.ok) {
