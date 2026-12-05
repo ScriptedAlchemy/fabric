@@ -6,7 +6,7 @@ No file under `federation/`, `scripts/`, `demos/`, or `packages/` imports from `
 
 ## Boot the local pair
 
-Build the public and lab remotes, then build this host's native artifacts. The native build copies verified artifacts into both remotes.
+Build the experiment kernel with `lab/scripts/build-kernel.sh --numa-residency-memory64`, or use an existing image. Build the public and lab remotes, then build this host's native artifacts. The native build copies verified artifacts into both remotes.
 
 ```sh
 npx rsbuild build

@@ -12,9 +12,8 @@ const require = createRequire(import.meta.url);
 const dist = process.env.UNKERNEL_BUILD_DIR ?? "dist";
 const unkernelVersion = require("unkernel/package.json").version;
 // The remote ships only kernels built from the third_party/unkernel subtree:
-// build/unkernel.wasm from scripts/build-kernel.sh, or a variant it builds
-// (UNKERNEL_KERNEL_FILE, e.g. build/unkernel-numa-locality.wasm). Never the npm
-// package's stock kernel.
+// build/unkernel.wasm from scripts/build-kernel.sh, or a local variant selected
+// with UNKERNEL_KERNEL_FILE. Never the npm package's stock kernel.
 const kernelFile = resolve(process.env.UNKERNEL_KERNEL_FILE ?? "build/unkernel.wasm");
 if (!existsSync(kernelFile)) {
   throw new Error(`No subtree kernel at ${kernelFile}. Build it with scripts/build-kernel.sh, or set UNKERNEL_KERNEL_FILE to one it built.`);
