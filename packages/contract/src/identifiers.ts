@@ -27,6 +27,7 @@ function brandedString<T extends string>(
 const safeName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const digest = /^[0-9a-f]{64}$/;
 const fingerprint = /^SHA256:[0-9a-f]{64}$/;
+const maxPathLength = 4096;
 
 export const providerIdAt = brandedString<ProviderId>(
   "SHA256: followed by 64 lowercase hexadecimal digits",
@@ -56,21 +57,25 @@ export const releaseNameAt = brandedString<ReleaseName>(
   (value) => /^fabric_[0-9a-f]{64}$/.test(value),
 );
 export const workspacePathAt = brandedString<WorkspacePath>(
-  "an absolute /workspace path with no empty, dot, or parent-directory segments",
+  "a /workspace path of at most 4096 characters with a valid workspace name and no empty, dot, or parent-directory segments",
   (value) => {
-    if (!value.startsWith("/workspace/") || value.includes("\\") || value.includes("\0")) {
+    if (
+      value.length > maxPathLength ||
+      !value.startsWith("/workspace/") ||
+      value.includes("\\") ||
+      value.includes("\0")
+    ) {
       return false;
     }
-    return value
-      .slice("/workspace/".length)
-      .split("/")
-      .every((part) => part.length > 0 && part !== "." && part !== "..");
+    const parts = value.slice("/workspace/".length).split("/");
+    return safeName.test(parts[0] ?? "") && parts.every((part) => part.length > 0 && part !== "." && part !== "..");
   },
 );
 
 export function absolutePathAt(value: unknown, path: string): ParseResult<`/${string}`> {
   if (typeof value !== "string") return fail(path, "invalid-type", "Expected a string.");
   if (
+    value.length > maxPathLength ||
     !value.startsWith("/") ||
     value.includes("\0") ||
     value.split("/").some((part) => part === "." || part === "..")
@@ -110,4 +115,8 @@ export function parseExportName(value: unknown): ParseResult<ExportName> {
 
 export function parseReleaseName(value: unknown): ParseResult<ReleaseName> {
   return releaseNameAt(value, "$");
+}
+
+export function releaseNameFor(manifestDigest: Sha256): ReleaseName {
+  return `fabric_${manifestDigest}` as ReleaseName;
 }

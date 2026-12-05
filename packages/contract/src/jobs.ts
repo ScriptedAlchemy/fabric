@@ -1,8 +1,9 @@
-import { absolutePathAt, exportNameAt, jobIdAt, providerIdAt, sha256At, workspacePathAt } from "./identifiers.ts";
+import { absolutePathAt, exportNameAt, jobIdAt, providerIdAt, sha256At, workspaceNameAt, workspacePathAt } from "./identifiers.ts";
 import {
   arrayAt,
   booleanAt,
   child,
+  dictionary,
   fail,
   fieldAt,
   literalAt,
@@ -11,8 +12,10 @@ import {
   onlyFields,
   optionalStringField,
   recordAt,
+  snapshotInput,
   stringArrayAt,
   stringAt,
+  textWithoutNulAt,
 } from "./validation.ts";
 import type {
   Backend,
@@ -124,7 +127,7 @@ function parseMount(value: unknown, path: string): ParseResult<Mount> {
 function parseJobCommon(record: Record<string, unknown>, path: string): ParseResult<Mutable<JobCommon>> {
   const commandField = fieldAt(record, "command", path);
   if (!commandField.ok) return commandField;
-  const command = stringAt(commandField.value, child(path, "command"), true);
+  const command = textWithoutNulAt(commandField.value, child(path, "command"), true);
   if (!command.ok) return command;
   const job: Mutable<JobCommon> = { command: command.value };
 
@@ -137,16 +140,23 @@ function parseJobCommon(record: Record<string, unknown>, path: string): ParseRes
     const env = recordAt(record.env, child(path, "env"));
     if (!env.ok) return env;
     const values: [string, string][] = [];
-    for (const [key, value] of Object.entries(env.value)) {
-      const parsed = stringAt(value, child(child(path, "env"), key));
+    for (const key of Object.keys(env.value)) {
+      const keyPath = child(child(path, "env"), key);
+      const parsedKey = textWithoutNulAt(key, keyPath, true);
+      if (!parsedKey.ok) return parsedKey;
+      const parsed = textWithoutNulAt(env.value[key], keyPath);
       if (!parsed.ok) return parsed;
       values.push([key, parsed.value]);
     }
-    job.env = Object.fromEntries(values);
+    job.env = dictionary(values);
   }
   if (Object.hasOwn(record, "input")) {
-    if (typeof record.input === "string") job.input = record.input;
-    else if (record.input instanceof Uint8Array) job.input = record.input;
+    const input = record.input;
+    if (typeof input === "string") {
+      const parsed = stringAt(input, child(path, "input"));
+      if (!parsed.ok) return parsed;
+      job.input = parsed.value;
+    } else if (input instanceof Uint8Array) job.input = input;
     else return fail(child(path, "input"), "invalid-type", "Expected a string or Uint8Array.");
   }
   if (Object.hasOwn(record, "cpus")) {
@@ -223,9 +233,14 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
     const mounts = arrayAt(record.mounts, child(path, "mounts"));
     if (!mounts.ok) return mounts;
     const parsed: Mount[] = [];
-    for (const [index, mount] of mounts.value.entries()) {
-      const result = parseMount(mount, child(child(path, "mounts"), index));
+    const destinations = new Set<string>();
+    for (let index = 0; index < mounts.value.length; index++) {
+      const result = parseMount(mounts.value[index], child(child(path, "mounts"), index));
       if (!result.ok) return result;
+      if (destinations.has(result.value.at)) {
+        return fail(child(child(child(path, "mounts"), index), "at"), "invalid-value", "Mount destinations must be unique.");
+      }
+      destinations.add(result.value.at);
       parsed.push(result.value);
     }
     job.mounts = parsed;
@@ -235,7 +250,9 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
 
 export function parseJob(value: unknown): ParseResult<Job> {
   const path = "$";
-  const record = recordAt(value, path);
+  const snapshot = snapshotInput(value);
+  if (!snapshot.ok) return snapshot;
+  const record = recordAt(snapshot.value, path);
   if (!record.ok) return record;
   const isolationField = fieldAt(record.value, "isolation", path);
   if (!isolationField.ok) return isolationField;
@@ -341,7 +358,12 @@ function parseReceiptCommon(record: Record<string, unknown>, path: string) {
 }
 
 export function parseReceipt(value: unknown): ParseResult<Receipt> {
-  const path = "$";
+  const snapshot = snapshotInput(value);
+  if (!snapshot.ok) return snapshot;
+  return parseReceiptData(snapshot.value, "$");
+}
+
+function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
   const record = recordAt(value, path);
   if (!record.ok) return record;
   const kindField = fieldAt(record.value, "kind", path);
@@ -412,7 +434,7 @@ function parseRefusal(value: unknown, path: string): ParseResult<Refusal> {
   if (!kindField.ok) return kindField;
   const kind = literalAt(
     kindField.value,
-    ["no-fit", "no-owner", "backend-unavailable", "mount-denied"] as const,
+    ["no-fit", "no-owner", "backend-unavailable", "mount-denied", "ambiguous-owner", "provider-mismatch"] as const,
     child(path, "kind"),
   );
   if (!kind.ok) return kind;
@@ -483,6 +505,51 @@ function parseRefusal(value: unknown, path: string): ParseResult<Refusal> {
     return ok({ kind: kind.value, backend: backend.value, why: why.value, ...(fix.value === undefined ? {} : { fix: fix.value }) });
   }
 
+  if (kind.value === "ambiguous-owner") {
+    const unexpected = onlyFields(record.value, ["kind", "workspace", "providers"], path);
+    if (unexpected) return unexpected;
+    const workspaceField = fieldAt(record.value, "workspace", path);
+    if (!workspaceField.ok) return workspaceField;
+    const workspace = workspaceNameAt(workspaceField.value, child(path, "workspace"));
+    if (!workspace.ok) return workspace;
+    const providersField = fieldAt(record.value, "providers", path);
+    if (!providersField.ok) return providersField;
+    const providers = arrayAt(providersField.value, child(path, "providers"));
+    if (!providers.ok) return providers;
+    if (providers.value.length < 2) {
+      return fail(child(path, "providers"), "invalid-value", "An ambiguous workspace needs at least two owners.");
+    }
+    const parsed = [];
+    const seen = new Set<string>();
+    for (let index = 0; index < providers.value.length; index++) {
+      const provider = providerIdAt(providers.value[index], child(child(path, "providers"), index));
+      if (!provider.ok) return provider;
+      if (seen.has(provider.value)) {
+        return fail(child(child(path, "providers"), index), "invalid-value", "Workspace owners must be unique.");
+      }
+      seen.add(provider.value);
+      parsed.push(provider.value);
+    }
+    return ok({ kind: kind.value, workspace: workspace.value, providers: parsed });
+  }
+
+  if (kind.value === "provider-mismatch") {
+    const unexpected = onlyFields(record.value, ["kind", "pinned", "requested"], path);
+    if (unexpected) return unexpected;
+    const pinnedField = fieldAt(record.value, "pinned", path);
+    if (!pinnedField.ok) return pinnedField;
+    const pinned = providerIdAt(pinnedField.value, child(path, "pinned"));
+    if (!pinned.ok) return pinned;
+    const requestedField = fieldAt(record.value, "requested", path);
+    if (!requestedField.ok) return requestedField;
+    const requested = providerIdAt(requestedField.value, child(path, "requested"));
+    if (!requested.ok) return requested;
+    if (pinned.value === requested.value) {
+      return fail(child(path, "requested"), "invalid-value", "A provider mismatch needs two different providers.");
+    }
+    return ok({ kind: kind.value, pinned: pinned.value, requested: requested.value });
+  }
+
   const unexpected = onlyFields(record.value, ["kind", "export", "why"], path);
   if (unexpected) return unexpected;
   const exportField = fieldAt(record.value, "export", path);
@@ -513,17 +580,14 @@ function parseOutput(record: Record<string, unknown>, path: string) {
 }
 
 function parseReceiptAt(value: unknown, path: string): ParseResult<Receipt> {
-  const result = parseReceipt(value);
-  if (result.ok) return result;
-  return {
-    ok: false,
-    error: { ...result.error, path: result.error.path === "$" ? path : result.error.path.replace(/^\$/, path) },
-  };
+  return parseReceiptData(value, path);
 }
 
 export function parseJobOutcome(value: unknown): ParseResult<JobOutcome> {
   const path = "$";
-  const record = recordAt(value, path);
+  const snapshot = snapshotInput(value);
+  if (!snapshot.ok) return snapshot;
+  const record = recordAt(snapshot.value, path);
   if (!record.ok) return record;
   const statusField = fieldAt(record.value, "status", path);
   if (!statusField.ok) return statusField;
@@ -548,7 +612,7 @@ export function parseJobOutcome(value: unknown): ParseResult<JobOutcome> {
     if (status.value === "done") {
       const exitCodeField = fieldAt(record.value, "exitCode", path);
       if (!exitCodeField.ok) return exitCodeField;
-      const exitCode = numberAt(exitCodeField.value, child(path, "exitCode"), { integer: true });
+      const exitCode = numberAt(exitCodeField.value, child(path, "exitCode"), { integer: true, minimum: 0, maximum: 255 });
       if (!exitCode.ok) return exitCode;
       return ok({ status: status.value, exitCode: exitCode.value, ...output.value });
     }

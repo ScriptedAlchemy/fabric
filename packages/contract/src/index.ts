@@ -5,18 +5,25 @@ export {
   parsePublisherId,
   parseReleaseName,
   parseSha256,
+  releaseNameFor,
   parseWorkspaceName,
   parseWorkspacePath,
 } from "./identifiers.ts";
 export { parseJob, parseJobOutcome, parseReceipt } from "./jobs.ts";
 export {
+  parseArtifactManifest,
   parseCapabilityDescriptor,
   parseOffer,
   parseProviderCapabilities,
+  validateAgainstSchema,
 } from "./capabilities.ts";
+export { placeJob, workspaceOwners } from "./placement.ts";
 export { negotiateContract } from "./negotiate.ts";
 export { PRESETS, TRUST_SCOPES } from "./types.ts";
 export type {
+  ArtifactCapability,
+  ArtifactFile,
+  ArtifactManifest,
   Backend,
   BackendCost,
   BackendKind,
@@ -35,10 +42,8 @@ export type {
   FilesCapability,
   FilesystemExport,
   Guest,
-  GuestFile,
   GuestFilesystem,
   GuestJob,
-  GuestOpenFlags,
   GuestPlacement,
   GuestReceipt,
   Job,
@@ -58,6 +63,7 @@ export type {
   OpenedCapability,
   ParseError,
   ParseResult,
+  PlacedJob,
   Preset,
   PresetDefinition,
   ProcessBackend,

@@ -52,18 +52,27 @@ export interface Mount {
   readonly mode: "ro" | "rw";
 }
 
-export type GuestPlacement =
-  | { readonly kind: "here" }
-  | { readonly kind: "any" }
-  | { readonly kind: "provider"; readonly id: ProviderId };
+interface SingleMachineFields {
+  readonly hosts?: never;
+  readonly peers?: never;
+  readonly members?: never;
+  readonly ids?: never;
+  readonly reserve?: never;
+}
 
-interface JobCommon {
+export type GuestPlacement =
+  | (SingleMachineFields & { readonly kind: "here" })
+  | (SingleMachineFields & { readonly kind: "any" })
+  | (SingleMachineFields & { readonly kind: "provider"; readonly id: ProviderId });
+
+interface JobCommon extends SingleMachineFields {
   readonly command: string;
   readonly args?: readonly string[];
   readonly env?: Readonly<Record<string, string>>;
   readonly input?: string | Uint8Array;
   readonly cpus?: number;
   readonly timeoutMs?: number;
+  readonly signal?: never;
 }
 
 export interface GuestJob extends JobCommon {
@@ -78,10 +87,19 @@ export interface GuestJob extends JobCommon {
 
 export interface ProcessJob extends JobCommon {
   readonly isolation: "process";
-  readonly where: { readonly kind: "workspace"; readonly cwd: WorkspacePath };
+  readonly where: SingleMachineFields & { readonly kind: "workspace"; readonly cwd: WorkspacePath };
+  readonly mounts?: never;
+  readonly backend?: never;
+  readonly memoryMiB?: never;
+  readonly user?: never;
 }
 
 export type Job = GuestJob | ProcessJob;
+export type PlacedJob = Brand<
+  | (GuestJob & { readonly where: SingleMachineFields & { readonly kind: "provider"; readonly id: ProviderId } })
+  | ProcessJob,
+  "PlacedJob"
+>;
 
 export interface JobTimings {
   readonly queuedMs: number;
@@ -117,6 +135,7 @@ export interface ProcessReceipt extends ReceiptCommon {
   readonly kind: "process";
   readonly backend: ProcessBackend;
   readonly cwd: WorkspacePath;
+  readonly placement?: never;
 }
 
 export type Receipt = GuestReceipt | ProcessReceipt;
@@ -138,7 +157,17 @@ export type Refusal =
       readonly why: string;
       readonly fix?: string;
     }
-  | { readonly kind: "mount-denied"; readonly export: ExportName; readonly why: string };
+  | { readonly kind: "mount-denied"; readonly export: ExportName; readonly why: string }
+  | {
+      readonly kind: "ambiguous-owner";
+      readonly workspace: WorkspaceName;
+      readonly providers: readonly ProviderId[];
+    }
+  | {
+      readonly kind: "provider-mismatch";
+      readonly pinned: ProviderId;
+      readonly requested: ProviderId;
+    };
 
 export type JobOutcome =
   | {
@@ -147,6 +176,7 @@ export type JobOutcome =
       readonly stdout: string;
       readonly stderr: string;
       readonly receipt: Receipt;
+      readonly signal?: never;
     }
   | {
       readonly status: "killed";
@@ -154,6 +184,7 @@ export type JobOutcome =
       readonly stdout: string;
       readonly stderr: string;
       readonly receipt: Receipt;
+      readonly exitCode?: never;
     }
   | { readonly status: "refused"; readonly reason: Refusal }
   | { readonly status: "lost"; readonly provider: ProviderId; readonly reason: string }
@@ -210,7 +241,19 @@ export type JsonValue =
   | readonly JsonValue[]
   | { readonly [key: string]: JsonValue };
 
-export type JsonSchema = Readonly<Record<string, JsonValue>>;
+interface SchemaCommon {
+  readonly nullable?: boolean;
+}
+
+export type JsonSchema =
+  | (SchemaCommon & {
+      readonly type: "object";
+      readonly properties?: Readonly<Record<string, JsonSchema>>;
+      readonly required?: readonly string[];
+    })
+  | (SchemaCommon & { readonly type: "string" | "number" | "integer" | "boolean" })
+  | (SchemaCommon & { readonly type: "array"; readonly items: JsonSchema })
+  | (SchemaCommon & { readonly type?: never; readonly enum: readonly string[] });
 
 export interface CapabilityVerb {
   readonly name: string;
@@ -222,7 +265,26 @@ export interface CapabilityVerb {
 export interface CapabilityDescriptor {
   readonly id: string;
   readonly contracts: readonly number[];
-  readonly verbs: readonly CapabilityVerb[];
+  readonly verbs: readonly [CapabilityVerb, ...CapabilityVerb[]];
+}
+
+export interface ArtifactFile {
+  readonly path: string;
+  readonly sha256: Sha256;
+  readonly bytes: number;
+}
+
+export interface ArtifactCapability {
+  readonly expose: string;
+  readonly contracts: readonly number[];
+}
+
+export interface ArtifactManifest {
+  readonly schema: 1;
+  readonly publisher: PublisherId;
+  readonly files: readonly ArtifactFile[];
+  readonly capabilities: Readonly<Record<string, ArtifactCapability>>;
+  readonly kernels: readonly Sha256[];
 }
 
 export interface OpenedCapability {
@@ -261,7 +323,10 @@ export interface CapabilityModule<C extends OpenedCapability = OpenedCapability>
 
 export interface RunCapability extends OpenedCapability {
   offer(): Promise<Offer>;
-  run(job: Job, onEvent?: (event: JobEvent) => void): Promise<JobOutcome>;
+  run(
+    job: PlacedJob,
+    options?: { readonly signal?: AbortSignal; readonly onEvent?: (event: JobEvent) => void },
+  ): Promise<JobOutcome>;
 }
 
 export interface FilesCapability extends OpenedCapability {
@@ -279,25 +344,8 @@ export interface MountGrant {
   readonly expiresAt: number;
 }
 
-export interface GuestOpenFlags {
-  readonly read: boolean;
-  readonly write: boolean;
-  readonly truncate: boolean;
-  readonly append: boolean;
-}
-
-export interface GuestFile {
-  read(offset: number, length: number): Uint8Array | PromiseLike<Uint8Array>;
-  write?(offset: number, data: Uint8Array): number | PromiseLike<number>;
-  close?(): void | PromiseLike<void>;
-}
-
-/** Minimal structural form of the SDK filesystem. No SDK import crosses this package boundary. */
-export interface GuestFilesystem {
-  getattr(path: string): unknown | PromiseLike<unknown>;
-  readdir(path: string): unknown | PromiseLike<unknown>;
-  open(path: string, flags: GuestOpenFlags): GuestFile | PromiseLike<GuestFile>;
-}
+/** Only the guest package creates and consumes this opaque handle. */
+export type GuestFilesystem = Brand<object, "GuestFilesystem">;
 
 export interface Checkpoint {
   readonly bytes: Uint8Array;
@@ -402,7 +450,7 @@ export interface ContractIncompatibility {
 
 export type NegotiationResult =
   | { readonly ok: true; readonly version: number }
-  | { readonly ok: false; readonly error: ContractIncompatibility };
+  | { readonly ok: false; readonly error: ContractIncompatibility | ParseError };
 
 export type ProviderView =
   | {
@@ -449,7 +497,7 @@ export interface ProviderPool extends AsyncDisposable {
   ): AsyncIterable<{ readonly index: number; readonly outcome: JobOutcome }>;
 }
 
-export interface RunOptions extends Omit<GuestJob, "command" | "args" | "isolation" | "where"> {
+export interface RunOptions extends Omit<GuestJob, "command" | "args" | "isolation" | "where" | "signal"> {
   readonly preset?: Exclude<Preset, "workspace">;
   readonly on?: ProviderId;
   readonly signal?: AbortSignal;

@@ -8,7 +8,9 @@ import {
 import { parseBackendAt } from "./jobs.ts";
 import {
   arrayAt,
+  booleanAt,
   child,
+  dictionary,
   fail,
   fieldAt,
   literalAt,
@@ -17,12 +19,16 @@ import {
   onlyFields,
   optionalStringField,
   recordAt,
+  snapshotInput,
   stringAt,
+  textWithoutNulAt,
 } from "./validation.ts";
 import type {
+  ArtifactManifest,
   Backend,
   CapabilityDescriptor,
   CapabilityVerb,
+  JsonSchema,
   JsonValue,
   Offer,
   ParseResult,
@@ -33,6 +39,7 @@ export function parseContractVersionsAt(value: unknown, path: string): ParseResu
   const array = arrayAt(value, path);
   if (!array.ok) return array;
   if (array.value.length === 0) return fail(path, "invalid-value", "At least one contract version is required.");
+  if (array.value.length > 64) return fail(path, "invalid-value", "At most 64 contract versions are allowed.");
   const versions: number[] = [];
   const seen = new Set<number>();
   for (const [index, item] of array.value.entries()) {
@@ -80,7 +87,9 @@ function parseUnavailable(value: unknown, path: string): ParseResult<ProviderCap
 
 export function parseProviderCapabilities(value: unknown): ParseResult<ProviderCapabilities> {
   const path = "$";
-  const record = recordAt(value, path);
+  const snapshot = snapshotInput(value);
+  if (!snapshot.ok) return snapshot;
+  const record = recordAt(snapshot.value, path);
   if (!record.ok) return record;
   const unexpected = onlyFields(
     record.value,
@@ -143,9 +152,14 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
   const contractsRecord = recordAt(contractsField.value, contractsPath);
   if (!contractsRecord.ok) return contractsRecord;
   const contracts: [string, readonly number[]][] = [];
-  for (const [capability, versions] of Object.entries(contractsRecord.value)) {
-    if (capability.length === 0) return fail(contractsPath, "invalid-value", "Capability ids must not be empty.");
-    const parsed = parseContractVersionsAt(versions, child(contractsPath, capability));
+  for (const capability of Object.keys(contractsRecord.value)) {
+    const capabilityPath = child(contractsPath, capability);
+    const id = textWithoutNulAt(capability, capabilityPath, true);
+    if (!id.ok) return id;
+    if (id.value.length > 128) {
+      return fail(capabilityPath, "invalid-value", "Capability ids must contain at most 128 characters.");
+    }
+    const parsed = parseContractVersionsAt(contractsRecord.value[capability], capabilityPath);
     if (!parsed.ok) return parsed;
     contracts.push([capability, parsed.value]);
   }
@@ -229,7 +243,7 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
       version: version.value,
       artifactManifest: artifactManifest.value,
     },
-    contracts: Object.fromEntries(contracts),
+    contracts: dictionary(contracts),
     backends,
     unavailable: unavailable.value,
     limits: {
@@ -244,7 +258,9 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
 
 export function parseOffer(value: unknown): ParseResult<Offer> {
   const path = "$";
-  const record = recordAt(value, path);
+  const snapshot = snapshotInput(value);
+  if (!snapshot.ok) return snapshot;
+  const record = recordAt(snapshot.value, path);
   if (!record.ok) return record;
   const unexpected = onlyFields(record.value, ["provider", "freeCores", "freeSlots", "freeMemoryMiB", "at"], path);
   if (unexpected) return unexpected;
@@ -273,63 +289,130 @@ export function parseOffer(value: unknown): ParseResult<Offer> {
   });
 }
 
-function parseJsonValue(value: unknown, path: string, ancestors: Set<object>): ParseResult<JsonValue> {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return ok(value);
-  if (typeof value === "number") {
-    return Number.isFinite(value)
-      ? ok(value)
-      : fail(path, "invalid-value", "JSON numbers must be finite.");
-  }
-  if (typeof value !== "object") return fail(path, "invalid-type", "Expected JSON schema data.");
-  if (ancestors.has(value)) return fail(path, "invalid-value", "JSON schema data must not contain cycles.");
-  if (value instanceof Uint8Array) return fail(path, "invalid-type", "Expected JSON schema data.");
-  const prototype: unknown = Object.getPrototypeOf(value);
-  if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
-    return fail(path, "invalid-type", "Expected plain JSON schema data.");
-  }
-
-  ancestors.add(value);
-  if (Array.isArray(value)) {
-    const result: JsonValue[] = [];
-    for (const [index, item] of value.entries()) {
-      const parsed = parseJsonValue(item, child(path, index), ancestors);
-      if (!parsed.ok) {
-        ancestors.delete(value);
-        return parsed;
-      }
-      result.push(parsed.value);
-    }
-    ancestors.delete(value);
-    return ok(result);
-  }
-
-  const result: [string, JsonValue][] = [];
-  for (const [key, item] of Object.entries(value)) {
-    const parsed = parseJsonValue(item, child(path, key), ancestors);
-    if (!parsed.ok) {
-      ancestors.delete(value);
-      return parsed;
-    }
-    result.push([key, parsed.value]);
-  }
-  ancestors.delete(value);
-  return ok(Object.fromEntries(result));
+function nullPrototype<T extends object>(value: T): T {
+  return Object.assign(Object.create(null), value) as T;
 }
 
-function isSchemaObject(value: JsonValue): value is { readonly [key: string]: JsonValue } {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+function nullableAt(record: Record<string, unknown>, path: string): ParseResult<boolean | undefined> {
+  if (!Object.hasOwn(record, "nullable")) return ok(undefined);
+  return booleanAt(record.nullable, child(path, "nullable"));
+}
+
+function parseSchemaAt(value: unknown, path: string): ParseResult<JsonSchema> {
+  const record = recordAt(value, path);
+  if (!record.ok) return record;
+
+  if (!Object.hasOwn(record.value, "type") && Object.hasOwn(record.value, "enum")) {
+    const unexpected = onlyFields(record.value, ["enum", "nullable"], path);
+    if (unexpected) return unexpected;
+    const enumField = fieldAt(record.value, "enum", path);
+    if (!enumField.ok) return enumField;
+    const values = arrayAt(enumField.value, child(path, "enum"));
+    if (!values.ok) return values;
+    if (values.value.length === 0) return fail(child(path, "enum"), "invalid-value", "An enum needs at least one string.");
+    if (values.value.length > 256) return fail(child(path, "enum"), "invalid-value", "An enum allows at most 256 strings.");
+    const entries: string[] = [];
+    const seen = new Set<string>();
+    for (let index = 0; index < values.value.length; index++) {
+      const item = stringAt(values.value[index], child(child(path, "enum"), index));
+      if (!item.ok) return item;
+      if (seen.has(item.value)) return fail(child(child(path, "enum"), index), "invalid-value", "Enum strings must be unique.");
+      seen.add(item.value);
+      entries.push(item.value);
+    }
+    const nullable = nullableAt(record.value, path);
+    if (!nullable.ok) return nullable;
+    return ok<JsonSchema>(nullPrototype({ enum: entries, ...(nullable.value === undefined ? {} : { nullable: nullable.value }) }));
+  }
+
+  const typeField = fieldAt(record.value, "type", path);
+  if (!typeField.ok) return typeField;
+  const type = literalAt(typeField.value, ["object", "string", "number", "integer", "boolean", "array"] as const, child(path, "type"));
+  if (!type.ok) return type;
+
+  if (type.value === "object") {
+    const unexpected = onlyFields(record.value, ["type", "properties", "required", "nullable"], path);
+    if (unexpected) return unexpected;
+    let properties: Record<string, JsonSchema> | undefined;
+    if (Object.hasOwn(record.value, "properties")) {
+      const propertiesPath = child(path, "properties");
+      const propertiesRecord = recordAt(record.value.properties, propertiesPath);
+      if (!propertiesRecord.ok) return propertiesRecord;
+      const entries: [string, JsonSchema][] = [];
+      for (const key of Object.keys(propertiesRecord.value)) {
+        const keyPath = child(propertiesPath, key);
+        const name = textWithoutNulAt(key, keyPath, true);
+        if (!name.ok) return name;
+        if (name.value.length > 128) return fail(keyPath, "invalid-value", "Property names must contain at most 128 characters.");
+        const property = parseSchemaAt(propertiesRecord.value[key], keyPath);
+        if (!property.ok) return property;
+        entries.push([key, property.value]);
+      }
+      properties = dictionary(entries);
+    }
+
+    let required: string[] | undefined;
+    if (Object.hasOwn(record.value, "required")) {
+      const requiredPath = child(path, "required");
+      const requiredArray = arrayAt(record.value.required, requiredPath);
+      if (!requiredArray.ok) return requiredArray;
+      required = [];
+      const seen = new Set<string>();
+      for (let index = 0; index < requiredArray.value.length; index++) {
+        const name = stringAt(requiredArray.value[index], child(requiredPath, index), true);
+        if (!name.ok) return name;
+        if (properties?.[name.value] === undefined) {
+          return fail(child(requiredPath, index), "invalid-value", "Required properties must be declared.");
+        }
+        if (seen.has(name.value)) return fail(child(requiredPath, index), "invalid-value", "Required properties must be unique.");
+        seen.add(name.value);
+        required.push(name.value);
+      }
+    }
+    const nullable = nullableAt(record.value, path);
+    if (!nullable.ok) return nullable;
+    return ok<JsonSchema>(nullPrototype({
+      type: "object",
+      ...(properties === undefined ? {} : { properties }),
+      ...(required === undefined ? {} : { required }),
+      ...(nullable.value === undefined ? {} : { nullable: nullable.value }),
+    }));
+  }
+
+  if (type.value === "array") {
+    const unexpected = onlyFields(record.value, ["type", "items", "nullable"], path);
+    if (unexpected) return unexpected;
+    const itemsField = fieldAt(record.value, "items", path);
+    if (!itemsField.ok) return itemsField;
+    const items = parseSchemaAt(itemsField.value, child(path, "items"));
+    if (!items.ok) return items;
+    const nullable = nullableAt(record.value, path);
+    if (!nullable.ok) return nullable;
+    return ok<JsonSchema>(nullPrototype({ type: "array", items: items.value, ...(nullable.value === undefined ? {} : { nullable: nullable.value }) }));
+  }
+
+  const unexpected = onlyFields(record.value, ["type", "nullable"], path);
+  if (unexpected) return unexpected;
+  const nullable = nullableAt(record.value, path);
+  if (!nullable.ok) return nullable;
+  return ok<JsonSchema>(nullPrototype({ type: type.value, ...(nullable.value === undefined ? {} : { nullable: nullable.value }) }));
 }
 
 export function parseCapabilityDescriptor(value: unknown): ParseResult<CapabilityDescriptor> {
   const path = "$";
-  const record = recordAt(value, path);
+  const snapshot = snapshotInput(value);
+  if (!snapshot.ok) return snapshot;
+  const record = recordAt(snapshot.value, path);
   if (!record.ok) return record;
   const unexpected = onlyFields(record.value, ["id", "contracts", "verbs"], path);
   if (unexpected) return unexpected;
   const idField = fieldAt(record.value, "id", path);
   if (!idField.ok) return idField;
-  const id = stringAt(idField.value, child(path, "id"), true);
+  const id = textWithoutNulAt(idField.value, child(path, "id"), true);
   if (!id.ok) return id;
+  if (!/^[A-Za-z][A-Za-z0-9._-]{0,127}$/.test(id.value)) {
+    return fail(child(path, "id"), "invalid-value", "Expected a safe capability id of at most 128 characters.");
+  }
   const contractsField = fieldAt(record.value, "contracts", path);
   if (!contractsField.ok) return contractsField;
   const contracts = parseContractVersionsAt(contractsField.value, child(path, "contracts"));
@@ -339,12 +422,13 @@ export function parseCapabilityDescriptor(value: unknown): ParseResult<Capabilit
   const verbsPath = child(path, "verbs");
   const verbArray = arrayAt(verbsField.value, verbsPath);
   if (!verbArray.ok) return verbArray;
+  if (verbArray.value.length === 0) return fail(verbsPath, "invalid-value", "At least one verb is required.");
 
   const verbs: CapabilityVerb[] = [];
   const names = new Set<string>();
-  for (const [index, item] of verbArray.value.entries()) {
+  for (let index = 0; index < verbArray.value.length; index++) {
     const verbPath = child(verbsPath, index);
-    const verbRecord = recordAt(item, verbPath);
+    const verbRecord = recordAt(verbArray.value[index], verbPath);
     if (!verbRecord.ok) return verbRecord;
     const unexpectedVerb = onlyFields(verbRecord.value, ["name", "description", "input", "output"], verbPath);
     if (unexpectedVerb) return unexpectedVerb;
@@ -363,19 +447,174 @@ export function parseCapabilityDescriptor(value: unknown): ParseResult<Capabilit
     if (!description.ok) return description;
     const inputField = fieldAt(verbRecord.value, "input", verbPath);
     if (!inputField.ok) return inputField;
-    const input = parseJsonValue(inputField.value, child(verbPath, "input"), new Set());
+    const input = parseSchemaAt(inputField.value, child(verbPath, "input"));
     if (!input.ok) return input;
     const outputField = fieldAt(verbRecord.value, "output", verbPath);
     if (!outputField.ok) return outputField;
-    const output = parseJsonValue(outputField.value, child(verbPath, "output"), new Set());
+    const output = parseSchemaAt(outputField.value, child(verbPath, "output"));
     if (!output.ok) return output;
-    if (!isSchemaObject(input.value)) {
-      return fail(child(verbPath, "input"), "invalid-type", "Expected a JSON-schema-like object.");
-    }
-    if (!isSchemaObject(output.value)) {
-      return fail(child(verbPath, "output"), "invalid-type", "Expected a JSON-schema-like object.");
-    }
     verbs.push({ name: name.value, description: description.value, input: input.value, output: output.value });
   }
-  return ok({ id: id.value, contracts: contracts.value, verbs });
+  const first = verbs[0];
+  if (first === undefined) return fail(verbsPath, "invalid-value", "At least one verb is required.");
+  return ok({ id: id.value, contracts: contracts.value, verbs: [first, ...verbs.slice(1)] });
+}
+
+function validateValueAt(schema: JsonSchema, value: unknown, path: string): ParseResult<JsonValue> {
+  if (value === null && schema.nullable === true) return ok(null);
+  if (schema.type === undefined) {
+    if (typeof value !== "string") return fail(path, "invalid-type", "Expected an enum string.");
+    if (!schema.enum.includes(value)) return fail(path, "invalid-value", "Expected one of the enum strings.");
+    return stringAt(value, path);
+  }
+  if (schema.type === "object") {
+    const record = recordAt(value, path);
+    if (!record.ok) return record;
+    const properties = schema.properties ?? {};
+    for (const name of schema.required ?? []) {
+      if (!Object.hasOwn(record.value, name)) return fail(child(path, name), "missing-field", "Field is required.");
+    }
+    const unexpected = onlyFields(record.value, Object.keys(properties), path);
+    if (unexpected) return unexpected;
+    for (const key of Object.keys(properties)) {
+      if (!Object.hasOwn(record.value, key)) continue;
+      const property = properties[key];
+      if (property === undefined) continue;
+      const parsed = validateValueAt(property, record.value[key], child(path, key));
+      if (!parsed.ok) return parsed;
+    }
+    return ok(value as JsonValue);
+  }
+  if (schema.type === "array") {
+    const array = arrayAt(value, path);
+    if (!array.ok) return array;
+    for (let index = 0; index < array.value.length; index++) {
+      const item = validateValueAt(schema.items, array.value[index], child(path, index));
+      if (!item.ok) return item;
+    }
+    return ok(value as JsonValue);
+  }
+  if (schema.type === "string") return stringAt(value, path);
+  if (schema.type === "boolean") return booleanAt(value, path);
+  return numberAt(value, path, { integer: schema.type === "integer" });
+}
+
+export function validateAgainstSchema(schema: JsonSchema, value: unknown): ParseResult<JsonValue> {
+  const snapshot = snapshotInput(value);
+  if (!snapshot.ok) return snapshot;
+  return validateValueAt(schema, snapshot.value, "$");
+}
+
+function artifactPathAt(value: unknown, path: string): ParseResult<string> {
+  const text = textWithoutNulAt(value, path, true);
+  if (!text.ok) return text;
+  if (
+    text.value.length > 4096 ||
+    text.value.startsWith("/") ||
+    text.value.includes("\\") ||
+    text.value.split("/").some((part) => part.length === 0 || part === "." || part === "..")
+  ) {
+    return fail(path, "invalid-value", "Expected a normalized relative path of at most 4096 characters.");
+  }
+  return text;
+}
+
+export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManifest> {
+  const path = "$";
+  const snapshot = snapshotInput(value);
+  if (!snapshot.ok) return snapshot;
+  const record = recordAt(snapshot.value, path);
+  if (!record.ok) return record;
+  const unexpected = onlyFields(record.value, ["schema", "publisher", "files", "capabilities", "kernels"], path);
+  if (unexpected) return unexpected;
+
+  const schemaField = fieldAt(record.value, "schema", path);
+  if (!schemaField.ok) return schemaField;
+  const schema = literalAt(schemaField.value, [1] as const, child(path, "schema"));
+  if (!schema.ok) return schema;
+  const publisherField = fieldAt(record.value, "publisher", path);
+  if (!publisherField.ok) return publisherField;
+  const publisher = publisherIdAt(publisherField.value, child(path, "publisher"));
+  if (!publisher.ok) return publisher;
+
+  const filesField = fieldAt(record.value, "files", path);
+  if (!filesField.ok) return filesField;
+  const filesPath = child(path, "files");
+  const fileArray = arrayAt(filesField.value, filesPath);
+  if (!fileArray.ok) return fileArray;
+  const files: ArtifactManifest["files"][number][] = [];
+  const paths = new Set<string>();
+  for (let index = 0; index < fileArray.value.length; index++) {
+    const filePath = child(filesPath, index);
+    const file = recordAt(fileArray.value[index], filePath);
+    if (!file.ok) return file;
+    const unexpectedFile = onlyFields(file.value, ["path", "sha256", "bytes"], filePath);
+    if (unexpectedFile) return unexpectedFile;
+    const pathField = fieldAt(file.value, "path", filePath);
+    if (!pathField.ok) return pathField;
+    const relativePath = artifactPathAt(pathField.value, child(filePath, "path"));
+    if (!relativePath.ok) return relativePath;
+    if (paths.has(relativePath.value)) return fail(child(filePath, "path"), "invalid-value", "Manifest paths must be unique.");
+    paths.add(relativePath.value);
+    const digestField = fieldAt(file.value, "sha256", filePath);
+    if (!digestField.ok) return digestField;
+    const sha256 = sha256At(digestField.value, child(filePath, "sha256"));
+    if (!sha256.ok) return sha256;
+    const bytesField = fieldAt(file.value, "bytes", filePath);
+    if (!bytesField.ok) return bytesField;
+    const bytes = numberAt(bytesField.value, child(filePath, "bytes"), { integer: true, minimum: 0 });
+    if (!bytes.ok) return bytes;
+    files.push({ path: relativePath.value, sha256: sha256.value, bytes: bytes.value });
+  }
+
+  const capabilitiesField = fieldAt(record.value, "capabilities", path);
+  if (!capabilitiesField.ok) return capabilitiesField;
+  const capabilitiesPath = child(path, "capabilities");
+  const capabilitiesRecord = recordAt(capabilitiesField.value, capabilitiesPath);
+  if (!capabilitiesRecord.ok) return capabilitiesRecord;
+  const capabilities: [string, ArtifactManifest["capabilities"][string]][] = [];
+  for (const id of Object.keys(capabilitiesRecord.value)) {
+    const capabilityPath = child(capabilitiesPath, id);
+    const parsedId = textWithoutNulAt(id, capabilityPath, true);
+    if (!parsedId.ok) return parsedId;
+    if (id.length > 128) return fail(capabilityPath, "invalid-value", "Capability ids must contain at most 128 characters.");
+    const capability = recordAt(capabilitiesRecord.value[id], capabilityPath);
+    if (!capability.ok) return capability;
+    const unexpectedCapability = onlyFields(capability.value, ["expose", "contracts"], capabilityPath);
+    if (unexpectedCapability) return unexpectedCapability;
+    const exposeField = fieldAt(capability.value, "expose", capabilityPath);
+    if (!exposeField.ok) return exposeField;
+    const expose = textWithoutNulAt(exposeField.value, child(capabilityPath, "expose"), true);
+    if (!expose.ok) return expose;
+    if (expose.value.length > 256) return fail(child(capabilityPath, "expose"), "invalid-value", "Expose names must contain at most 256 characters.");
+    const contractsField = fieldAt(capability.value, "contracts", capabilityPath);
+    if (!contractsField.ok) return contractsField;
+    const contracts = parseContractVersionsAt(contractsField.value, child(capabilityPath, "contracts"));
+    if (!contracts.ok) return contracts;
+    capabilities.push([id, nullPrototype({ expose: expose.value, contracts: contracts.value })]);
+  }
+
+  const kernelsField = fieldAt(record.value, "kernels", path);
+  if (!kernelsField.ok) return kernelsField;
+  const kernelsPath = child(path, "kernels");
+  const kernelArray = arrayAt(kernelsField.value, kernelsPath);
+  if (!kernelArray.ok) return kernelArray;
+  if (kernelArray.value.length === 0) return fail(kernelsPath, "invalid-value", "At least one kernel digest is required.");
+  const kernels = [];
+  const digests = new Set<string>();
+  for (let index = 0; index < kernelArray.value.length; index++) {
+    const kernel = sha256At(kernelArray.value[index], child(kernelsPath, index));
+    if (!kernel.ok) return kernel;
+    if (digests.has(kernel.value)) return fail(child(kernelsPath, index), "invalid-value", "Kernel digests must be unique.");
+    digests.add(kernel.value);
+    kernels.push(kernel.value);
+  }
+
+  return ok({
+    schema: schema.value,
+    publisher: publisher.value,
+    files,
+    capabilities: dictionary(capabilities),
+    kernels,
+  });
 }

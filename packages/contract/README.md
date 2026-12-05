@@ -101,6 +101,58 @@ A `lost` outcome means that the provider confirmed the start and then vanished. 
 
 `Offer.freeMemoryMiB` is aggregate available memory. The provider still decides admission for each job.
 
+### Snapshot and value limits
+
+Every structured parser reads one snapshot of its input. The snapshot contains arrays, binary input, and own enumerable data properties from plain objects. Getters, class instances, cycles, throwing proxies, and failed property reads produce a `ParseError`. Nesting depth may not exceed 64. A snapshot may contain at most 10,000 nodes.
+
+Dictionaries have null prototypes. A missing key remains `undefined`, including `toString` and `constructor`. An own `__proto__` key remains data.
+
+String fields and string values contain at most 65,536 UTF-16 code units unless a shorter identifier or path limit applies. Dictionary keys contain at most 256 characters. Paths contain at most 4,096 characters. Capability IDs contain at most 128 characters. Schema property names contain at most 128 characters. Expose names contain at most 256 characters.
+
+Commands, arguments, environment keys, and environment values cannot contain NUL. Mount destinations are unique within a job. Exit codes are integers from 0 through 255.
+
+### What the types enforce
+
+The job and outcome types reject the named legacy fields through variables as well as fresh literals. `PlacedJob` and `GuestFilesystem` use brands, so ordinary objects cannot satisfy them. `JsonSchema` is a discriminated union of the supported forms.
+
+TypeScript still permits an unknown extra field on an object that reaches a type through a variable. The types cannot reject every extra field. Parse external data at the boundary. The parser rejects every field outside the contract.
+
+## Capability schemas
+
+A schema has one of these forms:
+
+- `{ type: "object", properties, required, nullable }` describes named object properties. Each required name must occur in `properties`.
+- `{ type: "string" | "number" | "integer" | "boolean", nullable }` describes a scalar value.
+- `{ type: "array", items, nullable }` describes an array with one item schema.
+- `{ enum: ["one", "two"], nullable }` describes a closed set of strings.
+
+All other keywords are invalid. Descriptors contain at least one verb and between 1 and 64 distinct positive safe-integer contract versions.
+
+Use `validateAgainstSchema(schema, value)` before a generic `invoke` call. It returns a `ParseResult` with the first invalid input path.
+
+## Placement and cancellation
+
+`placeJob(job, providerId)` binds a job to one provider. A job pinned to another provider returns a `provider-mismatch` refusal. `RunCapability.run` accepts only the resulting `PlacedJob`.
+
+Pass cancellation and event delivery in the second argument to `run`.
+
+```ts
+await run.run(placedJob, {
+  signal: abortController.signal,
+  onEvent: (event) => consume(event),
+});
+```
+
+The signal is not part of the serializable job. `workspaceOwners(views)` returns an owner for each unconflicted workspace. A workspace claimed by multiple providers returns an `ambiguous-owner` refusal with every claimant. Other workspaces remain usable.
+
+## Release identity
+
+`parseArtifactManifest` accepts schema version 1, a publisher, files, capabilities, and kernel digests. Each file has a normalized relative path, a SHA-256 digest, and a byte length. Each capability maps its ID to an expose name and contract versions. No other fields are accepted.
+
+The manifest digest is the release identity because the manifest lists the digest of every file. `releaseNameFor(manifestDigest)` formats that identity as `fabric_<digest>`. A loader must refuse a known release name when the supplied manifest has a different digest.
+
+`FilesCapability.mount` returns an opaque `GuestFilesystem` handle. Only the guest package can create or consume that handle. The contract does not define filesystem methods.
+
 ## Negotiation
 
 ```ts
@@ -110,7 +162,7 @@ negotiateContract([1, 2, 4], [2, 3, 4]);
 // { ok: true, version: 4 }
 ```
 
-An incompatibility reports whether `ours` or `theirs` has the older maximum contract version.
+An incompatibility reports whether `ours` or `theirs` has the older maximum contract version. Each list may contain at most 64 distinct positive safe integers. Invalid lists return a `ParseError`.
 
 ## Checks
 
