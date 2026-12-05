@@ -1,0 +1,471 @@
+{
+  "schema": 2,
+  "mode": "local",
+  "startedAt": "2026-12-05T08:56:29.930Z",
+  "scope": "Cold one-vCPU local guest jobs with 768 MiB requested RAM, using the bundled Wasm kernel and reference native VM image.",
+  "method": [
+    "Each arm runs both workloads in the listed order, with a fresh guest for each workload.",
+    "Wall time covers the whole host-side dispatch through teardown. Boot covers the backend boot event through readiness, including the Wasm guest probe. Execution covers host-side dispatch through the stop event before teardown.",
+    "The native runner revalidates its signed helper and image before its boot event. Wasm kernel bytes and their digest are loaded before timing. The native image digest is the manifest hash for the verified kernel and initramfs.",
+    "hash-256-mib: /bin/sh -ec\nsum=$(dd if=/dev/zero bs=1M count=256 2>/dev/null | sha256sum)\n[ \"${sum%% *}\" = a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484 ]\nprintf '%s\\n' \"${sum%% *}\"",
+    "small-file-build: /bin/sh -ec\nmkdir /tmp/fabric-bench\ncd /tmp/fabric-bench\ni=0\nwhile [ \"$i\" -lt 256 ]; do\n  printf 'const item = %s;\\nconst input = \"fabric-bench\";\\n' \"$i\" > \"$i.src\"\n  gzip -c < \"$i.src\" > \"$i.gz\"\n  gzip -dc < \"$i.gz\" > \"$i.out\"\n  sum=$(sha256sum \"$i.out\")\n  printf '%s\\n' \"${sum%% *}\" >> manifest\n  rm \"$i.src\" \"$i.gz\" \"$i.out\"\n  i=$((i+1))\ndone\nsum=$(sha256sum manifest)\n[ \"${sum%% *}\" = 8e776edcb7836203e4293937b5f773181befba2d352aacbf2285edf2c7a17a8e ]\ncd /tmp\nrm -r fabric-bench\nprintf '%s\\n' \"${sum%% *}\"",
+    "Arm order: wasm, native-vm, native-vm, wasm, wasm, native-vm"
+  ],
+  "doesNotShow": [
+    "Performance on other machines, architectures, or under different host load.",
+    "Multi-vCPU or concurrent jobs.",
+    "Network or shared-storage performance.",
+    "Real compiler, linker, or persistent-storage behavior.",
+    "The isolated effect of virtualization with identical kernel and userland builds."
+  ],
+  "network": "none",
+  "providers": [
+    {
+      "name": "local",
+      "identity": {
+        "architecture": "arm64",
+        "platform": "darwin",
+        "cores": 20,
+        "hardwareModel": "Mac13,2 (Apple M1 Ultra)",
+        "id": "05b5c96c1afce21e5fc6405e8dd208ee26c5fb61ca474fddd6cdf8526270b457"
+      },
+      "backends": [
+        "wasm",
+        "native-vm"
+      ],
+      "load": {
+        "loadAverage": [
+          20.85498046875,
+          19.7197265625,
+          17.5615234375
+        ],
+        "busiest": [
+          "1Password",
+          "bird",
+          "node",
+          "WindowServer",
+          "wdavdaemon"
+        ]
+      }
+    }
+  ],
+  "kernels": [
+    "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830",
+    "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7"
+  ],
+  "rounds": 3,
+  "arms": [
+    "wasm",
+    "native-vm"
+  ],
+  "runs": [
+    {
+      "round": 1,
+      "arm": "wasm",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "hash-256-mib",
+          "ms": 3761.6609579999995,
+          "jobs": [
+            {
+              "provider": "local",
+              "backend": "wasm",
+              "ms": 3761.5037920000004,
+              "bootMs": 201.51320799999996,
+              "execMs": 3557.110125,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              },
+              "sha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+            }
+          ],
+          "sha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+        },
+        {
+          "work": "small-file-build",
+          "ms": 987.2110419999999,
+          "jobs": [
+            {
+              "provider": "local",
+              "backend": "wasm",
+              "ms": 987.1653749999996,
+              "bootMs": 154.77316700000029,
+              "execMs": 830.326959,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              },
+              "sha256": "8e776edcb7836203e4293937b5f773181befba2d352aacbf2285edf2c7a17a8e"
+            }
+          ],
+          "sha256": "8e776edcb7836203e4293937b5f773181befba2d352aacbf2285edf2c7a17a8e"
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "arm": "native-vm",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "hash-256-mib",
+          "ms": 1981.9879579999997,
+          "jobs": [
+            {
+              "provider": "local",
+              "backend": "native-vm",
+              "ms": 1981.9678749999994,
+              "bootMs": 195.64862500000072,
+              "execMs": 1741.5152499999995,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830",
+                "exitCode": 0
+              },
+              "sha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+            }
+          ],
+          "sha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+        },
+        {
+          "work": "small-file-build",
+          "ms": 369.15137499999946,
+          "jobs": [
+            {
+              "provider": "local",
+              "backend": "native-vm",
+              "ms": 369.1336249999995,
+              "bootMs": 193.75954100000035,
+              "execMs": 129.37545899999986,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830",
+                "exitCode": 0
+              },
+              "sha256": "8e776edcb7836203e4293937b5f773181befba2d352aacbf2285edf2c7a17a8e"
+            }
+          ],
+          "sha256": "8e776edcb7836203e4293937b5f773181befba2d352aacbf2285edf2c7a17a8e"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "native-vm",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "hash-256-mib",
+          "ms": 1952.20525,
+          "jobs": [
+            {
+              "provider": "local",
+              "backend": "native-vm",
+              "ms": 1952.182417,
+              "bootMs": 191.65991699999995,
+              "execMs": 1716.8681660000002,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830",
+                "exitCode": 0
+              },
+              "sha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+            }
+          ],
+          "sha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+        },
+        {
+          "work": "small-file-build",
+          "ms": 446.1975000000002,
+          "jobs": [
+            {
+              "provider": "local",
+              "backend": "native-vm",
+              "ms": 446.1744170000002,
+              "bootMs": 224.0069170000006,
+              "execMs": 173.04579100000046,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830",
+                "exitCode": 0
+              },
+              "sha256": "8e776edcb7836203e4293937b5f773181befba2d352aacbf2285edf2c7a17a8e"
+            }
+          ],
+          "sha256": "8e776edcb7836203e4293937b5f773181befba2d352aacbf2285edf2c7a17a8e"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "wasm",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "hash-256-mib",
+          "ms": 3803.1682500000006,
+          "jobs": [
+            {
+              "provider": "local",
+              "backend": "wasm",
+              "ms": 3803.149292,
+              "bootMs": 195.097584000001,
+              "execMs": 3606.0239170000004,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              },
+              "sha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+            }
+          ],
+          "sha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+        },
+        {
+          "work": "small-file-build",
+          "ms": 1016.3299170000009,
+          "jobs": [
+            {
+              "provider": "local",
+              "backend": "wasm",
+              "ms": 1016.3124579999985,
+              "bootMs": 156.55662499999926,
+              "execMs": 857.3994999999995,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              },
+              "sha256": "8e776edcb7836203e4293937b5f773181befba2d352aacbf2285edf2c7a17a8e"
+            }
+          ],
+          "sha256": "8e776edcb7836203e4293937b5f773181befba2d352aacbf2285edf2c7a17a8e"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "wasm",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "hash-256-mib",
+          "ms": 3681.3777499999997,
+          "jobs": [
+            {
+              "provider": "local",
+              "backend": "wasm",
+              "ms": 3681.3370410000007,
+              "bootMs": 155.50574999999844,
+              "execMs": 3523.552708000001,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              },
+              "sha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+            }
+          ],
+          "sha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+        },
+        {
+          "work": "small-file-build",
+          "ms": 981.7203329999975,
+          "jobs": [
+            {
+              "provider": "local",
+              "backend": "wasm",
+              "ms": 981.7046669999982,
+              "bootMs": 150.812417000001,
+              "execMs": 828.8017080000027,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              },
+              "sha256": "8e776edcb7836203e4293937b5f773181befba2d352aacbf2285edf2c7a17a8e"
+            }
+          ],
+          "sha256": "8e776edcb7836203e4293937b5f773181befba2d352aacbf2285edf2c7a17a8e"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "native-vm",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "hash-256-mib",
+          "ms": 2062.6750410000022,
+          "jobs": [
+            {
+              "provider": "local",
+              "backend": "native-vm",
+              "ms": 2062.6440829999992,
+              "bootMs": 230.81141600000046,
+              "execMs": 1782.9629170000007,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830",
+                "exitCode": 0
+              },
+              "sha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+            }
+          ],
+          "sha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+        },
+        {
+          "work": "small-file-build",
+          "ms": 380.5956670000014,
+          "jobs": [
+            {
+              "provider": "local",
+              "backend": "native-vm",
+              "ms": 380.5750420000004,
+              "bootMs": 200.03887499999837,
+              "execMs": 136.10033300000214,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830",
+                "exitCode": 0
+              },
+              "sha256": "8e776edcb7836203e4293937b5f773181befba2d352aacbf2285edf2c7a17a8e"
+            }
+          ],
+          "sha256": "8e776edcb7836203e4293937b5f773181befba2d352aacbf2285edf2c7a17a8e"
+        }
+      ]
+    }
+  ],
+  "summary": [
+    {
+      "arm": "wasm",
+      "work": "hash-256-mib",
+      "ms": {
+        "values": [
+          3761.6609579999995,
+          3803.1682500000006,
+          3681.3777499999997
+        ],
+        "count": 3,
+        "medianMs": 3761.6609579999995
+      },
+      "bootMs": {
+        "values": [
+          201.51320799999996,
+          195.097584000001,
+          155.50574999999844
+        ],
+        "count": 3,
+        "medianMs": 195.097584000001
+      },
+      "execMs": {
+        "values": [
+          3557.110125,
+          3606.0239170000004,
+          3523.552708000001
+        ],
+        "count": 3,
+        "medianMs": 3557.110125
+      }
+    },
+    {
+      "arm": "wasm",
+      "work": "small-file-build",
+      "ms": {
+        "values": [
+          987.2110419999999,
+          1016.3299170000009,
+          981.7203329999975
+        ],
+        "count": 3,
+        "medianMs": 987.2110419999999
+      },
+      "bootMs": {
+        "values": [
+          154.77316700000029,
+          156.55662499999926,
+          150.812417000001
+        ],
+        "count": 3,
+        "medianMs": 154.77316700000029
+      },
+      "execMs": {
+        "values": [
+          830.326959,
+          857.3994999999995,
+          828.8017080000027
+        ],
+        "count": 3,
+        "medianMs": 830.326959
+      }
+    },
+    {
+      "arm": "native-vm",
+      "work": "hash-256-mib",
+      "ms": {
+        "values": [
+          1981.9879579999997,
+          1952.20525,
+          2062.6750410000022
+        ],
+        "count": 3,
+        "medianMs": 1981.9879579999997
+      },
+      "bootMs": {
+        "values": [
+          195.64862500000072,
+          191.65991699999995,
+          230.81141600000046
+        ],
+        "count": 3,
+        "medianMs": 195.64862500000072
+      },
+      "execMs": {
+        "values": [
+          1741.5152499999995,
+          1716.8681660000002,
+          1782.9629170000007
+        ],
+        "count": 3,
+        "medianMs": 1741.5152499999995
+      }
+    },
+    {
+      "arm": "native-vm",
+      "work": "small-file-build",
+      "ms": {
+        "values": [
+          369.15137499999946,
+          446.1975000000002,
+          380.5956670000014
+        ],
+        "count": 3,
+        "medianMs": 380.5956670000014
+      },
+      "bootMs": {
+        "values": [
+          193.75954100000035,
+          224.0069170000006,
+          200.03887499999837
+        ],
+        "count": 3,
+        "medianMs": 200.03887499999837
+      },
+      "execMs": {
+        "values": [
+          129.37545899999986,
+          173.04579100000046,
+          136.10033300000214
+        ],
+        "count": 3,
+        "medianMs": 136.10033300000214
+      }
+    }
+  ]
+}

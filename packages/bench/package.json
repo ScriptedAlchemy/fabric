@@ -1,0 +1,21 @@
+{
+  "name": "@fabric/bench",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  },
+  "files": ["dist/src"],
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -b"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
