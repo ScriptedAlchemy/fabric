@@ -593,6 +593,28 @@ function artifactPathAt(value: unknown, path: string): ParseResult<string> {
   return text;
 }
 
+interface ManifestPathNode {
+  readonly children: Map<string, ManifestPathNode>;
+  file: boolean;
+}
+
+function addManifestPath(root: ManifestPathNode, path: string): "conflict" | "duplicate" | undefined {
+  let node = root;
+  for (const segment of path.split("/")) {
+    if (node.file) return "conflict";
+    let next = node.children.get(segment);
+    if (next === undefined) {
+      next = { children: new Map(), file: false };
+      node.children.set(segment, next);
+    }
+    node = next;
+  }
+  if (node.children.size > 0) return "conflict";
+  if (node.file) return "duplicate";
+  node.file = true;
+  return undefined;
+}
+
 export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManifest> {
   const path = "$";
   const data = checkJsonData(value);
@@ -617,8 +639,7 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
   const fileArray = arrayAt(filesField.value, filesPath);
   if (!fileArray.ok) return fileArray;
   const files: ArtifactManifest["files"][number][] = [];
-  const paths = new Set<string>();
-  const parentPaths = new Set<string>();
+  const pathTrie: ManifestPathNode = { children: new Map(), file: false };
   for (let index = 0; index < fileArray.value.length; index++) {
     const filePath = child(filesPath, index);
     const file = recordAt(fileArray.value[index], filePath);
@@ -629,22 +650,9 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
     if (!pathField.ok) return pathField;
     const relativePath = artifactPathAt(pathField.value, child(filePath, "path"));
     if (!relativePath.ok) return relativePath;
-    if (paths.has(relativePath.value)) return fail(child(filePath, "path"), "invalid-value", "Manifest paths must be unique.");
-    const segments = relativePath.value.split("/");
-    let parent = "";
-    for (let index = 0; index < segments.length - 1; index++) {
-      parent += `${index === 0 ? "" : "/"}${segments[index]}`;
-      if (paths.has(parent)) {
-        return fail(child(filePath, "path"), "invalid-value", "A manifest file cannot be a parent directory.");
-      }
-    }
-    if (parentPaths.has(relativePath.value)) {
-      return fail(child(filePath, "path"), "invalid-value", "A manifest file cannot be a parent directory.");
-    }
-    paths.add(relativePath.value);
-    for (let index = 0; index < segments.length - 1; index++) {
-      parentPaths.add(segments.slice(0, index + 1).join("/"));
-    }
+    const conflict = addManifestPath(pathTrie, relativePath.value);
+    if (conflict === "duplicate") return fail(child(filePath, "path"), "invalid-value", "Manifest paths must be unique.");
+    if (conflict === "conflict") return fail(child(filePath, "path"), "invalid-value", "A manifest file cannot be a parent directory.");
     const digestField = fieldAt(file.value, "sha256", filePath);
     if (!digestField.ok) return digestField;
     const sha256 = sha256At(digestField.value, child(filePath, "sha256"));

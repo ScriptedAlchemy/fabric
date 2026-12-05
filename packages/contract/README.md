@@ -136,7 +136,7 @@ const outcome = { status: "done", exitCode: 0, receipt, ...captured.finish() };
 
 ### Streaming capability responses
 
-`CapabilityResponse.body` is an `AsyncIterable<Uint8Array>`. A client can read a response before it ends. The response's `lines()` method yields decoded lines. Use the exported `readLines(response.body)` helper to implement that method.
+`CapabilityResponse.body` is an `AsyncIterable<Uint8Array>`. A client can read a response before it ends. The response's `lines()` method yields decoded lines. Use the exported `readLines(response.body)` helper to implement that method. Each frame is capped at `MAX_JSON_BYTES` UTF-8 bytes while chunks are read. An oversized frame throws instead of being buffered. CR is stripped only from a CRLF delimiter; a final bare CR is data.
 
 A job client must distinguish three stream endings. A received `done` outcome is `done`. A disconnect after a valid `accepted` event for the expected job and provider is `lost`. A disconnect before that acceptance is `unknown`. A malformed frame or acceptance for another job or provider is a protocol error, not `lost`.
 
@@ -180,7 +180,7 @@ The signal is not part of the serializable job. `workspaceOwners(views)` returns
 
 ## Release identity
 
-`parseArtifactManifest` accepts schema version 1, a publisher, files, capabilities, and kernel digests. Each file has a normalized relative POSIX path, a SHA-256 digest, and a byte length. Paths are unique, and no file path can be a parent directory of another file path. Zero-length files are allowed. Each capability uses the descriptor's ID grammar and maps to an expose name and contract versions. An expose starts with `./` and contains slash-separated segments of letters, digits, dots, dashes, and underscores. Dot and parent-directory segments are invalid. No other fields are accepted.
+`parseArtifactManifest` accepts schema version 1, a publisher, files, capabilities, and kernel digests. Each file has a normalized relative POSIX path, a SHA-256 digest, and a byte length. Paths are unique, and no file path can be a parent directory of another file path. A segment trie checks conflicts in linear total path space without storing cumulative prefixes. Zero-length files are allowed. Each capability uses the descriptor's ID grammar and maps to an expose name and contract versions. An expose starts with `./` and contains slash-separated segments of letters, digits, dots, dashes, and underscores. Dot and parent-directory segments are invalid. No other fields are accepted.
 
 The manifest digest is the release identity because the manifest lists the digest of every file. `releaseNameFor(manifestDigest)` formats that identity as `fabric_<digest>`. A loader must refuse a known release name when the supplied manifest has a different digest.
 

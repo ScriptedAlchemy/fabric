@@ -304,3 +304,103 @@ test("path canonicalization class: every path segment is at most 255 UTF-8 bytes
     mounts: [{ export: "one", at: `/work//${"a".repeat(255)}/`, mode: "ro" }],
   }).ok, true);
 });
+
+test("third review 6: manifest conflicts use bounded per-segment state", () => {
+  const path = Array.from({ length: 2000 }, () => "x").join("/");
+  let insertions = 0;
+  let storedUnits = 0;
+  const setAdd = Set.prototype.add;
+  const mapSet = Map.prototype.set;
+  Set.prototype.add = function (value) {
+    if (typeof value === "string" && /^x(?:\/x)*$/.test(value)) {
+      insertions++;
+      storedUnits += value.length;
+    }
+    return setAdd.call(this, value);
+  };
+  Map.prototype.set = function (key, value) {
+    if (typeof key === "string" && /^x(?:\/x)*$/.test(key)) {
+      insertions++;
+      storedUnits += key.length;
+    }
+    return mapSet.call(this, key, value);
+  };
+  try {
+    const started = performance.now();
+    const result = contract.parseArtifactManifest({
+      ...artifactManifest,
+      files: [{ path, sha256: "a".repeat(64), bytes: 0 }],
+    });
+    assert.equal(result.ok, true);
+    assert.ok(performance.now() - started < 250, "manifest validation exceeded its small time budget");
+    assert.ok(insertions <= 2000, `stored ${insertions} path nodes`);
+    assert.ok(storedUnits <= path.length, `stored ${storedUnits} cumulative path units`);
+  } finally {
+    Set.prototype.add = setAdd;
+    Map.prototype.set = mapSet;
+  }
+
+  const file = { path: "a/b", sha256: "a".repeat(64), bytes: 0 };
+  const conflicts = [
+    [file, { ...file, path: "a" }],
+    [{ ...file, path: "a" }, file],
+    [file, file],
+    [file, { ...file, path: "a/b/c" }],
+  ];
+  for (const files of conflicts) {
+    assert.equal(contract.parseArtifactManifest({ ...artifactManifest, files }).ok, false);
+  }
+});
+
+test("bounded parser work class: every JSON parser handles a frame at its byte limit", () => {
+  const documents: readonly [(text: string) => ParseResult<unknown>, unknown][] = [
+    [contract.parseProviderIdJson, provider],
+    [contract.parsePublisherIdJson, capabilities.release.publisher],
+    [contract.parseSha256Json, "a".repeat(64)],
+    [contract.parseJobIdJson, "job-123"],
+    [contract.parseWorkspaceNameJson, "rspack"],
+    [contract.parseWorkspacePathJson, "/workspace/rspack/src"],
+    [contract.parseExportNameJson, "fixtures"],
+    [contract.parseReleaseNameJson, `fabric_${"a".repeat(64)}`],
+    [contract.parseJobJson, guestJob],
+    [contract.parseReceiptJson, guestReceipt],
+    [contract.parseJobOutcomeJson, doneOutcome],
+    [contract.parseOfferJson, offer],
+    [contract.parseProviderCapabilitiesJson, providerCapabilities],
+    [contract.parseCapabilityDescriptorJson, capabilityDescriptor],
+    [contract.parseArtifactManifestJson, artifactManifest],
+    [Reflect.get(contract, "parseMountGrantJson") as (text: string) => ParseResult<unknown>, {
+      export: "fixtures", mode: "ro", job: "job-123", exporter: provider,
+      url: "https://provider.example/grant", token: "opaque", expiresAt: 1,
+    }],
+    [Reflect.get(contract, "parseJobEventJson") as (text: string) => ParseResult<unknown>, { type: "stopped" }],
+  ];
+  for (const [parse, document] of documents) {
+    const encoded = JSON.stringify(document);
+    const text = encoded + " ".repeat(contract.MAX_JSON_BYTES - encoded.length);
+    const started = performance.now();
+    const result = parse(text);
+    const elapsed = performance.now() - started;
+    assert.equal(result.ok, true);
+    assert.ok(elapsed < 1000, `near-limit parse took ${elapsed.toFixed(1)}ms for ${encoded.slice(0, 40)}`);
+  }
+});
+
+test("third review 9: readLines strips only CRLF and enforces the frame cap while reading", async () => {
+  async function* bytes(...chunks: readonly string[]) {
+    for (const chunk of chunks) yield new TextEncoder().encode(chunk);
+  }
+  async function collect(body: AsyncIterable<Uint8Array>) {
+    const lines: string[] = [];
+    for await (const line of contract.readLines(body)) lines.push(line);
+    return lines;
+  }
+  assert.deepEqual(await collect(bytes("final\r")), ["final\r"]);
+  assert.deepEqual(await collect(bytes("first\r\nlast\r")), ["first", "last\r"]);
+
+  const oversized = " ".repeat(contract.MAX_JSON_BYTES + 1);
+  const started = performance.now();
+  await assert.rejects(collect(bytes(oversized)), /frame.*bytes/i);
+  assert.ok(performance.now() - started < 1000, "oversized line was buffered for too long");
+  assert.equal((await collect(bytes(" ".repeat(contract.MAX_JSON_BYTES))))[0]?.length, contract.MAX_JSON_BYTES);
+});

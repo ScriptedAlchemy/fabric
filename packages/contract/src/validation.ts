@@ -144,7 +144,11 @@ export function decodeJsonText(text: string): ParseResult<unknown> {
   }
 
   function whitespace(): void {
-    while (offset < text.length && /[\x20\t\r\n]/.test(text[offset]!)) offset++;
+    while (offset < text.length) {
+      const code = text.charCodeAt(offset);
+      if (code !== 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) break;
+      offset++;
+    }
   }
 
   function hex4(): number {
