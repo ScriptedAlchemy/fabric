@@ -5,11 +5,13 @@ import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-const [config, count, phase = "cold"] = process.argv.slice(2);
-assert.ok(config && /^[1-8]$/.test(count) && ["cold", "warm", "clean"].includes(phase),
-  "Usage: node demos/fabric/workspace-build-queue.mjs SHELL.json <jobs-per-kind> [cold|warm|clean]");
+const [config, count, phase = "cold", ...extras] = process.argv.slice(2);
+assert.ok(extras.every(flag => flag === "--tracedecay" || flag === "--sentry") && config && /^[1-8]$/.test(count) && ["cold", "warm", "clean"].includes(phase),
+  "Usage: node demos/fabric/workspace-build-queue.mjs SHELL.json <jobs-per-kind> [cold|warm|clean] [--tracedecay] [--sentry]");
 const jobsPerKind = Number(count);
-const launchOrder = Array.from({ length: jobsPerKind }, (_, index) => [`rust-${index + 1}`, `t3-${index + 1}`]).flat();
+const kinds = extras.includes("--tracedecay") ? ["rust", "t3", "trace"] : ["rust", "t3"];
+const launchOrder = Array.from({ length: jobsPerKind }, (_, index) => kinds.map(kind => `${kind}-${index + 1}`)).flat();
+if (extras.includes("--sentry")) launchOrder.unshift("sentry-1");
 const expected = new Set(launchOrder);
 const commands = launchOrder.flatMap(id => [
   `cd /workspace/${id}`,
@@ -53,8 +55,8 @@ try {
       assert.equal(receipt.kind, id.split("-")[0]);
       assert.equal(receipt.phase, phase);
       assert.ok(Number.isFinite(receipt.wallMs) && receipt.wallMs >= 0, `Invalid run time for ${id}`);
-      const proof = receipt.kind === "rust" ? receipt.sha256 : receipt.output?.find(line => line.startsWith("T3_OK "));
-      assert.match(proof ?? "", receipt.kind === "rust" ? /^[a-f0-9]{64}$/ : /^T3_OK \S+ 60\/60 [a-f0-9]{64}$/,
+      const proof = receipt.kind !== "t3" ? receipt.sha256 : receipt.output?.find(line => line.startsWith("T3_OK "));
+      assert.match(proof ?? "", receipt.kind !== "t3" ? /^[a-f0-9]{64}$/ : /^T3_OK \S+ 60\/60 [a-f0-9]{64}$/,
         `Missing verified output for ${id}`);
       proofs.set(id, proof);
     }

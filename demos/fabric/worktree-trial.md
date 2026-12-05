@@ -54,3 +54,15 @@ node demos/fabric/workspace-build-queue.mjs shell.json 4 clean
 ```
 
 The driver sends ordinary background command lines to one shell and records command placement, elapsed time, and verified outputs. Use `8` in place of `4` for sixteen worktrees.
+
+## Mixed jobs in the workspace shell
+
+The shell contention trial adds TraceDecay's benchmark-harness and SDK packaging tests to the eight Rspack and eight T3 worktrees. Provide the pinned TraceDecay bare repository at `/fixture/trace.git`. Mount the job runner at `/runner/worktree-job.mjs`. Use real workspace providers with sixteen slots each, twenty native cores and `jobCpus: 1` to admit overlapping worktrees and their normal compiler workers. The one-host configuration owns all workspace IDs. For two hosts, register odd indices on A and even indices on B.
+
+```sh
+node demos/fabric/workspace-build-queue.mjs shell.json 8 cold --tracedecay
+node demos/fabric/workspace-build-queue.mjs shell.json 8 warm --tracedecay
+node demos/fabric/workspace-build-queue.mjs shell.json 8 clean --tracedecay
+```
+
+To include the [full Sentry frontend build](./sentry-build/README.md), prepare a writable checkout at `/bench/sentry` with the pinned Node 24.23.0 executable at `/fixture/node24` on each prospective owner before timing. Register a `sentry-1` workspace on A for the one-host layout and B for the two-host layout. Add `--sentry` to the cold and clean commands above. It submits Sentry first, enables parallel loaders and checks the emitted asset paths and bytes. The warm phase continues to measure Rspack edit/rebuilds and T3/TraceDecay test reruns. [Physical measurements and proof hashes](../cluster/results/workspace-shell-contention-sparks.json)
