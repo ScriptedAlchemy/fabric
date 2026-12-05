@@ -1,10 +1,10 @@
-# Paging and compression on two Sparks
+# Guest and paging benchmarks
 
-Run two-Spark guest workloads at **40 vCPUs, 20 per Spark**, using a kernel that can bring all 40 online. Verify the guest reports `0-39` before timing the workload. Smaller layouts in the results below are historical measurements.
+Sections marked **Historical** record removed modes. The two-host trials used two physical machines unless the section identifies a local socket or loopback test. Public guest commands now run on one host. The [README](../../README.md) has the current commands.
 
-Both hosts used NVIDIA GB10, AArch64 Linux with 64 KiB host pages and Node v26.13.1. The initial cold-read tests used a private SSH-forwarded paging stream over the direct link. The later RDMA tests identify their transport in each section. Timings include existing machine activity. Payload counts cover page contents and the compressed length prefix. SSH, control frames and packet headers add overhead.
+In the two-Spark trials both hosts used NVIDIA GB10, AArch64 Linux with 64 KiB host pages and Node v26.13.1. The initial cold-read tests used a private SSH-forwarded paging stream over the direct link. The later RDMA tests identify their transport in each section. Timings include existing machine activity. Payload counts cover page contents and the compressed length prefix. SSH, control frames and packet headers add overhead.
 
-## Cold reads
+## Historical: Cold reads
 
 Each of 64 trials used two fresh processes and a new 16 MiB Wasm memory. The primary seeded 256 pages. The secondary faulted them in and hashed every byte in sequential or seeded shuffled order. Every SHA-256 digest matched. Four paired repetitions rotated the policies through all four positions. The table gives median useful MiB/s as seen by the reader, including SHA-256. [Per-trial results](results/cold-reads.csv)
 
@@ -15,14 +15,9 @@ Each of 64 trials used two fresh processes and a new 16 MiB Wasm memory. The pri
 | Shuffled, mostly zero | 35.9 | 38.6 | 34.5 | 32.5 |
 | Shuffled, pseudorandom bytes | 42.1 | 37.5 | 39.4 | 42.4 |
 
-Read-ahead issued 169 predictions per sequential scan and zero during every shuffled scan. LZ4 reduced 16 MiB of mostly zero pages to a median of 70,399 payload bytes. All pseudorandom pages used raw frames. Using the same two SSH-forwarded socket paths as the guest demo, run the following on the respective hosts with the secondary ready first.
+Read-ahead issued 169 predictions per sequential scan and zero during every shuffled scan. LZ4 reduced 16 MiB of mostly zero pages to a median of 70,399 payload bytes. All pseudorandom pages used raw frames. The two processes ran on different physical hosts. These scans measure one read pattern and exclude guest boot.
 
-```sh
-node native/read-ahead-bench.mjs secondary "$PEER_DIR" native/pager.node 256 4
-node native/read-ahead-bench.mjs primary "$LOCAL_DIR" native/pager.node 256 4
-```
-
-## Guest workloads
+## Historical: Guest workloads
 
 The cluster harness was removed. The trial record preserves the measurements from that harness. [Per-phase measurements and fault counts](results/guest.csv)
 
@@ -44,13 +39,13 @@ With one node and raw pages, the in-guest shared-counter median was 261 ms for w
 
 ### Guest JIT in the two-host benchmark
 
-The two-host `lab/demos/fabric/host.mjs` benchmark uses the machine's negotiated guest JIT when the trial spec omits `jit`. Set `"jit": false` to reproduce interpreter runs. The boot record reports the effective mode.
+The former two-host runner recorded the effective JIT or interpreter mode at boot.
 
 Four fresh 256 MiB Linux guests ran on an Apple M1 Ultra with Node 26.12.1, using two separate Node processes connected by a Unix socket and one guest CPU per process. With the stock SDK and kernel SHA-256 `b116e5c2b5c266dd511b190126b8c52573b7b1bee2c165d80304254cc4344f89`, BusyBox `sha256sum` hashing its own executable twelve times in one invocation took 1.88 and 1.95 s in the interpreter, versus 0.39 and 0.41 s with the JIT. The `gzip -1 -c /bin/busybox | gzip -dc | sha256sum` pipeline varied from 3.61 to 11.22 s across interpreter runs and 4.83 to 6.43 s with the JIT. All hash outputs matched and pinned threads on CPUs 0 and 1 updated the same heap counter to 2,048 in each guest. The CPU hashing result was repeatable. The gzip timings overlap. [Per-run times and output hashes](results/guest-jit-local.csv)
 
-To repeat the local Mac compatibility test, run both benchmark processes on the same Mac with a shared Unix transport directory, `cpus: 2`, `primaryCpus: 1`, `memoryMiB: 256`, `numa: false`, and compression, ownership and predictor set to `off`. Use a static AArch64 build of `demos/workloads/threads.c` for `threads`, `phases: ["pinned"]`, and the two commands above. Alternate fresh boots in interpreter, negotiated, negotiated, interpreter order. A separate two-Spark 40-vCPU trial also measured the public negotiated mode. [Two-Spark JIT measurements](results/public-jit.csv)
+The runs alternated interpreter, negotiated JIT, negotiated JIT, interpreter. The local socket series checks guest correctness and timing without a physical network. A separate 40-vCPU trial used two physical Sparks. [Two-Spark JIT measurements](results/public-jit.csv)
 
-## Historical 40-vCPU comparison
+## Historical: 40-vCPU comparison
 
 The cluster harness was removed. The trial record covers the 2,048 MiB guest with read-ahead and LZ4 enabled and the matched raw control with both disabled. [Per-phase proof and transfer counts](results/forty-vcpu.csv)
 
@@ -58,9 +53,9 @@ The kernel SHA-256 for the 40-vCPU trials was `e03cf0e59aec5f322915e49fade112bfa
 
 The original one-node run had a host launch timestamp of 10:02:00.623 UTC on 2026-12-02 and a successful result observed by 10:06:59.641 UTC. That bounds elapsed time at 299.018 seconds. The enhanced run took 342.176 seconds including its extra validation and command boundaries. Its historical comparison therefore shows at least 43 seconds of additional elapsed time. The paired runs below use the same binary, topology, command boundaries and instrumentation for both policies.
 
-## NVIDIA GPU codecs
+## Historical: NVIDIA GPU codecs
 
-The CUDA benchmark uses 64 KiB chunks, nvCOMP 5.0.0.6 for CUDA 13, driver 580.178.04 and one CPU thread for the LZ4 reference. Each measurement is the median of 31 complete calls following two warmups. Encode and decode were synchronized separately. The benchmark checked every restored byte after every iteration. Mapped runs use CPU-visible pinned payload buffers. Device runs assume that the input and destination already reside on the GPU and exclude staging for a network transfer. [Measurements on both Sparks](results/cuda-codecs.csv)
+The CUDA benchmark used 64 KiB chunks, nvCOMP 5.0.0.6 for CUDA 13, driver 580.178.04 and one CPU thread for the LZ4 reference. Each measurement is the median of 31 complete calls following two warmups. Encode and decode were synchronized separately. The benchmark checked every restored byte after every iteration. Mapped runs use CPU-visible pinned payload buffers. Device runs assume that the input and destination already reside on the GPU and exclude staging for a network transfer. [Measurements on both Sparks](results/cuda-codecs.csv)
 
 For a single patterned page the CPU encoded LZ4 in 2.8 µs on both machines. Device-resident CUDA LZ4 took 412–434 µs. At 256 patterned pages (16 MiB), CUDA device-resident LZ4 **decode** took 183–195 µs versus 645–695 µs on one CPU thread. CPU-visible mapped GPU decode took 758–767 µs. GPU Snappy and Zstandard also round-tripped the pages. Both drivers returned zero for `CU_DEVICE_ATTRIBUTE_MEM_DECOMPRESS_ALGORITHM_MASK`. The measured GPU paths used programmable CUDA cores.
 
@@ -68,27 +63,25 @@ A synchronized repeat found one other compute process on each GPU and 0% device 
 
 The CUDA codec benchmark and capability probe were removed because single-fault GPU coding was slower than CPU LZ4.
 
-## Apple Silicon Metal pages
+## Historical: Apple Silicon Metal pages
 
 The M1 Ultra test compared a Metal raw LZ4 block codec against Apple’s CPU Compression framework, using nine repetitions per case. Each codec decoded its own output for the timing, then the other codec decoded it for a byte-for-byte interoperability check. The GPU time includes command submission and synchronization. The reusable GPU buffers exclude Node buffer copies and network transfer. The live system had median GPU utilization of 0% before the run and 11% during it. [All 162 samples](results/metal-codec.csv)
 
-For one mostly zero page, CPU encoding took 3.8 µs and Metal encoding took 767 µs. For a 256-page batch with roughly one nonzero word in 16, Metal encoded in 4.07 ms and the CPU in 7.20 ms. Metal produced roughly 36,007 framed bytes per page in that case, compared with 8,819 for the CPU. The current GPU encoder finds a limited set of repeated patterns. The decoder accepts general raw LZ4 blocks. The cross-host check used actual Linux liblz4 on the other host. The [cross-host demo](metal-region.mjs) exercises the public Federation API.
+For one mostly zero page, CPU encoding took 3.8 µs and Metal encoding took 767 µs. For a 256-page batch with roughly one nonzero word in 16, Metal encoded in 4.07 ms and the CPU in 7.20 ms. Metal produced roughly 36,007 framed bytes per page in that case, compared with 8,819 for the CPU. The measured GPU encoder found a limited set of repeated patterns. The decoder accepted general raw LZ4 blocks. The cross-host check used Linux liblz4 on the other host. This was a codec and byte-integrity check. The cross-host region demo now lives in the lab.
 
-To run the standalone codec benchmark, compile `native/metal-codec.mm` using the command at the top of that file. To exercise the persistent Node addon, run `node native/metal-codec.test.mjs /absolute/path/to/metal-codec.node`.
-
-## Direct RDMA between two Sparks
+## Historical: Direct RDMA between two Sparks
 
 The baseline 64 KiB verbs RDMA WRITE test measured 109.03 Gbit/s on one 200 Gbit/s RoCE port. The pager bridge uses connected SEND/RECV and measures useful guest bytes through page faults, ownership handling and SHA-256 validation. The earlier 34.5–77.5 MiB/s sparse successor comparison used SSH. [NIC counters](results/rdma-nic.csv)
 
-Across four paired cold 16 MiB scans, increasing the forward window from 2 to 32 raised median useful throughput for raw incompressible data from 58.68 to 288.22 MiB/s. Compressible inputs with CPU LZ4 went from 69.94 to 346.40 MiB/s. All 32 scans passed digest verification. Generate the inputs with `node native/read-ahead-bench.mjs --cases rdma-window`. [Per-run measurements](results/transport-summary.csv)
+Across four paired cold 16 MiB scans, increasing the forward window from 2 to 32 raised median useful throughput for raw incompressible data from 58.68 to 288.22 MiB/s. Compressible inputs with CPU LZ4 went from 69.94 to 346.40 MiB/s. All 32 scans passed digest verification. The result covers cold scans with these two byte patterns. [Per-run measurements](results/transport-summary.csv)
 
 A separate 24-run comparison measured the first-order successor and contextual predictors on held-out access sequences. With an ambiguous recurring page, contextual prediction reduced median unnecessary transfers from 168.5 to 54.5 pages per 864 useful pages. Median useful throughput moved from 48.49 to 49.23 MiB/s. When successors changed halfway through, throughput fell from 43.77 to 30.83 MiB/s across four matched seeds. All 768 epochs passed digest verification. Both learned page-successor policies were removed because demand and window prediction superseded them. [Per-run measurements](results/context-summary.csv)
 
 The 40-vCPU intermediate trial used RDMA for paging and SSH for guest control. Boot took 232.80 s, setup 57.95 s and the shared-counter command 6.56 s, with a final counter of 2048. A whole-guest predictor comparison needs both control and paging over RDMA, the same kernel and workload in each arm, and measurements from guest startup onward.
 
-## Federated fabric over RDMA
+## Historical: Federated fabric over RDMA
 
-These runs use the public API end to end. Each host imported `unkernel_remote/machine` with `createInstance`, `nodeRemotes()` and `loadRemote`. The remote supplied its own SHA-256-checked pager and RDMA bridge. Guest control and guest paging each used one verbs reliable-connected queue pair between `10.203.0.1` and `10.203.0.2` (`rocep1s0f1` port 1, GID index 5). SSH started both host processes and relayed one queue-coordinate line per channel. The kernel was the NUMA image `e03cf0e59aec5f322915e49fade112bfa54bf5ab5e05b4d277bcef4244cf5c31`, with LZ4 page compression and both hosts on Node 26.13.1. Another agent's Rspack learning build was running on both Sparks with its own RDMA bridges throughout these runs. Receipts recorded after these runs also carry each host's load average and competing processes. [Per-phase receipts from both endpoints](results/fabric-trials.csv)
+These runs used the former shared-guest API end to end. Each host imported `unkernel_remote/machine` with `createInstance`, `nodeRemotes()` and `loadRemote`. The remote supplied its own SHA-256-checked pager and RDMA bridge. Guest control and guest paging each used one verbs reliable-connected queue pair between `10.203.0.1` and `10.203.0.2` (`rocep1s0f1` port 1, GID index 5). SSH started both host processes and relayed one queue-coordinate line per channel. The kernel was the NUMA image `e03cf0e59aec5f322915e49fade112bfa54bf5ab5e05b4d277bcef4244cf5c31`, with LZ4 page compression and both hosts on Node 26.13.1. Another agent's Rspack learning build was running on both Sparks with its own RDMA bridges throughout these runs. Receipts recorded after these runs also carry each host's load average and competing processes. [Per-phase receipts from both endpoints](results/fabric-trials.csv)
 
 A 4-vCPU guest with 512 MiB of RAM placed CPUs 0–1 on `node-beta` and 2–3 on `node-alpha`. Setup mounted TinyCC, its libraries and four translation units. The unpinned phase compiled the four units concurrently, and every guest object matched the native AArch64 build. The pinned proof read back 2,048 from CPUs 0 and 3. Guest busy time comes from `/proc/stat` per vCPU at 100 Hz, grouped by the host that runs each vCPU.
 
@@ -103,13 +96,13 @@ Each endpoint's bridge counted the same bytes the other received. Control carrie
 
 The 40-vCPU guest (CPUs 0–19 and 20–39, 2,048 MiB) booted in 147.2 s with both streams on RDMA. The earlier 40-vCPU run with RDMA paging and SSH control booted in 232.80 s. The two runs differ in control transport, competing load and pager build, so the difference is not attributable to the transport alone. During boot the primary served 181,529 pages and received 163,695. The secondary host's Node process used 322 CPU-seconds against the primary's 69. Its 20 vCPUs raised 947,684 read faults to the primary's 148,710. This run was stopped during setup to yield the link to the other agent's experiment, so it has no bridge receipts.
 
-### Historical two-host comparison setup
+### Two-host comparison setup
 
-Earlier trials used one JSON spec per run to compare demand ownership with the removed ownership accelerator. Each pair kept the kernel, placement, deterministic read-ahead window, command and both RDMA streams the same. The actuating option was removed because later matched audits lost to demand ownership.
+Earlier trials used one JSON spec per run to compare demand ownership with the removed ownership accelerator. Each pair kept the kernel, placement, deterministic read-ahead window, command and both RDMA streams the same. Later matched audits found that the action helped some workloads and slowed others.
 
 The two-Spark guest specs used `cpus: 40` and `primaryCpus: 20`. They also named `manifest`, `kernel`, `memoryMiB`, `numa`, `units`, `policy` (`predictor`, `window`, `compression`), `compiler`, `threads`, and `transport` with per-role `peerAddress`. `lab/demos/fabric/report.mjs` generated `results/fabric-trials.csv` from those runs.
 
-## Direct RDMA paging
+## Historical: Direct RDMA paging
 
 The link itself answers quickly. `ib_send_lat` between the two Sparks measured 1.5 µs for a 64-byte message and 8.6 µs for 64 KiB one way when polling, and 6.3 µs and 14.0 µs with a 100–140 µs tail when waiting for interrupts. A page through the pager and the `rdma-link` bridge took hundreds of microseconds: each page crossed six thread wake-ups, a UNIX socket and a second process on each host.
 
@@ -141,7 +134,7 @@ The same 4-vCPU guest booted across both Sparks on every transport the provider 
 
 Peer loss: with the primary killed by `SIGKILL`, the secondary's pager ended its process with `page peer lost: RDMA transport retry counter exceeded` 5.1 s later when idle and 5.4 s later mid-request. On TCP it ended within 0.2 s.
 
-## LZ4 encoding under guest page churn
+## Historical: LZ4 encoding under guest page churn
 
 On two DGX Sparks, reusing already compressed pages made a two-vCPU Linux guest slower even though the encoder hit its cache on 96% of command-phase page grants. The trial gave each host one guest CPU, with 256 MiB of coherent RAM and direct RDMA for paging. Eight unpinned guest pipelines each compressed and decompressed the first 65,536 bytes of BusyBox. Every pipeline reproduced SHA-256 `7e5a09d62794bf035ec4b3d03bd1d39c563e984b3f249e330a0b528cf914a221`. Kernel SHA-256 was `fab85faf9d6d49ea619fba6b5a35b609763fdb1ca2079a7507ce6b1d1036c54c`. [Guest workload](../../lab/demos/fabric/gzip-page-traffic.mjs) · [All guest timings and paging receipts](results/page-encoding-guest.csv)
 
@@ -156,11 +149,11 @@ The prototype kept the most recent raw page and LZ4 block in each of 32 direct-m
 
 The cold control runs used a fixed shuffled page order, whole-memory SHA-256 before and after the writes, and matching control and paging receipts in both directions. A second prototype used `LZ4_compress_fast` at acceleration 8 and a reusable output buffer on direct RDMA. On Node executable text, median read/recall mean fault time across four trials per build dropped from 216.2 to 101.7 µs, while encoded traffic rose from 34,928 to 42,850 bytes per page. On 512 sampled pages from the running gzip guest, the same change raised mean fault time from 52.0 to 68.2 µs and median launcher wall from 455 to 487 ms. The two mixed-version runs also passed both digests. [Cold controls and per-trial hashes](results/page-encoding-controls.csv)
 
-To repeat the guest measurement, pass `--program lab/demos/fabric/gzip-page-traffic.mjs` to `lab/scripts/fabric-launch.mjs` with two staged distributions and a direct RDMA transport spec. For cold reads and write recalls, use `--program lab/demos/fabric/wire-latency.mjs` with `pages`, `compression`, and `payload` set to `random`, `compressible`, `code` (the running Node binary), or `file`. File mode reads from `payloadFile` on the primary, starting at optional byte offset `fileOffset`. The bench overwrites the first word in each page with a checked marker. The recorded baseline uses pager source from `546b8ab`. The captured guest memory was discarded after verification.
+The cold access trials tested random bytes, compressible bytes, Node executable text and captured guest pages. Each write stored a checked marker. The baseline used pager source from `546b8ab`. The captured memory was discarded after verification.
 
-## Holding a page after winning it
+## Historical: Holding a page after winning it
 
-Cheaper round trips let a contended page change hands more often, so neither host gets work done with it. With `policy.holdUs`, a host that has just won a page exclusively keeps it for that long before surrendering it. Both series ran 4-vCPU guests, two vCPUs per Spark, on direct RDMA through `connect().run()`, with arms rotated and other builds loading both hosts. Output hashes matched in every run. Medians with ranges; three runs per arm for the pipelines, five for shared writes. [All rows](results/page-hold.csv)
+Cheaper round trips let a contended page change hands more often, so neither host gets work done with it. A fixed hold kept a newly won page for a set time before surrendering it. Both series ran 4-vCPU guests, two vCPUs per Spark, on direct RDMA through `connect().run()`, with arms rotated and other builds loading both hosts. Output hashes matched in every run. Medians with ranges; three runs per arm for the pipelines, five for shared writes. [All rows](results/page-hold.csv)
 
 | Hold | Independent pipelines (s) | Page waits | Shared writes (s) | Page waits |
 | --- | ---: | ---: | ---: | ---: |
@@ -180,7 +173,7 @@ Adaptive page hold was removed because the fixed hold was faster in the followin
 | adaptive, 400 µs ceiling | 58.0 (50.3–61.7) | 797 k | 1.11 (0.90–1.40) | 47 k |
 | adaptive, 1,000 µs ceiling | 48.5 (41.0–59.2) | 406 k | 1.25 (1.11–1.43) | 40 k |
 
-The adaptive rule made fewer page waits but was not measurably faster than a fixed 200 µs: its ranges overlap the fixed arm's on shared writes, and it was slower on the pipelines. Without a hold the pipelines varied from 86 s to 700 s between runs. The hold stays off by default. The cold Cargo build below benefited from it, while XZ showed overlapping times.
+The adaptive rule made fewer page waits but was not measurably faster than a fixed 200 µs: its ranges overlap the fixed arm's on shared writes, and it was slower on the pipelines. Without a hold the pipelines varied from 86 s to 700 s between runs. The original default was no hold. The cold Cargo build below benefited from it, while XZ showed overlapping times.
 
 An unmodified XZ Utils 5.4.5 binary from the Spark, sent into the guest with its libraries through `run()`'s input, compressed 122 MB of text with its automatic thread count (five threads under its default memory limit) in an 8-vCPU, 4 GiB guest. Peers were named per job. Three runs per arm, rotated, with both hosts at a load of 9–25 from other work; all twelve outputs were identical. [All rows](results/xz-hold.csv)
 
@@ -193,9 +186,9 @@ An unmodified XZ Utils 5.4.5 binary from the Spark, sent into the guest with its
 
 The hold made no measurable difference to XZ. It cut the number of waits three to five times, and each wait grew by about as much, so the time threads spent blocked stayed near 330 s summed across threads with and without it. One Spark ran XZ 2.6 times faster than two.
 
-## Placement through run()
+## Historical: Placement through run()
 
-These runs use the public compute path end to end, from a Mac client. The client imported `unkernel_remote/machine` through Module Federation and called `run()` for the Mac rows. For the Spark rows it called `connect(...).run()` against `scripts/fabric-serve.mjs` on `node-beta` over HTTPS. Two-host rows paired the provider with the peer daemon on `node-alpha`, and every one negotiated RDMA (`rocep1s0f1`, GID 5) with its route check passed. Each job booted a fresh 4-vCPU, 512 MiB guest with the stock 16-CPU kernel and the default page policy (window 2, no compression, no ownership prediction). The two-host guests placed vCPUs 0–1 on `node-beta` and 2–3 on `node-alpha`. Linux scheduled freely, with no pinning. Another agent's four-vCPU distributed Rspack build ran on both Sparks throughout, and its 40-vCPU boot overlapped the third two-host independent row. [All rows](results/run-placement.csv)
+These runs used the former compute path from a Mac client. The client imported `unkernel_remote/machine` through Module Federation and called `run()` for the Mac rows. For the Spark rows it called `connect(...).run()` against `scripts/fabric-serve.mjs` on `node-beta` over HTTPS. Two-host rows paired the provider with the peer daemon on `node-alpha`, and every one negotiated RDMA (`rocep1s0f1`, GID 5) with its route check passed. Each job booted a fresh 4-vCPU, 512 MiB guest with the stock 16-CPU kernel and the default page policy (window 2, no compression, no ownership prediction). The two-host guests placed vCPUs 0–1 on `node-beta` and 2–3 on `node-alpha`. Linux scheduled freely, with no pinning. Another agent's four-vCPU distributed Rspack build ran on both Sparks throughout, and its 40-vCPU boot overlapped the third two-host independent row. [All rows](results/run-placement.csv)
 
 - **independent:** `for i in 1 2 3 4; do (seq 1 2000000 | sha256sum) & done; wait`. Four pipelines share nothing.
 - **shared-write:** four shells each rewrite the same 4 MiB file 40 times with `dd`, then `md5sum` it.
@@ -206,13 +199,13 @@ These runs use the public compute path end to end, from a Mac client. The client
 | shared-write, exec median (s) | 0.44 | 0.43 | 16.7 (5.4–19.6) | 39x |
 | boot median (s) | 0.20 | 0.15 | 11.0–11.8 | |
 
-Every run in a workload produced the same output hash in all three places. On two hosts, the independent workload moved a median of 675,158 pages from the primary and 85 GB of page traffic, and accumulated 691 s of summed page wait. Shared writes moved 54,297 pages and 6.7 GB. Unpinned, Linux puts a pipeline's producer and consumer on different hosts, so pipe buffers, page cache and kernel data bounce between Sparks with every write. One host keeps all of that local. This is why the provider places a job on one host whenever it fits, and explains the cost before a two-host guest boots.
+Every run in a workload produced the same output hash in all three places. On two hosts, the independent workload moved a median of 675,158 pages from the primary and 85 GB of page traffic, and accumulated 691 s of summed page wait. Shared writes moved 54,297 pages and 6.7 GB. Unpinned, Linux puts a pipeline's producer and consumer on different hosts, so pipe buffers, page cache and kernel data bounce between Sparks with every write. One host keeps all of that local. These timings include contention on the two hosts and apply to the two shell workloads.
 
 With the lab kernel (CPU limit 256) and no CPU count, the same provider gave a one-host job all 20 cores of `node-beta`; Linux reported `0-19`. With `hosts: 2`, it gave 40, split 0–19 and 20–39 over RDMA, and Linux reported `0-39`. Boot took 0.18 s and 25.4 s. The 2,048 MiB guests showed 1,821 and 1,638 MiB of `MemTotal`, which includes about 9–10 MiB per online CPU of emulator state.
 
-## Non-RDMA transports
+## Historical: Non-RDMA transports
 
-When RDMA is unavailable, `transport.kind: "auto"` falls back to a conventional stream. These loopback measurements on the M1 Ultra (Node 26.12.1) isolate each stack's CPU cost; they do not include a network. A requester sent 2,000 eight-byte page requests, each answered by one 64 KiB page, then streamed 512 MiB in 64 KiB writes. The responder ran in a worker thread. Ranges cover three runs. [All runs](results/transport-loopback.csv) · [Benchmark](../../lab/demos/fabric/transport-bench.mjs)
+The former pager tried conventional streams when RDMA was unavailable. These loopback measurements on the M1 Ultra (Node 26.12.1) isolate each stack's CPU cost; they exclude the physical network. A requester sent 2,000 eight-byte page requests, each answered by one 64 KiB page, then streamed 512 MiB in 64 KiB writes. The responder ran in a worker thread. Ranges cover three runs. [All runs](results/transport-loopback.csv) · [Benchmark](../../lab/demos/fabric/transport-bench.mjs)
 
 | Transport | Page round trip median (µs) | p99 (µs) | Request-response (MiB/s) | Bulk (MiB/s) |
 | --- | ---: | ---: | ---: | ---: |
@@ -222,7 +215,7 @@ When RDMA is unavailable, `transport.kind: "auto"` falls back to a conventional 
 | TLS 1.2 PSK + pager relay (fallback default) | 164–168 | 262–273 | 365–372 | 443–451 |
 | UNIX socket | 77–97 | 217–234 | 591–688 | 695–738 |
 
-The native pager reads a kernel socket, so the TLS fallback relays paging through a UNIX socket. That relay, not the cipher, costs most: about 55 µs per page and 2.4 times the bulk throughput of TLS alone. When both hosts set `encryption: "off"` for a link they trust, negotiation selects authenticated TCP instead. Each host proves the session key with HMAC-SHA256 over a nonce, then the pager reads the TCP socket directly. That path matches the TCP row after one handshake per stream, without confidentiality. TLS remains the default until the two Sparks measure both fallbacks across the physical link.
+The native pager reads a kernel socket, so the TLS fallback relays paging through a UNIX socket. That relay, not the cipher, costs most: about 55 µs per page and 2.4 times the bulk throughput of TLS alone. The authenticated TCP experiment verified a session key before reading the TCP socket directly. It did not encrypt page contents. The table measures the stacks on loopback.
 
 QUIC was not measured. Neither Homebrew's Node 26.12.1 nor the official Node 26.13.1 build on the Sparks includes `node:quic` or ngtcp2, even with `--experimental-quic`. Using QUIC would require a Node built with QUIC or a native QUIC library. A raw UDP protocol would need its own retransmission, ordering and congestion control to carry the pager's reliable byte stream. On the dedicated link, RDMA already moves those into the NIC. QUIC's distinguishing features, multiplexed streams without head-of-line blocking and connection migration, add little here. The fabric already uses one connection per stream between two fixed addresses.
 
@@ -230,27 +223,31 @@ QUIC was not measured. Neither Homebrew's Node 26.12.1 nor the official Node 26.
 
 ## Guest RAM beyond 4 GiB
 
-The published SMP bundle lowers the kernel to a 32-bit Wasm memory, so one guest stops at 4 GiB. `scripts/build-kernel.sh --numa-memory64` bundles the wasm64 NUMA kernel instead. On the M1 Ultra it booted two vCPUs with 8,192 MiB (MemTotal 8,216,300 kB) and 16,384 MiB (MemTotal 16,461,528 kB).
+The default public build supplies a wasm32 kernel and a memory64 companion. The remote selects the companion above 4 GiB and uses multiple Wasm memories above 16 GiB.
 
 V8 in Node 26.13.1 on both Sparks rejects any memory64 maximum above 262,144 pages (16 GiB): "maximum memory size (3276800 pages) is larger than implementation limit (262144 pages)" for 200 GiB. `--wasm-max-mem-pages` does not raise it. A shared memory64 of exactly 16 GiB was allocated and touched on a Spark. `machine.capabilities().sharedMemory64LimitMiB` reports this limit for any host. The current machine runtime banks guest RAM across multiple memories above that per-memory limit.
 
+### Historical: Physical memory64 guest
+
+On an M1 Ultra, the former NUMA image booted two vCPUs with 8,192 MiB (MemTotal 8,216,300 kB) and 16,384 MiB (MemTotal 16,461,528 kB). These were boot checks.
+
 One 16 GiB Linux guest spanned two ASUS GX10 Spark-class systems over RoCE v2, with one vCPU on each host. Linux reported 16,486,100 kB of usable RAM. CPU 1 wrote a 64-bit value on each of sixteen 4 KiB pages. CPU 0 checked and inverted the values, and CPU 1 read them back. On all three passes, guest `/proc/self/pagemap` identified the same physical frames between `0x3f74a7000` and `0x3f74b6000` (about 15.86 GiB). The test touched 128 distinct application bytes in a 64 KiB mapping. A sweep of all usable RAM remains unmeasured. [Probe](../../lab/demos/fabric/high-physical.c) · [Spark and Mac results](results/memory64-high-physical.json)
 
-The probe requires guest root to read page frame numbers. Compile it with `cc -std=c11 -O2 -static high-physical.c -o high-physical` on Linux/AArch64. It alternates between CPU 0 and the highest CPU in its affinity mask. A new two-Spark run requires a memory64 kernel supporting 40 online CPUs and 16 GiB, with CPUs 0–19 on the primary and 20–39 on the peer. The archived measurement used the smaller layout above. For a larger working set, `lab/demos/fabric/touch.c` writes and cross-checks one word on each 4 KiB page in a requested number of MiB.
+Guest root read the frame numbers. The probe alternated between CPU 0 and the highest CPU in its affinity mask.
 
 ### Multiple shared Wasm memories in Node
 
-On a Mac, the federated machine booted the default large-memory image at 48 GiB and Linux reported 49,417,980 kB usable. In a separate 48 GiB NUMA guest, two vCPUs wrote, inverted and re-read words on sixteen 4 KiB frames in the third bank. A 20 GiB guest spanning two processes on the same Mac repeated the check on upper-bank frames across its two pager endpoints. These were sparse functional checks. [Boot and guest pagemap measurements](results/banked-linux-local.json)
+On a Mac, the federated machine booted the default large-memory image at 48 GiB and Linux reported 49,417,980 kB usable. In a separate 48 GiB NUMA guest, two vCPUs wrote, inverted and re-read words on sixteen 4 KiB frames in the third bank. These were sparse functional checks. A historical 20 GiB pair repeated the upper-bank check over Unix sockets between two processes on the same Mac. That check excludes a physical network. [Boot and guest pagemap measurements](results/banked-linux-local.json)
 
 With WABT installed, run `node demos/fabric/memory-banks.mjs 256 16`. On Node 26.12.1, two threads instantiated the same module with sixteen shared 16 GiB memories. Wasm selected the memory and offset from a logical byte address. All 16,384 atomic increments on the first and last 64-bit words of every bank matched. The highest tested address was 274,877,906,936. A 200 GiB run used twelve full banks and one 8 GiB bank. These sparse tests exercise address translation and shared atomics. Booting Linux on this layout would also require bank-aware kernel and JIT memory operations, pager ownership, and host buffer access.
 
 ### Sparse 200 GiB engine test
 
-Wasmtime 51.0.0 on arm64 macOS reserved one 200 GiB shared memory64. Two Wasm instances used 64-bit atomic loads, stores and additions at byte offsets 0 and 214,748,364,792. The stock wasm64 kernel validated, but its imported `env.memory` declares a maximum of 262,144 pages (16 GiB). The probe raises just that maximum to 3,276,800 pages and successfully instantiates the kernel against the larger memory. All 87 host functions are trap stubs and the probe does not start Linux. Run `uv run --no-project --with wasmtime==51.0.0 demos/fabric/wasmtime-memory64.py build/unkernel-numa-memory64.wasm`; add `--output PATH` to write the verified engine-specific artifact to a new file. [Probe](../fabric/wasmtime-memory64.py) · [Results](results/wasmtime-memory64.json)
+Wasmtime 51.0.0 on arm64 macOS reserved one 200 GiB shared memory64. Two Wasm instances used 64-bit atomic loads, stores and additions at byte offsets 0 and 214,748,364,792. The stock wasm64 kernel validated, but its imported `env.memory` declares a maximum of 262,144 pages (16 GiB). The probe raises just that maximum to 3,276,800 pages and successfully instantiates the kernel against the larger memory. All 87 host functions are trap stubs and the probe does not start Linux. [Probe](../fabric/wasmtime-memory64.py) · [Results](results/wasmtime-memory64.json)
 
-On the tested Node build, ordinary typed arrays and worker atomics can address a 200 GiB `SharedArrayBuffer`. The WebAssembly import requires an actual `WebAssembly.Memory`, whose JS API and V8 allocation limits stop at 16 GiB even with `--wasm-max-mem-pages`. Keeping the current JavaScript SDK would require a nonstandard engine build with compatible large memory imports, allocation and bounds checks. Using Wasmtime instead requires a host implementation for Unkernel's suspended task switches and device calls, worker vCPU startup, and a native pager adapter for the shared Wasmtime backing memory. The Linux guest proof above remains at 16 GiB. [Pinned V8 declaration limits](https://github.com/nodejs/node/blob/v26.13.1/deps/v8/src/wasm/wasm-limits.h) · [Pinned V8 allocation limits](https://github.com/nodejs/node/blob/v26.13.1/deps/v8/src/wasm/wasm-engine.cc) · [Unkernel CPU host](../../third_party/unkernel/js/core/cpu.ts) · [Fabric pager](../../native/pager.cc)
+On the tested Node build, ordinary typed arrays and worker atomics can address a 200 GiB `SharedArrayBuffer`. The WebAssembly import requires an actual `WebAssembly.Memory`, whose JS API and V8 allocation limits stop at 16 GiB even with `--wasm-max-mem-pages`. Keeping the current JavaScript SDK would require a nonstandard engine build with compatible large memory imports, allocation and bounds checks. Using Wasmtime instead requires a host implementation for Unkernel's suspended task switches and device calls, worker vCPU startup, and a native pager adapter for the shared Wasmtime backing memory. The larger Wasmtime allocation did not boot Linux. [Pinned V8 declaration limits](https://github.com/nodejs/node/blob/v26.13.1/deps/v8/src/wasm/wasm-limits.h) · [Pinned V8 allocation limits](https://github.com/nodejs/node/blob/v26.13.1/deps/v8/src/wasm/wasm-engine.cc) · [Unkernel CPU host](../../third_party/unkernel/js/core/cpu.ts) · [Fabric pager](../../native/pager.cc)
 
-## TinyCC inside the distributed guest
+## Historical: TinyCC inside the distributed guest
 
 Seven fresh boots ran the same AArch64 TinyCC 0.9.27 executable in a 768 MiB guest, with two vCPUs on each Spark. Its SHA-256 was `febe3accc82fdb3ba19100e923bea4159d13d2c30b5cede669aafcecf37079f1`. Both the control stream and the LZ4-compressed paging stream used RDMA. Each build launched four unpinned compiler processes concurrently, each compiling a different 256-function C translation unit. The guest verified the four object hashes against separate native AArch64 compilations with the same executable and sources. All 168 objects matched over six builds per boot. Build time includes the guest shell, compilation, waiting for the four jobs and hashing their outputs. The cluster harness was removed. The trial record preserves its timings, hashes and counters. [TinyCC workload](../../lab/demos/workloads/tinycc.mjs) · [Trial record](results/compiler-learning.csv)
 
@@ -272,7 +269,7 @@ The CSV records exact primary counter deltas at boot, setup and each build bound
 
 Run the disk preparer on AArch64 Ubuntu. It creates a 20 GiB sparse ext4 image containing a one-commit bare Rspack mirror at `07c8868736de8abeb1706f99b1ad2f2ce4d893e7`, the GNU compiler and linker, the matching system libraries, the installed AArch64 Rust nightly and the locked Cargo crate cache. Provisioning needs network access to GitHub and the Cargo registry. The guest clones the mirror into `/work/rspack` and runs Cargo offline. No Rspack compilation takes place on the preparation host. [Disk preparer](prepare-rspack-disk.py) · [Guest build workload](rspack-learning.mjs)
 
-Install the host prerequisites once, then run the preparer as an ordinary user in the lab checkout.
+This preparation recipe requires an ARM64 Ubuntu host with the listed packages and the pinned Rust toolchain. Run the preparer as an ordinary user.
 
 ```sh
 sudo apt-get install build-essential git make cmake pkg-config libssl-dev perl bash coreutils dash tar e2fsprogs ca-certificates
@@ -282,9 +279,9 @@ python3 demos/cluster/prepare-rspack-disk.py ./rspack-build.img
 
 The script checks the installed `rustc` build and target. Use `--toolchain /path/to/nightly-2026-11-13-aarch64-unknown-linux-gnu` for a custom installation. The host stages dependencies with a temporary home, and only the pinned mirror, public dependency data and build tools enter the image. A read-only filesystem check precedes publication to a new output path. Use `--size-gib` to change logical capacity. Temporary staging uses the output directory’s filesystem.
 
-The [two-provider example below](#building-the-same-library-in-three-placements) passes the idle image path as `primary.rspackDisk`. Its chroot uses `PATH=/toolchain/bin:/usr/bin:/bin`, `HOME=/home`, `CARGO_HOME=/cargo` and `CARGO_NET_OFFLINE=true`. An interactive login shell inside the mounted image gets the same settings from `/etc/profile`.
+The image configures its login shell through `/etc/profile` with `PATH=/toolchain/bin:/usr/bin:/bin`, `HOME=/home`, `CARGO_HOME=/cargo` and `CARGO_NET_OFFLINE=true`.
 
-### Rspack CSS lexer on two Sparks
+### Historical: Rspack CSS lexer on two Sparks
 
 A single 2.5 GiB Linux guest ran two vCPUs on each Spark with direct RDMA for paging and control. The first in-guest Git clone and checkout took 573.0 seconds. The logistic run reused that checkout, started with empty model weights, booted in 68.28 seconds, and ran the AArch64 Rust compiler with two Cargo jobs. Guest scheduler samples placed `rustc` threads on all four vCPUs.
 
@@ -294,7 +291,7 @@ At the transition to the full `rspack` crate, the two pagers had observed 3,810,
 
 After retiring the competing models, two fresh two-vCPU guests booted across the Sparks on RDMA with logistic ownership enabled, sequential prefetch disabled and a single SQLite file on the primary. The first boot saved 7,872 primary and 11,758 secondary training outcomes. The next guest restored those counts, verified all 91 primary weights bit for bit at attach, and advanced the counts to 22,511 and 27,558. Each new snapshot contained zero successor entries. A separate upgrade test on each Spark loaded an actual combined-format snapshot from the previous pager, verified both roles' weights exactly, and continued training through two process restarts.
 
-### Building the same library in three placements
+### Historical: Building the same library in three placements
 
 All three placements compiled Rspack's CSS lexer and its four dependencies from an empty Cargo target, offline with two Cargo jobs. They produced the same library SHA-256, `f2acb9ca257ef0a20d26d62bfb7fc5b414b13c08755b67b2baa32a49e7008174`. The timers below are Cargo's and exclude boot, clone, and hash verification.
 
@@ -312,20 +309,9 @@ Three interleaved rounds tested the updated AArch64 emulator on the same Spark a
 
 The old single-host Rspack runner was removed. The paragraphs above record those timings and the verified library hash. A later comparison also recorded two fresh single-Spark guest builds. [Later single-Spark comparison](results/rspack-one-versus-two-sparks.json)
 
-To build across two providers, use the [two-host launcher](#running-a-two-host-comparison) with a working wired link spec and add the following fields. The build disk belongs to the primary and must be idle. An existing checkout of the pinned revision can be reused when its host UID differs from guest root.
+The subsequent two-host build trials used a dedicated build disk on the primary. A 40-vCPU layout gave 20 vCPUs to each host and used 3,840 MiB with raw pages and a 200 µs hold.
 
-```json
-{
-  "phases": ["rspack"],
-  "cpus": 40,
-  "primaryCpus": 20,
-  "memoryMiB": 3840,
-  "policy": { "predictor": "off", "compression": "off", "holdUs": 200 },
-  "primary": { "rspackDisk": "/path/to/rspack-build.img" }
-}
-```
-
-The preflight builds the CSS lexer and its dependencies and hashes the library named by Cargo. The example builds the full `rspack` crate. Set the launcher's `--timeout` to cover the build. Set `rspackPreflight: true` for a lexer-only run at the same CPU count. Cargo chooses its own parallelism. The boot receipt records the negotiated paging transport and JIT state. In a separate four-vCPU trial, direct RDMA compiled one Rspack source file 1.60× and 1.66× faster than bridged RDMA in alternating pairs. [Identical artifacts, timings and page waits](results/two-spark-direct-comparison.json)
+The preflight built the CSS lexer and its dependencies and hashed the library named by Cargo. The longer trial built the full `rspack` crate. Cargo chose its own parallelism. The boot receipt recorded the paging transport and JIT state. In a separate four-vCPU trial, direct RDMA compiled one Rspack source file 1.60× and 1.66× faster than bridged RDMA in alternating pairs. [Identical artifacts, timings and page waits](results/two-spark-direct-comparison.json)
 
 The 40-vCPU guest booted in 4.92 s with 3,840 MiB of configured RAM. It resumed the full Rspack build on its existing disk using direct RDMA and automatic Cargo parallelism. After 69 s of the full build, Cargo had reused 274 artifacts and built 20 more. Linux had scheduled compiler tasks on both Sparks. This measures a warm build resumption. [Boot, model transfer and Cargo measurements](results/rspack-40-core-resume.json)
 
@@ -358,13 +344,11 @@ The same 16 GiB kernel also ran on one Spark using all 20 physical cores. Each r
 | 40 parallel SHA readers | 0.920 s | 2.120 s |
 | GNU sort | 0.605 s | 1.179 s |
 
-Receiving page data in place and sending directly from a protected page both slowed the readers in every block. Isolating frequently written kernel globals on another page also slowed Cargo and the readers in both matched pairs. The stock pager and kernel layout remain the defaults. [Native transfer trials](results/native-wire-40-core-general.json) · [Kernel layout trials](results/kernel-alignment-40-core-general.json)
-
-
+Receiving page data in place and sending directly from a protected page both slowed the readers in every block. Isolating frequently written kernel globals on another page also slowed Cargo and the readers in both matched pairs. The experiments kept the original pager and kernel layout after these trials. [Native transfer trials](results/native-wire-40-core-general.json) · [Kernel layout trials](results/kernel-alignment-40-core-general.json)
 
 On two Sparks with two vCPUs each, a fixed 200 µs hold reduced the median cold Cargo phase from 366.4 s to 157.2 s. Both guest builds with the hold finished faster than either control. Median compressed page payload fell from 71.66 GB to 23.52 GB, and observed page waits fell from 11.47 million to 2.94 million. All five libraries matched byte for byte in four fresh guests. Each arm used direct RDMA, flat guest memory, JIT, LZ4 and automatic Cargo parallelism. [Four-run ownership-hold comparison](results/rspack-direct-hold.json)
 
-Keeping that hold, raw pages gave the fastest build on this RDMA link. Fabric's managed providers accept `policy.compression: "off"` to request raw paging explicitly. Median Cargo times across two cold runs per encoder were 57.8 s for raw, 117.0 s for Linux LZ4 at acceleration 8, and 157.2 s for stock LZ4. Median payloads were 60.03, 19.80 and 23.52 GB respectively. These totals include changes in how many pages the workload handed off. Stock LZ4 ran first, followed by raw, acceleration 8, acceleration 8 and raw. All five libraries matched in every run. The acceleration-8 trial changed the encoder only and used the stock decoder and frame format. [Codec trials](results/rspack-direct-compression.json) · [Trial encoder](https://github.com/ScriptedAlchemy/unkernel-runner-lab/commit/f5f94dc019041a0577bd8533c4fd8fe579b99999)
+Keeping that hold, raw pages gave the fastest build on this RDMA link. Median Cargo times across two cold runs per encoder were 57.8 s for raw, 117.0 s for Linux LZ4 at acceleration 8, and 157.2 s for stock LZ4. Median payloads were 60.03, 19.80 and 23.52 GB respectively. These totals include changes in how many pages the workload handed off. Stock LZ4 ran first, followed by raw, acceleration 8, acceleration 8 and raw. All five libraries matched in every run. The acceleration-8 trial changed the encoder only and used the stock decoder and frame format. [Codec trials](results/rspack-direct-compression.json) · [Trial encoder](https://github.com/ScriptedAlchemy/unkernel-runner-lab/commit/f5f94dc019041a0577bd8533c4fd8fe579b99999)
 
 #### Ten vCPUs from each Spark
 
@@ -378,17 +362,17 @@ One Linux guest ran on both Sparks with CPUs 0–9 supplied by the primary and 1
 
 The wider distributed guest finished the parallel hash workload 2.26× faster. The compiler appeared on 19 distinct vCPUs in each 10+10 run, but this small dependency graph took about 5% longer and transferred 70% more data. Two additional fresh runs of the same 20-vCPU guest on the primary Spark eliminated remote page traffic. They completed Cargo 6.90× faster and the hash workload 5.48× faster than the 10+10 layout. All six builds and 120 reader outputs matched their references. [Single-Spark comparison](results/rspack-one-versus-two-sparks.json)
 
-On a kernel that publishes page residency, both Sparks can keep their vCPUs online while Linux favors idle CPUs near a waking task's memory. Four fresh 10+10 boots exposed two NUMA nodes on that same kernel. Enabling residency placement cut the cold Cargo phase from 54.10 to 23.11 s and from 67.32 to 40.38 s in reverse order. The two enabled runs redirected 350 and 404 wakeups during compilation and sent 32.38 and 71.46 GB of page payload. The controls recorded zero redirects and sent 101.17 and 136.25 GB. All five library digests agreed. The read-only hash control took 1.15–1.26 s with NUMA alone and 1.18–1.27 s with residency placement. The two-host launcher uses `numa: true, residencyAffinity: true`; through the managed provider request `policy.placement: "residency"`. [10+10 placement trials](results/rspack-two-spark-residency.json)
+On a kernel that publishes page residency, both Sparks can keep their vCPUs online while Linux favors idle CPUs near a waking task's memory. Four fresh 10+10 boots exposed two NUMA nodes on that same kernel. Enabling residency placement cut the cold Cargo phase from 54.10 to 23.11 s and from 67.32 to 40.38 s in reverse order. The two enabled runs redirected 350 and 404 wakeups during compilation and sent 32.38 and 71.46 GB of page payload. The controls recorded zero redirects and sent 101.17 and 136.25 GB. All five library digests agreed. The read-only hash control took 1.15–1.26 s with NUMA alone and 1.18–1.27 s with residency placement. These comparisons cover the small Cargo build and the hash control. [10+10 placement trials](results/rspack-two-spark-residency.json)
 
 In a sample 4 h 20 min into the separate distributed full-crate compilation, the two roles together sent 19,638,652 pages, or 1.287 TB at 64 KiB per page. CPU LZ4 and the raw-page fallback reduced that to 213.818 GB of page payload, a ratio of 6.02 to one. This counts sent bytes in each direction once and excludes framing. The native pagers recorded 34,679,253 completed demand-to-grant intervals averaging 1.146 ms. Waits on different pages and hosts overlap. A page can move repeatedly, so logical volume is distinct from the application's working-set size.
 
-The public two-host `machine.run` also booted the rebuilt NUMA/locality kernel with both `cpus` and `primaryCpus` omitted. Each Spark offered 20 cores. Linux reported `0-39` online and `nproc` returned 40. Fabric reported 0–19 on the primary and 20–39 on the secondary, with distinct RDMA control and paging receipts. On this single 2,048 MiB run with guest JIT and CPU LZ4, boot took 43.645 s and the topology command took 2.037 s. The separate four-vCPU Rspack build was still running during this measurement. [Guest output, placement and RDMA receipts](results/automatic-core-placement.jsonl)
+The former two-host `machine.run` also booted the rebuilt NUMA/locality kernel with both `cpus` and `primaryCpus` omitted. Each Spark offered 20 cores. Linux reported `0-39` online and `nproc` returned 40. Fabric reported 0–19 on the primary and 20–39 on the secondary, with distinct RDMA control and paging receipts. On this single 2,048 MiB run with guest JIT and CPU LZ4, boot took 43.645 s and the topology command took 2.037 s. The separate four-vCPU Rspack build was still running during this measurement. [Guest output, placement and RDMA receipts](results/automatic-core-placement.jsonl)
 
-### Scheduling from page residency
+### Historical: Scheduling from page residency
 
-Build the experimental kernel with `scripts/build-kernel.sh --numa-residency`, then set `UNKERNEL_KERNEL_FILE=build/unkernel-numa-residency.wasm` when building the Federation remote. Build the native pager on each Spark. Pass `numa: true, residencyAffinity: true` in the primary's `fabric` options. Set `cpus: 40` and `primaryCpus: 20` to request the full two-Spark layout. Read `/proc/kwmove` inside the guest for the number of nonzero residency samples and scheduler redirections.
+The experiment used a rebuilt residency kernel and a native pager on each host. A 40-vCPU run gave each Spark 20 guest CPUs. The guest reported residency samples and scheduler redirects through `/proc/kwmove`.
 
-The primary pager samples exclusive page ownership every two seconds. It filters out untouched primary pages and gives shared regions no vote. At a slice boundary, the emulator looks up distinct 64 KiB regions referenced by the task's stack, thread-local storage and callee-saved registers using its existing data translations. The Linux scheduler uses the resulting decaying score to prefer an eligible idle CPU on the indicated NUMA node. The score leaves the task's affinity mask intact. The wasm32 table covers up to 4 GiB. For two-host memory64 guests, build with `--numa-residency-memory64` and use `build/unkernel-numa-residency-memory64.wasm` on both hosts. With fixed residency enabled, Linux allocates two bytes per 64 KiB of configured RAM. The pager can therefore identify the owner of a page anywhere in the guest. The current Node engine and the linked kernel still constrain the size of an individual Wasm memory.
+The primary pager samples exclusive page ownership every two seconds. It filters out untouched primary pages and gives shared regions no vote. At a slice boundary, the emulator looks up distinct 64 KiB regions referenced by the task's stack, thread-local storage and callee-saved registers using its existing data translations. The Linux scheduler uses the resulting decaying score to prefer an eligible idle CPU on the indicated NUMA node. The score leaves the task's affinity mask intact. The wasm32 table covers up to 4 GiB. A separate memory64 residency build ran on both hosts. With fixed residency enabled, Linux allocates two bytes per 64 KiB of configured RAM. The pager can therefore identify the owner of a page anywhere in the guest. The current Node engine and the linked kernel still constrain the size of an individual Wasm memory.
 
 One distributed Linux guest compiled Rspack's `css-module-lexer` and four dependencies from a fresh Cargo target. Linux exposed CPUs 0–19 on the primary and 20–39 on the secondary. Cargo chose its job count and Linux chose each task's CPU. Samples of `rustc` showed execution on both Sparks. All runs used JIT, wired RDMA and LZ4 with raw fallback. Page prediction and ownership learning were disabled throughout. Every run produced the same SHA-256. [Run records and per-host receipts](results/rspack-residency-affinity.json)
 
@@ -402,7 +386,7 @@ One distributed Linux guest compiled Rspack's `css-module-lexer` and four depend
 
 The enabled runs made 121 and 270 residency-based scheduling choices during compilation. The disabled run made zero. The first three residency-kernel comparisons used the same pager and bridge build. The optimized RDMA build booted 60–65% faster than the two earlier affinity runs but took 59–66% longer in Cargo. Mean grant time improved slightly while the number of waits increased about 2.8-fold. The hosts ran concurrent work, so one run cannot establish which change caused the different access pattern. The 20-vCPU single-Spark guest took 8.83 seconds on the same package. This small build still benefits most from staying within one host's memory.
 
-### Historical cost-based wake-up placement
+### Historical: Cost-based wake-up placement
 
 Actuating cost-based wake placement and its diagnostic-only comparison mode were removed because matched physical workloads did not beat the fixed rule. The following records preserve those experiments.
 
@@ -470,7 +454,7 @@ At the task's next residency sample the kernel logs H, T, the stratum, the actio
 
 Every two seconds the primary reads the logs and updates decayed counts of good and total outcomes per (H, T) pair, stratum and action. Counts decay by 0.1% per tick. The primary overrides the prices for a pair and stratum only when both actions have at least 20 outcomes there and the 95% Wilson intervals of the two rates do not overlap. The action with the higher rate then applies, including inside the dwell. The override lapses when the evidence fades.
 
-Accept or reject the policy by wall time and page wait on hardware. The outcome label cannot show a speedup.
+The trial used hardware wall time and page waits to evaluate the policy. The outcome label only measured sampled locality.
 
 #### Reports and state
 
@@ -484,7 +468,7 @@ The experiment saved counts and coefficients in the page model's row as state ve
 
 Each trial used the same kernel, transport and commands for Linux alone, fixed locality, a cold cost-based model and a restored cost-based model. Each command ran in the guest as one timed phase. The result line carried wall time, a SHA-256 of its output, both hosts' pager counters and the `/proc/kwmove` counters. Cost-based lines also carried placement statistics, waits per member and the strata table. The comparison used `commandMs`, `waited` and `waitNs` across arms.
 
-### Interrupt and profiler page placement
+### Historical: Interrupt and profiler page placement
 
 The residency kernel aligns the profiler header and separates the two hosts' interrupt words at 64 KiB page boundaries. The Node wake relay checks for pending interrupts before waking local vCPUs. In the first control the secondary recorded 1,108,340 compiler-phase faults on the page containing the disabled profiler header, Linux tick counter and locks. In both retained runs the profiler header dropped out of the five hottest pages. The guest exported all 40 IRQ word addresses, confirming that the two hosts polled disjoint pages.
 
@@ -501,7 +485,7 @@ Each row is a fresh boot and clean build of the same Rspack package and four dep
 
 Across the two runs of each configuration, the retained changes reduced mean boot time by 46% and mean compiler wall time by 10.5%. Mean page payload increased from 5.21 to 7.33 GB. Across all grant waits, the mean rose from 322 to 427 µs. With the original wake relay the isolated pages alone took 202.4 seconds to compile and still transferred 6.62 GB. The hosts carried other workloads, and Linux placed compiler threads differently across runs. Moving the per-CPU offset table out of another hot page took 334.9 seconds and transferred 11.78 GB, so the residency kernel keeps the original offset table placement.
 
-### Page-fault round trips on the two Sparks
+### Historical: Page-fault round trips on the two Sparks
 
 Each trial faults once on each of 2,048 permuted 64 KiB pages from the other Spark, then faults once per page to acquire write ownership. The secondary verifies a SHA-256 of the entire mapping. The primary reads back every modified word. Each phase has exactly one outstanding demand, with readahead disabled. Both builds negotiate CPU LZ4. Random payloads exercise the uncompressed fallback. Both control and paging receipts must match in each direction.
 
@@ -514,11 +498,11 @@ Each cell is the median of eight trials per build and payload. The builds altern
 | Random read | 318 → 224 | 944 → 985 | 1,374 → 1,358 | 338 → 290 |
 | Random write upgrade | 194 → 34 | 879 → 723 | 1,482 → 1,212 | 267 → 144 |
 
-Total user and system CPU time across both Node processes and their bridges, including setup, hashing and readback, rose from 1.04 to 1.34 CPU-seconds per compressible trial and from 1.14 to 1.60 per random trial. The RDMA paging bridge polls for up to 40 µs after activity and sleeps when idle. `fabric.transport.pollUs: 0` selects interrupt-only operation. The primary avoids installing an already resident page, and both pagers send ready frames immediately. The verbs bridge uses inline sends when supported and requests a completion event after one completion. The microbenchmark measures these changes together.
+Total user and system CPU time across both Node processes and their bridges, including setup, hashing and readback, rose from 1.04 to 1.34 CPU-seconds per compressible trial and from 1.14 to 1.60 per random trial. The RDMA paging bridge polls for up to 40 µs after activity and sleeps when idle. The interrupt-only arm disabled busy polling. The primary avoids installing an already resident page, and both pagers send ready frames immediately. The verbs bridge uses inline sends when supported and requests a completion event after one completion. The microbenchmark measures these changes together.
 
 The page-fault harness was removed. Its round-trip timings are preserved in the trial record. [Trial record](results/pager-rdma-roundtrip.csv)
 
-### Two Sparks: no placement policy beat Linux alone
+### Historical: Two Sparks: no placement policy beat Linux alone
 
 An 8-vCPU guest (four vCPUs on each Spark, 2 GiB) ran three unpinned shell workloads on direct RDMA under four policies, three runs each in rotated order. Every arm used one residency kernel (`feed29df3467dc89…`, built without the group waiter buckets) and the same page policy, including a 200 µs page hold: without the hold one smoke run spent 530 s in 15 million page waits on eight processes that share no data, which would have hidden any placement effect. Another project's Ray worker and Rust build held Spark A at a load near 21 throughout. Output hashes matched in all twelve runs. Medians with ranges. [All rows](results/placement-arms.csv)
 
@@ -531,9 +515,9 @@ An 8-vCPU guest (four vCPUs on each Spark, 2 GiB) ran three unpinned shell workl
 
 No arm differs measurably from Linux alone. The two cost-based arms run the same policy and still differ by 8 s on the CPU jobs, which bounds the noise, and every other difference is inside it. The cost-based policy made 187–376 priced decisions per run and almost never moved a task by price: page waits were 45–133 µs, far below the default 1,200 µs migration price. The restored runs loaded the saved calibration and continued it (16, 30, then 39 logged outcomes). Each run logged only 9–16 outcomes, too few for any stratum to override the prices.
 
-Both residency policies stay opt-in. The next series tests the same workloads over the slower link.
+The next series measured the same workloads over the slower link.
 
-### Two Sparks over TLS: the cost-based policy acts, the comparison is inconclusive
+### Historical: Two Sparks over TLS: the cost-based policy acts, the comparison is inconclusive
 
 The same guest, kernel, workloads and page policy ran with RDMA switched off, so pages crossed the TLS fallback on the same cable. Nine runs, three per arm, in the order recorded in the results file. Output hashes matched in all nine. [All rows](results/placement-arms-tls.csv)
 
@@ -548,7 +532,7 @@ No arm can be separated. Every range overlaps, and conditions drifted through th
 
 What the series does show is that the prices act where a page is slow: the cost-based policy moved 125–192 tasks per run by price and held 34–55 recent movers with the dwell, against 0–3 priced moves on direct RDMA. A conclusive comparison needs runs paired in time (one of each arm back to back, repeated) on hosts without other work.
 
-## Browser ownership model
+## Historical: Browser ownership model
 
 Chrome 159.0.8154.33 on the Apple Metal 3 hardware adapter ran the portable 91-weight predictor with both backends. Each cell is median wall time per batch over 13 samples of eight awaited calls after five warm-up samples. The order of the backends alternated. Both received the same synthetic page observations and returned probabilities to JavaScript. Timings include input packing and GPU readback. These calls used the in-memory model. The timing excludes IndexedDB persistence.
 
@@ -560,13 +544,13 @@ Chrome 159.0.8154.33 on the Apple Metal 3 hardware adapter ran the portable 91-w
 
 JavaScript was faster at every tested batch size on this adapter. The WebGPU backend and adapter selector were removed for that reason; ownership models now run only on the CPU. [Model](../../federation/ownership-model.mjs)
 
-### One Linux guest across two Sparks and a Mac
+## Historical: One Linux guest across two Sparks and a Mac
 
 Spark A ran CPU 0, Spark B ran CPU 1 over a reliable-connected RDMA bridge, and the Mac ran CPU 2 over authenticated TCP on its 2.5 Gb/s Ethernet interface. The kernel's online CPU list was `0-2`. Each thread checked its assigned CPU before adding 1,024 to one shared C atomic. All five runs returned 3,072. Each run used 128 MiB of guest memory and LZ4. The payload column adds the three native pagers' transmitted payload bytes through the counter test. It includes compressed and raw pages, and measures a different quantity from NIC bytes.
 
-Allowing read-only replicas reduced observed boot time from 290.2 s to 116.2 s. Those trials overlapped other work on the hosts. The opt-in `--fabric-group` kernel isolates each vCPU's interrupt and WASI clock slots on 64 KiB pages. Its cold and restored trials booted in 135.1 s and 114.7 s. The restored run continued training every member. Workload and host scheduling variability preclude attributing the timing difference to the learner or to per-vCPU isolation alone. [Per-run counters and boot IDs](results/mixed-guest.csv)
+Allowing read-only replicas reduced observed boot time from 290.2 s to 116.2 s. Those trials overlapped other work on the hosts. The former `--fabric-group` kernel isolated each vCPU's interrupt and WASI clock slots on 64 KiB pages. Its cold and restored trials booted in 135.1 s and 114.7 s. The restored run continued training every member. Workload and host scheduling variability preclude attributing the timing difference to the learner or to per-vCPU isolation alone. [Per-run counters and boot IDs](results/mixed-guest.csv)
 
-## Gzip across physical hosts
+## Historical: Gzip across physical hosts
 
 Eight unpinned guest pipelines compressed and decompressed the 1,116,408-byte BusyBox executable and verified all eight SHA-256 digests. One 2,048 MiB guest used 20 vCPUs per selected host. The mixed setup connected the two Sparks through an RDMA paging bridge and the Mac over wired 2.5 GbE. On the two-Spark setup the pager used direct RDMA. The hosts shared load with other jobs. All providers reported zero active leases after each recorded run. [Workload](../../lab/demos/fabric/gzip-trial.sh) · [Measurements, kernel hashes and transport receipts](results/fabric-critical-path.json)
 
@@ -630,8 +614,8 @@ On the 16 GiB memory64 guest, a separate fork-only rule preferred an allowed idl
 
 `node demos/fabric/cpu-online.mjs build/unkernel-cpu-online.wasm build/unkernel.wasm` on an M1 Ultra Mac Studio with Node 26.12.1, one run. This is a functional check, not a benchmark. A 1024 MiB guest booted with 4 CPUs present and 2 online. Four workers each hashed 24 rounds of 4 MiB with `sha256sum`. CPUs 2 and 3 came online while they ran, in 60 ms and 46 ms. Linux then reported `0-3` online and `nproc` 4. In the 3 s after onlining, each of the 4 CPUs accumulated 284 to 298 busy jiffies in `/proc/stat`. The workload finished in 11.8 s, and its hashes matched a reference computed on the host. Measured in guest seconds, throughput was 4.45 rounds/s on 2 CPUs and 9.37 rounds/s on 4 CPUs. Each present CPU reduced MemTotal by 9280 KiB, whether it was online or not.
 
-### A Mac joined a running Spark guest through Federation
+### Historical: A Mac joined a running Spark guest
 
-The pool booted one Linux guest on two Sparks with CPU 2 reserved and 256 MiB of flat guest RAM. While the guest command was running, the consumer registered the Mac’s compute remote. The pool brought CPU 2 online 15.98 seconds after registration. The Sparks used an RDMA paging bridge, and the Mac used TCP on 2.5 GbE. All three pagers negotiated LZ4. [Physical receipt](./results/physical-pool-late-join.json)
+The former pool booted one Linux guest on two Sparks with CPU 2 reserved and 256 MiB of flat guest RAM. While the guest command was running, the consumer registered the Mac’s compute remote. The pool brought CPU 2 online 15.98 seconds after registration. The Sparks used an RDMA paging bridge, and the Mac used TCP on 2.5 GbE. All three pagers negotiated LZ4. [Physical receipt](./results/physical-pool-late-join.json)
 
 The same shell observed CPUs 0–1 before and 0–2 after the join. Its PID, boot UUID and random shell variable survived. Both readings showed a single Linux memory node. Three guest pthreads then pinned themselves to CPUs 0, 1 and 2, verified which CPU ran them, and incremented one shared heap counter to 3,072. All three providers reported zero active leases when the job finished. This run added a host to a reserved CPU slot. Guest RAM capacity remained 256 MiB.

@@ -1,331 +1,241 @@
 # Unkernel runner lab
 
-This lab tests whether [Unkernel](https://github.com/pithings/unkernel/tree/v0.3.0-261130-3ef745b) can run Linux commands from Node.js on a developer machine and on x86-64 and ARM64 GitHub-hosted Ubuntu runners.
+Run ARM64 Linux commands in a WebAssembly guest from Node.js or Chromium. Module Federation loads the guest and its optional services. Fabric sends independent jobs to configured providers and gives guests access to directories served over HTTP(S).
 
-Unkernel compiles the Linux kernel to WebAssembly. An emulator linked into that kernel runs ARM64 Linux programs. The guest kernel handles system calls, scheduling, and filesystems. GitHub Actions launches Node as a regular job step, and Node boots the guest. Running the GitHub Actions runner application inside the guest is a separate experiment.
+## Run one Linux command
 
-## Run locally
-
-With Node.js 24 or later:
+From the repository root, install Node.js 24 or newer and start Docker with ARM64 container support and network access. Build the guest and the Module Federation remotes once.
 
 ```sh
 npm ci --ignore-scripts
-npm test
+scripts/build-kernel.sh
+npx rsbuild build
 ```
 
-The tests boot both the bundled base system and a pinned Alpine image, inline and in a Node worker thread. They verify the guest OS and architecture, a guest filesystem write, stdout, stderr, and a nonzero exit status. The first Alpine run downloads a release image on the host and verifies its checksum. The guests run with networking disabled and no host directory mounts.
-
-The [GitHub Actions workflow](.github/workflows/unkernel.yml) runs the same tests on `ubuntu-24.04` (x86-64) and `ubuntu-24.04-arm` (ARM64) with Node.js 24, on pushes to `main` and on manual dispatch. Both hosts boot the same pinned Alpine ARM64 guest image through Unkernel's ARM64 emulator.
-
-## Move a persistent guest disk
-
-The manual [disk handoff workflow](.github/workflows/disk-handoff.yml) writes a file in Alpine on an x86-64 host, shuts the guest down, and transfers its ext4 data disk to an ARM64 host. A fresh Alpine guest reads the file there. The workflow deletes the temporary transfer artifact after the check.
-
-## Federated remotes
+In Node, load the local manifest and run `uname -sm`. The command prints `Linux aarch64` and stops the guest.
 
 ```sh
-scripts/build-kernel.sh   # build/unkernel.wasm from third_party/unkernel
-npm run build:federation
-npm run build:native      # optional: this host's native artifacts, see below
+node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
+```
+
+For Chromium, start the local server. Open `http://127.0.0.1:4173/`, enter `http://127.0.0.1:4173/web/mf-manifest.json` in **HTTP manifest**, and click **Boot HTTP remote**. The page runs the same command and shows `Linux aarch64`.
+
+```sh
 npm run serve:federation
 ```
 
-Open `http://127.0.0.1:4173`. Enter `http://127.0.0.1:4173/web/mf-manifest.json` to boot the HTTP remote, or select the built `dist/web` directory. In directory mode a service worker serves the selected files to the page for that boot.
+A Node host can load a manifest from disk or HTTP using [the consumer example](demos/consumer/node.mjs). A browser remote uses ES modules and requires cross-origin isolation for shared Wasm memory. The included server sets the required headers.
 
-A Node host imports the machine with the standard Module Federation runtime. [`nodeRemotes()`](federation/node.mjs) is a runtime plugin that loads `file:` remotes and tells each container where its host registered it. HTTP remotes need nothing more than an explicit `script` type.
+## Provider jobs and independent batches
 
-```js
-import { createInstance } from "@module-federation/enhanced/runtime";
-import { nodeRemotes } from "./federation/node.mjs";
+Each job boots one guest on the provider that accepts it. Create a private token file, then run the two provider commands in separate terminals. This example starts two providers on loopback for a local check. On separate machines, use an HTTPS endpoint and a token file for each provider.
 
-const federation = createInstance({
-  name: "host",
-  remotes: [{ name: "unkernel_remote", entry: "http://127.0.0.1:4173/node/mf-manifest.json", type: "script" }],
-  plugins: [nodeRemotes()],
-});
-const machine = await federation.loadRemote("unkernel_remote/machine");
-console.log(await machine.capabilities());
-const vm = await machine.boot({ cpus: 4, memoryMiB: 512 });
+```sh
+(umask 077; openssl rand -hex 32 > provider.token)
+npm run fabric:serve -- serve --listen 127.0.0.1:7700 --token-file provider.token --max-cpus 1
+npm run fabric:serve -- serve --listen 127.0.0.1:7701 --token-file provider.token --max-cpus 1
 ```
 
-The remote ships only a kernel built from the [`third_party/unkernel`](third_party/unkernel) subtree: `build/unkernel.wasm`, or a variant `build-kernel.sh` built, named by `UNKERNEL_KERNEL_FILE`. The build refuses the npm package's stock kernel, and any bundle without the `unkernel.smp-cpus` CPU limit `build-kernel.sh` records. `boot()` loads its kernel from beside the manifest. For the bundled multicore guest, Rsbuild prepares and compresses the SMP variant once, so the same build works from a directory, an HTTP origin or the browser's service-worker mount. [`demos/fabric/import-machine.mjs`](demos/fabric/import-machine.mjs) runs this against either kind of manifest. `bootNodeMachine()` and `loadNodeRemote()` remain as shorthands. Rsbuild emits CommonJS for the Node remote. The browser remote is an ES module container, so a standard consumer `import()`s it and preloads its module chunks with `modulepreload`, each resolved from the entry's URL. Both remotes share the Unkernel SDK at its exact version and fall back to their bundled copy.
+Run one job, then submit two independent jobs. Each provider has one slot in this example. The batch returns results in submission order and includes each job's provider origin.
 
-A publisher can also expose a startup module, a saved machine, or a compute provider. The independent Python and Node remotes demonstrate all three service lifecycles on Node and in a browser. The layout example registers each physical machine separately and runs independent jobs across the available providers. [Build and run the examples](demos/services/README.md).
+```sh
+node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { loadNodeRemote } from "./federation/node.mjs";
 
-The Omarchy remote runs the 4.5.0 ARM64 installer shell in Node or Chromium and the installed Hyprland desktop in Chromium. [Run Omarchy and view the captured display](demos/omarchy/README.md).
+const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
+const { connect, runIndependent } = await loadNodeRemote(manifest, "machine");
+const token = (await readFile("provider.token", "utf8")).trim();
+const providers = [7700, 7701].map(port => connect(`http://127.0.0.1:${port}`, { token }));
+const options = { cpus: 1, memoryMiB: 256 };
+const single = await providers[0].run("uname", ["-sm"], options);
+assert.equal(single.exitCode, 0, single.stderr);
+console.log(single.stdout.trim());
 
+const results = await runIndependent(providers, ["first", "second"].map(label => ({
+  command: "echo", args: [label], options,
+})));
+const used = new Set();
+for (const result of results) {
+  if (result.status === "rejected") throw result.reason;
+  const { stdout, stderr, exitCode, placement } = result.value;
+  assert.equal(exitCode, 0, stderr);
+  const [{ provider }] = placement.decision.providers;
+  used.add(provider);
+  console.log(provider, stdout.trim());
+}
+assert.equal(used.size, providers.length);
+JS
+```
 
-### Boot a native Linux image on one host
+Stop both servers and remove the example token when finished. To advertise a provider through Module Federation, see [provider discovery](demos/services/README.md#discover-a-provider).
 
-A Node consumer can import the same machine remote and call `runLinuxImage` to boot a hardware VM on the importing host. Apple Silicon uses the signed Virtualization.framework helper packaged by `npm run build:native`. ARM64 or x86-64 Linux uses the matching `qemu-system-aarch64` or `qemu-system-x86_64`, util-linux `setpriv`, and a readable/writable `/dev/kvm`. Supply a Linux kernel for the host architecture with virtio console support. The root disk, if supplied, is a read-only raw image. The Wasm `boot` API supports local guests in Node and browsers.
+## Workspace shell
 
-```js
-const guest = await machine.runLinuxImage({
-  kernel: "images/Image",
-  root: "images/root.ext4",
-  append: "console=hvc0 root=/dev/vda ro init=/init",
-  cpus: 1, memoryMiB: 768,
-  readyText: "FABRIC_READY", // printed by this image's /init
-  onConsole: bytes => process.stdout.write(bytes),
-  signal: AbortSignal.timeout(60_000),
+The shell routes each command to the provider that owns its working directory. The command runs in that provider's native environment. The session tracks directories and background jobs. Configure a provider and a shell using the [workspace example](demos/fabric/workspace-shell.md). Start the provider in one terminal and the shell in another.
+
+```sh
+npm run fabric:workspace -- serve provider.json
+npm run fabric:workspace -- shell shell.json
+```
+
+The `workspaces` command lists the registered directories. Change to one of them to run commands there.
+
+## Fabric-served filesystem
+
+The filesystem provider serves one host directory over HTTP(S). A Node or Chromium guest can mount it using the `./filesystem` expose. The [filesystem setup](demos/fabric/workspace-shell.md#share-files-with-browser-and-node-guests) shows how to select the root, supply a token and mount it.
+
+```sh
+node scripts/filesystem-smoke.mjs
+```
+
+The smoke test uses a temporary local directory, writes through both guest types and verifies the results from a native shell. It checks file operations and shared visibility on one machine.
+
+## Boot a native Linux image on one host
+
+Use a Linux kernel for the host architecture with virtio console and block drivers. On Apple Silicon, build the signed Virtualization.framework helper with the native build below. On Linux ARM64 or x86-64, install the matching QEMU system emulator and util-linux `setpriv` and make `/dev/kvm` accessible.
+
+Set `LINUX_KERNEL` and `LINUX_ROOT` to absolute paths. The example uses a read-only raw ext4 disk with an `/init` that prints `FABRIC_READY` to the console.
+
+```sh
+node --input-type=module <<'JS'
+import { loadNodeRemote } from "./federation/node.mjs";
+
+const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
+const { runLinuxImage } = await loadNodeRemote(manifest, "machine");
+const guest = await runLinuxImage({
+  kernel: process.env.LINUX_KERNEL, root: process.env.LINUX_ROOT,
+  append: "console=hvc0 root=/dev/vda rootfstype=ext4 ro init=/init", memoryMiB: 512,
+  readyText: "FABRIC_READY", signal: AbortSignal.timeout(60_000),
 });
 try {
   await guest.ready;
-  await guest.write("hello\n");
-  console.log(await guest.exited);
+  console.log(`Linux ready on ${guest.backend}`);
 } finally {
   await guest.stop();
 }
+JS
 ```
 
-`kernel`, `initrd` and `root` accept an absolute local path, a file or HTTP(S) URL, a manifest-relative path, or bytes. Downloaded images use private temporary files for the life of the VM. Readiness matches literal console bytes across chunks. Omit `readyText` to wait only for the launcher process. The exit receipt reports the hypervisor process status; guest applications can report their own outcomes on the console.
+The API can also boot with an initramfs supplied as `initrd`. Console readiness reports that the supplied marker appeared.
 
-The same ARM64 LinuxKit 6.12.76 kernel booted through this API on an M1 Ultra (Virtualization.framework) and a GX10 (QEMU 8.2.2 with KVM). Both guests reported one CPU, echoed a freshly generated value over the console, powered down cleanly and preserved their root disk digest. A separate HTTP-registered remote on the Mac booted Alpine from a manifest-relative kernel and initrd with no disk.
+## Bring a local CPU online and restore a snapshot
 
-A live guest has one kernel execution model. Unkernel's portable kernel is compiled to Wasm and executes ARM64 user programs through its instruction translator. A hardware VM boots an architecture-specific Linux kernel and lets its vCPUs execute guest instructions directly. The two backends can share application binaries and read-only filesystems when the guest ABI and drivers match. Their CPU registers, page tables and snapshot formats differ.
-
-### Import and compute
-
-Three decisions stay separate:
-- **Loading** the program is Module Federation's job. Importing the machine gives a value in the importing runtime and runs nothing anywhere.
-- **Placement** is explicit. `run()` places a guest in this process (or this tab). `connect()` names an execution provider that accepts work. Every job runs on one machine.
-- **Shared storage** is a same-process named region (`memory/*` shares). A JavaScript value is never a cross-host pointer.
-
-A [consumer app](demos/consumer/) builds with Rsbuild and imports the remote at compile time:
-
-```js
-// demos/consumer/rsbuild.config.mjs: remotes: { unkernel_remote: "unkernel_remote@http://127.0.0.1:4173/web/mf-manifest.json" }
-import { connect, run } from "unkernel_remote/machine";
-
-const here = await run("sh", ["-c", "uname -m; nproc"], { cpus: 2 });
-here.placement;   // { mode: "local", hosts: [{ name: "browser", role: "local", cpus: [0, 1] }], transport: { kind: "none" } }
-
-const provider = connect("https://compute-a.example:7700", { token });
-const there = await provider.run("sh", ["-c", "uname -m; nproc"], { signal });
-```
-
-**Guest size.** A guest gets the available cores unless you ask for fewer. The kernel's CPU limit caps the total. `run()` asks Linux which CPUs came online and reports them in `placement.guest`.
-- **CPUs.** The online list from `/sys/devices/system/cpu/online` and the kernel's built CPU limit, with `limitedBy` when Linux brought up fewer than asked. A stock 16-CPU kernel offered 20 cores reports `0-15`; the lab kernel reports `0-19`.
-- **Memory.** Guest RAM and Linux's `MemTotal`. The difference includes about 9 MiB of emulator state per online CPU: 410 MiB of 2,048 MiB with 40 CPUs.
-
-Guest memory defaults to the SDK's: 2,048 MiB on Node, sized to the device in a browser. Asking for `cpus` or `memoryMiB` explicitly always gives a guest of that size.
-
-Registration is ordinary Module Federation configuration:
-- **Browser.** Point the alias at `web/mf-manifest.json`; no runtime plugin is needed. The browser remote is an ES module container, so the runtime `import()`s it and resolves its chunks from its own URL on any origin.
-- **Node.** Use `node/mf-manifest.json` with `remoteType: "script"`, plus [`federation/node-remotes.mjs`](federation/node-remotes.mjs) as a build-time runtime plugin. That plugin loads `file:` remotes and gives the container the directory it was registered from:
-
-```js
-// rsbuild.config.mjs, Node environment
-pluginModuleFederation({
-  name: "app",
-  remotes: { unkernel_remote: "unkernel_remote@http://127.0.0.1:4173/node/mf-manifest.json" },
-  remoteType: "script",
-  runtimePlugins: [require.resolve("./federation/node-remotes.mjs")],
-}, { environment: "node", target: "node" });
-```
-
-[`demos/consumer/rsbuild.config.mjs`](demos/consumer/rsbuild.config.mjs) builds both environments. `npm run test:consumer` serves the remote on one origin and the consumer on another. It runs the Node bundle from an unrelated directory and the page in Chromium. Then it checks that both fetched `remoteEntry.js` and `unkernel.wasm` from the remote's origin.
-
-`run(command, args, options)` boots a local guest, runs one command and stops the guest on success, failure or `signal` abort. It resolves to `{ stdout, stderr, exitCode, signal, placement, timing: { bootMs, execMs, stopMs, totalMs } }`. `onEvent` reports `boot`, `booted` (with placement), `exec` and `stop`. `boot()` remains for persistent local guests, shells, disks and anything that outlives one command. In Node the same code runs through the runtime API: [`demos/consumer/node.mjs`](demos/consumer/node.mjs).
-
-The Node remote exports `serve()` through `unkernel_remote/provider`. An execution provider runs each job on its own machine for Node and browser clients. Save this example as a Node entry script. It handles `session` when the provider starts a child process for a job.
-
-```js
-import { createInstance } from "@module-federation/enhanced/runtime";
-import { nodeRemotes } from "./federation/node-remotes.mjs";
-
-const argv = process.argv.slice(2);
-const remote = argv[0] === "session"
-  ? process.env.UNKERNEL_PROVIDER_REMOTE
-  : new URL("./dist/node/mf-manifest.json", import.meta.url).href;
-const federation = createInstance({
-  name: "compute_host",
-  plugins: [nodeRemotes()],
-  remotes: [{ name: "unkernel_remote", entry: remote, type: "script" }],
-});
-const { main, serve } = await federation.loadRemote("unkernel_remote/provider");
-
-if (argv[0] === "session") await main(argv, { remote, entry: process.argv[1] });
-else await serve({ remote, listen: { host: "127.0.0.1", port: 7700 }, token: process.env.FABRIC_TOKEN });
-```
-
-The provider accepts work over HTTP(S). For the CLI, use [`scripts/fabric-serve.mjs`](scripts/fabric-serve.mjs).
-
-- **Requests.** `GET /v1/advert` reports the provider's kernel digest, CPU and memory limits, free cores, and active jobs. `GET /v1/capabilities` reports runtime capabilities. Both use bearer authentication. `POST /v1/runs` streams NDJSON events ending in `result` or `error`.
-- **Authorization.** Use an owner-only token file. For browser requests, allow the application's origin with `--allow-origin`.
-- **Placement.** Each job runs on one provider. Omit `hosts` or set it to `1`. The accepted `"auto"` value also selects one provider. A request for more than one provider is rejected before execution.
-- **Release.** A busy provider returns 429 to new job requests. Completion, cancellation, timeout, and shutdown release the job's CPU and concurrency capacity. Each job runs in its own process inside a guest without network access.
-- **Receipt.** The `plan` event names the provider origin, host, and vCPU count. `result.placement.decision` repeats the plan.
-
-Run `serve` once on each host. Pass `--origin` when clients use an origin that differs from the listen address.
+Use the CPU-online kernel from the build section. This check starts with one of two declared CPUs online, saves the guest after writing a file, restores it, and brings the second CPU online.
 
 ```sh
-# Host A
-node scripts/fabric-serve.mjs serve --remote dist/node/mf-manifest.json --listen 192.168.231.63:7700 \
-  --origin https://compute-a.example:7700 --token-file token --tls-key key.pem --tls-cert cert.pem \
-  --allow-origin http://localhost:3300
-# Host B
-node scripts/fabric-serve.mjs serve --remote dist/node/mf-manifest.json --listen 192.168.231.248:7700 \
-  --origin https://compute-b.example:7700 --token-file token --tls-key key.pem --tls-cert cert.pem \
-  --allow-origin http://localhost:3300
+node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { loadNodeRemote } from "./federation/node.mjs";
+
+const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
+const machine = await loadNodeRemote(manifest, "machine");
+const kernel = await readFile("build/unkernel-cpu-online.wasm");
+let vm = await machine.boot(kernel, { cpus: 2, onlineCpus: 1, memoryMiB: 256 });
+try {
+  const written = await vm.exec("sh", ["-ec", "echo restored >/tmp/proof"]);
+  assert.equal(written.exitCode, 0, written.stderr);
+  const snapshot = machine.encodeSnapshot(await vm.snapshot({ stop: true }));
+  vm = await machine.boot(kernel, { restore: machine.decodeSnapshot(snapshot) });
+  const result = await vm.exec("cat", ["/tmp/proof"]);
+  assert.equal(result.stdout.trim(), "restored");
+  assert.equal((await vm.onlineCpu(1)).onlineCpus, 2);
+  console.log(result.stdout.trim(), "with both CPUs online");
+} finally {
+  await vm.stop();
+}
+JS
 ```
 
-Publish each host's Module Federation remote with its own `UNKERNEL_REMOTE_NAME` and set `UNKERNEL_PROVIDER_URL` to the provider origin when you build it. The `./compute` expose then carries the endpoint for that host. Send each job to the origin of the provider that will run it.
+Declare all CPUs when booting. Guest RAM stays fixed for the life of the guest. Restore with the same kernel and compatible disks, mounts and devices.
 
-```js
-const response = await fetch("https://compute-a.example:7700/v1/runs", {
-  method: "POST",
-  headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-  body: JSON.stringify({
-    command: "sh",
-    args: ["-c", "uname -m; nproc"],
-    cpus: 2,
-  }),
-  signal,
-});
-```
+## Use a large guest
 
-A provider without enough free CPU or job capacity returns 429 `Busy`. The client does not replay a job after acceptance or an ambiguous disconnect.
-
-With `FABRIC_PROVIDER` and `FABRIC_TOKEN` set, `npm run test:consumer` also runs a job on that provider from both consumers and cancels a second job in the browser.
-
-### Native artifacts and capabilities
-
-Rsbuild output contains no native code. `npm run build:native` compiles what the current host supports into `dist/node/native/<platform>-<arch>/` and records SHA-256 digests and the Node ABI in `native/manifest.json`. Run it on each platform the remote serves. Linux builds the `userfaultfd` pager and, when `infiniband/verbs.h` exists, the RDMA bridge. macOS builds the Mach VM pager and the Metal page codec. A `file:` remote loads an artifact in place after checking its digest. An HTTP remote downloads it into `~/.cache/unkernel-fabric/<sha256>/`, an owner-only directory, and checks the digest again. A native artifact has the same trust as the remote's JavaScript, which already runs in the host process.
-
-`machine.capabilities()` reports the host identifier, hardware model, available cores, host memory, SharedArrayBuffer support, and `sharedMemory64LimitMiB`. The last probe compiles a shared memory64 declaration without allocating it. A browser reports its host and SharedArrayBuffer support. Neither backend advertises guest membership or page trading.
-
-The CUDA codec probe and benchmark were removed because single-fault GPU coding was slower than CPU LZ4 ([measurements](demos/cluster/BENCHMARKS.md#nvidia-gpu-codecs)).
-
-A browser remote cannot launch a native hardware hypervisor. `runLinuxImage()` rejects with `FabricUnavailableError`.
-
-The Node-only [memory plugin](federation/shared-memory.mjs) makes named shares such as `memory/testingtesting` available through `loadShare()`. The result contains a shared buffer, byte offset and byte length. In the smoke test, two Node workers load `./sharedMemory` over separate transports and update the same backing memory with atomics.
-
-Run all boot paths, both remotes' capability probes, native resolution and the shared-memory check with `npm exec -- playwright install chromium` followed by `npm run test:federation`.
-
-## Share memory between Python and Node
-
-Run `npm run demo:shared-memory` on 64-bit macOS or Linux with Python 3.8+ and Node 26.1+ with its experimental FFI module.
-
-Python creates one POSIX shared-memory region. A separate Node process opens it by name and maps it with `MAP_SHARED`. Once both processes have mapped the region, Python writes four integers. Node reads them through a zero-copy Buffer and doubles the first two in place. Python reads the result from its original mapping. The pipes carry only the two readiness signals, and Python unlinks the region on exit.
-
-## Share a page between two Unkernel guests
-
-After `npm ci`, run the following from the repository root with Docker. The ARM64 Bookworm image supplies Python 3.11 and Node 26 for the two guests through read-only mounts. Networking is disabled during the test.
+With the default kernel build, the Node remote selects the memory64 image above 4 GiB and switches to banked Wasm memory above 16 GiB. Booting a large guest requires a host and runtime with enough memory and address space. This example boots a sparse 18 GiB guest and reads Linux's memory count. It does not fill the requested RAM or measure memory throughput.
 
 ```sh
-docker run --rm --network none --platform linux/arm64 -v "$PWD:/lab:ro" -w /lab \
-  node:26.13.1-bookworm timeout 120 node --experimental-wasm-memory-control \
-  demos/shared-memory/separate-guests.mjs
+node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { loadNodeRemote } from "./federation/node.mjs";
+
+const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
+const { run } = await loadNodeRemote(manifest, "machine");
+const result = await run("grep", ["MemTotal", "/proc/meminfo"], { cpus: 2, memoryMiB: 18432 });
+assert.equal(result.exitCode, 0, result.stderr);
+assert.ok(Number(result.stdout.match(/MemTotal:\s+(\d+)/)[1]) > 16 * 1024 ** 2);
+console.log(result.stdout.trim());
+JS
 ```
 
-Each guest boots its own kernel and creates a 4 KiB tmpfs file. In the control, Python writes `[10, 20, 30, 40]` and the Node guest sees zeros in its own file. The experiment maps one experimental V8 `WebAssembly.MemoryMapDescriptor` at the page offset exported by each guest. Node maps its file before Python writes, doubles the first two integers in place, and exits. Python reads `[20, 40, 30, 40]` from its still-open mapping. The host signals readiness and completion and reads the result for verification. All payload writes come from the guest processes.
+The default browser remote also supports large guests where Chromium supports the required Wasm features. [Memory measurements and limits](demos/cluster/BENCHMARKS.md#guest-ram-beyond-4-gib)
 
-This uses one Linux host process, 4 KiB host pages, and two single-vCPU guests with independent 32-bit Wasm memories. Both tmpfs exports stay allocated at a fixed size for the life of the guests. V8's experimental mapping API rejects shared Wasm memories of the kind used for SMP. The experiment covers CPU RAM on one machine. GPU memory, multiple hosts, and general-purpose mapping teardown require separate implementations.
+## Other local exposes
 
-## Save and restore a local guest
-
-Call `vm.snapshot({ stop: true })`, then transfer the result of `machine.encodeSnapshot(snapshot)`. Restore it on one host with `machine.boot({ restore: machine.decodeSnapshot(bytes) })`. Supply the saved guest's kernel and compatible disks. [Cross-layout checkpoint records](demos/cluster/results/checkpoint-layouts.csv) are historical evidence, not a live-migration API.
-
-A single host can resume a sparse online CPU set. Bringing up a previously offline CPU after a local restore requires a kernel with version 2 of the `unkernel.cpu-online` marker.
-
-### Guest RAM above 4 GiB
-
-Set `memoryMiB` to the total size the VM should see. The default kernel build also produces a memory64 image. The remote selects it above 4096 MiB and, above 16384 MiB, creates additional Wasm memories automatically. For example, `machine.boot({ cpus: 2, memoryMiB: 49152 })` boots Linux with three 16 GiB banks. The kernel, generated JIT blocks and vCPUs address them as one guest physical address space. A supplied kernel or a deployment pinned with `UNKERNEL_KERNEL_FILE` must itself support memory64. Supply its bytes or URL for automatic rewriting. To reuse a compiled module, prepare it with `loadKernelModule(bytes, { smp: true, memoryMiB })` from the bank-aware SDK at the same size. Rebuild older default images with `scripts/build-kernel.sh` to generate the companion. The optional guest `kwshm` device requires its 32-bit address ABI and rejects banked guests. [Guest RAM measurements](demos/cluster/BENCHMARKS.md#guest-ram-beyond-4-gib)
-
-### Removed multi-host experiments
-
-The public API no longer boots, joins, or grows a guest across machines, and it no longer lends regions between hosts. [Mixed workloads](demos/cluster/results/two-spark-mixed-repo.json), [Rspack and T3 comparisons](demos/cluster/results/rspack-t3-one-vs-two-sparks.json), and the [native split hash](demos/cluster/results/native-kvm-unpinned-hash.json) drove the removal. The internals remain in [`lab/`](lab/README.md) while one experiment decides whether moving a running guest needs page trading.
-
-## Boot more than 16 vCPUs
-
-The published SMP kernel is built with `CONFIG_NR_CPUS=16`, and upstream's Kconfig allows at most 32. When asked for more, the guest brings up 16 CPUs, but `vm.stats().cpus` still reports the requested number. [`third_party/unkernel`](third_party/unkernel) is a squashed subtree of upstream Unkernel. Its build fetches pinned Linux sources and applies the kernel patch series. One lab commit widens the range to 2-4096 and builds with 256. Each present CPU reserves about 9 MiB of kwemu state in guest RAM, online or not, so a CPU costs memory only when the host offers it.
-
-Build the bundle with Docker, then compare the CPUs Linux brings online with the number requested:
+Node remotes expose `./sharedMemory` to share named buffers within one host. The [Python and Node example](demos/shared-memory/python_owner.py) uses a shared page on one machine.
 
 ```sh
-scripts/build-kernel.sh   # writes build/unkernel.wasm
-node demos/smp/vcpus.mjs --kernel build/unkernel.wasm --memory 3072 1 16 32 64 100 128
+npm run demo:shared-memory
 ```
 
-`build-kernel.sh` builds the UP and SMP kernels from the subtree in an ARM64 Debian container with LLVM 22 and Zig 0.16. It copies the initramfs and data disk template from the npm bundle. The first run also builds upstream's patched `wasm-ld`. The probe exits 1 if Linux brings up fewer CPUs than requested. It runs one CPU-bound `awk` job per vCPU and reports throughput relative to one job on one CPU.
-
-On a 20-thread M1 Ultra with Node 26.12.1:
-
-| vCPUs | Online | Guest MemTotal | Host RSS | Throughput |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 1 | 3013 MiB | 225 MiB | 1.0x |
-| 16 | 16 | 2863 MiB | 739 MiB | 8.7x |
-| 32 | 32 | 2717 MiB | 1076 MiB | 9.0x |
-| 64 | 64 | 2426 MiB | 1656 MiB | 7.0x |
-| 100 | 100 | 2097 MiB | 2396 MiB | 6.4x |
-| 128 | 128 | 1846 MiB | 3171 MiB | 6.3x |
-
-Linux schedules all 128 CPUs in one address space. Beyond the host's 20 threads, the vCPUs take turns on the same cores and throughput falls. More vCPUs can't add parallelism unless the host has more cores.
-
-## Add vCPUs to a running guest
-
-A local guest can boot with CPUs present but offline and bring them online later. Build the kernel with the trigger, boot with `onlineCpus`, then call `vm.onlineCpu(n)`:
+Node and browser remotes expose the CPU-only `./ownershipModel`. Train and query it with observed page outcomes. These weights do not change guest scheduling or paging. The browser's `./persistentOwnershipModel` stores weights in IndexedDB. [Model API](federation/ownership-model.mjs)
 
 ```sh
-scripts/build-kernel.sh --cpu-online   # writes build/unkernel-cpu-online.wasm
-node demos/fabric/cpu-online.mjs build/unkernel-cpu-online.wasm build/unkernel.wasm
-```
+node --input-type=module <<'JS'
+import { loadNodeRemote } from "./federation/node.mjs";
 
-```js
-const vm = await machine.boot(kernel, { cpus: 4, onlineCpus: 2 }); // present 0-3, online 0-1 (maxcpus=2)
-await vm.onlineCpu(2); // { cpu: 2, online: "0-2", onlineCpus: 3 }
-```
-
-`vm.onlineCpu(n)` writes `n` to the root-only `/proc/kw_cpu_online` (`kernel/experiments/fabric-cpu-online.patch`), which runs Linux's own bring-up (`cpu_device_up()`) on CPU 0. It resolves once `/sys/devices/system/cpu/online` lists the CPU. It rejects with `CpuOnlineError` and a `code`: `not-present`, `already-online`, `host-refused`, or `unsupported` on a kernel without the trigger. Without `onlineCpus`, boot is unchanged. `run()` receipts report `presentCpus`, `onlineCpus` and `reservedCpus`.
-
-- **Add only.** CPUs must be declared at boot as `cpus`. A CPU cannot be removed: a task's kernel stack lives on its CPU's host thread (`ARCH_TASKS_STAY_ON_CPU`), so taking the CPU away would take the stacks with it.
-- **Reserved CPUs cost RAM.** Each present CPU holds about 9 MiB of kwemu state in guest RAM whether online or not. Measured MemTotal on a 1024 MiB guest: 1001732 KiB with 2 present, 983172 KiB with 4 present and 2 online, 983172 KiB with 4 online, so 9280 KiB per reserved CPU.
-- **RAM stays fixed.** The guest's shared Wasm memory has a fixed size for its lifetime.
-- **Local boots.** Use `onlineCpus` for a local Node guest.
-
-## Automatic placement across federated providers
-
-To run ordinary commands from one shell across independent Linux kernels, see the [workspace shell prototype](demos/fabric/workspace-shell.md). Its [filesystem provider](demos/fabric/workspace-shell.md#share-files-with-browser-and-node-guests) exposes a directory on a Mac or Linux host to browser and Node guests.
-
-A running Federation host can register new compute remotes as capacity comes online. Obtain the pool from a machine remote and attach it to the host's existing runtime. The first placement reads registered manifests and checks current offers. Later placements see newly registered providers, released cores and withdrawn offers.
-
-```js
-const { createComputePool } = await federation.loadRemote("os/machine");
-const pool = createComputePool({ runtime: federation,
-  credentialFor(origin, name) {
-    if (origin !== trustedProviders[name]?.origin) throw new Error("Unexpected provider origin");
-    return trustedProviders[name].token;
-  } });
-
-federation.registerRemotes([{ name: "spark_b", entry: sparkManifest, type: "script" }]);
-const job = await pool.run("uname", ["-m"], { cpus: 32 });
-const [offer] = await pool.plan({ cpus: 32 });
-```
-
-Supply a credential resolver that checks the provider origin against the trusted origin for that remote. The pool selects one provider with enough free cores, guest memory, and kernel CPU capacity for the whole job. Omit `cpus` to use the cores the selected provider offers within its kernel limit. Use `pool.remove(name)` to withdraw a provider from future placements and `pool.add(name)` to rejoin its existing registration. The client checks registration immediately before submitting a job. Providers recheck capacity before accepting it. If a provider refuses capacity before accepting a command, the pool tries another provider. After acceptance or an ambiguous disconnect, the caller receives the outcome or error without automatic replay. The guest keeps its declared memory and CPU ceiling for its lifetime.
-
-`node demos/fabric/discover.mjs registry.json --auto` selects one available provider. `node scripts/compute-pool-smoke.mjs` exercises live registration and independent jobs from Node and Chromium using two local HTTP providers.
-
-## Page ownership observation and persistence
-
-Actuating learned ownership and its cost-aware variant were removed because matched workloads lost to demand ownership. The browser GPU backend was also removed because the CPU model was faster at every measured batch size ([measurements](demos/cluster/BENCHMARKS.md#browser-ownership-model)).
-
-The ownership model and its persistence wrappers remain independent of the quarantined pager. Node and browser consumers can train, save, restore, and query CPU-only weights without changing paging decisions.
-
-The Node and browser Federation remotes expose the CPU-only `./ownershipModel`. The browser also exposes `./persistentOwnershipModel` for training across reloads.
-
-```js
-const { openBrowserOwnershipModel } =
-  await loadBrowserRemote(manifestUrl, "persistentOwnershipModel");
-const model = await openBrowserOwnershipModel("build-fabric");
+const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
+const { createOwnershipModel } = await loadNodeRemote(manifest, "ownershipModel");
+const model = await createOwnershipModel();
 try {
   await model.train([{ page: 17, score: 3, wrote: true }]);
-  const [probability] = await model.predict([{ page: 17, score: 3 }]);
-  console.log(model.backend, probability);
+  console.log(model.backend, await model.predict([{ page: 17, score: 3 }]));
 } finally {
   await model.dispose();
 }
+JS
 ```
 
-A successful browser training batch replaces the weights in one IndexedDB record. Tabs sharing an origin and model name take turns training it through a Web Lock.
+Publishers can supply a startup module or snapshot as separate exposes. [Python and Node services](demos/services/README.md) and the [Omarchy guest](demos/omarchy/README.md) show these uses.
+
+## Build
+
+Build the default subtree kernel as shown above. It produces `build/unkernel.wasm` and `build/unkernel-memory64.wasm`. Two optional builds add local CPU bring-up or single-vCPU page grant checks. The grant build needs a caller-provided callback. [Page grant example](demos/fabric/user-page-grants.md)
+
+```sh
+scripts/build-kernel.sh --cpu-online
+scripts/build-kernel.sh --user-page-grants
+```
+
+The bundle build writes Node and browser manifests under `dist/`. It uses the default subtree kernel unless you set `UNKERNEL_KERNEL_FILE` to a compatible local variant. The published npm dependency supplies the base guest userland. Build the native helpers **after** the bundle because Rsbuild clears the output directory. The native build needs the platform compilers and the headers for the Node ABI in use.
+
+```sh
+npx rsbuild build
+node scripts/build-native.mjs
+```
+
+## Test
+
+Install the Playwright Chromium version for this checkout if it is missing. Run the suite and the federation, consumer and compute pool smoke checks. The networking checks use loopback providers.
+
+```sh
+npm test
+npm run test:federation
+npm run test:consumer
+node scripts/compute-pool-smoke.mjs
+```
+
+## What was removed and why
+
+- **One Wasm guest spanning machines.** The same-kernel five-library build took 9.569 s on one host and a median 27.752 s across two. These are fixed workload timings. [Matched build and hash records](demos/cluster/results/native-wire-40-core-general.json)
+- **Live admission and multi-host provider negotiation.** Late admission demonstrated that a reserved CPU could come online. The experiment measured functional admission on fixed guest RAM. [Late admission](demos/cluster/results/physical-pool-late-join.json) · [Nine-member local socket boot](demos/cluster/results/flat-nine-local.json)
+- **One native Linux guest across two hosts.** Unpinned hashing took 20.39 s across two machines and 0.07 s on one, on a coarse clock for this guest command. [Native hash record](demos/cluster/results/native-kvm-unpinned-hash.json)
+- **Region lending.** The codec and transfer checks proved byte integrity for borrowed pages. They did not run an application that needed lending. [Metal codec and transfer evidence](demos/cluster/results/metal-codec.csv)
+- **Learned wake-up placement and speculative page ownership.** Active placement slowed the matched cold build and some other workloads. Speculative ownership helped some Cargo arms but hurt readers and sort. [Placement comparison](demos/cluster/results/placement-shadow-40-core-general.json) · [Ownership audit](demos/cluster/results/ownership-cost-audit-40-core-balanced.json)
+- **GPU page codecs and GPU ownership training.** Copy and launch costs swamped single-page codec gains, and CPU training and prediction won at every tested size on the measured browser adapter. [GPU codec trials](demos/cluster/results/cuda-codecs.csv) · [Metal trials](demos/cluster/results/metal-codec.csv) · [Browser model timings](demos/cluster/BENCHMARKS.md#historical-browser-ownership-model)
+- **Adaptive page holds and learned successor prediction.** The measured adaptive holds lacked a repeatable win over fixed holds. The learned predictor lost throughput when successors changed. [Hold trials](demos/cluster/results/page-hold.csv) · [Successor trials](demos/cluster/results/context-summary.csv)
+- **Distributed scheduler, wire and layout variants.** Some helped a specific path, but faster transfer did not make split work comparably fast. The tested in-place receive and alignment changes slowed key controls. [Wire trials](demos/cluster/results/native-wire-40-core-general.json) · [Alignment trials](demos/cluster/results/kernel-alignment-40-core-general.json)
+- **Nested KVM pilot and obsolete measurement runners.** Neither inner guest reached readiness in the pilot. The old harnesses and orphan scripts were retired while their records stayed available. [Nested KVM trial](demos/cluster/results/giantvm-nested-kvm.json) · [Old harness results](demos/cluster/results/guest.csv)
+
+[The lab](lab/README.md) is a quarantine for the shared-guest runtime, experimental kernels and their measurement drivers. It has a separate remote and tests. Public consumers get the local guest and whole-job provider APIs. The [benchmark notes](demos/cluster/BENCHMARKS.md) keep historical measurements and their limits.

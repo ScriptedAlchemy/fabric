@@ -21,7 +21,7 @@ function publicFiles() {
     existsSync(resolve(root, path)));
 }
 
-test("removed public names stay removed", { todo: "The next stage removes the existing documentation hits" }, () => {
+test("removed public names stay removed", () => {
   const hits = [];
   const accepted = new Map(exceptions.map(({ path, name, line }) => [
     `${path}\0${name}`, line ? new RegExp(line) : /./,

@@ -45,7 +45,7 @@ CHROME_CHANNEL=chrome npm run test:services -- "$archives"
 
 The test builds each publisher, launches its service, sends one request, takes a checkpoint, and builds the remote with its saved state. Separate HTTP servers host the two remotes. The test executes a custom command, cold-starts the service and resumes it on Node from disk and HTTP, and on Chromium over HTTP. It checks the original process ID, random instance UUID and request counter. Each test VM is stopped. The generated builds and checkpoints are temporary, and the two runtime archives remain in the supplied directory for reuse.
 
-## Discover a compute layout
+## Discover a provider
 
 Set `UNKERNEL_PROVIDER_URL` when building the named remote to publish `./compute`. An HTTP(S) URL or a manifest-relative path on an HTTP deployment identifies the provider. The host chooses credentials for the resolved origin. A disk manifest can advertise an absolute provider URL. Browser callers also need the provider to allow their origin.
 
@@ -58,15 +58,8 @@ const local = await mac.run("uname", ["-m"]);
 const remote = await sparkA.run("cat", ["/sys/devices/system/cpu/online"], { cpus: 20 });
 ```
 
-Each physical provider has its own remote name, manifest, API origin and credential. The [discovery consumer](../fabric/discover.mjs) accepts a JSON registry mapping each name to `{ entry, origin, tokenFile }`. Passing `--each` starts a separate Linux guest on every provider. Passing `--batch` measures six independent SHA-256 guest jobs across the available hosts. Explicit selection names one provider. Passing `--auto` asks the compute pool to select one provider with enough capacity. Every provider implements authenticated `GET /v1/advert`.
-
-The three-provider trial ran a 20-vCPU guest independently on each physical machine. The separate coherent-guest trial used two preconfigured Spark endpoints, negotiated both RDMA channels and booted Linux with CPUs 0–39 and 2 GiB of configured RAM. That run predates explicit per-job peer selection. A three-provider guest has also run across both Sparks and the wired Mac. Linux brought CPUs 0–2 online, and three pinned threads incremented one heap counter to 3,072. With one idle task per 64 KiB fabric page, the same three providers offered 20 cores each. A 2 GiB guest reported CPUs 0–59 and released every provider after the shell command. [60-vCPU run](../cluster/results/mixed-sixty.json)
+Each provider has its own remote name, manifest, API origin and credential. A job uses one provider. The [discovery consumer](../fabric/discover.mjs) accepts a JSON registry mapping each name to `{ entry, origin, tokenFile }`. Passing `--each` starts a separate Linux guest on every provider. Passing `--batch` measures six independent SHA-256 guest jobs across the available hosts. Explicit selection names one provider. Passing `--auto` asks the compute pool to select one provider with enough capacity. Every provider implements authenticated `GET /v1/advert`.
 
 Six independent unmodified guest commands each hashed 64 MiB. Alternating one Spark, all three providers twice, and one Spark again gave 14.39 seconds mean on Spark A and 5.08 seconds across both Sparks and the wired Mac. Each physical host finished two jobs in each three-provider run. Inputs were generated inside each guest; this measures compute placement for independent jobs with small inputs and outputs. [Trial results](../cluster/results/physical-batch.csv).
 
-A provider started with `--concurrency 4` can run four independent one-vCPU jobs at once when it has four free cores. Set `options.cpus` on each batch job, or run the single-Mac discovery example with `FABRIC_TRIAL_CPUS=1`. A job that omits its CPU count takes the provider’s available core budget. On one Mac, eight fresh guests each hashed 64 MiB. Using the available slots reduced median batch time from 23.37 to 5.92 seconds across five paired runs. [Measurements](../cluster/results/provider-batch-slots.json)
-
-The [subtree software-pager experiment](../fabric/user-page-grants.md) exercises a different case: a single guest on the Mac pauses at a user-page access and obtains the bytes from a Spark.
-
-
-A three-host checkpoint captured a long-running shell with a random value in process memory. Its Linux boot ID and PID 102 survived both a restore with Spark B and the Mac exchanging CPU assignments and a restore entirely on macOS. The 32,442,770-byte snapshot transferred over mutually authenticated HTTPS. The reassigned guest answered in 3.61 seconds. [Trial driver](../../lab/demos/fabric/coherent-group.mjs) · [Hardware results](../cluster/results/checkpoint-layouts.csv)
+A provider started with `--concurrency 4` can run four independent one-vCPU jobs at once when it has four free cores. Set `options.cpus` on each batch job, or run the single-Mac discovery example with `FABRIC_TRIAL_CPUS=1`. A job that omits its CPU count takes the provider’s available core budget. On one Mac, eight fresh guests each hashed 64 MiB. Using the available slots reduced median batch time from 23.37 to 5.92 seconds across five paired runs. This measures one local hash workload with small inputs and outputs. [Measurements](../cluster/results/provider-batch-slots.json)
