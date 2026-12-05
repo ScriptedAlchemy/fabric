@@ -41,9 +41,10 @@ test("decision a: placeJob resolves one provider and refuses conflicting placeme
   if (!parsed.ok) return;
   const placed = placeJob(parsed.value, alpha);
   assert.equal(placed.ok, true);
-  if (placed.ok && placed.value.isolation === "guest") {
-    assert.deepEqual(placed.value.where, { kind: "provider", id: alpha });
-  }
+  if (!placed.ok) return;
+  assert.equal(placed.value.isolation, "guest");
+  if (placed.value.isolation !== "guest") return;
+  assert.deepEqual(placed.value.where, { kind: "provider", id: alpha });
 
   const pinned = placeJob(placed.ok ? placed.value : parsed.value, alpha);
   assert.equal(pinned.ok, true);

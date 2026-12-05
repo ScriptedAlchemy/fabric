@@ -464,6 +464,27 @@ test("dictionary safety class: missing prototype names remain absent", () => {
   assertPlainDictionary(input.properties);
 });
 
+test("third review 8: environment keys cannot contain '='", () => {
+  for (const key of ["=", "A=B", "=B", "A="]) {
+    assert.equal(contract.parseJob({ ...processJob, env: { [key]: "example" } }).ok, false, key);
+  }
+  const kept = parsed(contract.parseJob({ ...processJob, env: { A: "B=example" } }));
+  assert.equal(kept.env?.A, "B=example");
+});
+
+test("third review 9: captureOutput preserves stream order and a leading byte-order mark", () => {
+  const captured = contract.captureOutput();
+  captured.append("stdout", Uint8Array.of(0xcf));
+  captured.append("stdout", "x");
+  captured.append("stdout", Uint8Array.of(0x80));
+  captured.append("stderr", Uint8Array.of(0xef, 0xbb, 0xbf, 0x41));
+  const result = captured.finish();
+  assert.equal(result.stdout, "\uFFFDx\uFFFD");
+  assert.equal(result.stderr, "\uFEFFA");
+  assert.equal(result.truncated.stderr, false);
+  assert.equal(result.truncated.stdout, false);
+});
+
 test("third review 10: a job constructor refuses bytes the parser cannot accept", () => {
   const over = contract.guestJob({
     isolation: "guest",

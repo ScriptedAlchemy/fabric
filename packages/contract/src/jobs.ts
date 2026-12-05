@@ -209,6 +209,9 @@ function parseJobCommon(record: Record<string, unknown>, path: string): ParseRes
       const keyPath = child(child(path, "env"), key);
       const parsedKey = textWithoutNulAt(key, keyPath, true);
       if (!parsedKey.ok) return parsedKey;
+      if (parsedKey.value.includes("=")) {
+        return fail(keyPath, "invalid-value", "Environment names must not contain '='.");
+      }
       const parsed = textWithoutNulAt(env.value[key], keyPath);
       if (!parsed.ok) return parsed;
       values.push([key, parsed.value]);
@@ -716,8 +719,8 @@ export const MAX_CAPTURED_OUTPUT_UNITS = 1_048_576;
 
 export function captureOutput(): OutputCapture {
   const output = {
-    stdout: { text: "", truncated: false, decoder: new TextDecoder() },
-    stderr: { text: "", truncated: false, decoder: new TextDecoder() },
+    stdout: { text: "", truncated: false, decoder: new TextDecoder("utf-8", { ignoreBOM: true }) },
+    stderr: { text: "", truncated: false, decoder: new TextDecoder("utf-8", { ignoreBOM: true }) },
   };
 
   function appendText(stream: "stdout" | "stderr", text: string) {
@@ -728,13 +731,22 @@ export function captureOutput(): OutputCapture {
     if (text.length > remaining) target.truncated = true;
   }
 
+  function flushPending(stream: "stdout" | "stderr") {
+    appendText(stream, output[stream].decoder.decode());
+  }
+
   return {
     append(stream, chunk) {
-      appendText(stream, typeof chunk === "string" ? chunk : output[stream].decoder.decode(chunk, { stream: true }));
+      if (typeof chunk === "string") {
+        flushPending(stream);
+        appendText(stream, chunk);
+        return;
+      }
+      appendText(stream, output[stream].decoder.decode(chunk, { stream: true }));
     },
     finish() {
-      appendText("stdout", output.stdout.decoder.decode());
-      appendText("stderr", output.stderr.decoder.decode());
+      flushPending("stdout");
+      flushPending("stderr");
       return {
         stdout: output.stdout.text,
         stderr: output.stderr.text,

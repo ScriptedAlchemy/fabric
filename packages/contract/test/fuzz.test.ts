@@ -65,7 +65,30 @@ function objects(root: unknown): Record<string, unknown>[] {
   return found;
 }
 
+function mutateString(valid: string, iteration: number): unknown {
+  const at = iteration % Math.max(1, valid.length);
+  switch (iteration % 8) {
+    case 0:
+      return null;
+    case 1:
+      return `${valid.slice(0, at)}a${valid.slice(at + 1)}`;
+    case 2:
+      return valid.slice(0, -1);
+    case 3:
+      return `${valid}a`;
+    case 4:
+      return `${valid.slice(0, at)}=${valid.slice(at)}`;
+    case 5:
+      return valid.toUpperCase();
+    case 6:
+      return ` ${valid}`;
+    default:
+      return valid.slice(1);
+  }
+}
+
 function mutate(valid: unknown, iteration: number): unknown {
+  if (typeof valid === "string") return mutateString(valid, iteration);
   if (typeof valid !== "object" || valid === null) {
     const primitives = [null, 42, true, {}, [], "a".repeat(100_000)];
     return primitives[iteration % primitives.length];
@@ -130,6 +153,8 @@ for (const [name, valid] of cases) {
   test(`fuzz ${name}: 2,000 plain JSON mutations and JSON texts are total and stable`, () => {
     const parseValue = parser(name);
     const parseJson = jsonParser(name);
+    let accepted = 0;
+    let grammarRejections = 0;
     for (let iteration = 0; iteration < 2_000; iteration++) {
       const input = mutate(valid, iteration);
       const text = JSON.stringify(input);
@@ -146,7 +171,20 @@ for (const [name, valid] of cases) {
           assert.fail(`${name} threw for ${inputKind} at mutation ${iteration}: ${String(error)}`);
         }
         checkAccepted(name, result, iteration);
+        if (inputKind === "value" && result.ok) accepted += 1;
+        if (
+          inputKind === "value" &&
+          !result.ok &&
+          typeof input === "string" &&
+          result.error.code === "invalid-value"
+        ) {
+          grammarRejections += 1;
+        }
       }
+    }
+    if (typeof valid === "string") {
+      assert.ok(accepted > 0, `${name} never accepted a mutated identifier`);
+      assert.ok(grammarRejections > 0, `${name} never applied its grammar to a string`);
     }
   });
 }
