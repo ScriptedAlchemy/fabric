@@ -1,0 +1,134 @@
+export type BenchmarkMode = "local" | "fleet" | "workspace" | "mount" | "browser";
+export type NonEmpty<T> = readonly [T, ...T[]];
+
+export interface MachineIdentity {
+  readonly platform: string;
+  readonly architecture: string;
+  readonly hardwareModel: string;
+  readonly cores: number;
+  readonly id: string;
+}
+
+export interface HostLoad {
+  readonly loadAverage: readonly [number, number, number];
+  readonly busiest?: readonly string[];
+}
+
+export interface Provider {
+  readonly name: string;
+  readonly identity: MachineIdentity;
+  readonly backends: readonly string[];
+  readonly load: HostLoad;
+}
+
+export interface Job {
+  readonly provider: string;
+  readonly backend: string;
+  readonly command: string;
+  readonly args?: readonly string[];
+  readonly cpus?: number;
+  readonly memoryMiB?: number;
+}
+
+export interface JobResult {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number | null;
+  readonly backend: string;
+  readonly imageSha256: string;
+}
+
+export type JobEvent = "boot" | "booted" | "exec" | "stop";
+
+export interface Fabric {
+  /** The participating providers, with identity and load sampled on each host. */
+  listProviders(): Promise<NonEmpty<Provider>>;
+  runJob(job: Job, observe: (event: JobEvent) => void): Promise<JobResult>;
+}
+
+export interface Phase {
+  readonly work: string;
+  readonly job: Job | NonEmpty<Job>;
+}
+
+export type Measure = (phase: Phase) => Promise<{ readonly ms: number; readonly sha256: string }>;
+
+export interface Benchmark<Arm extends string, Prepared> {
+  readonly mode: BenchmarkMode;
+  readonly scope: string;
+  readonly method: NonEmpty<string>;
+  readonly arms: NonEmpty<Arm>;
+  readonly doesNotShow: NonEmpty<string>;
+  prepare(adapter: Fabric, providers: NonEmpty<Provider>): Promise<Prepared>;
+  unavailable?(arm: Arm, prepared: Prepared): string | undefined;
+  run(arm: Arm, prepared: Prepared, measure: Measure): Promise<void>;
+}
+
+interface JobTiming {
+  readonly ms: number;
+  readonly bootMs?: number;
+  readonly execMs?: number;
+}
+
+export interface JobRun extends JobTiming {
+  readonly provider: string;
+  readonly backend: string;
+  readonly receipt?: {
+    readonly backend: string;
+    readonly imageSha256: string;
+    readonly exitCode: number | null;
+  };
+  readonly sha256?: string;
+  readonly error?: string;
+}
+
+export interface PhaseRun {
+  readonly work: string;
+  readonly ms: number;
+  readonly jobs: readonly JobRun[];
+  readonly sha256?: string;
+  readonly error?: string;
+}
+
+interface RunPosition {
+  readonly round: number;
+  readonly arm: string;
+}
+
+export type Run = RunPosition & (
+  | { readonly status: "passed"; readonly phases: readonly PhaseRun[] }
+  | { readonly status: "failed"; readonly phases: readonly PhaseRun[]; readonly reason: string }
+  | { readonly status: "skipped"; readonly reason: string }
+);
+
+export interface TimingSummary {
+  readonly values: readonly number[];
+  readonly count: number;
+  readonly medianMs?: number;
+}
+
+export interface PhaseSummary {
+  readonly arm: string;
+  readonly work: string;
+  readonly ms: TimingSummary;
+  readonly bootMs?: TimingSummary;
+  readonly execMs?: TimingSummary;
+}
+
+export type Network = "none" | "hardware" | "local-socket";
+
+export interface BenchmarkRecord {
+  readonly schema: 2;
+  readonly mode: BenchmarkMode;
+  readonly startedAt: string;
+  readonly scope: string;
+  readonly method: readonly string[];
+  readonly doesNotShow: NonEmpty<string>;
+  readonly network: Network;
+  readonly providers: NonEmpty<Provider>;
+  readonly kernels: readonly string[];
+  readonly rounds: number;
+  readonly arms: NonEmpty<string>;
+  readonly runs: readonly Run[];
+  readonly summary: readonly PhaseSummary[];
+}

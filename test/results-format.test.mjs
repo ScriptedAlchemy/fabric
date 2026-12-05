@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
+import { validateRecord } from "../packages/bench/src/index.ts";
 
 const directory = new URL("../demos/cluster/results/", import.meta.url);
 // Results recorded before this rule. Do not add to it: a new result follows the rule.
@@ -17,8 +18,13 @@ export function recordProblem(record) {
 
 test("a new measurement record names its scope, method and kernel image", () => {
   for (const name of readdirSync(directory).filter(name => name.endsWith(".json") && !grandfathered.has(name))) {
-    const problem = recordProblem(JSON.parse(readFileSync(new URL(name, directory), "utf8")));
-    assert.equal(problem, undefined, `demos/cluster/results/${name}: ${problem}`);
+    const record = JSON.parse(readFileSync(new URL(name, directory), "utf8"));
+    if (record.schema === 2) {
+      assert.deepEqual(validateRecord(record), [], `demos/cluster/results/${name}`);
+    } else {
+      const problem = recordProblem(record);
+      assert.equal(problem, undefined, `demos/cluster/results/${name}: ${problem}`);
+    }
   }
 });
 
