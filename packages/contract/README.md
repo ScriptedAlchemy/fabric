@@ -142,7 +142,7 @@ A job client must distinguish three stream endings. A received `done` outcome is
 
 ### What the types enforce
 
-The job and outcome types reject the named legacy fields through variables as well as fresh literals. `PlacedJob` classes have private identity, so a spread cannot satisfy the type, and dispatch also checks the issued object's private placement record. `GuestFilesystem` uses a brand so ordinary objects cannot satisfy it. `JsonSchema` is a discriminated union of the supported forms.
+The job and outcome types reject the named legacy fields through variables as well as fresh literals. Every discriminated union closes its arms: a field named on one arm is forbidden on the others, so a variable with a literal discriminant and another arm's field is not assignable. `PlacedJob` classes have private identity, so a spread cannot satisfy the type, and dispatch also checks the issued object's private placement record. `GuestFilesystem` uses a brand so ordinary objects cannot satisfy it. `JsonSchema` is a discriminated union of the supported forms.
 
 TypeScript still permits an unknown extra field on an object that reaches a type through a variable. The types cannot reject every extra field. Parse external data at the boundary. The parser rejects every field outside the contract.
 

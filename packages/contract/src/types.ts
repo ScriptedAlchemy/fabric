@@ -5,6 +5,14 @@ export type Brand<T, B extends string> = T & { readonly [brand]: B };
 /** Open string-keyed dictionaries make a missing lookup explicit. */
 export type Dictionary<T> = Readonly<Partial<Record<string, T>>>;
 
+type UnionKeys<U> = U extends unknown ? keyof U : never;
+type CloseArm<Arm, Keys extends PropertyKey> = Arm & {
+  readonly [K in Exclude<Keys, keyof Arm>]?: never;
+};
+type DistributeClose<U, Keys extends PropertyKey> = U extends unknown ? CloseArm<U, Keys> : never;
+/** Each arm of a union forbids every named field that belongs to another arm. */
+export type CloseUnion<U> = DistributeClose<U, UnionKeys<U>>;
+
 export type ProviderId = Brand<string, "ProviderId">;
 export type PublisherId = Brand<string, "PublisherId">;
 export type Sha256 = Brand<string, "Sha256">;
@@ -21,9 +29,10 @@ export interface ParseError {
   readonly message: string;
 }
 
-export type ParseResult<T> =
+export type ParseResult<T> = CloseUnion<
   | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly error: ParseError };
+  | { readonly ok: false; readonly error: ParseError }
+>;
 
 export interface NativeVmBackend {
   readonly kind: "native-vm";
@@ -45,7 +54,7 @@ export interface ProcessBackend {
   readonly user: string;
 }
 
-export type Backend = NativeVmBackend | WasmBackend | ProcessBackend;
+export type Backend = CloseUnion<NativeVmBackend | WasmBackend | ProcessBackend>;
 export type BackendKind = Backend["kind"];
 export type BackendCost = Backend["cost"];
 
@@ -63,10 +72,11 @@ interface SingleMachineFields {
   readonly reserve?: never;
 }
 
-export type GuestPlacement =
+export type GuestPlacement = CloseUnion<
   | (SingleMachineFields & { readonly kind: "here" })
   | (SingleMachineFields & { readonly kind: "any" })
-  | (SingleMachineFields & { readonly kind: "provider"; readonly id: ProviderId });
+  | (SingleMachineFields & { readonly kind: "provider"; readonly id: ProviderId })
+>;
 
 export interface BinaryInput {
   readonly base64: string;
@@ -101,7 +111,7 @@ export interface ProcessJob extends JobCommon {
   readonly user?: never;
 }
 
-export type Job = GuestJob | ProcessJob;
+export type Job = CloseUnion<GuestJob | ProcessJob>;
 export type GuestJobInit = Omit<GuestJob, "input"> & {
   readonly input?: GuestJob["input"] | Uint8Array;
 };
@@ -172,9 +182,9 @@ export interface ProcessReceipt extends ReceiptCommon {
   readonly placement?: never;
 }
 
-export type Receipt = GuestReceipt | ProcessReceipt;
+export type Receipt = CloseUnion<GuestReceipt | ProcessReceipt>;
 
-export type Refusal =
+export type Refusal = CloseUnion<
   | {
       readonly kind: "no-fit";
       readonly providers: readonly {
@@ -208,7 +218,8 @@ export type Refusal =
       readonly kind: "provider-mismatch";
       readonly pinned: ProviderId;
       readonly requested: ProviderId;
-    };
+    }
+>;
 
 export interface CapturedOutput {
   readonly stdout: string;
@@ -221,7 +232,7 @@ export interface OutputCapture {
   finish(): CapturedOutput;
 }
 
-export type JobOutcome =
+export type JobOutcome = CloseUnion<
   | (CapturedOutput & {
       readonly status: "done";
       readonly exitCode: number;
@@ -237,13 +248,15 @@ export type JobOutcome =
   | { readonly status: "refused"; readonly reason: Refusal }
   | { readonly status: "lost"; readonly provider: ProviderId; readonly reason: string }
   /** Dispatch may have started. Fabric never replays this outcome automatically. */
-  | { readonly status: "unknown"; readonly reason: string; readonly provider?: ProviderId };
+  | { readonly status: "unknown"; readonly reason: string; readonly provider?: ProviderId }
+>;
 
-export type JobEvent =
+export type JobEvent = CloseUnion<
   | { readonly type: "accepted"; readonly job: JobId; readonly provider: ProviderId }
   | { readonly type: "booted"; readonly backend: Backend }
   | { readonly type: "output"; readonly stream: "stdout" | "stderr"; readonly chunk: BinaryInput }
-  | { readonly type: "stopped" };
+  | { readonly type: "stopped" }
+>;
 
 export interface ProviderCapabilities {
   readonly schema: 1;
@@ -293,7 +306,7 @@ interface SchemaCommon {
   readonly nullable?: boolean;
 }
 
-export type JsonSchema =
+export type JsonSchema = CloseUnion<
   | (SchemaCommon & {
       readonly type: "object";
       readonly properties?: Dictionary<JsonSchema>;
@@ -321,7 +334,8 @@ export type JsonSchema =
       readonly properties?: never;
       readonly required?: never;
       readonly items?: never;
-    });
+    })
+>;
 
 export interface CapabilityVerb {
   readonly name: string;
@@ -518,11 +532,12 @@ export interface ContractIncompatibility {
   readonly theirs: readonly number[];
 }
 
-export type NegotiationResult =
+export type NegotiationResult = CloseUnion<
   | { readonly ok: true; readonly version: number }
-  | { readonly ok: false; readonly error: ContractIncompatibility | ParseError };
+  | { readonly ok: false; readonly error: ContractIncompatibility | ParseError }
+>;
 
-export type ProviderView =
+export type ProviderView = CloseUnion<
   | {
       readonly state: "ready";
       readonly capabilities: ProviderCapabilities;
@@ -549,7 +564,8 @@ export type ProviderView =
       readonly workspaces?: readonly WorkspaceName[];
       readonly why: string;
       readonly fix?: string;
-    };
+    }
+>;
 
 export type ReadyProviderView = Extract<ProviderView, { readonly state: "ready" }>;
 

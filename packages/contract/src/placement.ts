@@ -1,5 +1,6 @@
 import { PlacedGuestJob, PlacedProcessJob } from "./types.ts";
 import type {
+  CloseUnion,
   Job,
   PlacedJob,
   ProviderId,
@@ -8,16 +9,18 @@ import type {
   WorkspaceName,
 } from "./types.ts";
 
-export type PlacementResult =
+export type PlacementResult = CloseUnion<
   | { readonly ok: true; readonly value: PlacedJob }
-  | { readonly ok: false; readonly error: Refusal };
+  | { readonly ok: false; readonly error: Refusal }
+>;
 
-export type WorkspaceOwnership =
+export type WorkspaceOwnership = CloseUnion<
   | { readonly ok: true; readonly owner: ProviderId }
   | {
       readonly ok: false;
       readonly error: Extract<Refusal, { readonly kind: "ambiguous-owner" | "owner-unavailable" }>;
-    };
+    }
+>;
 
 export class WorkspaceOwners implements ReadonlyMap<string, WorkspaceOwnership> {
   readonly #entries: Map<string, WorkspaceOwnership>;
