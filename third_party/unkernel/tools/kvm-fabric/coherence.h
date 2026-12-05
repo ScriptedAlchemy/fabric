@@ -14,10 +14,11 @@ struct fabric_coherence_stats {
 };
 
 /* Run in a dedicated VMM worker. The connected stream must be authenticated
- * by the caller, full duplex and dedicated to this slot. Runtime protocol
- * failures exit the worker: closing UFFD in a live VM could expose stale RAM. */
+ * by the caller, full duplex and dedicated to this slot. primary_bytes is
+ * the initial prefix owned by the primary. Both sides agree on the split.
+ * Runtime protocol failures exit the worker so closing UFFD cannot expose stale RAM. */
 int fabric_coherence_open(struct fabric_coherence **out, int vm_fd, uint32_t slot,
-                          uint64_t gpa, size_t bytes, int connected_socket, bool primary);
+                          uint64_t gpa, size_t bytes, size_t primary_bytes, int connected_socket, bool primary);
 void *fabric_coherence_ram(struct fabric_coherence *c);
 /* Both members call only after all vCPU and userspace access to RAM has stopped. */
 int fabric_coherence_close(struct fabric_coherence *c, struct fabric_coherence_stats *stats);

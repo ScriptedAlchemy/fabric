@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, sep } from "node:path";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { qemuArguments, runLinuxImage, serialGuest } from "../federation/fabric/linux-image.mjs";
 import { runLinuxImage as webImage } from "../federation/fabric/web.mjs";
 
@@ -23,6 +28,38 @@ test("the native pair validates its 20+20 layout and staged boot image before la
   await assert.rejects(runLinuxImage({ ...options, kernel: "https://invalid.example/Image" }), /staged paths/);
   await assert.rejects(runLinuxImage({ ...options, kvmPair: { primary: member } }), /peer needs a controller/);
   await assert.rejects(runLinuxImage({ ...options, kvmPair: { primary: { ...member, gidIndex: -1 }, peer: member } }), /gidIndex/);
+  await assert.rejects(runLinuxImage({ ...options, kvmPair: { ...options.kvmPair, numa: "yes" } }), /numa must be a boolean/);
+  await assert.rejects(runLinuxImage({ ...options, memoryMiB: 128, kvmPair: { ...options.kvmPair, numa: true } }), /at least 256 MiB/);
+  for (const rdmaPollUs of [-1, 101, 1.5]) {
+    await assert.rejects(runLinuxImage({ ...options, kvmPair: { ...options.kvmPair, rdmaPollUs } }), /rdmaPollUs/);
+  }
+});
+
+test("the federation pair launcher selects NUMA automatically and honors explicit overrides", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-kvm-layout-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const host = `${process.platform}-${process.arch}`;
+  const native = join(directory, "native", host);
+  await mkdir(native, { recursive: true });
+  const launcher = fileURLToPath(new URL("../demos/cluster/native-kvm-pair.py", import.meta.url));
+  // Run the real CLI option parser without contacting either provider.
+  const parser = `import json, runpy
+print(json.dumps(runpy.run_path(${JSON.stringify(launcher)})["options"]().numa))
+`;
+  const file = "parse-layout.py";
+  const sha256 = createHash("sha256").update(parser).digest("hex");
+  await writeFile(join(native, file), parser);
+  await writeFile(join(directory, "native/manifest.json"), JSON.stringify({ [host]: { "kvm-pair-launcher": { file, sha256 } } }));
+
+  const member = { controller: "unused", directory: "/opt/fabric", device: "test0" };
+  for (const [memoryMiB, numa, expected] of [[768, undefined, true], [256, undefined, true],
+    [255, undefined, false], [768, false, false], [256, true, true]]) {
+    let output = "";
+    const guest = await runLinuxImage({ kernel: "Image", assetBase: pathToFileURL(directory + sep), memoryMiB,
+      kvmPair: { primary: member, peer: member, numa }, onConsole(bytes) { output += bytes; } });
+    await guest.exited;
+    assert.equal(JSON.parse(output), expected, `memory=${memoryMiB}, numa=${numa}`);
+  }
 });
 
 test("KVM boots the matching CPU with a read-only raw disk and virtio console", () => {

@@ -111,7 +111,7 @@ static void concurrent(struct fabric_kvm *vm, bool primary, size_t bytes)
 {
     extern const unsigned char fabric_vcpu_probe_concurrent[];
     struct fabric_coherence *c;
-    if (fabric_coherence_open(&c, vm->vm_fd, 0, ram_gpa, RAM_SIZE, STDIN_FILENO, primary))
+    if (fabric_coherence_open(&c, vm->vm_fd, 0, ram_gpa, RAM_SIZE, RAM_SIZE, STDIN_FILENO, primary))
         die("enable concurrent KVM paging");
     char *base = fabric_coherence_ram(c);
     if (primary) {

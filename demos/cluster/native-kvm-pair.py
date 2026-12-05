@@ -100,6 +100,10 @@ def options():
     p.add_argument("--device", help="verbs device on both members, e.g. rocep1s0f1")
     p.add_argument("--gid-index", type=int, default=0)
     p.add_argument("--port", type=int, default=1)
+    p.add_argument("--numa", action=argparse.BooleanOptionalAction, default=None,
+                   help="split guest NUMA memory and initial ownership by provider (auto at 256 MiB or more)")
+    p.add_argument("--rdma-poll-us", type=int, choices=range(101), default=0, metavar="0..100",
+                   help="poll the RAM bridge briefly after work, in microseconds")
     p.add_argument("--compression", choices=("none", "lz4"), default="none",
                    help="page payload compression, negotiated by both workers (default: none)")
     p.add_argument("--rdma-link", default="./rdma-link")
@@ -113,8 +117,12 @@ def options():
     p.add_argument("--ready-text", default="# ", help="literal serial shell prompt used with --command")
     p.add_argument("--timeout", type=float, default=None, help="overall guest timeout in seconds")
     args = p.parse_args()
+    if args.numa and args.ram_mib < 256:
+        p.error("NUMA requires at least 256 MiB of guest RAM")
     if not 128 <= args.ram_mib <= 1048576 or not args.ready_text or (args.timeout is not None and args.timeout <= 0):
         p.error("invalid RAM, prompt or timeout")
+    if args.numa is None:
+        args.numa = args.ram_mib >= 256
     return args
 
 
@@ -152,6 +160,8 @@ async def run(args):
             argv = ["python3", "-c", RECORD + "\nos.execvp(sys.argv[1],sys.argv[1:])",
                     dirs[role] + "/" + channel + ".pid", args.rdma_link, "listen", dirs[role] + "/" + channel, device,
                     str(args.port if port is None else port), str(args.gid_index if gid is None else gid)]
+            if channel == "ram" and args.rdma_poll_us:
+                argv.append(str(args.rdma_poll_us))
             cmd = "cd " + shlex.quote(getattr(args, role + "_dir")) + " && exec " + shlex.join(argv)
             pair.append(await launch(role, cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE))
         lines = await asyncio.wait_for(asyncio.gather(*(p.stdout.readline() for p in pair)), 25)
@@ -174,7 +184,8 @@ async def run(args):
         interactive = args.command is None and sys.stdin.isatty()
         for role in roles:
             codec = "FABRIC_KVM_LZ4=" + ("1" if args.compression == "lz4" else "0")
-            argv = [*shlex.split(args.worker_prefix), "env", codec, "python3", "-c", RECORD + CONNECT, dirs[role] + "/worker.pid",
+            topology = "FABRIC_KVM_NUMA=" + ("1" if args.numa else "0")
+            argv = [*shlex.split(args.worker_prefix), "env", codec, topology, "python3", "-c", RECORD + CONNECT, dirs[role] + "/worker.pid",
                     dirs[role] + "/ram", dirs[role] + "/control", args.worker, role,
                     args.image, args.initrd, str(args.ram_mib), args.bootargs]
             cmd = "cd " + shlex.quote(getattr(args, role + "_dir")) + " && exec " + shlex.join(argv)

@@ -152,7 +152,7 @@ int main(int argc, char **argv) {
     check(fabric_sgi_init(&sgi, vm.vm_fd, n), "initialize SGI queues");
     struct fabric_board_boot boot;
     check(fabric_board_load(ram, mem_size, argv[1], !strcmp(argv[2], "-") ? NULL : argv[2],
-                            argv[5], mpidrs, n, n, &boot), "load ARM64 Linux");
+                            argv[5], mpidrs, n, n, NULL, &boot), "load ARM64 Linux");
     if (fabric_vcpu_boot(&cpus[0], boot.entry, boot.dtb) < 0) fail("start boot vCPU");
     fabric_uart_init(&uart);
     for (unsigned i = 0; i < n; ++i) {

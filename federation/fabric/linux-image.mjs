@@ -119,6 +119,16 @@ function pairArguments(pair, { kernel, initrd, root, cpus, memoryMiB, append }) 
       args.push(`--${role}-${flag}`, String(member[name]));
     }
   }
+  if (pair.numa !== undefined) {
+    if (typeof pair.numa !== "boolean") throw new TypeError("Pair numa must be a boolean");
+    if (pair.numa && memoryMiB < 256) throw new RangeError("NUMA requires at least 256 MiB of guest RAM");
+    args.push(pair.numa ? "--numa" : "--no-numa");
+  }
+  if (pair.rdmaPollUs !== undefined) {
+    if (!Number.isInteger(pair.rdmaPollUs) || pair.rdmaPollUs < 0 || pair.rdmaPollUs > 100)
+      throw new RangeError("Pair rdmaPollUs must be an integer between 0 and 100");
+    args.push("--rdma-poll-us", String(pair.rdmaPollUs));
+  }
   if (pair.compression !== undefined) {
     if (!["none", "lz4"].includes(pair.compression)) throw new RangeError("Pair compression must be none or lz4");
     args.push("--compression", pair.compression);

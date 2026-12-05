@@ -74,7 +74,7 @@ int main(int argc, char **argv)
     struct fabric_kvm vm;
     struct fabric_coherence *c;
     check(!fabric_kvm_open(&vm), "open KVM");
-    check(!fabric_coherence_open(&c, vm.vm_fd, 0, 0x40200000, 3 * PAGE_STRIDE,
+    check(!fabric_coherence_open(&c, vm.vm_fd, 0, 0x40200000, 3 * PAGE_STRIDE, 3 * PAGE_STRIDE,
                                  STDIN_FILENO, primary), "open coherent memory");
     char *shared = fabric_coherence_ram(c);
     char *private = mmap(NULL, PAGE_STRIDE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
