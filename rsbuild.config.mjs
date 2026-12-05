@@ -83,6 +83,7 @@ export default defineConfig({
         "./memory": "./federation/memory.mjs",
         "./cluster": "./federation/cluster-cpu.mjs",
         "./provider": "./federation/provider.mjs",
+        "./workspace": "./federation/fabric/workspace-session.mjs",
       })],
       output: { target: "node", module: false, copy: [...kernelAssets, {
         from: "native/metal-codec.metal", to: "metal-page-codec.metal",

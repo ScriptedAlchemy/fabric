@@ -13,6 +13,7 @@
     "test:federation": "node scripts/federation-smoke.mjs",
     "demo:shared-memory": "python3 demos/shared-memory/python_owner.py",
     "fabric:launch": "node scripts/fabric-launch.mjs",
+    "fabric:workspace": "node scripts/fabric-workspace.mjs",
     "test:services": "node demos/services/smoke.mjs",
     "test:layouts": "node demos/fabric/local-guests.mjs",
     "test:consumer": "node demos/consumer/smoke.mjs",

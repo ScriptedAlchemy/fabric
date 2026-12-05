@@ -216,7 +216,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       response.setHeader("access-control-allow-origin", origin);
       response.setHeader("vary", "origin");
       response.setHeader("access-control-allow-headers", "authorization, content-type");
-      response.setHeader("access-control-allow-methods", "GET, POST");
+      response.setHeader("access-control-allow-methods", "GET, POST, DELETE");
       response.setHeader("access-control-max-age", "600");
     }
   }
@@ -290,6 +290,12 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
         cores: host.cores ?? config.hostCores ?? usableCores, freeCores: freeCores(), maxGuestMemoryMiB: config.maxMemoryMiB,
         kernel, roles: (localCapabilities.coherentPaging ?? localCapabilities.userfaultfd)?.available ? ["primary", "secondary"] : ["primary"],
         links: availableLinks, trustedPeers, active: active.size });
+    }
+    const cancellationId = /^\/v1\/runs\/([\da-f-]{36})$/i.exec(pathname)?.[1];
+    if (request.method === "DELETE" && cancellationId) {
+      active.get(cancellationId)?.controller?.abort(new DOMException("The client cancelled the job", "AbortError"));
+      response.writeHead(204).end();
+      return;
     }
     const runId = /^\/v1\/runs\/([\da-f-]{36})\/members$/i.exec(pathname)?.[1];
     if (request.method === "POST" && runId) {

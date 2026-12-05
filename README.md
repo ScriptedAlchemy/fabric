@@ -444,6 +444,8 @@ await vm.onlineCpu(2); // { cpu: 2, online: "0-2", onlineCpus: 3 }
 
 ## Automatic placement across federated providers
 
+To run ordinary commands from one shell across independent Linux kernels, see the [workspace shell prototype](demos/fabric/workspace-shell.md).
+
 A running Federation host can register new compute remotes as capacity comes online. Obtain the pool from a machine remote and attach it to the host's existing runtime. The first placement reads registered manifests and checks current offers. Later placements see newly registered providers, released cores and withdrawn offers.
 
 ```js

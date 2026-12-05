@@ -115,7 +115,7 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
       return (await request(`v1/runs/${runId}/members`, { method: "POST", signal,
         headers: { "content-type": "application/json" }, body: JSON.stringify({ slot, provider }) })).json();
     },
-    async run(command, args = [], { reserve, cpus, memoryMiB, hosts, peers, policy, input, env, cwd, user, signal, onEvent = () => {}, [submissionGuard]: guard, [poolRdmaDefaults]: autoRdma } = {}) {
+    async run(command, args = [], { reserve, cpus, memoryMiB, hosts, peers, policy, input, env, cwd, user, signal, cancelAndWait, onEvent = () => {}, [submissionGuard]: guard, [poolRdmaDefaults]: autoRdma } = {}) {
       const numa = needsNumaPlacement(policy, { hosts: 1 + (peers?.length ?? 0), cpus, memoryMiB });
       if (reserve !== undefined && !peers?.length) throw new TypeError("Reserved slots require explicit peers");
       let selected;
@@ -159,13 +159,26 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
         }
         hosts = count;
       }
-      const response = await request("v1/runs", { method: "POST", signal, headers: { "content-type": "application/json" },
-        body: JSON.stringify({ command, args, cpus, memoryMiB, hosts, peers: selected, reserve, policy, ...(autoRdma && { poolDefaults: true }), input: encodeInput(input), env, cwd, user }) }, guard?.check);
-      let id;
+      // A workspace queue waits for the terminal event, which follows provider cleanup.
+      const transport = cancelAndWait && signal ? new AbortController() : undefined;
+      let id, cancelling = false;
+      const cancel = () => {
+        if (!id || cancelling) return;
+        cancelling = true;
+        request(`v1/runs/${id}`, { method: "DELETE", signal: AbortSignal.timeout(5000) })
+          .catch(() => transport.abort(signal.reason));
+      };
+      if (transport) signal.addEventListener("abort", cancel, { once: true });
       try {
+        signal?.throwIfAborted();
+        const response = await request("v1/runs", { method: "POST", signal: transport?.signal ?? signal, headers: { "content-type": "application/json" },
+          body: JSON.stringify({ command, args, cpus, memoryMiB, hosts, peers: selected, reserve, policy, ...(autoRdma && { poolDefaults: true }), input: encodeInput(input), env, cwd, user }) }, guard?.check);
         for await (const event of lines(iterate(response.body))) {
           if (event.type === "heartbeat") continue;
-          if (event.type === "accepted") id = event.id;
+          if (event.type === "accepted") {
+            id = event.id;
+            if (transport && signal.aborted) cancel();
+          }
           if (event.type === "result") return { ...event.result, provider: { url: base.href, id } };
           if (event.type === "error") throw failure(event.error);
           try { onEvent(event); } catch {}
@@ -173,6 +186,8 @@ export function connect(url, { token, fetch: fetcher = globalThis.fetch } = {}) 
       } catch (error) {
         if (signal?.aborted) throw signal.reason ?? error;
         throw error;
+      } finally {
+        if (transport) signal.removeEventListener("abort", cancel);
       }
       throw new ComputeError({ name: "ProviderDisconnected", message: `Execution provider closed job ${id ?? "(unaccepted)"} without a result` });
     },
