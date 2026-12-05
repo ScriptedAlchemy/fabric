@@ -15,6 +15,8 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | No file under `federation/`, `scripts/`, `demos/` or `packages/` imports from `lab/`; public builds never expose `lab/` modules or `./cluster` and `./memory`. | `test/public-surface.test.mjs`. |
 | Public kernel builds name no lab flavour or patch, and no file under `federation/`, `scripts/` or `packages/` names a machine model. | `test/public-surface.test.mjs`. |
 
+| Removed public names stay out of code and docs. Historical benchmark sections and specific guards are allowed. | `test/removed-names.test.mjs` checks the inventory in `test/removed-names.json`. |
+
 Judgment calls, which nothing enforces:
 
 - Compare two kernel changes on images built from one tree that differ only in the change, in alternating runs, and report every run.
