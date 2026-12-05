@@ -136,7 +136,7 @@ A job client must distinguish three stream endings. A received `done` outcome is
 
 ### What the types enforce
 
-The job and outcome types reject the named legacy fields through variables as well as fresh literals. `PlacedJob` and `GuestFilesystem` use brands, so ordinary objects cannot satisfy them. `JsonSchema` is a discriminated union of the supported forms.
+The job and outcome types reject the named legacy fields through variables as well as fresh literals. `PlacedJob` classes have private identity, so a spread cannot satisfy the type, and dispatch also checks the issued object's private placement record. `GuestFilesystem` uses a brand so ordinary objects cannot satisfy it. `JsonSchema` is a discriminated union of the supported forms.
 
 TypeScript still permits an unknown extra field on an object that reaches a type through a variable. The types cannot reject every extra field. Parse external data at the boundary. The parser rejects every field outside the contract.
 
@@ -157,9 +157,9 @@ Use `validateAgainstSchema(schema, value)` before a generic `invoke` call. It re
 
 `placeJob(job, providerId)` binds a guest job to one provider. A job pinned to another provider returns a `provider-mismatch` refusal. Every `PlacedJob` carries the selected `provider`. `RunCapability.run` accepts only the resulting `PlacedJob`.
 
-Process placement requires `placeJob(job, providerId, workspaceOwners(views))`. It refuses a missing owner with `no-owner`, multiple owners with `ambiguous-owner`, and a different owner with `provider-mismatch`.
+Process placement requires `placeJob(job, providerId, workspaceOwners(views))`. It refuses a missing owner with `no-owner`, multiple owners with `ambiguous-owner`, a sole claimant that is not ready for `fabric.run` with `owner-unavailable`, and a different owner with `provider-mismatch`. Ownership evidence is an issued read-only object. A hand-built or copied map is not accepted.
 
-Every `RunCapability` implementation must call `assertPlacedFor(placed, providerId)` at dispatch. The assertion also checks the provider after an object spread preserves the brand.
+Every `RunCapability` implementation must call `assertPlacedFor(placed, providerId)` at dispatch. Placement authority lives in private module state keyed by the issued object. The assertion checks that identity and the current provider, isolation, and process working directory. Spreading or reconstructing a placed job loses its authority.
 
 Pass cancellation and event delivery in the second argument to `run`.
 
@@ -170,7 +170,7 @@ await run.run(placedJob, {
 });
 ```
 
-The signal is not part of the serializable job. `workspaceOwners(views)` returns an owner for each unconflicted workspace. Reachable providers declare ownership through ready, code-untrusted, and incompatible views. Unreachable views do not declare ownership. Multiple reachable claimants are ambiguous even when only one is ready. Other workspaces remain usable.
+The signal is not part of the serializable job. `workspaceOwners(views)` returns an owner for each unconflicted, ready workspace. Every seen provider declares ownership through ready, code-untrusted, and incompatible views. An unreachable view can carry its `lastSeen` workspace list in `workspaces`; those claims still count. A provider never seen has no claims. Multiple claimants are ambiguous even when only one is ready. Other workspaces remain usable.
 
 ## Release identity
 

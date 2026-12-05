@@ -105,13 +105,32 @@ export type GuestJobInit = Omit<GuestJob, "input"> & {
 export type ProcessJobInit = Omit<ProcessJob, "input"> & {
   readonly input?: ProcessJob["input"] | Uint8Array;
 };
-export type PlacedJob = Brand<
-  (
-    | (GuestJob & { readonly where: SingleMachineFields & { readonly kind: "provider"; readonly id: ProviderId } })
-    | ProcessJob
-  ) & { readonly provider: ProviderId },
-  "PlacedJob"
->;
+export class PlacedGuestJob {
+  #authority = true;
+
+  constructor(job: GuestJob, provider: ProviderId) {
+    Object.assign(this, job, { provider, where: { kind: "provider", id: provider } });
+  }
+}
+
+export interface PlacedGuestJob extends Omit<GuestJob, "where"> {
+  readonly where: SingleMachineFields & { readonly kind: "provider"; readonly id: ProviderId };
+  readonly provider: ProviderId;
+}
+
+export class PlacedProcessJob {
+  #authority = true;
+
+  constructor(job: ProcessJob, provider: ProviderId) {
+    Object.assign(this, job, { provider });
+  }
+}
+
+export interface PlacedProcessJob extends ProcessJob {
+  readonly provider: ProviderId;
+}
+
+export type PlacedJob = PlacedGuestJob | PlacedProcessJob;
 
 export interface JobTimings {
   readonly queuedMs: number;
@@ -174,6 +193,13 @@ export type Refusal =
       readonly kind: "ambiguous-owner";
       readonly workspace: WorkspaceName;
       readonly providers: readonly ProviderId[];
+    }
+  | {
+      readonly kind: "owner-unavailable";
+      readonly workspace: WorkspaceName;
+      readonly provider: ProviderId;
+      readonly state: "code-untrusted" | "incompatible" | "unreachable";
+      readonly why: string;
     }
   | {
       readonly kind: "provider-mismatch";
@@ -516,6 +542,8 @@ export type ProviderView =
       readonly id: ProviderId;
       readonly name: string;
       readonly lastSeen: number;
+      /** Workspace claims captured in the last usable view, if one was seen. */
+      readonly workspaces?: readonly WorkspaceName[];
       readonly why: string;
       readonly fix?: string;
     };

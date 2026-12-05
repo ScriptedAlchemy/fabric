@@ -71,6 +71,9 @@ const invalidReceipt: Receipt = processWithPlacement;
 
 // @ts-expect-error RunCapability accepts only provider-bound jobs.
 run.run(guest);
+const placedCopy = { ...placed };
+// @ts-expect-error A spread does not retain private placement authority.
+run.run(placedCopy);
 run.run(placed, { signal: new AbortController().signal, onEvent: () => {} });
 const withSignal = { ...guest, signal: new AbortController().signal };
 // @ts-expect-error Cancellation is per call, not serialisable job data.

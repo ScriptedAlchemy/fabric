@@ -485,7 +485,7 @@ function parseRefusal(value: unknown, path: string): ParseResult<Refusal> {
   if (!kindField.ok) return kindField;
   const kind = literalAt(
     kindField.value,
-    ["no-fit", "no-owner", "backend-unavailable", "mount-denied", "ambiguous-owner", "provider-mismatch"] as const,
+    ["no-fit", "no-owner", "backend-unavailable", "mount-denied", "ambiguous-owner", "owner-unavailable", "provider-mismatch"] as const,
     child(path, "kind"),
   );
   if (!kind.ok) return kind;
@@ -582,6 +582,32 @@ function parseRefusal(value: unknown, path: string): ParseResult<Refusal> {
       parsed.push(provider.value);
     }
     return ok({ kind: kind.value, workspace: workspace.value, providers: parsed });
+  }
+
+  if (kind.value === "owner-unavailable") {
+    const unexpected = onlyFields(record.value, ["kind", "workspace", "provider", "state", "why"], path);
+    if (unexpected) return unexpected;
+    const workspaceField = fieldAt(record.value, "workspace", path);
+    if (!workspaceField.ok) return workspaceField;
+    const workspace = workspaceNameAt(workspaceField.value, child(path, "workspace"));
+    if (!workspace.ok) return workspace;
+    const providerField = fieldAt(record.value, "provider", path);
+    if (!providerField.ok) return providerField;
+    const provider = providerIdAt(providerField.value, child(path, "provider"));
+    if (!provider.ok) return provider;
+    const stateField = fieldAt(record.value, "state", path);
+    if (!stateField.ok) return stateField;
+    const state = literalAt(
+      stateField.value,
+      ["code-untrusted", "incompatible", "unreachable"] as const,
+      child(path, "state"),
+    );
+    if (!state.ok) return state;
+    const whyField = fieldAt(record.value, "why", path);
+    if (!whyField.ok) return whyField;
+    const why = stringAt(whyField.value, child(path, "why"), true);
+    if (!why.ok) return why;
+    return ok({ kind: kind.value, workspace: workspace.value, provider: provider.value, state: state.value, why: why.value });
   }
 
   if (kind.value === "provider-mismatch") {

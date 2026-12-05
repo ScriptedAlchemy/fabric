@@ -44,10 +44,13 @@ const incompatible: ProviderView = {
   reason: { kind: "incompatible-contract", older: "ours", ours: [1], theirs: [2] },
 };
 
-test("every reachable workspace claimant counts toward ownership", () => {
+test("every reachable workspace claimant counts and a sole owner must be ready", () => {
   const job = parsed(parseJob(processJob));
-  for (const view of [ready, codeUntrusted, incompatible]) {
-    assert.equal(placeJob(job, capabilities.id, workspaceOwners([view])).ok, true);
+  assert.equal(placeJob(job, capabilities.id, workspaceOwners([ready])).ok, true);
+  for (const view of [codeUntrusted, incompatible]) {
+    const placed = placeJob(job, capabilities.id, workspaceOwners([view]));
+    assert.equal(placed.ok, false);
+    if (!placed.ok) assert.equal(placed.error.kind, "owner-unavailable");
   }
   const otherCapabilities = parsed(parseProviderCapabilities({
     ...providerCapabilities,
@@ -67,7 +70,7 @@ test("assertPlacedFor detects provider edits hidden by a brand-preserving spread
   assert.equal(assertPlacedFor(placed.value, capabilities.id).ok, true);
   const other = parsed(parseProviderCapabilities({ ...providerCapabilities, id: `SHA256:${"d".repeat(64)}` })).id;
   const retargeted = { ...placed.value, provider: other };
-  const mismatch = assertPlacedFor(retargeted, capabilities.id);
+  const mismatch = Reflect.apply(assertPlacedFor, undefined, [retargeted, capabilities.id]);
   assert.equal(mismatch.ok, false);
   if (!mismatch.ok) {
     assert.equal(mismatch.error.kind, "provider-mismatch");
@@ -78,7 +81,7 @@ test("assertPlacedFor detects provider edits hidden by a brand-preserving spread
   assert.equal(guest.ok && guest.value.isolation, "guest");
   if (guest.ok && guest.value.isolation === "guest") {
     const whereEdited = { ...guest.value, where: { kind: "provider", id: other } as const };
-    assert.equal(assertPlacedFor(whereEdited, capabilities.id).ok, false);
+    assert.equal(Reflect.apply(assertPlacedFor, undefined, [whereEdited, capabilities.id]).ok, false);
   }
 });
 
