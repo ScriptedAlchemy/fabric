@@ -1,0 +1,101 @@
+# The native command-VM image: a kernel built from a kernel.org tarball,
+# BusyBox from a Debian snapshot, and the agent as init. Every network input
+# is named below with its digest; a mismatch fails the build. The final stage
+# holds only the kernel, the initial RAM filesystem and manifest.json.
+ARG GO_IMAGE=docker.io/library/golang:1.25.5-alpine3.22@sha256:3587db7cc96576822c606d119729370dbf581931c5f43ac6d3fa03ab4ed85a10
+ARG DEBIAN_IMAGE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+
+FROM ${GO_IMAGE} AS tools
+ARG TARGETARCH
+WORKDIR /src
+COPY agent agent
+COPY archive.go archive.go
+RUN cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go vet . && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w -buildid=' -o /out/fabric-agent . && \
+    cd .. && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w -buildid=' -o /out/archive archive.go
+
+FROM ${DEBIAN_IMAGE} AS build
+ARG TARGETARCH
+ARG DEBIAN_SNAPSHOT=20261201T000000Z
+ARG DEBIAN_INRELEASE_SHA256=bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870
+ARG KERNEL_VERSION=6.12.120
+ARG KERNEL_SHA256=00cef364529fbbb19aa0b69b28292af615d60d395caff411c76c753e3292ac24
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+# The snapshot's signed index names the digest of every package apt installs,
+# so pinning the index pins the toolchain and BusyBox.
+RUN rm -f /etc/apt/sources.list.d/* && \
+    echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT} trixie main" > /etc/apt/sources.list && \
+    apt-get -o Acquire::Retries=5 update && \
+    echo "${DEBIAN_INRELEASE_SHA256}  $(ls /var/lib/apt/lists/*_InRelease)" | sha256sum -c - && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+      bc bison build-essential busybox-static ca-certificates curl flex libelf-dev libssl-dev perl xz-utils
+WORKDIR /work
+RUN curl -fsSL --retry 5 "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VERSION}.tar.xz" -o linux.tar.xz && \
+    echo "${KERNEL_SHA256}  linux.tar.xz" | sha256sum -c - && \
+    mkdir linux && tar -xJf linux.tar.xz -C linux --strip-components=1 && rm linux.tar.xz
+COPY kernel.config kernel.arm64.config kernel.amd64.config ./
+RUN case "$TARGETARCH" in \
+      arm64) karch=arm64 base=defconfig target=Image ;; \
+      amd64) karch=x86 base=x86_64_defconfig target=bzImage ;; \
+      *) echo "no kernel recipe for $TARGETARCH" >&2; exit 2 ;; \
+    esac && \
+    export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=fabric KBUILD_BUILD_HOST=fabric && \
+    cd linux && make ARCH=$karch $base && \
+    # No modules, and on arm64 no board support: a virtual machine needs neither.
+    sed -i -E 's/^(CONFIG_[A-Za-z0-9_]+)=m$/# \1 is not set/' .config && \
+    if [ "$karch" = arm64 ]; then sed -i -E 's/^(CONFIG_ARCH_[A-Z0-9_]+)=y$/# \1 is not set/' .config; fi && \
+    cat ../kernel.config "../kernel.$TARGETARCH.config" > ../kernel.fragment && \
+    scripts/kconfig/merge_config.sh -m .config ../kernel.fragment && \
+    make ARCH=$karch olddefconfig && \
+    for symbol in $(grep -E '^CONFIG_[A-Za-z0-9_]+=y$' ../kernel.fragment); do \
+      grep -qx "$symbol" .config || { echo "kernel configuration lost $symbol" >&2; exit 1; }; \
+    done && \
+    if grep -q '^CONFIG_MODULES=y' .config; then echo "kernel configuration still has modules" >&2; exit 1; fi && \
+    make -j"$(nproc)" ARCH=$karch $target && \
+    mkdir -p /out && cp "arch/$karch/boot/$target" "/out/$target" && cp .config /work/kernel.final.config && \
+    echo "$target" > /work/kernel.name
+COPY --from=tools /out/fabric-agent /out/archive /work/tools/
+COPY agent/main.go agent/go.mod archive.go /work/sources/
+ARG GO_IMAGE
+ARG DEBIAN_IMAGE
+RUN mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run rootfs/sys rootfs/tmp && \
+    cp /usr/bin/busybox rootfs/bin/busybox && chmod 0755 rootfs/bin/busybox && \
+    for applet in $(rootfs/bin/busybox --list); do [ "$applet" = busybox ] || ln -s busybox "rootfs/bin/$applet"; done && \
+    printf 'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/bin/false\n' > rootfs/etc/passwd && \
+    printf 'root:x:0:\nnogroup:x:65534:\n' > rootfs/etc/group && \
+    cp tools/fabric-agent rootfs/init && chmod 0755 rootfs/init && chmod 1777 rootfs/tmp && \
+    tools/archive rootfs initramfs.cpio && gzip -n -9 < initramfs.cpio > /out/initramfs.cpio.gz && \
+    kernel="$(cat kernel.name)" && \
+    digest() { sha256sum "$1" | cut -d' ' -f1; } && \
+    version() { dpkg-query -W -f '${Version}' "$1"; } && \
+    { \
+      echo '{'; \
+      echo '  "format": 1,'; \
+      echo "  \"architecture\": \"$TARGETARCH\","; \
+      echo '  "agentProtocol": 1,'; \
+      echo "  \"kernel\": \"$kernel\","; \
+      echo '  "initramfs": "initramfs.cpio.gz",'; \
+      echo '  "files": {'; \
+      echo "    \"$kernel\": {\"sha256\": \"$(digest "/out/$kernel")\", \"bytes\": $(stat -c %s "/out/$kernel")},"; \
+      echo "    \"initramfs.cpio.gz\": {\"sha256\": \"$(digest /out/initramfs.cpio.gz)\", \"bytes\": $(stat -c %s /out/initramfs.cpio.gz)}"; \
+      echo '  },'; \
+      echo '  "inputs": ['; \
+      echo "    {\"kind\": \"container\", \"name\": \"golang\", \"reference\": \"${GO_IMAGE}\"},"; \
+      echo "    {\"kind\": \"container\", \"name\": \"debian\", \"reference\": \"${DEBIAN_IMAGE}\"},"; \
+      echo "    {\"kind\": \"apt-index\", \"name\": \"debian-snapshot\", \"url\": \"http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/dists/trixie/InRelease\", \"sha256\": \"${DEBIAN_INRELEASE_SHA256}\"},"; \
+      echo "    {\"kind\": \"source\", \"name\": \"linux\", \"version\": \"${KERNEL_VERSION}\", \"url\": \"https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VERSION}.tar.xz\", \"sha256\": \"${KERNEL_SHA256}\"}"; \
+      echo '  ],'; \
+      echo "  \"packages\": {\"busybox-static\": \"$(version busybox-static)\", \"gcc\": \"$(version gcc)\", \"binutils\": \"$(version binutils)\"},"; \
+      echo '  "sources": {'; \
+      echo "    \"agent/main.go\": \"$(digest sources/main.go)\","; \
+      echo "    \"agent/go.mod\": \"$(digest sources/go.mod)\","; \
+      echo "    \"archive.go\": \"$(digest sources/archive.go)\","; \
+      echo "    \"kernel.config\": \"$(digest kernel.config)\","; \
+      echo "    \"kernel.$TARGETARCH.config\": \"$(digest "kernel.$TARGETARCH.config")\","; \
+      echo "    \"kernel.final.config\": \"$(digest kernel.final.config)\""; \
+      echo '  }'; \
+      echo '}'; \
+    } > /out/manifest.json
+
+FROM scratch AS image
+COPY --from=build /out/ /

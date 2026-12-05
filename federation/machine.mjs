@@ -3,7 +3,7 @@ import * as host from "#unkernel-fabric";
 import { ComputeError, connect } from "./fabric/client.mjs";
 import { runCommand } from "./fabric/run.mjs";
 
-export const { FabricUnavailableError, runLinuxImage } = host;
+export const { FabricUnavailableError, runLinuxImage, probeNativeJob, runNativeJob } = host;
 export { encodeSnapshot, decodeSnapshot } from "unkernel";
 export { ComputeError, connect };
 export { CpuOnlineError } from "./fabric/cpu-online.mjs";

@@ -33,8 +33,8 @@ const targets = {
   darwin: [
     ...(process.arch === "arm64" ? [{
       name: "unkernel-vz", file: "unkernel-vz",
-      command: ["xcrun", "swiftc", "-O", "-target", "arm64-apple-macos11.0", join(root, "third_party/unkernel/tools/unkernel-vz.swift")],
-      entitlements: join(root, "third_party/unkernel/tools/unkernel-vz.entitlements"),
+      command: ["xcrun", "swiftc", "-O", "-target", "arm64-apple-macos11.0", join(root, "native/vz/unkernel-vz.swift")],
+      entitlements: join(root, "native/vz/unkernel-vz.entitlements"),
     }] : []),
     { name: "pager", file: "pager.node", abi: true, command: ["xcrun", "clang++", "-std=c++20", "-O2",
       "-bundle", "-undefined", "dynamic_lookup", "-lcompression", ...uvInclude, `-I${nodeInclude}`, join(root, "native/pager.cc")] },

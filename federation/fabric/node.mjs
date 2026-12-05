@@ -8,6 +8,7 @@ import { CpuOnlineError, onlineCpu, onlineCpusCmdline } from "./cpu-online.mjs";
 
 export { probeCapabilities as capabilities };
 export { runLinuxImage } from "./linux-image.mjs";
+export { probeNativeJob, runNativeJob } from "./native-job.mjs";
 export { FabricUnavailableError } from "./errors.mjs";
 export { readAsset, remoteBase } from "./assets.mjs";
 

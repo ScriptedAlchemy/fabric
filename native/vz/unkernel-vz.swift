@@ -10,6 +10,7 @@ func fail(_ message: String, _ status: Int32 = 1) -> Never {
 struct Probe: Encodable {
     let supported = VZVirtualMachine.isSupported
     let architecture = "arm64"
+    let nativeJobProtocol = 1
     let minCpus = VZVirtualMachineConfiguration.minimumAllowedCPUCount
     let maxCpus = VZVirtualMachineConfiguration.maximumAllowedCPUCount
     let minMemoryBytes = VZVirtualMachineConfiguration.minimumAllowedMemorySize
@@ -17,7 +18,7 @@ struct Probe: Encodable {
 }
 
 func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineConfiguration {
-    let allowed = ["--kernel", "--initrd", "--root", "--append", "--cpus", "--memory-mib"]
+    let allowed = ["--kernel", "--initrd", "--root", "--append", "--cpus", "--memory-mib", "--job", "--shares"]
     var options: [String: String] = [:]
     var pairs = args.makeIterator()
     while let option = pairs.next() {
@@ -49,7 +50,32 @@ func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineCon
     }
     let console = VZVirtioConsoleDeviceSerialPortConfiguration()
     console.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: .standardInput, fileHandleForWriting: .standardOutput)
-    config.serialPorts = [console]
+    if options["--job"] == "1" {
+        guard #available(macOS 13.0, *) else { fail("native jobs require macOS 13 or later") }
+        let device = VZVirtioConsoleDeviceConfiguration()
+        let diagnostics = VZVirtioConsolePortConfiguration()
+        diagnostics.isConsole = true
+        diagnostics.attachment = console.attachment
+        device.ports[0] = diagnostics
+        let control = VZVirtioConsolePortConfiguration()
+        control.name = "fabric.control"
+        control.attachment = VZFileHandleSerialPortAttachment(
+            fileHandleForReading: FileHandle(fileDescriptor: 3, closeOnDealloc: true),
+            fileHandleForWriting: FileHandle(fileDescriptor: 4, closeOnDealloc: true))
+        device.ports[1] = control
+        config.consoleDevices = [device]
+        if let shares = options["--shares"] {
+            struct Share: Decodable { let host: String; let tag: String; let readOnly: Bool }
+            config.directorySharingDevices = try JSONDecoder().decode([Share].self, from: Data(shares.utf8)).map { share in
+                let device = VZVirtioFileSystemDeviceConfiguration(tag: share.tag)
+                device.share = VZSingleDirectoryShare(directory: VZSharedDirectory(
+                    url: URL(fileURLWithPath: share.host), readOnly: share.readOnly))
+                return device
+            }
+        }
+    } else {
+        config.serialPorts = [console]
+    }
     config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
     try config.validate()
     return config

@@ -120,6 +120,33 @@ JS
 
 The API can also boot with an initramfs supplied as `initrd`. Console readiness reports that the supplied marker appeared.
 
+## Run a command in a native Linux VM
+
+`runNativeJob()` boots a fresh native VM for one command and returns its exit status, its standard output and standard error as separate byte streams, and a receipt. Build the reference image once (Docker) and the native helper:
+
+```sh
+scripts/build-native-vm-image.sh arm64
+npm run build:native
+```
+
+```js
+import { loadNodeRemote } from "./federation/node.mjs";
+
+const machine = await loadNodeRemote(new URL("./dist/node/mf-manifest.json", import.meta.url), "machine");
+const availability = await machine.probeNativeJob();
+if (!availability.available) throw new Error(availability.reason);
+
+const result = await machine.runNativeJob("sh", ["-c", "printf out; printf err >&2; exit 7"]);
+console.log(result.exitCode, result.stdout.toString(), result.stderr.toString());   // 7 out err
+```
+
+- `probeNativeJob()` says whether this machine has a usable hypervisor, helper and verified image, and what is missing if not.
+- Options: `input` (stdin bytes), `env`, `cwd`, `cpus`, `memoryMiB`, `signal`, `timeoutMs`, `maxOutputBytes` (8 MiB per stream by default, with a truncation flag per stream), `onStdout` and `onStderr` for live output, and `mounts: [{ host, guest, readOnly }]` to share host directories.
+- The result names the hypervisor, the image digest, and boot and command times separately.
+- The image is Linux 6.12 built from a pinned kernel.org tarball with BusyBox; two builds on this Mac produced identical bytes. Each job has no network.
+
+Measured on one Apple Silicon Mac with one CPU: about 190 ms to boot and under 2 ms to run `true`. This does not show build or storage performance. Linux/KVM (which uses 9p for mounts) and the x86_64 image have not been run yet.
+
 ## Bring a local CPU online and restore a snapshot
 
 Use the CPU-online kernel from the build section. This check starts with one of two declared CPUs online, saves the guest after writing a file, restores it, and brings the second CPU online.
