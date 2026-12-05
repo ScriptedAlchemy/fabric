@@ -1,0 +1,309 @@
+{
+  "scope": "Full pinned Sentry open-source production frontend build. Compare serial and parallel JavaScript loaders on one Spark's native Linux and its Fabric KVM guest, with an additional single-host Fabric Virtualization.framework run on the Mac. All configurations expose 20 CPUs. Spark B's management connection resets before SSH authentication, so this trial contains no two-host workload.",
+  "method": [
+    "Install the pinned pnpm lockfile in the official ARM64 Node image with lifecycle scripts disabled. Use Sentry's app and service-worker compiler configurations and retain native SWC and production optimization. Load the same Markdown/MDX plugins, gettext loader and Peggy loader inside a shim in both arms. Use rules[].use.parallel and configure 19 pooled workers for the enabled arm.",
+    "In each environment run node .fabric-measure.mjs serial parallel parallel serial. Start a fresh Rspack process with empty build outputs for each run. The OS file cache is not flushed. Wall seconds span process launch to compiler exit and exclude install, VM boot, and output hashing. Verify identical emitted asset paths and bytes after every build, excluding Sentry's timestamp metadata.",
+    "Run the native Spark control in an ARM64 Linux Docker container under the host kernel with a 15 GiB memory limit. Run the Fabric guests from the same read-only ext4 image and LinuxKit kernel with 20 vCPUs and 15 GiB, a tmpfs output overlay and no NIC. The Spark comparison includes the guest kernel and storage differences in addition to hardware virtualization. The Mac uses different hardware.",
+    "Take a separate profiled parallel run in the Mac Docker ARM64 environment. Record source input bytes and thread IDs by JavaScript loader. The profiling run overlapped disk-image preparation and its wall time is excluded from the comparison. Input bytes describe transform payloads and do not measure structured cloning time or RDMA traffic."
+  ],
+  "source": {
+    "repository": "https://github.com/getsentry/sentry",
+    "commit": "df0aa54e8f836f1c7829d656160e98c0d9154a8d",
+    "lockSha256": "1be2ea5e485bef3a9c28ca4ac68672cae7523ebef995470aa2cc40a675784db5",
+    "nodeImageDigest": "sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f",
+    "pnpm": "12.10.1"
+  },
+  "kernels": {
+    "sparkNativeInstalledVmlinuzSha256": "89e37b195b6b72db7d94fb0b1a3c903e422165dbf4814f210438051164e8a9bc",
+    "guestLinuxKitImageSha256": "c3df5eaab7dfb14dabb608a4843916bf6128bd13b610e1fdd37616c9de14a184"
+  },
+  "guestRootSha256": "38eb0eba35c0cdcc514f519daecc2552cc0ee43928320f0fe975e55d0fe80f5f",
+  "assetSha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+  "appModules": 12592,
+  "assets": 8197,
+  "workerProfile": {
+    "catalog": {
+      "calls": 44,
+      "inputBytes": 60032074,
+      "threads": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19
+      ]
+    },
+    "grammar": {
+      "calls": 5,
+      "inputBytes": 24856,
+      "threads": [
+        1,
+        3,
+        6
+      ]
+    },
+    "mdx": {
+      "calls": 114,
+      "inputBytes": 737607,
+      "threads": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19
+      ]
+    }
+  },
+  "mediansSeconds": {
+    "sparkNative": {
+      "serial": 42.22,
+      "parallel": 41.763
+    },
+    "sparkKvm": {
+      "serial": 46.359,
+      "parallel": 45.69
+    },
+    "macVirtualization": {
+      "serial": 78.851,
+      "parallel": 77.827
+    }
+  },
+  "cloneProbe": {
+    "scope": "One warmed Node Worker on the Mac's ARM64 Linux Docker environment. Send the actual 44 Sentry catalog buffers and collect byte-count acknowledgements. Allocate buffer copies outside timing. This isolates local input transport and excludes transforms, emitted responses, Rspack bookkeeping and network transport.",
+    "mediansMs": {
+      "clone": 27.499,
+      "transfer": 1.204
+    },
+    "runs": [
+      {
+        "mode": "clone",
+        "bytes": 60032074,
+        "messages": 44,
+        "elapsedMs": 46.35187500000001
+      },
+      {
+        "mode": "transfer",
+        "bytes": 60032074,
+        "messages": 44,
+        "elapsedMs": 4.056958000000009
+      },
+      {
+        "mode": "transfer",
+        "bytes": 60032074,
+        "messages": 44,
+        "elapsedMs": 0.27829200000002174
+      },
+      {
+        "mode": "clone",
+        "bytes": 60032074,
+        "messages": 44,
+        "elapsedMs": 21.891166999999996
+      },
+      {
+        "mode": "clone",
+        "bytes": 60032074,
+        "messages": 44,
+        "elapsedMs": 27.49920800000001
+      },
+      {
+        "mode": "transfer",
+        "bytes": 60032074,
+        "messages": 44,
+        "elapsedMs": 1.2042079999999942
+      }
+    ]
+  },
+  "shutdown": "All four measured builds completed in each guest before the exit marker. The measured init image exited immediately after requesting SysRq poweroff and panicked both guests after all builds completed. The Mac relaunched the original guest and one serial run completed before the launcher was stopped. Only the first completed four-build sequence is included. The current init keeps PID1 alive until asynchronous shutdown. The corrected shutdown sequence cleanly powered off 20-vCPU smoke guests on Spark KVM and Mac Virtualization.framework.",
+  "runs": {
+    "sparkNative": [
+      {
+        "mode": "serial",
+        "elapsedSeconds": 42.360158041000005,
+        "modules": 12592,
+        "compilationMs": 41020,
+        "assets": 8197,
+        "sha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+        "cpus": 20,
+        "maxWorkers": 19,
+        "node": "v24.23.0",
+        "rspack": "2.3.4",
+        "kernel": "7.0.0-1025-nvidia-64k"
+      },
+      {
+        "mode": "parallel",
+        "elapsedSeconds": 42.00039576100001,
+        "modules": 12592,
+        "compilationMs": 40908,
+        "assets": 8197,
+        "sha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+        "cpus": 20,
+        "maxWorkers": 19,
+        "node": "v24.23.0",
+        "rspack": "2.3.4",
+        "kernel": "7.0.0-1025-nvidia-64k"
+      },
+      {
+        "mode": "parallel",
+        "elapsedSeconds": 41.526422626,
+        "modules": 12592,
+        "compilationMs": 40428,
+        "assets": 8197,
+        "sha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+        "cpus": 20,
+        "maxWorkers": 19,
+        "node": "v24.23.0",
+        "rspack": "2.3.4",
+        "kernel": "7.0.0-1025-nvidia-64k"
+      },
+      {
+        "mode": "serial",
+        "elapsedSeconds": 42.08011697899998,
+        "modules": 12592,
+        "compilationMs": 41090,
+        "assets": 8197,
+        "sha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+        "cpus": 20,
+        "maxWorkers": 19,
+        "node": "v24.23.0",
+        "rspack": "2.3.4",
+        "kernel": "7.0.0-1025-nvidia-64k"
+      }
+    ],
+    "sparkKvm": [
+      {
+        "mode": "serial",
+        "elapsedSeconds": 47.71384176,
+        "modules": 12592,
+        "compilationMs": 45664,
+        "assets": 8197,
+        "sha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+        "cpus": 20,
+        "maxWorkers": 19,
+        "node": "v24.23.0",
+        "rspack": "2.3.4",
+        "kernel": "6.12.76-linuxkit"
+      },
+      {
+        "mode": "parallel",
+        "elapsedSeconds": 46.094460944,
+        "modules": 12592,
+        "compilationMs": 44645,
+        "assets": 8197,
+        "sha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+        "cpus": 20,
+        "maxWorkers": 19,
+        "node": "v24.23.0",
+        "rspack": "2.3.4",
+        "kernel": "6.12.76-linuxkit"
+      },
+      {
+        "mode": "parallel",
+        "elapsedSeconds": 45.28483638400001,
+        "modules": 12592,
+        "compilationMs": 43880,
+        "assets": 8197,
+        "sha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+        "cpus": 20,
+        "maxWorkers": 19,
+        "node": "v24.23.0",
+        "rspack": "2.3.4",
+        "kernel": "6.12.76-linuxkit"
+      },
+      {
+        "mode": "serial",
+        "elapsedSeconds": 45.003637136,
+        "modules": 12592,
+        "compilationMs": 43754,
+        "assets": 8197,
+        "sha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+        "cpus": 20,
+        "maxWorkers": 19,
+        "node": "v24.23.0",
+        "rspack": "2.3.4",
+        "kernel": "6.12.76-linuxkit"
+      }
+    ],
+    "macVirtualization": [
+      {
+        "mode": "serial",
+        "elapsedSeconds": 79.347095413,
+        "modules": 12592,
+        "compilationMs": 76644,
+        "assets": 8197,
+        "sha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+        "cpus": 20,
+        "maxWorkers": 19,
+        "node": "v24.23.0",
+        "rspack": "2.3.4",
+        "kernel": "6.12.76-linuxkit"
+      },
+      {
+        "mode": "parallel",
+        "elapsedSeconds": 78.17944170400001,
+        "modules": 12592,
+        "compilationMs": 76108,
+        "assets": 8197,
+        "sha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+        "cpus": 20,
+        "maxWorkers": 19,
+        "node": "v24.23.0",
+        "rspack": "2.3.4",
+        "kernel": "6.12.76-linuxkit"
+      },
+      {
+        "mode": "parallel",
+        "elapsedSeconds": 77.47443491199999,
+        "modules": 12592,
+        "compilationMs": 75284,
+        "assets": 8197,
+        "sha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+        "cpus": 20,
+        "maxWorkers": 19,
+        "node": "v24.23.0",
+        "rspack": "2.3.4",
+        "kernel": "6.12.76-linuxkit"
+      },
+      {
+        "mode": "serial",
+        "elapsedSeconds": 78.35447945400001,
+        "modules": 12592,
+        "compilationMs": 76314,
+        "assets": 8197,
+        "sha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+        "cpus": 20,
+        "maxWorkers": 19,
+        "node": "v24.23.0",
+        "rspack": "2.3.4",
+        "kernel": "6.12.76-linuxkit"
+      }
+    ]
+  }
+}
