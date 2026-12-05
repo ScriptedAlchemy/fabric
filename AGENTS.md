@@ -13,6 +13,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | A test that runs `git` in a temporary repository drops inherited `GIT_*` variables. | `test/rspack-checkout.test.mjs` does; a hook run that mutates the enclosing repository shows up as a failing commit. |
 | The portable workspace filesystem needs only a directory served by Fabric. | `scripts/filesystem-smoke.mjs` mounts a fresh directory in Node and Chromium guests and checks it from a native shell. |
 | No file under `federation/`, `scripts/`, `demos/` or `packages/` imports from `lab/`; public builds never expose `lab/` modules or `./cluster` and `./memory`. | `test/public-surface.test.mjs`. |
+| Public kernel builds name no lab flavour or patch, and no file under `federation/`, `scripts/` or `packages/` names a machine model. | `test/public-surface.test.mjs`. |
 
 Judgment calls, which nothing enforces:
 

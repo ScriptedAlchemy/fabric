@@ -1,0 +1,15 @@
+# T3 disk for the quarantined two-member guest
+
+Use the public [T3 clone, install and unit-test workload](../../../../demos/fabric/t3-worktree/README.md) to prepare the measured fixture. To run the 60 tests alongside a cold Rspack build inside one two-member Linux guest, create a separate T3 data disk. The builder takes the measured fixture archive by default. For a newly prepared fixture, package its directory as `t3/` and pass the independently recorded archive SHA-256 as the third argument.
+
+```sh
+./guest-disk.sh t3.tar.zst t3.ext4
+cd ../../../..
+BUILD_DISK=/path/to/build.img T3_DISK=/path/to/t3.ext4 \
+  CPUS_PER_MEMBER=20 PAIR_MEMORY_MIB=16384 \
+  node lab/demos/fabric/coherent-rspack-t3.mjs /path/to/memory64-kernel.wasm
+```
+
+Pass `--local` before the kernel path to run the same commands, disks and checks on one host with `CPUS_PER_MEMBER` guest CPUs. The lab pair launcher selects the physical peer and direct RDMA through `PAIR_REMOTE` and `PAIR_RDMA`. The primary opens both disks read-only. The guest mounts them with `ro,noload` and writes both build outputs to tmpfs. The receipt checks the shared guest boot ID, overlapping job intervals, five expected cold `css-module-lexer` and dependency library hashes, and all 60 named T3 tests.
+
+With the committed kernel, this mixed job took 55.52 seconds on one Spark and 56.06 seconds across two. Both produced identical artifacts. The two-Spark guest recorded all its busy CPU time on its primary member. These are single runs of two overlapping jobs. [Timing and pager counters](../../../../demos/cluster/results/rspack-t3-one-vs-two-sparks.json)

@@ -8,10 +8,10 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const lab = resolve(root, "lab");
 const inLab = path => path === lab || path.startsWith(lab + sep);
 
-function sourceFiles(directory) {
+function sourceFiles(directory, all = false) {
   if (!existsSync(directory)) return [];
   return readdirSync(directory, { recursive: true, withFileTypes: true }).flatMap(entry => {
-    if (!entry.isFile() || !/\.(?:cjs|js|mjs|ts|tsx)$/.test(entry.name)) return [];
+    if (!entry.isFile() || (!all && !/\.(?:cjs|js|mjs|ts|tsx)$/.test(entry.name))) return [];
     return [resolve(entry.parentPath, entry.name)];
   });
 }
@@ -45,6 +45,14 @@ test("public kernel builds name no lab flavour or lab patch", () => {
     const source = existsSync(path) ? readFileSync(path, "utf8") : "";
     assert.doesNotMatch(source, labFlavour, `${file} names a distributed-only kernel flavour`);
     assert.doesNotMatch(source, /lab\/kernel\/experiments/, `${file} applies a lab kernel patch`);
+  }
+});
+
+test("public support directories name no machine model", () => {
+  for (const directory of ["federation", "scripts", "packages"]) {
+    for (const file of sourceFiles(resolve(root, directory), true)) {
+      assert.doesNotMatch(readFileSync(file, "utf8"), /spark|gx10|dgx/i, file.slice(root.length));
+    }
   }
 });
 
