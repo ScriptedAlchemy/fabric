@@ -1,0 +1,76 @@
+import type {
+  GuestFilesystem,
+  GuestJob,
+  Job,
+  JobOutcome,
+  PlacedJob,
+  ProcessJob,
+  ProcessReceipt,
+  ProviderId,
+  Receipt,
+  RunCapability,
+} from "../src/index.ts";
+
+declare const provider: ProviderId;
+declare const guest: GuestJob;
+declare const process: ProcessJob;
+declare const receipt: Receipt;
+declare const processReceipt: ProcessReceipt;
+declare const placed: PlacedJob;
+declare const run: RunCapability;
+
+const hosts = { ...guest, hosts: [provider] };
+// @ts-expect-error A job cannot name multiple hosts through a variable.
+const invalidHosts: Job = hosts;
+const ids = { ...guest, ids: [provider] };
+// @ts-expect-error A job cannot carry multiple provider ids through a variable.
+const invalidIds: Job = ids;
+const peers = { ...guest, peers: [provider] };
+// @ts-expect-error A job cannot name peers.
+const invalidPeers: Job = peers;
+const members = { ...guest, members: [provider] };
+// @ts-expect-error A job cannot name members.
+const invalidMembers: Job = members;
+const reserve = { ...guest, reserve: [provider] };
+// @ts-expect-error A job cannot reserve machines.
+const invalidReserve: Job = reserve;
+const nestedIds = { ...guest, where: { kind: "provider", id: provider, ids: [provider] } };
+// @ts-expect-error A placement cannot name multiple providers.
+const invalidNestedIds: Job = nestedIds;
+
+const processMounts = { ...process, mounts: [] };
+// @ts-expect-error A process job cannot mount guest filesystems.
+const invalidProcessMounts: Job = processMounts;
+const processBackend = { ...process, backend: "wasm" };
+// @ts-expect-error A process job cannot select a guest backend.
+const invalidProcessBackend: Job = processBackend;
+const processMemory = { ...process, memoryMiB: 1024 };
+// @ts-expect-error A process job cannot request guest memory.
+const invalidProcessMemory: Job = processMemory;
+const processUser = { ...process, user: "root" };
+// @ts-expect-error A process job runs as the workspace provider's user.
+const invalidProcessUser: Job = processUser;
+
+const doneWithSignal = { status: "done", exitCode: 0, signal: "SIGTERM", stdout: "", stderr: "", receipt };
+// @ts-expect-error A done outcome cannot have a signal through a variable.
+const invalidDone: JobOutcome = doneWithSignal;
+const killedWithExit = { status: "killed", exitCode: 1, signal: "SIGTERM", stdout: "", stderr: "", receipt };
+// @ts-expect-error A killed outcome cannot have an exit code through a variable.
+const invalidKilled: JobOutcome = killedWithExit;
+const processWithPlacement = { ...processReceipt, placement: { onlineCpus: 1, cpuList: "0", memoryMiB: 1024 } };
+// @ts-expect-error A process receipt cannot have guest observations through a variable.
+const invalidReceipt: Receipt = processWithPlacement;
+
+// @ts-expect-error RunCapability accepts only provider-bound jobs.
+run.run(guest);
+run.run(placed, { signal: new AbortController().signal, onEvent: () => {} });
+const withSignal = { ...guest, signal: new AbortController().signal };
+// @ts-expect-error Cancellation is per call, not serialisable job data.
+const invalidSignal: Job = withSignal;
+
+const invalidFilesystem: GuestFilesystem = {
+  // @ts-expect-error The guest package alone can create an opaque filesystem handle.
+  getattr: () => 42,
+  readdir: () => false,
+  open: () => ({ read: () => new Uint8Array() }),
+};

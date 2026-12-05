@@ -106,7 +106,7 @@ test("parsers keep __proto__ keys as data instead of changing prototypes", () =>
   assert.equal(job.ok, true);
   if (job.ok) {
     assert.equal(Object.hasOwn(job.value.env ?? {}, "__proto__"), true);
-    assert.equal(Object.getPrototypeOf(job.value.env), Object.prototype);
+    assert.equal(Object.getPrototypeOf(job.value.env), null);
   }
   const capabilities = parseProviderCapabilities({
     ...providerCapabilities,
@@ -130,7 +130,9 @@ test("parseCapabilityDescriptor preserves schema data and versions", () => {
   assert.equal(result.ok, true);
   if (result.ok) {
     assert.deepEqual(result.value.contracts, [1, 3, 4]);
-    assert.deepEqual(result.value.verbs[0]?.input.required, ["name"]);
+    const input = result.value.verbs[0]?.input;
+    assert.equal(input?.type, "object");
+    if (input?.type === "object") assert.deepEqual(input.required, ["name"]);
   }
 });
 

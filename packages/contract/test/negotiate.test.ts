@@ -17,13 +17,13 @@ test("negotiation identifies an older consumer", () => {
 test("negotiation identifies an older provider", () => {
   const result = negotiateContract([2, 4], [1, 3]);
   assert.equal(result.ok, false);
-  if (!result.ok) assert.equal(result.error.older, "theirs");
+  if (!result.ok && result.error.kind === "incompatible-contract") assert.equal(result.error.older, "theirs");
 });
 
 test("empty version lists have no identifiable older side", () => {
   const result = negotiateContract([], [1]);
   assert.equal(result.ok, false);
-  if (!result.ok) assert.equal(result.error.older, "unknown");
+  if (!result.ok && result.error.kind === "incompatible-contract") assert.equal(result.error.older, "unknown");
 });
 
 test("negotiation preserves both offered lists", () => {
@@ -31,7 +31,7 @@ test("negotiation preserves both offered lists", () => {
   const theirs = [2, 4];
   const result = negotiateContract(ours, theirs);
   assert.equal(result.ok, false);
-  if (!result.ok) {
+  if (!result.ok && result.error.kind === "incompatible-contract") {
     assert.deepEqual(result.error.ours, ours);
     assert.deepEqual(result.error.theirs, theirs);
   }

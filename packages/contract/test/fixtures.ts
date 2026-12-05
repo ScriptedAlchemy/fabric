@@ -109,3 +109,11 @@ export const doneOutcome = {
   stderr: "",
   receipt: guestReceipt,
 };
+
+export const artifactManifest = {
+  schema: 1,
+  publisher: publisherId,
+  files: [{ path: "dist/run.js", sha256: digest, bytes: 1024 }],
+  capabilities: { "fabric.run": { expose: "./run", contracts: [1, 2] } },
+  kernels: [digest],
+};
