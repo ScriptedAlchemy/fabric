@@ -6,44 +6,132 @@ import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { remoteBase } from "./assets.mjs";
-import { FabricUnavailableError } from "./errors.mjs";
-import { checkHostCount } from "./job-options.mjs";
-import { qemuArguments } from "./linux-image.mjs";
-import { resolveNative } from "./native.mjs";
+import { remoteBase } from "./assets.ts";
+import { FabricUnavailableError } from "./errors.ts";
+import { checkHostCount } from "./job-options.ts";
+import { qemuArguments } from "./linux-image.ts";
+import type { LocalImage } from "./linux-image.ts";
+import type { Hypervisor, JobEvent, NativeJobOutcome, NativeProbe } from "./contract-pending.ts";
+import type { Duplex, Writable } from "node:stream";
+import { field, isRecord } from "./wire.ts";
+
+type JobBytes = string | Uint8Array;
+
+interface ProbeOptions {
+  imageDir?: string;
+  assetBase?: URL | string;
+  signal?: AbortSignal;
+}
+
+interface PayloadOptions {
+  env?: Record<string, JobBytes>;
+  cwd?: JobBytes;
+  user?: string | number;
+  input?: JobBytes;
+}
+
+interface Mount {
+  host: string;
+  guest: string;
+  readOnly?: boolean;
+}
+
+interface TransportMount {
+  tag: string;
+  host: string;
+  readOnly: boolean;
+}
+
+interface JobMount {
+  tag: string;
+  path: string;
+  readOnly: boolean;
+  type: "virtiofs" | "9p";
+}
+
+export interface NativeJobOptions extends ProbeOptions, PayloadOptions {
+  cpus?: number;
+  memoryMiB?: number;
+  timeoutMs?: number;
+  bootTimeoutMs?: number;
+  maxOutputBytes?: number;
+  mounts?: readonly Mount[];
+  onStdout?: (data: Buffer) => void;
+  onStderr?: (data: Buffer) => void;
+  onConsole?: (data: Buffer) => void;
+  onEvent?: (event: JobEvent) => void;
+  hosts?: 1 | "auto";
+}
+
+interface AgentHello {
+  kernel: string;
+  arch: string;
+}
+
+interface AgentResult {
+  wallMs: number;
+  userMs: number;
+  systemMs: number;
+  maxRssKiB: number | undefined;
+  exitCode: number | undefined;
+  signal: string | undefined;
+  signalNumber: number | undefined;
+}
+
+interface Output {
+  chunks: Buffer[];
+  size: number;
+  truncated: boolean;
+  callback: ((data: Buffer) => void) | undefined;
+}
+import { resolveNative } from "./native.ts";
 
 const execute = promisify(execFile);
 const maxFrame = 1 << 20;
 const defaultOutputLimit = 8 << 20;
 const architecture = process.arch === "x64" ? "amd64" : process.arch;
 const imageArch = architecture === "amd64" ? "x86_64" : architecture;
-function helperBase(assetBase) {
+function helperBase(assetBase?: string | URL) {
   try { return remoteBase(assetBase); }
   catch (error) {
     if (assetBase !== undefined) throw error;
     return pathToFileURL(resolve("dist/node") + "/");
   }
 }
-const sha256 = data => createHash("sha256").update(data).digest("hex");
-const json = data => JSON.parse(data.toString("utf8"));
+const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
+function json(data: Buffer): Record<string, unknown> {
+  const value: unknown = JSON.parse(data.toString("utf8"));
+  if (!isRecord(value)) throw new TypeError("Expected a native job protocol object");
+  return value;
+}
 
-/** @param {{imageDir?: string, assetBase?: URL|string, signal?: AbortSignal}} options */
-export async function probeNativeJob({ imageDir = resolve("build/native-vm", imageArch), assetBase, signal } = {}) {
-  let executable, hypervisor, action;
+function resultFrame(data: Buffer): AgentResult {
+  const { wallMs, userMs, systemMs, maxRssKiB, exitCode, signal, signalNumber } = json(data);
+  if (typeof wallMs !== "number" || typeof userMs !== "number" || typeof systemMs !== "number" ||
+      (maxRssKiB !== undefined && typeof maxRssKiB !== "number") ||
+      (exitCode !== undefined && typeof exitCode !== "number") ||
+      (signal !== undefined && typeof signal !== "string") ||
+      (signalNumber !== undefined && typeof signalNumber !== "number")) throw new TypeError("Invalid native job result");
+  return { wallMs, userMs, systemMs, maxRssKiB, exitCode, signal, signalNumber };
+}
+
+export async function probeNativeJob({ imageDir = resolve("build/native-vm", imageArch), assetBase, signal }: ProbeOptions = {}): Promise<NativeProbe> {
+  let executable: string, hypervisor: Hypervisor, action: string | undefined;
+  const abortOptions = signal ? { signal } : {};
   try {
     signal?.throwIfAborted();
     if (process.platform === "darwin" && architecture === "arm64") {
       hypervisor = "vz";
-      if (Number((await execute("sw_vers", ["-productVersion"], { signal })).stdout.split(".")[0]) < 13) {
+      if (Number((await execute("sw_vers", ["-productVersion"], abortOptions)).stdout.split(".")[0]) < 13) {
         return { available: false, reason: "Native command VMs require macOS 13 or later" };
       }
       action = "Run node scripts/build-native.mjs to build and sign the helper";
       const helper = await resolveNative("unkernel-vz", { base: helperBase(assetBase), signal });
-      if (!helper.path) return { available: false, reason: helper.reason + ". " + action };
+      if (helper.path === undefined) return { available: false, reason: helper.reason + ". " + action };
       executable = helper.path;
-      await execute("codesign", ["--verify", executable], { signal, timeout: 5000 });
-      const support = JSON.parse((await execute(executable, ["probe"], { signal, timeout: 5000 })).stdout);
-      if (!support.supported) {
+      await execute("codesign", ["--verify", executable], { ...abortOptions, timeout: 5000 });
+      const support: unknown = JSON.parse((await execute(executable, ["probe"], { ...abortOptions, timeout: 5000 })).stdout);
+      if (!isRecord(support) || !support.supported) {
         return { available: false, reason: "Apple Virtualization is unavailable on this host" };
       }
       if (support.nativeJobProtocol !== 1) throw new Error("The signed helper predates native job support");
@@ -52,12 +140,12 @@ export async function probeNativeJob({ imageDir = resolve("build/native-vm", ima
       executable = architecture === "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64";
       action = "Install QEMU and util-linux, enable KVM and grant your user read/write access to /dev/kvm";
       await access("/dev/kvm", constants.R_OK | constants.W_OK);
-      await execute("setpriv", ["--version"], { signal, timeout: 5000 });
+      await execute("setpriv", ["--version"], { ...abortOptions, timeout: 5000 });
       const check = execute(executable, ["-no-user-config", "-nodefaults", "-display", "none",
         "-accel", "kvm", "-machine", architecture === "arm64" ? "virt,gic-version=host" : "q35",
-        "-cpu", "host", "-m", "128", "-S", "-qmp", "stdio"], { signal, timeout: 5000 });
-      check.child.stdin.on("error", () => {});
-      check.child.stdin.end('{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n');
+        "-cpu", "host", "-m", "128", "-S", "-qmp", "stdio"], { ...abortOptions, timeout: 5000 });
+      check.child.stdin?.on("error", () => {});
+      check.child.stdin?.end('{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n');
       await check;
     } else return { available: false, reason: `Unsupported native job host ${process.platform}-${process.arch}` };
     action = `Run scripts/build-native-vm-image.sh ${imageArch}`;
@@ -71,24 +159,24 @@ export async function probeNativeJob({ imageDir = resolve("build/native-vm", ima
     }
     for (const name of [kernel, manifest.initramfs]) {
       const file = await readFile(join(imageDir, name), { signal });
-      const entry = manifest.files?.[name];
-      if (file.length !== entry?.bytes || sha256(file) !== entry.sha256) throw new Error(`${name} does not match its manifest`);
+      const entry = field(manifest.files, name);
+      if (!isRecord(entry) || file.length !== entry.bytes || sha256(file) !== entry.sha256) throw new Error(`${name} does not match its manifest`);
     }
     return { available: true, hypervisor, executable, imageDir, kernel, imageDigest: sha256(bytes) };
   } catch (error) {
     signal?.throwIfAborted();
-    return { available: false, reason: `${error.message}. ${action ?? "Check local virtualization support"}` };
+    return { available: false, reason: `${field(error, "message")}. ${action ?? "Check local virtualization support"}` };
   }
 }
 
-function bytes(value, label) {
+function bytes(value: JobBytes, label: string) {
   if (typeof value !== "string" && !(value instanceof Uint8Array)) throw new TypeError(`${label} must be a string or bytes`);
   const result = Buffer.from(value);
   if (result.includes(0)) throw new TypeError(`${label} contains a NUL byte`);
   return result;
 }
 
-export function jobPayload(command, args, { env = {}, cwd = "/", user, input } = {}, mounts = []) {
+export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env = {}, cwd = "/", user, input }: PayloadOptions = {}, mounts: readonly JobMount[] = []) {
   const file = bytes(command, "command");
   if (!file.length || !Array.isArray(args)) throw new TypeError("A native job requires a command and an argument array");
   const environment = Object.entries({ PATH: "/bin", ...env }).map(([key, value]) => {
@@ -101,8 +189,8 @@ export function jobPayload(command, args, { env = {}, cwd = "/", user, input } =
   }));
 }
 
-export async function validateMounts(mounts) {
-  const paths = new Set();
+export async function validateMounts(mounts: readonly Mount[]) {
+  const paths = new Set<string>();
   return Promise.all(mounts.map(async ({ host, guest, readOnly = false }, index) => {
     if (typeof guest !== "string" || !guest.startsWith("/") || guest.includes("\0") ||
         guest.slice(1).split("/").some(part => !part || part === "." || part === "..") || paths.has(guest)) {
@@ -116,7 +204,7 @@ export async function validateMounts(mounts) {
   }));
 }
 
-export function qemuJobArguments(arch, image, mounts = []) {
+export function qemuJobArguments(arch: string, image: LocalImage, mounts: readonly TransportMount[] = []) {
   const args = qemuArguments(arch, image);
   args.push("-chardev", "socket,id=control,fd=3", "-device", "virtserialport,chardev=control,name=fabric.control",
     "-object", "rng-random,id=rng,filename=/dev/urandom", "-device", "virtio-rng-pci,rng=rng");
@@ -127,7 +215,7 @@ export function qemuJobArguments(arch, image, mounts = []) {
   return args;
 }
 
-export function frame(kind, payload = Buffer.alloc(0)) {
+export function frame(kind: string, payload: Buffer = Buffer.alloc(0)) {
   if (payload.length > maxFrame) throw new RangeError("Native job frame exceeds 1 MiB");
   const header = Buffer.alloc(5);
   header[0] = kind.charCodeAt(0);
@@ -135,23 +223,24 @@ export function frame(kind, payload = Buffer.alloc(0)) {
   return Buffer.concat([header, payload]);
 }
 
-export async function* frames(stream) {
-  let pending = Buffer.alloc(0);
+export async function* frames(stream: AsyncIterable<unknown>): AsyncGenerator<[kind: string, payload: Buffer]> {
+  let pending: Buffer = Buffer.alloc(0);
   for await (const chunk of stream) {
+    if (!Buffer.isBuffer(chunk)) throw new TypeError("Native job stream must deliver Buffer chunks");
     pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
     while (pending.length >= 5) {
       const size = pending.readUInt32BE(1);
       if (size > maxFrame) throw new Error("Invalid native job frame length");
       if (pending.length < 5 + size) break;
-      yield [String.fromCharCode(pending[0]), pending.subarray(5, 5 + size)];
+      yield [String.fromCharCode(pending.readUInt8(0)), pending.subarray(5, 5 + size)];
       pending = pending.subarray(5 + size);
     }
   }
   if (pending.length) throw new Error("Incomplete native job frame");
 }
 
-async function sendJob(stream, payload, input) {
-  const send = data => new Promise((resolve, reject) => stream.write(data, error => error ? reject(error) : resolve()));
+async function sendJob(stream: Writable, payload: Buffer, input?: JobBytes) {
+  const send = (data: Buffer) => new Promise<void>((resolve, reject) => stream.write(data, error => error ? reject(error) : resolve()));
   await send(frame("J", payload));
   if (input === undefined) return;
   const data = Buffer.from(input);
@@ -162,16 +251,8 @@ async function sendJob(stream, payload, input) {
 /**
  * Run one command in a local Linux VM. Output callbacks receive Buffer chunks and
  * collection keeps at most maxOutputBytes per stream (8 MiB by default).
- * @param {string|Uint8Array} command
- * @param {(string|Uint8Array)[]} args
- * @param {{imageDir?: string, assetBase?: URL|string, cpus?: number, memoryMiB?: number,
- *   cwd?: string, env?: Record<string,string|Uint8Array>, user?: string|number, input?: string|Uint8Array,
- *   signal?: AbortSignal, timeoutMs?: number, bootTimeoutMs?: number, maxOutputBytes?: number,
- *   mounts?: {host:string,guest:string,readOnly?:boolean}[],
- *   onStdout?: (data:Buffer)=>void, onStderr?: (data:Buffer)=>void, onConsole?: (data:Buffer)=>void,
- *   onEvent?: (event:object)=>void, hosts?: number|"auto"}} options
  */
-export async function runNativeJob(command, args = [], options = {}) {
+export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] = [], options: NativeJobOptions = {}): Promise<NativeJobOutcome> {
   const { cpus = 1, memoryMiB = 768, signal, timeoutMs = 60000, bootTimeoutMs = 15000,
     maxOutputBytes = defaultOutputLimit, input, onStdout, onStderr, onConsole, onEvent } = options;
   checkHostCount(options.hosts);
@@ -197,38 +278,43 @@ export async function runNativeJob(command, args = [], options = {}) {
     : ["--pdeathsig", "KILL", "--", "sh", "-c", 'test "$PPID" = "$1" || exit 1; shift; exec "$@"',
       "fabric-kvm", String(process.pid), executable, ...qemuJobArguments(process.arch, image, mounts)];
   signal?.throwIfAborted();
-  const emit = (type, fields = {}) => { try { onEvent?.({ type, ...fields }); } catch {} };
+  const emit = (type: string, fields: Record<string, unknown> = {}) => { try { onEvent?.({ type, ...fields }); } catch {} };
   emit("boot", { cpus, memoryMiB, hosts: 1 });
   const start = performance.now();
   const child = spawn(vz ? executable : "setpriv", vmArgs, { stdio: vz
     ? ["pipe", "pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", "pipe"] });
-  let tail = Buffer.alloc(0), bootMs, hello, report, failure, runTimer, sending = false;
-  const stop = error => {
+  let tail = Buffer.alloc(0), sending = false;
+  let bootMs: number | undefined, hello: AgentHello | undefined, report: AgentResult | undefined;
+  let failure: unknown, runTimer: ReturnType<typeof setTimeout> | undefined;
+  const stop = (error?: unknown) => {
     failure ??= error;
     child.kill("SIGKILL");
   };
-  const abort = () => stop(signal.reason);
+  const abort = () => stop(signal?.reason);
   const bootTimer = setTimeout(() => stop(new Error("Native VM timed out waiting for readiness")), bootTimeoutMs);
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();
-  const closed = new Promise(resolve => child.once("close", resolve));
+  const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
   child.once("error", stop);
-  for (const stream of [child.stdout, child.stderr]) stream.on("data", data => {
+  for (const stream of [child.stdout, child.stderr]) stream.on("data", (data: Buffer) => {
     tail = Buffer.concat([tail, data]).subarray(-8192);
     if (tail.includes("Kernel panic - not syncing:")) stop(new Error("Native VM kernel panicked"));
     try { onConsole?.(Buffer.from(data)); } catch (error) { stop(error); }
   });
-  const writer = child.stdio[3];
-  const reader = vz ? child.stdio[4] : writer;
+  // stdio is configured with pipes for the control FD and, on VZ, for its separate response FD.
+  const writer = child.stdio[3] as Duplex;
+  const reader = vz ? child.stdio[4] as Duplex : writer;
   writer.on("error", error => { if (!sending) stop(error); });
-  const output = { "1": { chunks: [], size: 0, truncated: false, callback: onStdout },
+  const output: Record<"1" | "2", Output> = { "1": { chunks: [], size: 0, truncated: false, callback: onStdout },
     "2": { chunks: [], size: 0, truncated: false, callback: onStderr } };
   let stopStarted;
   try {
     for await (const [kind, data] of frames(reader)) {
       if (kind === "H" && !hello) {
-        hello = json(data);
-        if (hello.protocol !== 1) throw new Error("Unsupported native job protocol");
+        const readiness = json(data);
+        if (readiness.protocol !== 1) throw new Error("Unsupported native job protocol");
+        if (typeof readiness.kernel !== "string" || typeof readiness.arch !== "string") throw new TypeError("Invalid native job readiness");
+        hello = { kernel: readiness.kernel, arch: readiness.arch };
         bootMs = performance.now() - start;
         clearTimeout(bootTimer);
         runTimer = setTimeout(() => stop(new Error("Native VM command timed out")), timeoutMs);
@@ -242,9 +328,9 @@ export async function runNativeJob(command, args = [], options = {}) {
         const error = json(data);
         throw Object.assign(new Error(`${error.stage}: ${error.message}`), { code: error.code });
       } else if (kind === "X") {
-        report = json(data);
+        report = resultFrame(data);
         break;
-      } else if (output[kind]) {
+      } else if (kind === "1" || kind === "2") {
         const stream = output[kind];
         const take = Math.min(data.length, maxOutputBytes - stream.size);
         if (take) stream.chunks.push(Buffer.from(data.subarray(0, take)));
@@ -265,11 +351,12 @@ export async function runNativeJob(command, args = [], options = {}) {
     signal?.removeEventListener("abort", abort);
   }
   signal?.throwIfAborted();
-  if (failure || !report) {
-    const error = failure ?? new Error("Native VM exited before reporting a command result");
-    error.consoleTail = tail.toString();
-    if (error.consoleTail) error.message += "\nVM console tail:\n" + error.consoleTail;
-    throw error;
+  if (failure || !report || !hello) {
+    const error = failure instanceof Error ? failure :
+      new Error(failure === undefined ? "Native VM exited before reporting a command result" : String(failure));
+    const consoleTail = tail.toString();
+    if (consoleTail) error.message += "\nVM console tail:\n" + consoleTail;
+    throw Object.assign(error, { consoleTail });
   }
   const now = performance.now();
   return { command, args, backend: "native-vm", hypervisor, imageDigest, bootMs, runMs: report.wallMs,

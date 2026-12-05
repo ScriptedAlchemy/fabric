@@ -1,10 +1,17 @@
 import { types } from "node:util";
+import type { ModuleFederationRuntimePlugin } from "@module-federation/enhanced/runtime";
 
-export function int32View({ buffer, byteOffset, byteLength }) {
+interface SharedRegion {
+  buffer: SharedArrayBuffer;
+  byteOffset: number;
+  byteLength: number;
+}
+
+export function int32View({ buffer, byteOffset, byteLength }: SharedRegion) {
   return new Int32Array(buffer, byteOffset, byteLength / Int32Array.BYTES_PER_ELEMENT);
 }
 
-export function sharedMemoryPlugin(regions) {
+export function sharedMemoryPlugin(regions: Readonly<Record<string, ArrayBufferView>>): ModuleFederationRuntimePlugin {
   const shares = Object.fromEntries(Object.entries(regions).map(([name, view]) => {
     if (!name.startsWith("memory/") || name === "memory/") {
       throw new TypeError("Shared memory names must start with memory/");

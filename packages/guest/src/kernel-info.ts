@@ -3,13 +3,13 @@
 const stockSmpCpus = 16;
 export const legacyPolicyStride = 8;
 
-function customSection(bytes, wanted) {
+function customSection(bytes: Uint8Array | ArrayBuffer, wanted: string) {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   if (view.length < 8 || view[0] !== 0 || view[1] !== 0x61 || view[2] !== 0x73 || view[3] !== 0x6d) return undefined;
   let offset = 8;
   const leb = () => {
     let value = 0, shift = 0, byte;
-    do { byte = view[offset++]; value += (byte & 0x7f) * 2 ** shift; shift += 7; } while (byte & 0x80 && offset < view.length);
+    do { byte = view[offset++] ?? 0; value += (byte & 0x7f) * 2 ** shift; shift += 7; } while (byte & 0x80 && offset < view.length);
     return value;
   };
   while (offset < view.length) {
@@ -31,7 +31,7 @@ function customSection(bytes, wanted) {
  * else the stock SMP configuration's 16. Undefined when the kernel is not
  * available as bytes or a compiled module.
  */
-export function kernelCpuLimit(kernel) {
+export function kernelCpuLimit(kernel: unknown) {
   let section;
   if (kernel instanceof WebAssembly.Module) {
     const [found] = WebAssembly.Module.customSections(kernel, "unkernel.smp-cpus");
@@ -45,7 +45,7 @@ export function kernelCpuLimit(kernel) {
 }
 
 // A named custom section of a kernel given as bytes or a compiled module.
-function sectionOf(kernel, name) {
+function sectionOf(kernel: unknown, name: string) {
   if (kernel instanceof WebAssembly.Module) {
     const [found] = WebAssembly.Module.customSections(kernel, name);
     return found && new Uint8Array(found);
@@ -61,7 +61,7 @@ function sectionOf(kernel, name) {
  * Only a `--cpu-online` build writes it. This says the kernel can bring a
  * reserved CPU online, not that a given guest booted with any in reserve.
  */
-export function kernelSupportsCpuOnline(kernel, { afterRestore = false } = {}) {
+export function kernelSupportsCpuOnline(kernel: unknown, { afterRestore = false } = {}) {
   const section = sectionOf(kernel, "unkernel.cpu-online");
   if (!section) return false;
   if (section.byteLength !== 4) throw new Error("Invalid CPU online marker in kernel bundle");
@@ -70,13 +70,13 @@ export function kernelSupportsCpuOnline(kernel, { afterRestore = false } = {}) {
 }
 
 /** The kernel command line bundled with a kernel (its `unkernel.cmdline` section), if any. */
-export function bundledCmdline(kernel) {
+export function bundledCmdline(kernel: unknown) {
   const section = sectionOf(kernel, "unkernel.cmdline");
   return section && new TextDecoder().decode(section);
 }
 
 /** Usable memory geometry recorded when the fabric NUMA kernel was bundled. */
-export function fabricMemoryShape(kernel) {
+export function fabricMemoryShape(kernel: unknown) {
   const name = "unkernel.fabric-memory";
   const section = kernel instanceof WebAssembly.Module ? WebAssembly.Module.customSections(kernel, name)[0] :
     kernel instanceof Uint8Array || kernel instanceof ArrayBuffer ? customSection(kernel, name) : undefined;
@@ -84,14 +84,15 @@ export function fabricMemoryShape(kernel) {
   const bytes = new Uint8Array(section);
   if (bytes.length !== 20) throw new Error("Invalid fabric memory shape");
   const words = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const [version, sectionBytes, lowReservedBytes, initrdReservedBytes, secondaryCpuBytes] =
-    Array.from({ length: 5 }, (_, i) => words.getUint32(4 * i, true));
+  const version = words.getUint32(0, true), sectionBytes = words.getUint32(4, true);
+  const lowReservedBytes = words.getUint32(8, true), initrdReservedBytes = words.getUint32(12, true);
+  const secondaryCpuBytes = words.getUint32(16, true);
   if (version !== 1 || sectionBytes !== 16 * 1048576 || !lowReservedBytes || !secondaryCpuBytes)
     throw new Error("Unsupported fabric memory shape");
   return { sectionBytes, lowReservedBytes, initrdReservedBytes, secondaryCpuBytes };
 }
 
-export function minimumFabricMemoryMiB(shape, grants) {
+export function minimumFabricMemoryMiB(shape: NonNullable<ReturnType<typeof fabricMemoryShape>>, grants: readonly number[]) {
   const { sectionBytes, lowReservedBytes, initrdReservedBytes, secondaryCpuBytes } = shape;
   if (![sectionBytes, lowReservedBytes, secondaryCpuBytes].every(n => Number.isSafeInteger(n) && n > 0) ||
       !Number.isSafeInteger(initrdReservedBytes) || initrdReservedBytes < 0 ||
@@ -106,14 +107,14 @@ export function minimumFabricMemoryMiB(shape, grants) {
 }
 
 /** Count the CPUs in a Linux CPU list such as "0-19" or "0,2-3". */
-export function countCpuList(list) {
+export function countCpuList(list: string) {
   return String(list).trim().split(",").filter(Boolean).reduce((count, part) => {
-    const [first, last = first] = part.split("-").map(Number);
+    const [first = NaN, last = first] = part.split("-").map(Number);
     return count + last - first + 1;
   }, 0);
 }
 
-export const guestProbe = ["sh", ["-c", `IFS= read -r online </sys/devices/system/cpu/online
+export const guestProbe: [string, string[]] = ["sh", ["-c", `IFS= read -r online </sys/devices/system/cpu/online
 while IFS= read -r memory; do case "$memory" in MemTotal:*) break;; esac; done </proc/meminfo
 IFS= read -r present </sys/devices/system/cpu/present
 printf '%s\\n' "$online" "$memory" "$present"`]];
@@ -122,7 +123,7 @@ printf '%s\\n' "$online" "$memory" "$present"`]];
  * Parse guestProbe's output. Present CPUs beyond the online ones are reserved:
  * declared at boot, offline, and able to come online later (cpu-online.mjs).
  */
-export function parseGuestProbe(stdout) {
+export function parseGuestProbe(stdout: string) {
   const [online = "", memory = "", present = ""] = stdout.trim().split("\n");
   const kib = Number(/MemTotal:\s+(\d+)/.exec(memory)?.[1]);
   const onlineCpus = countCpuList(online), presentCpus = countCpuList(present);
@@ -130,7 +131,7 @@ export function parseGuestProbe(stdout) {
     ...(presentCpus && { present: present.trim(), presentCpus, reservedCpus: presentCpus - onlineCpus }) };
 }
 
-export function residencyAbi(globals, memory64) {
+export function residencyAbi(globals: ReadonlySet<string>, memory64: boolean) {
   if (!globals.has("kw_fabric_epoch")) return undefined;
   if (memory64) return globals.has("kw_fabric_residency_table") && globals.has("kw_fabric_residency_regions") ? "pair64" : undefined;
   if (!globals.has("kw_fabric_residency")) return undefined;

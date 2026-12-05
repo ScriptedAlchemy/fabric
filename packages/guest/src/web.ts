@@ -1,0 +1,48 @@
+import type { CreateKernelOptions, KernelHandle, KernelSource } from "unkernel";
+import type { GuestCapabilities, PlatformBootOptions } from "./contract-pending.ts";
+import { kernelAsset, needsBanks } from "./banked.ts";
+import { createKernel as createSingleMemoryKernel } from "unkernel";
+import { FabricUnavailableError } from "./errors.ts";
+
+export { FabricUnavailableError };
+
+export const hostName = "browser";
+
+export async function runLinuxImage() {
+  throw new FabricUnavailableError("native-linux-image", "a browser cannot launch a local hardware hypervisor");
+}
+
+export async function probeNativeJob() {
+  return { available: false, reason: "Use a Node host with Apple Virtualization or Linux KVM" };
+}
+
+export async function runNativeJob() {
+  throw new FabricUnavailableError("native-vm", (await probeNativeJob()).reason);
+}
+
+export async function boot(kernel: KernelSource | undefined, { cpus, onlineCpus, signal, memoryMiB: requestedMemory, kernel: _optionKernel, restore, ...options }: PlatformBootOptions & { onlineCpus?: never } = {}): Promise<KernelHandle> {
+  if (onlineCpus !== undefined) throw new FabricUnavailableError("late-cpu-online", "this slice adds CPUs on Node hosts only");
+  if (restore === undefined) {
+    cpus ??= globalThis.navigator?.hardwareConcurrency ?? 1;
+    if (kernel === undefined && __UNKERNEL_BUNDLED_CPU_LIMIT__) cpus = Math.min(cpus, __UNKERNEL_BUNDLED_CPU_LIMIT__);
+  }
+  const memoryMiB = restore ? restore.memory.byteLength / 1048576 : requestedMemory;
+  const workerOptions: CreateKernelOptions & { worker: true } = { ...options, worker: true,
+    ...(cpus !== undefined && { cpus }), ...(signal !== undefined && { signal }),
+    ...(requestedMemory !== undefined && { memoryMiB: requestedMemory }), ...(restore !== undefined && { restore }) };
+  const createKernel = needsBanks(memoryMiB) ? (await import("#unkernel-banked")).createKernel : createSingleMemoryKernel;
+  return createKernel({ ...workerOptions, kernel: kernel ?? new URL(kernelAsset(memoryMiB, (cpus ?? 0) > 1 && !restore ? __UNKERNEL_BUNDLED_SMP_ASSET__ : "unkernel.wasm"), __webpack_public_path__) });
+}
+
+export function remoteBase() { return new URL(__webpack_public_path__); }
+
+export async function readAsset(name: string) {
+  const url = new URL(name, remoteBase());
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Failed to fetch ${url.href} (HTTP ${response.status})`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+export async function capabilities(): Promise<GuestCapabilities> {
+  return { host: "browser", sharedArrayBuffer: typeof SharedArrayBuffer === "function" && globalThis.crossOriginIsolated === true };
+}

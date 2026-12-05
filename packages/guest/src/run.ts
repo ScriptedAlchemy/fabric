@@ -1,14 +1,35 @@
 // One local command lifecycle: boot, observe Linux, execute, report and stop.
-import { guestProbe, kernelCpuLimit, parseGuestProbe } from "./kernel-info.mjs";
+import { guestProbe, kernelCpuLimit, parseGuestProbe } from "./kernel-info.ts";
+
+import type { ExecOptions, ExecResult } from "unkernel";
+import type { BootOptions, JobOptions, JobOutcome, LocalPlacement } from "./contract-pending.ts";
+
+type TextExecOptions = Omit<ExecOptions, "encoding">;
+
+interface RunGuest {
+  memoryMiB?: number;
+  stats?(): { cpus?: number };
+  exec(file: string, args: readonly string[], options: TextExecOptions): Promise<ExecResult>;
+  stop(): Promise<unknown>;
+}
+
+interface PlacementOptions {
+  hostName: string;
+  cpus?: number | undefined;
+  onlineCpus?: number | undefined;
+  memoryMiB?: number | undefined;
+  kernelCpuLimit?: number | undefined;
+  guest?: ReturnType<typeof parseGuestProbe>;
+}
 
 const bundledCpuLimit = typeof __UNKERNEL_BUNDLED_CPU_LIMIT__ === "undefined" ? undefined : __UNKERNEL_BUNDLED_CPU_LIMIT__;
 
-function abortReason(signal) {
+function abortReason(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException("This operation was aborted", "AbortError");
 }
 
 /** What the guest observed on this machine, rather than what was requested. */
-export function placement(vm, { hostName, cpus, onlineCpus, memoryMiB, kernelCpuLimit, guest }) {
+export function placement(vm: Pick<RunGuest, "memoryMiB" | "stats">, { hostName, cpus, onlineCpus, memoryMiB, kernelCpuLimit, guest }: PlacementOptions): LocalPlacement {
   memoryMiB = vm.memoryMiB ?? memoryMiB;
   const online = guest?.onlineCpus;
   const count = online ?? vm.stats?.()?.cpus ?? cpus ?? 1;
@@ -25,18 +46,19 @@ export function placement(vm, { hostName, cpus, onlineCpus, memoryMiB, kernelCpu
 }
 
 /** Boot one local guest for one command and stop it on every exit path. */
-export async function runCommand(boot, hostName, command, args = [], options = {}) {
+export async function runCommand(boot: (options: BootOptions) => Promise<RunGuest>, hostName: string, command: string,
+  args: readonly string[] = [], options: JobOptions = {}): Promise<JobOutcome> {
   if (typeof command !== "string" || !command) throw new TypeError("run() needs a command");
   if (!Array.isArray(args) || !args.every(arg => typeof arg === "string")) throw new TypeError("run() arguments must be strings");
   const { cpus, onlineCpus, memoryMiB, kernel, input, env, cwd, user, signal, onEvent = () => {} } = options;
   signal?.throwIfAborted();
-  const emit = (type, value = {}) => { try { onEvent({ type, ...value }); } catch {} };
+  const emit = (type: string, value: Record<string, unknown> = {}) => { try { onEvent({ type, ...value }); } catch {} };
   const started = performance.now();
-  const ms = from => Math.round(performance.now() - from);
+  const ms = (from: number) => Math.round(performance.now() - from);
   emit("boot", { cpus, memoryMiB, hosts: 1 });
   const vm = await boot({ kernel, cpus, memoryMiB, signal, ...(onlineCpus !== undefined && { onlineCpus }) });
   const bootMs = ms(started);
-  let stopping;
+  let stopping: Promise<number> | undefined;
   const stop = () => stopping ??= (async () => {
     const from = performance.now();
     emit("stop");
@@ -46,8 +68,8 @@ export async function runCommand(boot, hostName, command, args = [], options = {
   const onAbort = () => { stop().catch(() => {}); };
   signal?.addEventListener("abort", onAbort, { once: true });
   try {
-    const exec = async (file, list, options) => {
-      try { return await vm.exec(file, list, { ...options, signal }); }
+    const exec = async (file: string, list: readonly string[], options?: TextExecOptions) => {
+      try { return await vm.exec(file, list, { ...options, ...(signal !== undefined && { signal }) }); }
       catch (error) { throw signal?.aborted ? abortReason(signal) : error; }
     };
     const cpuLimit = kernel === undefined ? bundledCpuLimit : kernelCpuLimit(kernel);
@@ -57,7 +79,10 @@ export async function runCommand(boot, hostName, command, args = [], options = {
     signal?.throwIfAborted();
     emit("exec", { command, args });
     const execStarted = performance.now();
-    const result = await exec(command, args, { input, env, cwd, user });
+    const result = await exec(command, args, {
+      ...(input !== undefined && { input }), ...(env !== undefined && { env: Array.isArray(env) ? Object.fromEntries(Object.entries<string>(env)) : env }),
+      ...(cwd !== undefined && { cwd }), ...(user !== undefined && { user }),
+    });
     const execMs = ms(execStarted);
     const stopMs = await stop();
     return { command, args, exitCode: result.exitCode, signal: result.signal, stdout: result.stdout, stderr: result.stderr,

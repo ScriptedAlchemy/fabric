@@ -206,7 +206,7 @@ Node remotes expose `./sharedMemory` to share named buffers within one host. The
 npm run demo:shared-memory
 ```
 
-Node and browser remotes expose the CPU-only `./ownershipModel`. Train and query it with observed page outcomes. These weights do not change guest scheduling or paging. The browser's `./persistentOwnershipModel` stores weights in IndexedDB. [Model API](packages/guest/src/ownership-model.mjs)
+Node and browser remotes expose the CPU-only `./ownershipModel`. Train and query it with observed page outcomes. These weights do not change guest scheduling or paging. The browser's `./persistentOwnershipModel` stores weights in IndexedDB. [Model API](packages/guest/src/ownership-model.ts)
 
 ```sh
 node --input-type=module <<'JS'

@@ -1,19 +1,61 @@
 import { spawn } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { constants, createWriteStream } from "node:fs";
 import { access, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { remoteBase } from "./assets.mjs";
-import { FabricUnavailableError } from "./errors.mjs";
-import { resolveNative } from "./native.mjs";
+import { remoteBase } from "./assets.ts";
+import { FabricUnavailableError } from "./errors.ts";
+import { resolveNative } from "./native.ts";
+import type { Hypervisor } from "./contract-pending.ts";
+import { field } from "./wire.ts";
 
-async function imagePath(source, directory, name, base, signal) {
+type ImageSource = string | URL | Uint8Array | ArrayBuffer;
+
+export interface LinuxImageOptions {
+  kernel: ImageSource;
+  initrd?: ImageSource;
+  root?: ImageSource;
+  assetBase?: string | URL;
+  cpus?: number;
+  memoryMiB?: number;
+  append?: string;
+  signal?: AbortSignal;
+  readyText?: string;
+  onConsole?: (chunk: Buffer) => void;
+}
+
+export interface LocalImage {
+  kernel: string;
+  initrd?: string;
+  root?: string;
+  append: string;
+  cpus: number;
+  memoryMiB: number;
+}
+
+interface SerialOptions {
+  backend: Hypervisor;
+  signal?: AbortSignal | undefined;
+  readyText?: string | undefined;
+  onConsole?: ((chunk: Buffer) => void) | undefined;
+  cleanup(): Promise<void>;
+  stopTimeoutMs?: number;
+}
+
+interface ImageExit {
+  backend: Hypervisor;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+}
+
+async function imagePath(source: ImageSource, directory: string, name: string, base?: string | URL, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const path = join(directory, name);
   if (source instanceof Uint8Array || source instanceof ArrayBuffer) {
-    await writeFile(path, new Uint8Array(source.buffer ?? source, source.byteOffset ?? 0, source.byteLength), { mode: 0o600, signal });
+    await writeFile(path, source instanceof ArrayBuffer ? new Uint8Array(source) : source, { mode: 0o600, signal });
     return path;
   }
   if (!(source instanceof URL) && typeof source !== "string") throw new TypeError(`${name} must be a path, URL or image bytes`);
@@ -24,16 +66,16 @@ async function imagePath(source, directory, name, base, signal) {
     return fileURLToPath(url);
   }
   if (!["http:", "https:"].includes(url.protocol)) throw new TypeError(`Unsupported ${name} URL scheme ${url.protocol}`);
-  const response = await fetch(url, { signal });
+  const response = await fetch(url, { signal: signal ?? null });
   if (!response.ok || !response.body) {
     await response.body?.cancel();
     throw new Error(`Could not fetch ${name}: HTTP ${response.status}`);
   }
-  await pipeline(response.body, createWriteStream(path, { flags: "wx", mode: 0o600 }), { signal });
+  await pipeline(response.body, createWriteStream(path, { flags: "wx", mode: 0o600 }), signal === undefined ? {} : { signal });
   return path;
 }
 
-export function qemuArguments(arch, { kernel, initrd, root, append, cpus, memoryMiB }) {
+export function qemuArguments(arch: string, { kernel, initrd, root, append, cpus, memoryMiB }: LocalImage) {
   const args = ["-no-user-config", "-nodefaults", "-display", "none", "-nic", "none", "-monitor", "none",
     "-accel", "kvm", "-machine", arch === "arm64" ? "virt,gic-version=host" : "q35",
     "-cpu", "host", "-smp", String(cpus), "-m", String(memoryMiB), "-no-reboot",
@@ -45,10 +87,12 @@ export function qemuArguments(arch, { kernel, initrd, root, append, cpus, memory
   return args;
 }
 
-export function serialGuest(child, { backend, signal, readyText, onConsole, cleanup, stopTimeoutMs = 2000 }) {
-  const ready = Promise.withResolvers();
+export function serialGuest(child: ChildProcessWithoutNullStreams, { backend, signal, readyText, onConsole, cleanup, stopTimeoutMs = 2000 }: SerialOptions) {
+  const ready = Promise.withResolvers<void>();
   ready.promise.catch(() => {});
-  let marker = readyText && Buffer.from(readyText), tail = Buffer.alloc(0), stderr = "", failure, stopping = false, killTimer;
+  let marker = readyText ? Buffer.from(readyText) : undefined;
+  let tail = Buffer.alloc(0), stderr = "", stopping = false;
+  let failure: unknown, killTimer: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
     if (stopping || child.exitCode !== null || child.signalCode !== null) return;
     stopping = true;
@@ -56,27 +100,27 @@ export function serialGuest(child, { backend, signal, readyText, onConsole, clea
     killTimer = setTimeout(() => child.kill("SIGKILL"), stopTimeoutMs);
     killTimer.unref();
   };
-  const fail = error => {
+  const fail = (error: unknown) => {
     failure ??= error;
     ready.reject(error);
     stop();
   };
-  const abort = () => fail(signal.reason);
+  const abort = () => fail(signal?.reason);
   signal?.addEventListener("abort", abort, { once: true });
   child.once("error", fail);
   // A serial write racing guest shutdown reports EPIPE through its write callback and this event.
   child.stdin.on("error", () => {});
-  child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-8192); });
-  child.stdout.on("data", chunk => {
+  child.stderr.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-8192); });
+  child.stdout.on("data", (chunk: Buffer) => {
     if (marker) {
       const data = Buffer.concat([tail, chunk]);
-      if (data.includes(marker)) { marker = null; tail = null; ready.resolve(); }
+      if (data.includes(marker)) { marker = undefined; ready.resolve(); }
       else tail = Buffer.from(data.subarray(Math.max(0, data.length - marker.length + 1)));
     }
     try { onConsole?.(chunk); } catch (error) { fail(error); }
   });
   child.once("spawn", () => { if (!marker) ready.resolve(); });
-  const exited = new Promise((resolve, reject) => {
+  const exited = new Promise<ImageExit>((resolve, reject) => {
     child.once("close", (exitCode, exitSignal) => {
       clearTimeout(killTimer);
       signal?.removeEventListener("abort", abort);
@@ -89,13 +133,14 @@ export function serialGuest(child, { backend, signal, readyText, onConsole, clea
   });
   exited.catch(() => {});
   if (signal?.aborted) abort();
-  return { backend, ready: ready.promise, exited, write(input) {
+  return { backend, ready: ready.promise, exited, write(input: string | Uint8Array) {
     if (stopping || !child.stdin.writable) return Promise.reject(new Error("The VM console is closed"));
-    return new Promise((resolve, reject) => child.stdin.write(input, error => error ? reject(error) : resolve()));
+    return new Promise<void>((resolve, reject) => child.stdin.write(input, error => error ? reject(error) : resolve()));
   }, async stop() { stop(); await exited; } };
 }
 
-export async function runLinuxImage(options = {}) {
+export function runLinuxImage(options: LinuxImageOptions): Promise<ReturnType<typeof serialGuest>>;
+export async function runLinuxImage(options: Partial<LinuxImageOptions> = {}) {
   const { kernel, initrd, root, assetBase, cpus = 1, memoryMiB = 768, append = "console=hvc0", signal,
     readyText, onConsole, ...other } = options;
   if (Object.keys(other).length) throw new TypeError(`runLinuxImage supports one local host; unsupported options: ${Object.keys(other).join(", ")}`);
@@ -105,26 +150,26 @@ export async function runLinuxImage(options = {}) {
   if (readyText !== undefined && (typeof readyText !== "string" || !readyText)) throw new TypeError("readyText must be a nonempty string");
   if (onConsole !== undefined && typeof onConsole !== "function") throw new TypeError("onConsole must be a function");
   signal?.throwIfAborted();
-  let backend, executable;
+  let backend: Hypervisor, executable: string;
   if (process.platform === "darwin" && process.arch === "arm64") {
     backend = "vz";
     const helper = await resolveNative("unkernel-vz", { base: assetBase, signal });
-    if (!helper.path) throw new FabricUnavailableError("vz", helper.reason);
+    if (helper.path === undefined) throw new FabricUnavailableError("vz", helper.reason);
     executable = helper.path;
   } else if (process.platform === "linux" && ["arm64", "x64"].includes(process.arch)) {
     backend = "kvm";
     try { await access("/dev/kvm", constants.R_OK | constants.W_OK); } catch (error) {
-      throw new FabricUnavailableError("kvm", `cannot access /dev/kvm: ${error.code}`);
+      throw new FabricUnavailableError("kvm", `cannot access /dev/kvm: ${field(error, "code")}`);
     }
     executable = process.arch === "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64";
   } else throw new FabricUnavailableError("native-linux-image", `unsupported host ${process.platform}-${process.arch}`);
   const directory = await mkdtemp(join(tmpdir(), "unkernel-image-"));
   const cleanup = () => rm(directory, { recursive: true, force: true });
   try {
-    const image = { append, cpus, memoryMiB };
-    for (const [name, source] of Object.entries({ kernel, initrd, root })) {
-      if (source !== undefined) image[name] = await imagePath(source, directory, name, assetBase, signal);
-    }
+    const image: LocalImage = { append, cpus, memoryMiB,
+      kernel: await imagePath(kernel, directory, "kernel", assetBase, signal) };
+    if (initrd !== undefined) image.initrd = await imagePath(initrd, directory, "initrd", assetBase, signal);
+    if (root !== undefined) image.root = await imagePath(root, directory, "root", assetBase, signal);
     signal?.throwIfAborted();
     const args = backend === "kvm" ? qemuArguments(process.arch, image)
       : ["boot", "--kernel", image.kernel, ...(image.initrd ? ["--initrd", image.initrd] : []), ...(image.root ? ["--root", image.root] : []),

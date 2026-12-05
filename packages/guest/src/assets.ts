@@ -9,7 +9,7 @@ function registeredBase() {
 
 // A browser remote's public path is resolved from its script URL. A Node
 // remote keeps its build-time path, so it uses the location its host registered.
-export function remoteBase(base) {
+export function remoteBase(base: string | URL | undefined = undefined) {
   if (base !== undefined) return new URL(base);
   const publicPath = typeof __webpack_public_path__ === "string" ? __webpack_public_path__ : "";
   if (/^(file|https?):/.test(publicPath)) return new URL(publicPath);
@@ -18,14 +18,14 @@ export function remoteBase(base) {
   return new URL(registered);
 }
 
-export async function readAsset(name, base, signal) {
+export async function readAsset(name: string, base?: string | URL, signal?: AbortSignal) {
   const url = new URL(name, remoteBase(base));
   if (url.protocol === "file:") return new Uint8Array(await readFile(url, { signal }));
-  const response = await fetch(url, { signal });
+  const response = await fetch(url, { signal: signal ?? null });
   if (!response.ok) throw new Error(`Failed to fetch ${url.href} (HTTP ${response.status})`);
   return new Uint8Array(await response.arrayBuffer());
 }
 
-export async function readTextAsset(name, base) {
+export async function readTextAsset(name: string, base?: string | URL) {
   return new TextDecoder().decode(await readAsset(name, base));
 }

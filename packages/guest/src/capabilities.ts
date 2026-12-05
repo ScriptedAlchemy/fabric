@@ -1,11 +1,12 @@
+import type { GuestCapabilities } from "./contract-pending.ts";
 import { availableParallelism, totalmem } from "node:os";
-import { hardwareModel } from "./hardware-model.mjs";
-import { hostKey } from "./native.mjs";
+import { hardwareModel } from "./hardware-model.ts";
+import { hostKey } from "./native.ts";
 
 // The engine rejects an oversized memory at compile time, so a declaration
 // measures the addressing limit without reserving any memory.
 export function sharedMemory64LimitMiB(ceilingMiB = 1 << 24) {
-  function accepts(mib) {
+  function accepts(mib: number) {
     const pages = mib * 16;
     const maximum = [];
     let rest = pages;
@@ -34,7 +35,7 @@ export function sharedMemory64LimitMiB(ceilingMiB = 1 << 24) {
 }
 
 /** Local execution and addressing capabilities, not guest membership. */
-export async function probeCapabilities() {
+export async function probeCapabilities(): Promise<GuestCapabilities> {
   return {
     host: hostKey(), hardwareModel: await hardwareModel(),
     cores: availableParallelism(),

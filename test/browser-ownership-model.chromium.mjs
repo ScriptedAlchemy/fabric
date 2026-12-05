@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -19,7 +20,7 @@ async function setupTab(context, origin) {
   const tab = await context.newPage();
   await tab.goto(origin);
   await tab.evaluate(async () => {
-    const { openBrowserOwnershipModel } = await import("/browser-ownership-model.mjs");
+    const { openBrowserOwnershipModel } = await import("/browser-ownership-model.ts");
     globalThis.openNamed = opts => openBrowserOwnershipModel("compiler", opts);
   });
   return tab;
@@ -27,8 +28,8 @@ async function setupTab(context, origin) {
 
 test("serialized CPU training survives tab and browser restarts", { timeout: 60000 }, async t => {
   const scripts = new Map();
-  for (const file of ["browser-ownership-model.mjs", "ownership-model.mjs"]) {
-    scripts.set("/" + file, await readFile(new URL("../packages/guest/src/" + file, import.meta.url)));
+  for (const file of ["browser-ownership-model.ts", "ownership-model.ts"]) {
+    scripts.set("/" + file, stripTypeScriptTypes(await readFile(new URL("../packages/guest/src/" + file, import.meta.url), "utf8")));
   }
   const server = createServer((req, res) => {
     const source = scripts.get(req.url);

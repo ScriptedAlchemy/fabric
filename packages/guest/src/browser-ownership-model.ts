@@ -1,10 +1,11 @@
-import { createOwnershipModel } from "./ownership-model.mjs";
+import { createOwnershipModel } from "./ownership-model.ts";
+import type { OwnershipModel } from "./ownership-model.ts";
 
 const database = "unkernel-fabric-ownership";
 const storeName = "models";
 
 function openDatabase() {
-  return new Promise((resolve, reject) => {
+  return new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(database, 1);
     request.onupgradeneeded = () => request.result.createObjectStore(storeName);
     request.onerror = () => reject(request.error);
@@ -16,7 +17,7 @@ function openDatabase() {
   });
 }
 
-function storedWeights(db, name, weights) {
+function storedWeights(db: IDBDatabase, name: string, weights?: Float32Array): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const writing = weights !== undefined;
     const transaction = db.transaction(storeName, writing ? "readwrite" : "readonly");
@@ -27,16 +28,20 @@ function storedWeights(db, name, weights) {
   });
 }
 
-export async function openBrowserOwnershipModel(name, { weights, signal } = {}) {
+export async function openBrowserOwnershipModel(name: string, { weights, signal }: {
+  weights?: ArrayLike<number>;
+  signal?: AbortSignal;
+} = {}): Promise<OwnershipModel> {
   if (typeof name !== "string" || !name.trim()) throw new TypeError("Expected a non-empty model name");
   if (!globalThis.indexedDB || !globalThis.navigator?.locks)
     throw new Error("Browser model persistence requires IndexedDB and Web Locks on a secure origin");
 
-  const ready = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  const lock = navigator.locks.request(database + "/" + name, { signal }, async () => {
+  const ready = Promise.withResolvers<OwnershipModel>();
+  const release = Promise.withResolvers<void>();
+  const lock = navigator.locks.request(database + "/" + name, signal ? { signal } : {}, async () => {
     const db = await openDatabase();
-    let model, closing = false, pending = Promise.resolve();
+    let model: OwnershipModel | undefined, closing = false;
+    let pending: Promise<unknown> = Promise.resolve();
     async function load() {
       const stored = await storedWeights(db, name);
       if (stored !== undefined && !(stored instanceof Float32Array)) throw new TypeError("Invalid stored ownership weights");
@@ -50,7 +55,7 @@ export async function openBrowserOwnershipModel(name, { weights, signal } = {}) 
       model = loaded;
       return loaded;
     }
-    function run(operation) {
+    function run<T>(operation: (current: OwnershipModel) => Promise<T>) {
       if (closing) return Promise.reject(new Error("Ownership model is disposed"));
       const result = pending.then(async () => operation(model ?? await load()));
       pending = result.catch(() => {});

@@ -5,9 +5,24 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    "./*": "./src/*.mjs"
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./src/index.ts"
+    },
+    "./exposes/*": null,
+    "./*": {
+      "types": "./dist/src/*.d.ts",
+      "import": "./src/*.ts"
+    }
   },
   "engines": {
     "node": ">=24"
+  },
+  "files": [
+    "dist/src",
+    "src"
+  ],
+  "scripts": {
+    "typecheck": "tsc -b"
   }
 }

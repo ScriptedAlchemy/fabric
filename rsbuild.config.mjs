@@ -23,6 +23,7 @@ const kernelAsset = { from: kernelFile, to: "unkernel.wasm" };
 const stateFile = process.env.UNKERNEL_STATE_FILE && realpathSync(process.env.UNKERNEL_STATE_FILE);
 const providerUrl = process.env.UNKERNEL_PROVIDER_URL;
 const startupFile = process.env.UNKERNEL_STARTUP_FILE && realpathSync(process.env.UNKERNEL_STARTUP_FILE);
+const inlineAlias = { "#unkernel-inline": resolve("third_party/unkernel/js/core/instance.ts") };
 const stateAlias = stateFile ? { "#unkernel-saved-state": stateFile } : {};
 
 const bundledModule = new WebAssembly.Module(readFileSync(kernelFile));
@@ -55,6 +56,7 @@ if (!cpuSection) {
 }
 const bundledCpuLimit = new DataView(cpuSection).getUint32(0, true);
 const nodeAliases = {
+  ...inlineAlias,
   ...stateAlias,
   "#unkernel-core": join(sdkDist, "_chunks/core.mjs"),
   "#unkernel-banked": join(sdkDist, "node.mjs"),
@@ -67,10 +69,10 @@ function remote(environment, target, exposes, extra = {}) {
     filename: "remoteEntry.js",
     ...extra,
     exposes: {
-      "./machine": "./packages/guest/src/exposes/machine.mjs",
+      "./machine": "./packages/guest/src/exposes/machine.ts",
       "./filesystem": "./packages/client/src/filesystem-client.ts",
-      "./ownershipModel": "./packages/guest/src/ownership-model.mjs",
-      ...(stateFile && { "./state": "./packages/guest/src/saved-machine.mjs" }),
+      "./ownershipModel": "./packages/guest/src/ownership-model.ts",
+      ...(stateFile && { "./state": "./packages/guest/src/saved-machine.ts" }),
       ...(startupFile && { "./startup": startupFile }),
       ...(providerUrl && { "./compute": "./packages/client/src/exposes/compute-remote.ts" }),
       ...exposes,
@@ -89,9 +91,9 @@ export default defineConfig({
   server: { cors: { origin: /^https?:\/\/127\.0\.0\.1(:\d+)?$/ } },
   environments: {
     node: {
-      resolve: { alias: { ...nodeAliases, "#unkernel-fabric": resolve("packages/guest/src/node.mjs") } },
+      resolve: { alias: { ...nodeAliases, "#unkernel-fabric": resolve("packages/guest/src/node.ts") } },
       plugins: [remote("node", "node", {
-        "./sharedMemory": "./packages/guest/src/shared-memory.mjs",
+        "./sharedMemory": "./packages/guest/src/shared-memory.ts",
         "./provider": "./packages/provider/src/provider.ts",
         "./workspace": "./packages/client/src/workspace-session.ts",
       })],
@@ -119,10 +121,10 @@ export default defineConfig({
       performance: { chunkSplit: { strategy: "all-in-one" } },
     },
     web: {
-      resolve: { alias: { ...stateAlias, "#unkernel-banked": join(sdkDist, "web.mjs"), "#unkernel-fabric": resolve("packages/guest/src/web.mjs") } },
+      resolve: { alias: { ...inlineAlias, ...stateAlias, "#unkernel-banked": join(sdkDist, "web.mjs"), "#unkernel-fabric": resolve("packages/guest/src/web.ts") } },
       // An ES module container: standard consumers import() it and preload its
       // module chunks with modulepreload, each resolved from the entry's URL.
-      plugins: [remote("web", "web", { "./persistentOwnershipModel": "./packages/guest/src/browser-ownership-model.mjs" },
+      plugins: [remote("web", "web", { "./persistentOwnershipModel": "./packages/guest/src/browser-ownership-model.ts" },
         { library: { type: "module" } })],
       output: { target: "web", module: true, minify: false, assetPrefix: "auto", copy: kernelAssets, distPath: { root: join(dist, "web") } },
     },
