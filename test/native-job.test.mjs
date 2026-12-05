@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { Readable } from "node:stream";
+import test from "node:test";
+import { frame, frames, jobPayload, probeNativeJob, qemuJobArguments, runNativeJob, validateMounts } from "../federation/fabric/native-job.mjs";
+
+const probe = await probeNativeJob();
+const vm = (name, run) => test(name, { skip: probe.available ? false : probe.reason }, run);
+const digest = data => createHash("sha256").update(data).digest("hex");
+
+test("native frames survive fragmentation and reject invalid lengths", async () => {
+  const packet = Buffer.concat([frame("1", Buffer.from([0, 255])), frame("E")]);
+  assert.deepEqual(await Array.fromAsync(frames(Readable.from([...packet].map(byte => Buffer.of(byte))))),
+    [["1", Buffer.of(0, 255)], ["E", Buffer.alloc(0)]]);
+  await assert.rejects(Array.fromAsync(frames(Readable.from([Buffer.of(49, 0, 255, 255, 255)]))), /length/);
+  await assert.rejects(Array.fromAsync(frames(Readable.from([packet.subarray(0, -1)]))), /Incomplete/);
+});
+
+test("native validation considers guest paths and preserves raw argv", async () => {
+  const payload = JSON.parse(jobPayload("printf", [Buffer.of(255)]));
+  assert.equal(payload.argv[1], "/w==");
+  assert.throws(() => jobPayload("printf", ["a\0b"]), /NUL/);
+  for (const guest of ["relative", "/one/../two", "/one/./two"]) {
+    await assert.rejects(validateMounts([{ host: ".", guest }]), /Invalid/);
+  }
+  await assert.rejects(validateMounts([{ host: ".", guest: "/one" }, { host: ".", guest: "/one" }]), /duplicated/);
+});
+
+test("QEMU uses an independent control port, KVM and explicit read-only shares", () => {
+  const args = qemuJobArguments("arm64", { kernel: "Image", initrd: "initrd", append: "console=hvc0", cpus: 1, memoryMiB: 768 },
+    [{ host: "/one,two", tag: "fabric0", readOnly: true }]);
+  assert.ok(args.includes("kvm"));
+  assert.ok(args.includes("virtserialport,chardev=control,name=fabric.control"));
+  assert.ok(args.includes("local,id=fabric0,path=/one,,two,security_model=none,readonly=on"));
+});
+
+vm("native VM separates stdout, stderr and console and returns the exact status", async () => {
+  const diagnostics = [];
+  const result = await runNativeJob("sh", ["-c", "printf out; printf err >&2; exit 7"], { onConsole: b => diagnostics.push(b) });
+  assert.equal(result.exitCode, 7);
+  assert.equal(result.signal, null);
+  assert.equal(result.stdout.toString(), "out");
+  assert.equal(result.stderr.toString(), "err");
+  assert.equal(result.imageDigest, probe.imageDigest);
+  assert.ok(Buffer.concat(diagnostics).includes("Run /init as init process"));
+});
+
+vm("native VM streams a MiB of deterministic binary input and output without translation", async () => {
+  const data = Buffer.concat(Array.from({ length: 32768 }, (_, i) => createHash("sha256").update(String(i)).digest()));
+  const streamed = createHash("sha256");
+  let chunks = 0;
+  const result = await runNativeJob("sh", ["-c", "cat; printf '\\000\\377' >&2"], {
+    input: data, maxOutputBytes: 1024, onStdout: chunk => { streamed.update(chunk); chunks++; },
+  });
+  assert.equal(result.exitCode, 0);
+  assert.ok(chunks > 1);
+  assert.equal(streamed.digest("hex"), digest(data));
+  assert.deepEqual(result.stdout, data.subarray(0, 1024));
+  assert.deepEqual(result.stderr, Buffer.of(0, 255));
+  assert.equal(result.stdoutTruncated, true);
+  assert.equal(result.stderrTruncated, false);
+});
+
+vm("native VM preserves arguments, environment, working directory and signal status", async () => {
+  const arg = Buffer.concat([Buffer.from("space ' \"\né"), Buffer.of(255)]);
+  const result = await runNativeJob("sh", ["-c", 'printf "%s|%s|%s" "$1" "$VALUE" "$PWD"; kill -KILL $$', "sh", arg],
+    { env: { VALUE: "x\ny" }, cwd: "/tmp" });
+  assert.deepEqual(result.stdout, Buffer.concat([arg, Buffer.from("|x\ny|/tmp")]));
+  assert.equal(result.exitCode, null);
+  assert.equal(result.signal, "SIGKILL");
+  assert.equal(result.signalNumber, 9);
+});
+
+vm("native VM cancels promptly and waits for its helper to disappear", async () => {
+  const controller = new AbortController();
+  const before = await readdir(tmpdir());
+  let timer;
+  let started;
+  let pid;
+  const { execFileSync } = await import("node:child_process");
+  try {
+    await assert.rejects(runNativeJob("sleep", ["60"], { signal: controller.signal, onEvent: ({ type }) => {
+      if (type !== "started") return;
+      started = performance.now();
+      const helper = probe.hypervisor === "vz" ? "unkernel-vz" : "qemu-system";
+      const children = execFileSync("ps", ["-axo", "pid=,ppid=,comm="], { encoding: "utf8" });
+      for (const line of children.split("\n")) {
+        const [child, parent, path] = line.trim().split(/\s+/, 3);
+        if (Number(parent) === process.pid && path?.includes(helper)) pid = Number(child);
+      }
+      timer = setTimeout(() => controller.abort(), 200);
+    } }), { name: "AbortError" });
+    assert.ok(performance.now() - started < 2000);
+    assert.ok(pid);
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    assert.deepEqual((await readdir(tmpdir())).filter(name => /^fabric-kvm|^unkernel-image-/.test(name)),
+      before.filter(name => /^fabric-kvm|^unkernel-image-/.test(name)));
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+vm("native VM bounds command and readiness waits", async () => {
+  await assert.rejects(runNativeJob("sleep", ["60"], { timeoutMs: 200 }), /command timed out/);
+  await assert.rejects(runNativeJob("true", [], { bootTimeoutMs: 1 }), error =>
+    /timed out waiting for readiness/.test(error.message) && typeof error.consoleTail === "string");
+});
+
+vm("four native jobs run concurrently with separate streams", async () => {
+  const jobs = Array.from({ length: 4 }, (_, i) => runNativeJob("printf", ["%s", String(i)], { memoryMiB: 256 }));
+  assert.deepEqual((await Promise.all(jobs)).map(result => result.stdout.toString()), ["0", "1", "2", "3"]);
+});
