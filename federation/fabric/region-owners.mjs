@@ -6,24 +6,30 @@
 // The primary alone publishes this table. Compare against a host-local copy
 // so an unchanged hint never asks the coherent pager for write ownership.
 export function regionPublisher(target) {
-  const previous = Buffer.alloc(target.byteLength);
+  const parts = Array.isArray(target) ? target : [target];
+  const previous = Buffer.alloc(parts.reduce((size, part) => size + part.byteLength, 0));
+  const elementBytes = parts[0].BYTES_PER_ELEMENT;
   const chunk = 4096;
   let updates = 0, writtenBytes = 0;
   return {
     publish(values) {
       const source = Buffer.from(values.buffer, values.byteOffset, values.byteLength);
-      if (source.length !== previous.length || values.BYTES_PER_ELEMENT !== target.BYTES_PER_ELEMENT) throw new RangeError("Region table geometry changed");
-      for (let start = 0; start < source.length; start += chunk) {
-        const end = Math.min(start + chunk, source.length);
-        if (updates && !source.compare(previous, start, end, start, end)) continue;
-        const first = start / target.BYTES_PER_ELEMENT;
-        target.set(values.subarray(first, end / target.BYTES_PER_ELEMENT), first);
-        source.copy(previous, start, start, end);
-        writtenBytes += end - start;
+      if (source.length !== previous.length || values.BYTES_PER_ELEMENT !== elementBytes) throw new RangeError("Region table geometry changed");
+      let base = 0;
+      for (const part of parts) {
+        const limit = base + part.byteLength;
+        for (let start = base; start < limit; start += chunk) {
+          const end = Math.min(start + chunk, limit);
+          if (updates && !source.compare(previous, start, end, start, end)) continue;
+          part.set(values.subarray(start / elementBytes, end / elementBytes), (start - base) / elementBytes);
+          source.copy(previous, start, start, end);
+          writtenBytes += end - start;
+        }
+        base = limit;
       }
       updates++;
     },
-    stats: () => ({ updates, writtenBytes, consideredBytes: updates * target.byteLength }),
+    stats: () => ({ updates, writtenBytes, consideredBytes: updates * previous.length }),
   };
 }
 
@@ -120,23 +126,45 @@ export function memory64ResidencyLayout(byteLength, { table, regions, epoch }, c
     ...(capacity !== undefined && { base: Number(base) }) };
 }
 
-export function residencyViews(buffer, exports, regions, abi) {
-  if (!Number.isSafeInteger(regions) || regions < 1 || regions * 65536 !== buffer.byteLength)
+// The guest exports flat byte addresses. Aligned atomic fields always lie in
+// a single Wasm page. The owner table can cross one or more bank boundaries.
+function bankViews(banks, Vector, offset, length) {
+  const parts = [], width = Vector.BYTES_PER_ELEMENT;
+  for (const buffer of banks) {
+    if (offset >= buffer.byteLength) {
+      offset -= buffer.byteLength;
+      continue;
+    }
+    const count = Math.min(length, (buffer.byteLength - offset) / width);
+    parts.push(new Vector(buffer, offset, count));
+    length -= count;
+    if (!length) return parts;
+    offset = 0;
+  }
+  throw new RangeError("Residency view exceeds guest RAM");
+}
+
+export function residencyViews(memory, exports, regions, abi) {
+  const banks = Array.isArray(memory) ? memory : [memory];
+  if (banks.some(b => !b.byteLength || b.byteLength % 65536)) throw new RangeError("Invalid residency memory bank size");
+  const bytes = banks.reduce((size, b) => size + b.byteLength, 0);
+  if (!Number.isSafeInteger(regions) || regions < 1 || regions * 65536 !== bytes)
     throw new RangeError("Unexpected guest residency region count");
   if (abi === "pair64") {
     const slots = { table: exports.kw_fabric_residency_table?.value, regions: exports.kw_fabric_residency_regions?.value,
       epoch: exports.kw_fabric_epoch?.value };
-    const fields = memory64ResidencyLayout(buffer.byteLength, slots);
+    const fields = memory64ResidencyLayout(bytes, slots);
     // The kernel release-publishes the count after allocating and setting the pointer.
-    const capacity = Atomics.load(new BigUint64Array(buffer, fields.regions, 1), 0);
-    const base = Atomics.load(new BigUint64Array(buffer, fields.table, 1), 0);
-    const layout = memory64ResidencyLayout(buffer.byteLength, slots, capacity, base);
-    return { table: new Uint16Array(buffer, layout.base, layout.count), epoch: new Uint32Array(buffer, layout.epoch, 1) };
+    const capacity = Atomics.load(bankViews(banks, BigUint64Array, fields.regions, 1)[0], 0);
+    const base = Atomics.load(bankViews(banks, BigUint64Array, fields.table, 1)[0], 0);
+    const layout = memory64ResidencyLayout(bytes, slots, capacity, base);
+    const table = bankViews(banks, Uint16Array, layout.base, layout.count);
+    return { table: table.length === 1 ? table[0] : table, epoch: bankViews(banks, Uint32Array, layout.epoch, 1)[0] };
   }
-  if (!["members32", "pair32"].includes(abi) || regions > 65536) throw new RangeError("Unsupported residency table");
+  if (!["members32", "pair32"].includes(abi) || regions > 65536 || banks.length !== 1) throw new RangeError("Unsupported residency table");
   const Vector = abi === "members32" ? Uint16Array : Uint8Array;
   // Lowering the Wasm memory to 32 bits can leave its linker-exported addresses as i64.
   const offset = ({ value }) => typeof value === "bigint" ? Number(value) : value >>> 0;
-  return { table: new Vector(buffer, offset(exports.kw_fabric_residency), regions),
-    epoch: new Uint32Array(buffer, offset(exports.kw_fabric_epoch), 1) };
+  return { table: new Vector(banks[0], offset(exports.kw_fabric_residency), regions),
+    epoch: new Uint32Array(banks[0], offset(exports.kw_fabric_epoch), 1) };
 }

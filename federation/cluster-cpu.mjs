@@ -6,7 +6,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { availableParallelism, hostname, loadavg } from "node:os";
 import { createInterface } from "node:readline";
 import { Worker } from "node:worker_threads";
-import { bundledKernelUrl, Kernel } from "unkernel/node";
+import { needsBanks } from "./fabric/banked.mjs";
+import { Kernel } from "#unkernel-banked";
+import { bundledKernelUrl } from "unkernel/node";
 import { bundledBoot, createKernelOn, loadKernelModule, moduleIsMemory64 } from "#unkernel-core";
 import { nodePlatform } from "#unkernel-platform";
 import { ConsoleRing, ConsoleRingReader } from "../third_party/unkernel/js/core/console-ring.ts";
@@ -188,7 +190,9 @@ export async function bootClusterKernel(kernel, {
     if (restore && hello.resumeControl !== 1) throw new Error("A fabric member lacks vCPU restore support");
     const jit = requestedJit ?? (hello.jitControl === 1);
     if (jit && hello.jitControl !== 1) throw new Error("Secondary lacks guest JIT control");
-    if (hello.digest !== sha256(kernel)) throw new Error("Hosts supplied different kernel images");
+    const digest = sha256(kernel);
+    if (needsBanks(memoryMiB) && hello.bankedMemory !== 1) throw new Error("A fabric member lacks banked memory support");
+    if (hello.digest !== digest && hello.companionDigest !== digest) throw new Error("Hosts supplied different kernel images");
     if (policy !== undefined && JSON.stringify(hello.policy) !== JSON.stringify(policy)) {
       throw new Error(`Hosts run different page policies: ${JSON.stringify(policy)} and ${JSON.stringify(hello.policy)}`);
     }
@@ -213,17 +217,17 @@ export async function bootClusterKernel(kernel, {
     if (modelPath !== undefined) {
       if (policy && policy.ownership !== "logistic") throw new Error("modelPath requires logistic ownership on both hosts");
       if (hello.pageModel !== 1) throw new Error("Secondary lacks page model checkpoint support");
-      store = openPageModel(modelPath, { kernel: hello.digest, cpus, primaryCpus, memoryMiB, numa, members: layoutMembers }, { resumePlacement: placement === "learned", modelTransferFrom });
+      store = openPageModel(modelPath, { kernel: digest, cpus, primaryCpus, memoryMiB, numa, members: layoutMembers }, { resumePlacement: placement === "learned", modelTransferFrom });
       modelStatus.restored = Boolean(store.seed && !store.transfer);
       if (store.transfer) modelStatus.transfer = store.transfer;
       log(`[fabric] Page model ${store.transfer ? "transferred portable ownership coefficients" : store.seed ? "restored" : "cold"}: ${modelPath}`);
     }
     const t0 = now();
-    channel.send({ type: "clock" });
+    channel.send({ type: "clock", digest });
     const sample = await channel.receive();
     expect(sample, "clock");
     const clockOffset = sample.time - (t0 + now()) / 2;
-    const module = await loadKernelModule(kernel, { smp: true });
+    const module = await loadKernelModule(kernel, { smp: true, memoryMiB });
     const globals = new Set(WebAssembly.Module.exports(module).filter(e => e.kind === "global").map(e => e.name));
     // One memory node per member. Without kw_fabric_members the kernel's owner
     // table has two signed nodes and every leaf shares node 1.
@@ -318,7 +322,8 @@ export async function bootClusterKernel(kernel, {
             };
           }
           if (!pager) {
-            pager = store?.seed ? attach(init.memory, channel.fd, true, store.seed.primary) : attach(init.memory, channel.fd, true);
+            const backing = init.memoryBanks?.length > 1 ? init.memoryBanks : init.memory;
+            pager = store?.seed ? attach(backing, channel.fd, true, store.seed.primary) : attach(backing, channel.fd, true);
             const spill = spillCost(init.memory, vm.kernel.exports);
             if (spill) {
               // Once a second the kernel learns how long each member has waited for memory.
@@ -337,7 +342,8 @@ export async function bootClusterKernel(kernel, {
             }
             if (residencyAffinity) {
               if (typeof pager.residency !== "function") throw new Error("The primary pager lacks residency sampling");
-              const { table, epoch } = residencyViews(init.memory.buffer, vm.kernel.exports, memoryMiB * 16, abi);
+              const buffers = init.memoryBanks?.length > 1 ? init.memoryBanks.map(bank => bank.buffer) : init.memory.buffer;
+              const { table, epoch } = residencyViews(buffers, vm.kernel.exports, memoryMiB * 16, abi);
               publisher = regionPublisher(table);
               const layout = abi === "members32" ? placementLayout(init.memory, vm.kernel.exports, members, placement === "shadow") : undefined;
               if (restore) {
@@ -503,19 +509,24 @@ export async function bootClusterKernel(kernel, {
 }
 
 export async function runClusterSecondary(kernel, {
-  control, paging, attach, workerSource, signal, maxMemoryMiB = 256, policy, capabilities, log = console.error,
+  control, paging, attach, workerSource, signal, companion, maxMemoryMiB = 256, policy, capabilities, log = console.error,
 }) {
   if (typeof workerSource !== "string" || !workerSource) throw new TypeError("Missing cluster CPU worker source");
   const channel = session({ control, paging }, signal);
   const workers = [];
-  let memory, pager, output, stopWaking, primaryCpus, totalCpus, memberFirst, memberCount, guestJit, modelEnabled = false, finalModel = false;
+  let memory, memoryBanks, module, memory64, allocatedMiB, pager, output, stopWaking, primaryCpus, totalCpus, memberFirst, memberCount, guestJit, modelEnabled = false, finalModel = false;
   try {
-    const module = await loadKernelModule(kernel, { smp: true });
-    const memory64 = moduleIsMemory64(module);
-    channel.send({ type: "ready", lateAdmission: 1, observeOwnership: 1, resumeControl: 1, cpuRanges: 1, digest: sha256(kernel), modelFormat: 3, pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB,
+    const digest = sha256(kernel);
+    channel.send({ type: "ready", bankedMemory: 1, companionDigest: companion?.digest, lateAdmission: 1, observeOwnership: 1, resumeControl: 1, cpuRanges: 1, digest, modelFormat: 3, pageModel: 1, jitControl: 1, host: hostname(), cores: availableParallelism(), maxMemoryMiB,
       policy, capabilities: capabilities && { hardwareModel: capabilities.hardwareModel, platform: capabilities.host, coherentPaging: capabilities.coherentPaging?.backend, userfaultfd: capabilities.userfaultfd?.available === true, lz4: capabilities.lz4?.available === true,
         threadIds: capabilities.userfaultfd?.threadIds === true } });
-    expect(await channel.receive(), "clock");
+    const clock = await channel.receive();
+    expect(clock, "clock");
+    if (clock.digest && clock.digest !== digest) {
+      if (clock.digest !== companion?.digest) throw new Error("The primary requested a different kernel image");
+      kernel = await companion.read();
+      if (sha256(kernel) !== clock.digest) throw new Error("The remote memory64 kernel digest differs");
+    }
     channel.send({ type: "clock", time: now() });
     for (;;) {
       const start = await channel.receive();
@@ -556,18 +567,23 @@ export async function runClusterSecondary(kernel, {
         memberFirst = first;
         memberCount = count;
         guestJit = jit;
-        memory = Kernel.newMemory(start.memoryMiB * 16, memory64, true);
+        allocatedMiB = start.memoryMiB;
+        module = await loadKernelModule(kernel, { smp: true, memoryMiB: allocatedMiB });
+        memory64 = moduleIsMemory64(module);
+        memoryBanks = Kernel.newMemoryBanks({ memoryMiB: allocatedMiB, memory64, shared: true });
+        memory = memoryBanks[0];
         if (policy?.ownership === "logistic" && policy.speculativeOwnership === false && start.observeOwnership !== 1) {
           throw new Error("The primary lacks observation-only ownership");
         }
         modelEnabled = start.pageModel === 1;
         const seed = modelEnabled && start.modelSeed !== undefined ? decodePageModel(start.modelSeed) : undefined;
-        pager = seed ? attach(memory, channel.fd, false, seed) : attach(memory, channel.fd, false);
+        const backing = memoryBanks.length > 1 ? memoryBanks : memory;
+        pager = seed ? attach(backing, channel.fd, false, seed) : attach(backing, channel.fd, false);
         if (modelEnabled && typeof pager.exportModel !== "function") throw new Error("Secondary pager lacks model export");
         log(`[fabric] ${hostname()} attached ${start.memoryMiB} MiB`);
       }
       if (jit !== guestJit || start.primaryCpus !== primaryCpus || start.cpus !== totalCpus ||
-          start.memoryMiB * 1048576 !== memory.buffer.byteLength ||
+          start.memoryMiB !== allocatedMiB ||
           first !== memberFirst || count !== memberCount || start.cpu !== memberFirst + workers.length || workers.length >= memberCount) {
         throw new Error("Invalid remote vCPU placement");
       }
@@ -592,7 +608,7 @@ export async function runClusterSecondary(kernel, {
       workers.push(startWorker(workerSource, {
         cpu: start.cpu, cpus: totalCpus, resume: start.resume === true, idle: BigInt(start.idle),
         initFlag: start.initFlag, irqWord0: start.irqWord0, epochMs: start.epochMs,
-        module, memory, memory64, jit: guestJit, console: output.ring.buffer, consoleFull: "wait",
+        module, memory, memory64, memoryBanks, jit: guestJit, console: output.ring.buffer, consoleFull: "wait",
       }, event, error => event({ t: "fatal", msg: error.message })));
     }
   } catch (error) {

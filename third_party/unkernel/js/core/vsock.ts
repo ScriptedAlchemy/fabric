@@ -36,6 +36,8 @@
 // the host file systems' (mounts.ts), whose counters the snapshot keeps
 // (Connection.saveState(), VsockHost.adopt()).
 
+import { guestMemory } from "./guest-memory.ts";
+
 import type { MountsSnapshot } from "./mounts.ts";
 import { errorText } from "./output.ts";
 
@@ -260,10 +262,10 @@ export class VsockDevice {
 					return -EAGAIN;
 				}
 				const n = len >>> 0;
-				const u8 = new Uint8Array(this.#memory().buffer);
+				const ram = guestMemory(this.#memory());
 				const pkt = new Uint8Array(VSOCK_HEADER_SIZE + n);
-				pkt.set(u8.subarray(Number(hdr), Number(hdr) + VSOCK_HEADER_SIZE));
-				if (n) pkt.set(u8.subarray(Number(data), Number(data) + n), VSOCK_HEADER_SIZE);
+				pkt.set(ram.read(Number(hdr), VSOCK_HEADER_SIZE));
+				if (n) pkt.set(ram.read(Number(data), n), VSOCK_HEADER_SIZE);
 				this.stats.fromGuest++;
 				this.stats.fromGuestBytes += pkt.length;
 				this.onPacket?.(pkt);
@@ -280,7 +282,7 @@ export class VsockDevice {
 					this.#head = 0;
 				}
 				if (buf) {
-					new Uint8Array(this.#memory().buffer).set(pkt.subarray(0, max >>> 0), Number(buf));
+					guestMemory(this.#memory()).write(Number(buf), pkt.subarray(0, max >>> 0));
 					this.stats.toGuest++;
 					this.stats.toGuestBytes += pkt.length;
 				}

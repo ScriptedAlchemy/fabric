@@ -18,6 +18,7 @@
 // this CPU: it ends the session.
 // Universal: no node: imports, no DOM.
 
+import { guestMemory, registerMemoryBanks } from "./guest-memory.ts";
 import { ConsoleRing, type ConsoleBatch, type ConsoleFull } from "./console-ring.ts";
 import { JitHost } from "./jit.ts";
 import { ERRNO, STACK_DROPPED, dropStack, never, stackDropped, yieldToEventLoop } from "./wasi.ts";
@@ -32,7 +33,7 @@ export const MAX_CPUS = 16;
 export function kernelCpuLimit(module: WebAssembly.Module): number {
 	const sections = WebAssembly.Module.customSections(module, "unkernel.smp-cpus");
 	if (!sections.length) return MAX_CPUS;
-	if (sections.length !== 1 || sections[0].byteLength !== 4) throw new Error("Invalid SMP CPU limit in kernel bundle");
+	if (sections.length !== 1 || sections[0]?.byteLength !== 4) throw new Error("Invalid SMP CPU limit in kernel bundle");
 	const limit = new DataView(sections[0]).getUint32(0, true);
 	if (!limit) throw new Error("Empty SMP CPU limit in kernel bundle");
 	return limit;
@@ -79,6 +80,8 @@ export interface CpuInit {
 	module: WebAssembly.Module;
 	/** The kernel's shared memory. */
 	memory: WebAssembly.Memory;
+	/** All shared banks, including memory, for a guest above 16 GiB. */
+	memoryBanks?: WebAssembly.Memory[];
 	/** How many CPUs the kernel was offered (wasm_cpu_count). */
 	cpus: number;
 	/** Address of __wasm_init_memory_flag: it must read 2 (the data is initialised) before the start function runs. */
@@ -202,6 +205,7 @@ const IPI_STOP = 1 << 26;
 /** Run CPU `init.cpu` on this thread until the session ends (the owner terminates the thread). */
 export async function runCpu(init: CpuInit, port: CpuPort): Promise<void> {
 	const { cpu, memory, module, clock } = init;
+	const ram = init.memoryBanks ? registerMemoryBanks([memory, ...init.memoryBanks.slice(1)]) : guestMemory(memory);
 	const i32 = new Int32Array(memory.buffer);
 	// The session ends here: stop CPU 0 (the stop IPI, which the kernel
 	// takes even while spinning with interrupts off), which may wait for
@@ -322,8 +326,8 @@ export async function runCpu(init: CpuInit, port: CpuPort): Promise<void> {
 		wasm_dump_stacktrace(buf: bigint, max: bigint): void {
 			const s = new TextEncoder().encode(new Error().stack ?? "");
 			const n = Math.min(s.length, Number(max) - 1);
-			u8().set(s.subarray(0, n), Number(buf));
-			u8()[Number(buf) + n] = 0;
+			ram.write(Number(buf), s.subarray(0, n));
+			ram.write(Number(buf) + n, Uint8Array.of(0));
 		},
 		// (JSPI) Park prev, run next, as on CPU 0 (kernel.ts), with this thread's stacks.
 		wasm_switch_to: new WebAssembly.Suspending((prev: bigint, next: bigint, isNew: unknown, prevDead: unknown) => {
@@ -346,7 +350,7 @@ export async function runCpu(init: CpuInit, port: CpuPort): Promise<void> {
 			return parked;
 		}),
 	};
-	const imports: Record<string, Record<string, unknown>> = { env: { memory }, unkernel, wasi_snapshot_preview1: wasi };
+	const imports: Record<string, Record<string, unknown>> = { env: { memory }, unkernel_banks: ram.imports, unkernel, wasi_snapshot_preview1: wasi };
 	for (const imp of WebAssembly.Module.imports(module)) {
 		const mod = (imports[imp.module] ??= {});
 		if (imp.name in mod) continue;

@@ -55,6 +55,8 @@
 // ENODEV) and the reverse (its kernel never registered a port).
 
 /** IRQ bit for every serial port (WASM_IRQ_SERIAL). */
+import { guestMemory } from "./guest-memory.ts";
+
 export const IRQ_SERIAL = 12;
 /** Ports the device offers at most, and by default. */
 export const SERIAL_MAX_PORTS = 4;
@@ -362,7 +364,7 @@ export class SerialDevice {
 	}
 
 	imports(): Record<string, unknown> {
-		const u8 = () => new Uint8Array(this.#memory().buffer);
+		const ram = () => guestMemory(this.#memory());
 		return {
 			wasm_driver_serial_init: (): number => {
 				this.probed = true;
@@ -421,7 +423,7 @@ export class SerialDevice {
 				}
 				if (n <= 0) return 0;
 				const at = Number(buf);
-				const data = u8().slice(at, at + n);
+				const data = ram().read(at, n).slice();
 				p.txOut += n;
 				this.stats.txBytes += n;
 				this.send({ op: "write", port: port >>> 0, data });
@@ -431,12 +433,12 @@ export class SerialDevice {
 				const p = this.#port(port);
 				const room = Math.max(0, max | 0);
 				if (!p || !room || !p.rx.length) return 0;
-				const mem = u8();
+				const mem = ram();
 				let at = Number(buf), n = 0;
 				while (n < room && p.rx.length) {
 					const c = p.rx[0]!;
 					const take = Math.min(room - n, c.length - p.rxOff);
-					mem.set(c.subarray(p.rxOff, p.rxOff + take), at);
+					mem.write(at, c.subarray(p.rxOff, p.rxOff + take));
 					at += take;
 					n += take;
 					p.rxOff += take;

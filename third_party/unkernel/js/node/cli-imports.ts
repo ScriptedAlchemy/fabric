@@ -8,6 +8,7 @@ export { BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, domCodeToLinux } from "../core/input.t
 export { KernelInstance, createKernelOn } from "../core/instance.ts";
 export { decodeSnapshot, encodeSnapshot } from "../core/snapshot.ts";
 export { bundledBoot, moduleIsMemory64 } from "../core/kernel.ts";
+export { loadKernelModule } from "../core/load.ts";
 export { smpKernelFromBundle } from "../core/kpatch.ts";
 export { NetStack } from "../core/net.ts";
 export { FakeSerialBackend } from "../core/serial.ts";

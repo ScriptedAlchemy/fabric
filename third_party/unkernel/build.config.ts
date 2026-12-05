@@ -44,7 +44,6 @@
 //                                 js/web/wasi.ts start it, in the Node entries and the web
 //                                 entry (WORKERS)
 
-import { realpathSync } from "node:fs";
 import { copyFile, readFile, readdir, stat } from "node:fs/promises";
 import { builtinModules, createRequire } from "node:module";
 import path from "node:path";
@@ -114,7 +113,7 @@ type Rolldown = (opts: Record<string, unknown>) => Promise<{
 	close(): Promise<void>;
 }>;
 async function loadRolldown(pkgDir: string): Promise<Rolldown> {
-	const obuild = realpathSync(path.join(pkgDir, "node_modules/obuild/package.json"));
+	const obuild = createRequire(path.join(pkgDir, "package.json")).resolve("obuild");
 	const mod = await import(pathToFileURL(createRequire(obuild).resolve("rolldown")).href) as { rolldown: Rolldown };
 	return mod.rolldown;
 }

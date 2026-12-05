@@ -35,6 +35,8 @@
 // where code is slow per instruction (`pages`, `symbols`, and the table
 // formatProfile() prints).
 
+import { guestMemory, type GuestMemory } from "./guest-memory.ts";
+
 /** CreateKernelOptions.profile. */
 export interface ProfileOptions {
 	/** Time samples per second and CPU (needs a shared memory: the SMP kernel). Default 1000; 0: none. */
@@ -194,8 +196,10 @@ export interface ProfileReport {
 
 /** What a sampler thread gets (Platform.spawnSampler). */
 export interface SamplerInit {
-	/** The kernel's shared memory. */
+	/** The first shared memory, also the entire memory of a single-bank guest. */
 	buffer: SharedArrayBuffer;
+	/** All RAM banks in physical address order when more than one is present. */
+	banks?: SharedArrayBuffer[];
 	/** Address of CPU 0's word (wasm_host_irqs), and of kw_prof.irq_word[] (the others' words, 0 until the kernel fills them). */
 	irq0: number;
 	words: number;
@@ -284,18 +288,24 @@ const byTime = <T extends { timeSamples: number; insnSamples: number }>(a: T, b:
 const hex = (v: bigint): string => `0x${v.toString(16)}`;
 const decoder = new TextDecoder();
 
+/** Profile counters in guest RAM are naturally aligned. */
+function profileWord(ram: GuestMemory, addr: number): Uint32Array {
+	const word = ram.read(addr, 4);
+	return new Uint32Array(word.buffer, word.byteOffset, 1);
+}
+
 /** The kernel's struct kw_prof, if it has one. */
 function profAddr(k: ProfiledKernel): number | undefined {
 	const g = k.exports?.kw_prof;
 	if (!(g instanceof WebAssembly.Global)) return undefined;
 	const addr = Number(g.value);
-	return new DataView(k.memory.buffer).getUint32(addr, true) === KW_PROF_VERSION ? addr : undefined;
+	return guestMemory(k.memory).data(addr, 4).getUint32(0, true) === KW_PROF_VERSION ? addr : undefined;
 }
 
 /** Turn the kernel's sampling off (a restored snapshot that was taken while profiling, booted without it). */
 export function profileOff(k: ProfiledKernel): void {
 	const addr = profAddr(k);
-	if (addr !== undefined) new DataView(k.memory.buffer).setUint32(addr + P_FLAGS, 0, true);
+	if (addr !== undefined) Atomics.store(profileWord(guestMemory(k.memory), addr + P_FLAGS), 0, 0);
 }
 
 export class Profiler {
@@ -347,19 +357,20 @@ export class Profiler {
 		}
 		this.k = k;
 		this.addr = addr;
-		const dv = new DataView(k.memory.buffer);
-		this.nr = dv.getUint32(addr + P_NR, true);
-		this.ringSize = dv.getUint32(addr + P_RING, true);
-		this.rec = dv.getUint32(addr + P_REC, true);
-		this.stride = dv.getUint32(addr + P_STRIDE, true);
-		this.rings = addr + dv.getUint32(addr + P_RINGS, true);
-		this.maxFiles = dv.getUint32(addr + P_MAX_FILES, true);
-		this.pathSize = dv.getUint32(addr + P_PATH_SIZE, true);
+		const ram = guestMemory(k.memory);
+		const dv = ram.data(addr, P_WORDS);
+		this.nr = dv.getUint32(P_NR, true);
+		this.ringSize = dv.getUint32(P_RING, true);
+		this.rec = dv.getUint32(P_REC, true);
+		this.stride = dv.getUint32(P_STRIDE, true);
+		this.rings = addr + dv.getUint32(P_RINGS, true);
+		this.maxFiles = dv.getUint32(P_MAX_FILES, true);
+		this.pathSize = dv.getUint32(P_PATH_SIZE, true);
 		const cpus = Math.min(k.cpus, this.nr);
 		for (let c = 0; c < this.nr; c++) {
 			const r = this.rings + c * this.stride;
-			dv.setUint32(r + R_TAIL, dv.getUint32(r + R_HEAD, true), true);
-			this.dropBase[c] = dv.getUint32(r + R_DROPPED, true);
+			Atomics.store(profileWord(ram, r + R_TAIL), 0, Atomics.load(profileWord(ram, r + R_HEAD), 0));
+			this.dropBase[c] = ram.data(r + R_DROPPED, 4).getUint32(0, true);
 		}
 		this.perCpu = Array.from({ length: cpus }, (_, cpu) => ({ cpu, ticks: 0, missed: 0, user: 0, kernel: 0, idle: 0, insns: 0, dropped: 0 }));
 		let flags = this.insns ? FLAG_INSNS : 0;
@@ -375,8 +386,10 @@ export class Profiler {
 			this.ctl = new Int32Array(ctl);
 			try {
 				this.sampler = spawnSampler!({
-					buffer: k.memory.buffer as unknown as SharedArrayBuffer, irq0: k.irqAddr ?? 0, words: addr + P_WORDS,
-					cpus, bit: dv.getUint32(addr + P_BIT, true), periodMs: 1000 / this.hz, ctl,
+					buffer: k.memory.buffer as unknown as SharedArrayBuffer,
+					...(ram.banks.length > 1 && { banks: ram.banks.map(b => b.buffer as unknown as SharedArrayBuffer) }),
+					irq0: k.irqAddr ?? 0, words: addr + P_WORDS,
+					cpus, bit: dv.getUint32(P_BIT, true), periodMs: 1000 / this.hz, ctl,
 				});
 				flags |= FLAG_TIME;
 			} catch (e) {
@@ -385,8 +398,8 @@ export class Profiler {
 				this.ctl = null;
 			}
 		}
-		dv.setBigUint64(addr + P_PERIOD, BigInt(this.insns), true);
-		dv.setUint32(addr + P_FLAGS, flags, true);
+		ram.updateData(addr + P_PERIOD, 8, v => v.setBigUint64(0, BigInt(this.insns), true));
+		Atomics.store(profileWord(ram, addr + P_FLAGS), 0, flags);
 		this.t0 = performance.now();
 		this.timer = setInterval(() => this.drain(), DRAIN_MS);
 		(this.timer as { unref?: () => void }).unref?.();
@@ -408,50 +421,48 @@ export class Profiler {
 	drain(): void {
 		const k = this.k;
 		if (!k || this.tEnd) return;
-		const buf = k.memory.buffer;
-		const dv = new DataView(buf);
-		const i32 = k.sharedMemory ? new Int32Array(buf) : null;
-		const u8 = new Uint8Array(buf);
+		const ram = guestMemory(k.memory);
 		for (let c = 0; c < this.perCpu.length; c++) {
 			const r = this.rings + c * this.stride;
-			const head = (i32 ? Atomics.load(i32, (r + R_HEAD) >> 2) : dv.getUint32(r + R_HEAD, true)) >>> 0;
-			let tail = dv.getUint32(r + R_TAIL, true);
+			const head = Atomics.load(profileWord(ram, r + R_HEAD), 0);
+			const cursor = profileWord(ram, r + R_TAIL);
+			let tail = Atomics.load(cursor, 0);
 			if (head === tail) continue;
 			for (; tail !== head; tail = (tail + 1) >>> 0) {
 				const s = r + R_SAMPLES + (tail % this.ringSize) * this.rec;
-				this.add(dv, u8, s);
+				this.add(ram.read(s, this.rec));
 			}
-			if (i32) Atomics.store(i32, (r + R_TAIL) >> 2, tail | 0);
-			else dv.setUint32(r + R_TAIL, tail, true);
+			Atomics.store(cursor, 0, tail);
 		}
 	}
 
 	/** The path of file id `id` (1-based), reading the names the kernel wrote since the last call. */
-	pathOf(dv: DataView, u8: Uint8Array, id: number): string {
+	pathOf(id: number): string {
 		if (id > this.paths.length) {
-			const k = this.k!;
+			const ram = guestMemory(this.k!.memory);
 			const nrAt = this.addr + P_NR_FILES;
-			const n = Math.min(this.maxFiles, k.sharedMemory ? Atomics.load(new Int32Array(dv.buffer), nrAt >> 2) >>> 0 : dv.getUint32(nrAt, true));
+			const n = Math.min(this.maxFiles, Atomics.load(profileWord(ram, nrAt), 0));
 			// The kernel fills the address at boot, after attach().
-			const files = dv.getUint32(this.addr + P_FILES, true);
+			const files = ram.data(this.addr + P_FILES, 4).getUint32(0, true);
 			for (let i = this.paths.length; i < n && files; i++) {
 				const at = files + i * this.pathSize;
-				let end = at;
-				while (end < at + this.pathSize && u8[end] !== 0) end++;
-				this.paths.push(decoder.decode(u8.slice(at, end)));
+				const bytes = ram.read(at, this.pathSize);
+				const end = bytes.indexOf(0);
+				this.paths.push(decoder.decode(bytes.slice(0, end === -1 ? bytes.length : end)));
 			}
 		}
 		return this.paths[id - 1] ?? `[file ${id}]`;
 	}
 
-	add(dv: DataView, u8: Uint8Array, s: number): void {
-		const kind = dv.getUint8(s + S_KIND);
-		const cpu = this.perCpu[dv.getUint16(s + S_CPU, true)];
-		let end = s + S_COMM;
-		while (end < s + S_COMM + 16 && u8[end] !== 0) end++;
-		const comm = decoder.decode(u8.slice(s + S_COMM, end));
-		const pid = dv.getUint32(s + S_TGID, true) || dv.getUint32(s + S_PID, true);
-		const pc = dv.getBigUint64(s + S_PC, true);
+	add(u8: Uint8Array): void {
+		const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+		const kind = dv.getUint8(S_KIND);
+		const cpu = this.perCpu[dv.getUint16(S_CPU, true)];
+		let end = S_COMM;
+		while (end < S_COMM + 16 && u8[end] !== 0) end++;
+		const comm = decoder.decode(u8.slice(S_COMM, end));
+		const pid = dv.getUint32(S_TGID, true) || dv.getUint32(S_PID, true);
+		const pc = dv.getBigUint64(S_PC, true);
 		let c = this.commMap.get(comm);
 		if (!c) this.commMap.set(comm, c = { comm, user: 0, kernel: 0, idle: 0, insns: 0 });
 		if (kind === KIND_IDLE) {
@@ -467,9 +478,9 @@ export class Profiler {
 			row.time++;
 			c.user++;
 			if (cpu) cpu.user++;
-			const tier = dv.getUint8(s + S_TIER);
+			const tier = dv.getUint8(S_TIER);
 			row.tiers[tier < TIERS.length ? tier : 0]!++;
-			const block = dv.getBigUint64(s + S_BLOCK, true);
+			const block = dv.getBigUint64(S_BLOCK, true);
 			if (block) {
 				row.blocks.set(block, (row.blocks.get(block) ?? 0) + 1);
 				at = block;
@@ -485,9 +496,9 @@ export class Profiler {
 			if (cpu) cpu.insns++;
 		} else return;
 		const user = kind === KIND_USER;
-		const tier = user ? Math.min(dv.getUint8(s + S_TIER), TIERS.length - 1) : 0;
+		const tier = user ? Math.min(dv.getUint8(S_TIER), TIERS.length - 1) : 0;
 		// What backs `at` (the kernel looked up block if set, else pc: the same address).
-		const file = dv.getUint32(s + S_FILE, true);
+		const file = dv.getUint32(S_FILE, true);
 		let path: string, off: bigint, proc: number | undefined;
 		if (file === FILE_ANON || file === FILE_FULL || file === FILE_UNKNOWN) {
 			path = file === FILE_ANON ? PROFILE_ANON : PROFILE_UNKNOWN;
@@ -497,8 +508,8 @@ export class Profiler {
 			else if (file === FILE_FULL) this.where.noName++;
 			else this.where.unknown++;
 		} else {
-			path = this.pathOf(dv, u8, file);
-			off = dv.getBigUint64(s + S_OFF, true);
+			path = this.pathOf(file);
+			off = dv.getBigUint64(S_OFF, true);
 			this.where.file++;
 		}
 		const where = proc === undefined ? path : `${path}\0${proc}`;
@@ -525,8 +536,8 @@ export class Profiler {
 			}
 		}
 		if (k) {
-			const dv = new DataView(k.memory.buffer);
-			for (const c of this.perCpu) c.dropped = (dv.getUint32(this.rings + c.cpu * this.stride + R_DROPPED, true) - (this.dropBase[c.cpu] ?? 0)) >>> 0;
+			const ram = guestMemory(k.memory);
+			for (const c of this.perCpu) c.dropped = (ram.data(this.rings + c.cpu * this.stride + R_DROPPED, 4).getUint32(0, true) - (this.dropBase[c.cpu] ?? 0)) >>> 0;
 		}
 		const sum = (f: keyof ProfileCpu) => this.perCpu.reduce((a, c) => a + c[f], 0);
 		const rows: ProfileRow[] = [...this.rowMap.values()].map((r) => {
@@ -554,8 +565,7 @@ export class Profiler {
 		const files: ProfileFile[] = [...this.fileMap.values()].map((a) => ({ path: a.path, processes: procs(a), timeSamples: a.time, insnSamples: a.insns })).sort(byTime);
 		let named = this.paths.length;
 		if (k) {
-			const dv = new DataView(k.memory.buffer);
-			named = Math.min(this.maxFiles, dv.getUint32(this.addr + P_NR_FILES, true));
+			named = Math.min(this.maxFiles, guestMemory(k.memory).data(this.addr + P_NR_FILES, 4).getUint32(0, true));
 		}
 		return {
 			version: 2,

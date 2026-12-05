@@ -159,5 +159,8 @@ grep "^CONFIG_NR_CPUS=" vendor/build/kernel-smp/.config
 node kernel/tools/bundle.mjs vendor/build/kernel/vmlinux32.wasm /out/userland/initrd.cpio.gz \
   -o /out/unkernel.wasm --smp-cpus "$(sed -n "s/^CONFIG_NR_CPUS=//p" vendor/build/kernel-smp/.config)" --cmdline "$(cat /out/userland/cmdline.txt)" \
   --datadisk /out/userland/kwdata.kwsparse.gz --smp vendor/build/kernel-smp/vmlinux32.wasm
+node kernel/tools/bundle.mjs vendor/build/kernel-smp/vmlinux /out/userland/initrd.cpio.gz \
+  -o /out/unkernel-memory64.wasm --smp-cpus "$(sed -n "s/^CONFIG_NR_CPUS=//p" vendor/build/kernel-smp/.config)" \
+  --cmdline "$(cat /out/userland/cmdline.txt)" --datadisk /out/userland/kwdata.kwsparse.gz
 '
 echo "Built $out/$output"

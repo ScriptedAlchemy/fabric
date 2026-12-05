@@ -7,6 +7,8 @@
 // gunzipped on the way (DecompressionStream), told by gzip's magic, not by
 // the name or the headers.
 
+import { bankModuleBytes } from "./bank-transform.ts";
+import { bankPages } from "./guest-memory.ts";
 import { smpKernelFromBundle } from "./kpatch.ts";
 
 /** A kernel: a compiled module, its bytes, a Response, or a URL to fetch (a file path or file: URL on Node). */
@@ -43,6 +45,10 @@ export interface LoadOptions {
 	 * without one, or a compiled Module, is used as it is.
 	 */
 	smp?: boolean;
+	/** Guest RAM to address, in MiB. Above 16 GiB the module imports multiple memory64 banks. */
+	memoryMiB?: number;
+	/** Keep bytecode to compile another layout when an explicit RAM fallback is configured. */
+	retainBankSource?: boolean;
 }
 
 /** Why loading or booting failed: the step that failed. */
@@ -202,12 +208,28 @@ export async function loadBytes(src: BytesSource, opts: LoadOptions = {}): Promi
 	return download(src, opts);
 }
 
+/** Source of a banked module, retained when an allocation fallback may need another layout. */
+export const bankFallbackSource = new WeakMap<WebAssembly.Module, Uint8Array>();
+
+export function checkKernelBanks(module: WebAssembly.Module, pages: readonly number[]): void {
+	const section = WebAssembly.Module.customSections(module, "unkernel.banks")[0];
+	const sizes = section && new DataView(section);
+	if (!sizes && pages.length === 1) return;
+	if (!sizes || sizes.byteLength !== pages.length * 4 || pages.some((p, i) => p !== sizes.getUint32(i * 4, true))) {
+		throw new BootError("compile", "Compiled kernel has a different RAM bank layout. Supply kernel bytes, or compile it with loadKernelModule(source, { memoryMiB }).");
+	}
+}
+
 /**
  * Compile a kernel from any KernelSource. URLs and Responses are compiled
  * while they download (WebAssembly.compileStreaming) when the engine has it.
  */
 export async function loadKernelModule(src: KernelSource, opts: LoadOptions = {}): Promise<WebAssembly.Module> {
-	if (src instanceof WebAssembly.Module) return src;
+	const pages = bankPages(opts.memoryMiB ?? 2048);
+	if (src instanceof WebAssembly.Module) {
+		if (opts.memoryMiB !== undefined) checkKernelBanks(src, pages);
+		return src;
+	}
 	const compile = async (bytes: Uint8Array) => {
 		try {
 			bytes = await gunzipBytes(bytes);
@@ -222,7 +244,10 @@ export async function loadKernelModule(src: KernelSource, opts: LoadOptions = {}
 			}
 		}
 		try {
-			return await WebAssembly.compile(bytes as Uint8Array<ArrayBuffer>);
+			if (pages.length === 1) return await WebAssembly.compile(bytes as Uint8Array<ArrayBuffer>);
+			const module = await WebAssembly.compile(bankModuleBytes(bytes, pages));
+			if (opts.retainBankSource) bankFallbackSource.set(module, new Uint8Array(bytes));
+			return module;
 		} catch (e) {
 			throw new BootError("compile", `Compiling the kernel failed: ${(e as Error).message}`, { cause: e });
 		}
@@ -237,7 +262,7 @@ export async function loadKernelModule(src: KernelSource, opts: LoadOptions = {}
 		r = src;
 	}
 	const url = r.url || (isLocation(src) ? String(src) : "");
-	if (opts.smp || typeof WebAssembly.compileStreaming !== "function" || !r.body) return compile(await readResponse(r, url, { ...opts, what: "kernel" }));
+	if (pages.length > 1 || opts.smp || typeof WebAssembly.compileStreaming !== "function" || !r.body) return compile(await readResponse(r, url, { ...opts, what: "kernel" }));
 	// Progress counts the bytes as they arrive (a .wasm.gz's, against its Content-Length).
 	const [counted, readError] = withProgress(r, url, { ...opts, what: "kernel" });
 	try {

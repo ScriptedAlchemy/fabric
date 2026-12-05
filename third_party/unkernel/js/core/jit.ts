@@ -60,6 +60,9 @@
 // compiles are refused (-1, kwemu interprets those blocks) while
 // RETAINED_LIMIT freed modules are uncollected.
 
+import { bankModuleBytes } from "./bank-transform.ts";
+import { guestMemory } from "./guest-memory.ts";
+
 /** JIT counters of one kernel (Kernel.jit.stats). */
 export interface JitStats {
 	/** The host offers the JIT (KernelConfig.jit, and the engine can compile synchronously). */
@@ -366,10 +369,13 @@ export class JitHost {
 		// The emit buffer (32 KiB) is free between compiles: copy the
 		// counters (10152 bytes) into it, then read them.
 		this.#debugStats(cpu, BigInt(this.#buf));
-		const v = new DataView(this.#opts.memory().buffer);
+		const ram = guestMemory(this.#opts.memory());
+		const counts = ram.read(this.#buf, KWEMU_STATS_WORDS * 8);
+		const v = new DataView(counts.buffer, counts.byteOffset);
 		const words: number[] = [];
-		for (let i = 0; i < KWEMU_STATS_WORDS; i++) words.push(Number(v.getBigUint64(this.#buf + 8 * i, true)));
-		return { icount: Number(v.getBigUint64(Number(cpu) + KW_CPU_ICOUNT, true)), words };
+		for (let i = 0; i < KWEMU_STATS_WORDS; i++) words.push(Number(v.getBigUint64(8 * i, true)));
+		const count = ram.read(Number(cpu) + KW_CPU_ICOUNT, 8);
+		return { icount: Number(new DataView(count.buffer, count.byteOffset, 8).getBigUint64(0, true)), words };
 	}
 
 	/** The three `unkernel` imports. */
@@ -417,13 +423,15 @@ export class JitHost {
 			const p = Number(ptr), n = Number(len);
 			this.#buf ??= p;
 			const mem = this.#opts.memory();
-			if (!(n > 0 && n <= MAX_MODULE && p >= 0 && p + n <= mem.buffer.byteLength)) throw new Error(`bad module range ${p}+${n}`);
+			const ram = guestMemory(mem);
+			if (!(n > 0 && n <= MAX_MODULE && p >= 0 && p + n <= ram.byteLength)) throw new Error(`bad module range ${p}+${n}`);
 			// The Module constructor copies the bytes, so a view into the
 			// kernel's memory is enough, unless the memory is shared (the JS
 			// API takes no shared views; V8 accepts them, others need not).
-			const view = new Uint8Array(mem.buffer, p, n);
-			const module = new WebAssembly.Module(mem.buffer instanceof ArrayBuffer ? view : view.slice());
-			const f = new WebAssembly.Instance(module, { env: { memory: mem, table: table as unknown as WebAssembly.Table } }).exports.f;
+			const view = ram.read(p, n);
+			const bytes = ram.banks.length > 1 ? bankModuleBytes(view, ram.pages) : mem.buffer instanceof ArrayBuffer ? view : view.slice();
+			const module = new WebAssembly.Module(bytes as Uint8Array<ArrayBuffer>);
+			const f = new WebAssembly.Instance(module, { unkernel_banks: ram.imports, env: { memory: mem, table: table as unknown as WebAssembly.Table } }).exports.f;
 			if (typeof f !== "function") throw new Error("the module exports no function f");
 			// cpu = 0: f returns at once, after V8 has compiled it (flags bit 0).
 			if (flags & WARM) (f as (x: bigint, cpu: bigint, irqp: bigint, jl: bigint) => bigint)(0n, 0n, 0n, 0n);

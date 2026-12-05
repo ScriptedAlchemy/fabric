@@ -21,6 +21,8 @@
 // with keys or buttons still down, they are released, so the kernel's key
 // state never sticks. No import suspends.
 
+import { guestMemory } from "./guest-memory.ts";
+
 export const EV_SYN = 0;
 export const EV_KEY = 1;
 export const EV_REL = 2;
@@ -284,15 +286,16 @@ export class InputHost implements Evdev {
 			wasm_driver_input_read: (buf: bigint, max: bigint): bigint => {
 				const n = Math.min(Number(max), this.#queue.length / 4);
 				if (!n) return 0n;
-				const dv = new DataView(this.#memory().buffer, Number(buf), n * 12);
 				const q = this.#queue;
-				for (let i = 0; i < n; i++) {
-					dv.setUint16(i * 12, q[i * 4]!, true);
-					dv.setUint16(i * 12 + 2, q[i * 4 + 1]!, true);
-					dv.setUint16(i * 12 + 4, q[i * 4 + 2]!, true);
-					dv.setUint16(i * 12 + 6, 0, true);
-					dv.setInt32(i * 12 + 8, q[i * 4 + 3]!, true);
-				}
+				guestMemory(this.#memory()).updateData(Number(buf), n * 12, dv => {
+					for (let i = 0; i < n; i++) {
+						dv.setUint16(i * 12, q[i * 4]!, true);
+						dv.setUint16(i * 12 + 2, q[i * 4 + 1]!, true);
+						dv.setUint16(i * 12 + 4, q[i * 4 + 2]!, true);
+						dv.setUint16(i * 12 + 6, 0, true);
+						dv.setInt32(i * 12 + 8, q[i * 4 + 3]!, true);
+					}
+				});
 				q.splice(0, n * 4);
 				this.stats.delivered += n;
 				return BigInt(n);

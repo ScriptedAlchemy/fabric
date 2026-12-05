@@ -28,6 +28,8 @@
 // kwfb takes it at the next first open.
 
 /** DRM fourcc of XRGB8888 ("XR24"): 32-bit pixels, little endian B, G, R, X. */
+import { guestMemory } from "./guest-memory.ts";
+
 export const FOURCC_XRGB8888 = 0x34325258;
 const ENODEV = 19;
 
@@ -197,7 +199,7 @@ export class DisplayHost {
 				if (addr) {
 					const mode = { width: width >>> 0, height: height >>> 0, stride: stride >>> 0, format: format >>> 0 };
 					if (mode.format !== FOURCC_XRGB8888 || mode.stride < mode.width * 4 || addr % 4 ||
-						addr + mode.stride * mode.height > this.#memory().buffer.byteLength) {
+						addr + mode.stride * mode.height > guestMemory(this.#memory()).byteLength) {
 						this.#log(`[display] unusable framebuffer at 0x${addr.toString(16)}: ${JSON.stringify(mode)}`);
 						return 0;
 					}
@@ -236,7 +238,7 @@ export class DisplayHost {
 	}
 
 	/**
-	 * The pixels shown, in place (no copy): `mode.height` rows of
+	 * The pixels shown (copied if the framebuffer straddles RAM banks): `mode.height` rows of
 	 * `mode.stride` bytes, XRGB8888 (kwfb's in the guest's memory, or the
 	 * scanout's host copy). Null while nothing is shown. Valid only until
 	 * the kernel runs again (the program may close the device and the
@@ -246,7 +248,7 @@ export class DisplayHost {
 		if (this.#source) return this.#source.pixels();
 		const m = this.#fbMode;
 		if (!m || !this.addr) return null;
-		return new Uint8Array(this.#memory().buffer, this.addr, m.stride * m.height);
+		return guestMemory(this.#memory()).read(this.addr, m.stride * m.height);
 	}
 
 	/**

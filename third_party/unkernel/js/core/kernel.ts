@@ -45,6 +45,8 @@ import { ShmDevice } from "./shm.ts";
 import { IRQ_SERIAL, SerialDevice, type SerialDown } from "./serial.ts";
 import { BluetoothDevice, IRQ_BT, type BtDown } from "./bluetooth.ts";
 import { IRQ_USB, UsbDevice } from "./usb.ts";
+import { bankFallbackSource, checkKernelBanks, loadKernelModule } from "./load.ts";
+import { bankPages, guestMemory, registerMemoryBanks, type GuestMemory } from "./guest-memory.ts";
 import { HOLD_CLOCK_LAG_MS, SNAPSHOT_COMMIT_TIMEOUT_MS, SnapshotCommitError, awakeTimeout, copySnapshotMemory, restoreSnapshotMemory, snapshotCpuMismatch, snapshotDeviceMismatch, snapshotDiskMismatch, type DeviceSnapshots, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
 import { SMP_PATCH_SECTION } from "./kpatch.ts";
 import { VirtioHost } from "./virtio.ts";
@@ -88,14 +90,15 @@ interface SnapshotWaiter {
 	hold?: SnapshotOptions["hold"];
 }
 
+/** The global physical page address. For multi-bank guests, ram supplies reads and writes at that address. */
+export type UserPageGrant = (linearPageBase: number, access: 0 | 1 | 2, memory: WebAssembly.Memory, ram: GuestMemory) => boolean | Promise<boolean>;
+
 /**
  * How a kernel run ended: "halt" (orderly power-off/reboot: code 0 power
  * off, 1 halt, 2 restart), "panic" (code 253), "trap" (a wasm trap or JS
  * exception inside the kernel, code 254, `error` holds it), "fatal" (a host
  * runtime invariant broke, code 255) or "stopped" (Kernel.stop()).
  */
-export type UserPageGrant = (linearPageBase: number, access: 0 | 1 | 2, memory: WebAssembly.Memory) => boolean | Promise<boolean>;
-
 export type ExitKind = "halt" | "panic" | "trap" | "fatal" | "stopped";
 
 export interface ExitResult {
@@ -414,7 +417,10 @@ export class Kernel {
 	bluetooth: BluetoothDevice;
 	/** kwusb's kernel end (usb.ts): the URBs in flight, their completions and the port status; the devices are UsbHost's. */
 	usb: UsbDevice;
+	/** The original env.memory import (bank zero). ram addresses the whole guest. */
 	memory!: WebAssembly.Memory;
+	get ram(): GuestMemory { return guestMemory(this.memory); }
+	get memoryBanks(): readonly WebAssembly.Memory[] { return this.ram.banks; }
 	memory64 = false;
 	/** The module imports a shared memory (a kernel linked with --shared-memory). */
 	sharedMemory = false;
@@ -659,7 +665,7 @@ export class Kernel {
 		let ep: CpuEndpoint;
 		try {
 			ep = spawn({
-				cpu, idle, module: this.opts.module, memory: this.memory, cpus: this.cpus,
+				cpu, idle, module: this.opts.module, memory: this.memory, ...(this.memoryBanks.length > 1 ? { memoryBanks: [...this.memoryBanks] } : {}), cpus: this.cpus,
 				initFlag: flag instanceof WebAssembly.Global ? Number(flag.value) : 0,
 				irqWord0: this.irqAddr ?? 0,
 				epochMs: performance.timeOrigin - this.wasi.monoOffset, clock: this.sharedClock(),
@@ -792,39 +798,40 @@ export class Kernel {
 				const net = k.opts.net;
 				if (!net) return -1n;
 				k.netMac = (net.mac ?? new Uint8Array(6)).slice(0, 6);
-				k.u8().set(k.netMac, Number(mac));
+				k.ram.write(Number(mac), k.netMac);
 				net.attach?.(k);
 				return 0n;
 			},
 			wasm_driver_net_send(buf: bigint, len: bigint): bigint {
 				const p = Number(buf);
-				k.opts.net?.send(k.u8().slice(p, p + Number(len)));
+				k.opts.net?.send(k.ram.read(p, Number(len)).slice());
 				return len;
 			},
 			wasm_driver_net_rx_len: (): bigint => BigInt(k.netRx.length ? k.netRx[0]!.length : 0),
 			wasm_driver_net_recv(buf: bigint, max: bigint): bigint {
 				const f = k.netRx.shift();
 				if (!f) return 0n;
-				if (buf) k.u8().set(f.subarray(0, Number(max)), Number(buf));
+				if (buf) k.ram.write(Number(buf), f.subarray(0, Number(max)));
 				return BigInt(f.length);
 			},
 		};
 	}
 
+	/** Legacy byte view of env.memory (bank zero). */
 	u8(): Uint8Array {
 		return new Uint8Array(this.memory.buffer);
 	}
 
+	/** Legacy DataView of env.memory (bank zero). */
 	dv(): DataView {
 		return new DataView(this.memory.buffer);
 	}
 
 	cstr(ptr: number | bigint, max = 4096): string {
-		const u8 = this.u8();
 		const p = Number(ptr);
-		let end = p;
-		while (end < p + max && u8[end] !== 0) end++;
-		return textDecoder.decode(u8.slice(p, end)); // a copy: TextDecoder may refuse a shared memory's view
+		const u8 = this.ram.read(p, Math.min(max, this.ram.byteLength - p));
+		const end = u8.indexOf(0);
+		return textDecoder.decode(u8.slice(0, end < 0 ? u8.length : end)); // a copy: TextDecoder may refuse a shared memory's view
 	}
 
 	fatal(msg: string): void {
@@ -959,11 +966,11 @@ export class Kernel {
 		// Overwrites the data segments that instantiation applied; the
 		// kernel then enters at kw_resume, never at _start.
 		const end = this.exports._end;
-		restoreSnapshotMemory(this.u8(), s.memory, end instanceof WebAssembly.Global ? Number(end.value) : undefined);
+		restoreSnapshotMemory(this.ram, s.memory, end instanceof WebAssembly.Global ? Number(end.value) : undefined);
 		// Requests raised before the snapshot are gone; a console of another
 		// size makes hvc_wasm read the new one.
 		const resized = !!this.consoleSize && this.consoleSize !== s.consoleSize;
-		this.dv().setUint32(this.irqAddr!, resized ? 1 << IRQ_CONSOLE : 0, true);
+		this.ram.updateData(this.irqAddr!, 4, dv => dv.setUint32(0, resized ? 1 << IRQ_CONSOLE : 0, true));
 		if (!this.consoleSize) this.consoleSize = s.consoleSize;
 		this.wasi.monoOffset = s.monotonicMs - performance.now();
 		this.restoreDevices(s.devices ?? {});
@@ -1039,6 +1046,15 @@ export class Kernel {
 			w.reject(new Error(`snapshot: ${busy.join(", ")} in flight`));
 			return -EBUSY;
 		}
+		let copy: ReturnType<typeof copySnapshotMemory>;
+		try {
+			const bits = Number(freeBits ?? 0);
+			const free = bits ? this.ram.read(Number(freeMap), Math.ceil(bits / 8)) : null;
+			copy = copySnapshotMemory(this.ram, free, bits);
+		} catch (e) {
+			w.reject(e instanceof Error ? e : new Error(String(e)));
+			return -EBUSY;
+		}
 		// The disks' content at this point (no request in flight) becomes
 		// durable; their next writes start a new generation.
 		const sealed: Array<{ state: DiskSnapshotState; done: Promise<void> }> = [];
@@ -1053,7 +1069,7 @@ export class Kernel {
 		pending.reduce((off, c) => (input.set(c, off), off + c.length), 0);
 		const snap: KernelSnapshot = {
 			version: 1, fingerprint: this.fingerprint, cpus: this.cpus, memory64: this.memory64,
-			...copySnapshotMemory(this.u8(), freeBits ? this.u8().subarray(Number(freeMap), Number(freeMap) + Math.ceil(Number(freeBits) / 8)) : null, Number(freeBits ?? 0)),
+			...copy,
 			monotonicMs: this.wasi.monotonicMs(),
 			consoleSize: this.consoleSize, input, disks: sealed.map((s) => s.state),
 			devices: this.saveDevices(),
@@ -1162,8 +1178,8 @@ export class Kernel {
 			wasm_dump_stacktrace(buf: bigint, max: bigint): void {
 				const s = new TextEncoder().encode(new Error().stack ?? "");
 				const n = Math.min(s.length, Number(max) - 1);
-				k.u8().set(s.subarray(0, n), Number(buf));
-				k.u8()[Number(buf) + n] = 0;
+				k.ram.write(Number(buf), s.subarray(0, n));
+				k.ram.write(Number(buf) + n, Uint8Array.of(0));
 			},
 			wasm_driver_console_size: (): number => k.consoleSize,
 			// SMP (CONFIG_SMP kernels import these).
@@ -1230,13 +1246,14 @@ export class Kernel {
 				const check = (allowed: boolean) => {
 					if (allowed !== true) throw new Error(`User page grant denied at ${base} (access ${access})`);
 				};
-				const allowed = grant(Number(base), access, k.memory);
+				const allowed = grant(Number(base), access, k.memory, k.ram);
 				return typeof allowed === "boolean" ? check(allowed) : Promise.resolve(allowed).then(check);
 			});
 		}
 
 		const imports: Record<string, Record<string, unknown>> = {
 			env: { memory: this.memory },
+			unkernel_banks: this.ram.imports,
 			unkernel,
 			wasi_snapshot_preview1: this.wasi.imports(),
 		};
@@ -1271,6 +1288,15 @@ export class Kernel {
 			: new WebAssembly.Memory({ initial: pages, maximum: pages, shared });
 	}
 
+	/** Fixed memories for a kernel compiled with the same memoryMiB. Bank zero is env.memory. */
+	static newMemoryBanks({ memoryMiB, memory64, shared = false }: { memoryMiB: number; memory64: boolean; shared?: boolean }): WebAssembly.Memory[] {
+		const pages = bankPages(memoryMiB);
+		if (!memory64 && (pages.length > 1 || pages[0]! > 65536)) throw new RangeError("more than 4 GiB needs the wasm64 (memory64) kernel");
+		const banks = pages.map(p => Kernel.newMemory(p, memory64, shared));
+		registerMemoryBanks(banks);
+		return banks;
+	}
+
 	/**
 	 * Allocate the kernel's memory (fixed size: the kernel sizes RAM from it
 	 * once at boot). Tries memoryMiB, then each of opts.memoryFallbackMiB.
@@ -1278,16 +1304,16 @@ export class Kernel {
 	 * space than needed.
 	 */
 	allocateMemory(memoryMiB: number, initrdBytes: number): WebAssembly.Memory {
-		const want = [memoryMiB, ...(this.opts.memoryFallbackMiB ?? []).filter((m) => m < memoryMiB)];
+		// A precompiled banked module can change layout only if its bytecode is available.
+		const canResize = bankPages(memoryMiB).length === 1 || bankFallbackSource.has(this.opts.module);
+		const want = !canResize ? [memoryMiB] : [memoryMiB, ...(this.opts.memoryFallbackMiB ?? []).filter((m) => m < memoryMiB)];
 		const failures: string[] = [];
 		for (const mib of want) {
-			const pages = Math.ceil((mib * 1024 * 1024) / 65536);
 			try {
-				if (!this.memory64 && pages > 65536) throw new RangeError("more than 4 GiB needs the wasm64 (memory64) kernel");
-				const memory = Kernel.newMemory(pages, this.memory64, this.sharedMemory);
+				const [memory] = Kernel.newMemoryBanks({ memoryMiB: mib, memory64: this.memory64, shared: this.sharedMemory });
 				if (failures.length) this.log(`[host] allocated ${mib} MiB after failing: ${failures.join("; ")}`);
 				this.onStage("memory", { mib, requestedMiB: memoryMiB, failures, memory64: this.memory64 });
-				return memory;
+				return memory!;
 			} catch (e) {
 				failures.push(`${mib} MiB: ${(e as Error).message}`);
 				if (initrdBytes && mib * 1048576 < initrdBytes + 40 * 1048576) break;
@@ -1303,7 +1329,8 @@ export class Kernel {
 	 * halts; rejects if it cannot start (memory, instantiation, initrd size).
 	 */
 	async boot(): Promise<ExitResult> {
-		const { module, restore } = this.opts;
+		let module = this.opts.module;
+		const restore = this.opts.restore;
 		if (restore) {
 			// A disk that changed since the snapshot would not match the restored caches.
 			const why = snapshotCpuMismatch(restore, this.cpus, kernelCpuLimit(this.opts.module))
@@ -1313,6 +1340,10 @@ export class Kernel {
 			if (why) throw new Error(`snapshot: ${why}`);
 		}
 		const memoryMiB = restore ? restore.memory.byteLength / 1048576 : this.opts.memoryMiB ?? 2048;
+		const pages = bankPages(memoryMiB);
+		checkKernelBanks(module, pages);
+		if (pages.length > 1 && this.opts.shm)
+			throw new Error("kwshm cannot export banked guest RAM: this kernel supplies 32-bit physical page addresses");
 		const bundled = bundledBoot(module);
 		const initrd = restore ? null : this.opts.initrd === undefined ? bundled.initrd : this.opts.initrd;
 		const cmdline = this.opts.cmdline ?? bundled.cmdline ?? "";
@@ -1323,10 +1354,14 @@ export class Kernel {
 		this.sharedMemory = moduleIsSharedMemory(module);
 		if (restore) {
 			// No fallback sizes: the kernel sized RAM from this memory at boot.
-			this.memory = Kernel.newMemory(restore.memory.byteLength / 65536, this.memory64, this.sharedMemory);
+			this.memory = Kernel.newMemoryBanks({ memoryMiB, memory64: this.memory64, shared: this.sharedMemory })[0]!;
 			this.onStage("memory", { mib: memoryMiB, requestedMiB: memoryMiB, failures: [], memory64: this.memory64 });
 		} else {
 			this.memory = this.allocateMemory(memoryMiB, initrd?.length ?? 0);
+			if (pages.length > 1 && this.ram.byteLength / 65536 !== Math.ceil(memoryMiB * 16)) {
+				module = await loadKernelModule(bankFallbackSource.get(module)!, { memoryMiB: this.ram.byteLength / 1048576 });
+				this.opts.module = module;
+			}
 		}
 		// The kernel reads its command line (argv[1]) and initrd (/initrd in
 		// the preopened "/") through WASI (arch/wasm/kernel/wasi.c).
@@ -1348,7 +1383,7 @@ export class Kernel {
 				instance = await WebAssembly.instantiate(module, this.imports());
 			} catch (e) {
 				if (!(e instanceof WebAssembly.LinkError)) throw e;
-				const pages = this.memory.buffer.byteLength / 65536;
+				const mib = this.ram.byteLength / 1048576;
 				let memory64 = this.memory64, shared = this.sharedMemory;
 				if (!flippedShared && /\bshared\b/i.test(e.message)) {
 					flippedShared = true;
@@ -1358,7 +1393,7 @@ export class Kernel {
 					memory64 = !memory64;
 				} else throw e;
 				try {
-					this.memory = Kernel.newMemory(pages, memory64, shared);
+					this.memory = Kernel.newMemoryBanks({ memoryMiB: mib, memory64, shared })[0]!;
 				} catch {
 					throw e;
 				}
@@ -1383,7 +1418,7 @@ export class Kernel {
 		// The kernel copies the initrd into memory it allocates (top-down);
 		// refuse to boot early if that cannot leave the kernel 32 MiB.
 		if (initrd?.length) {
-			const memSize = this.memory.buffer.byteLength;
+			const memSize = this.ram.byteLength;
 			const start = Math.floor((memSize - initrd.length) / 4096) * 4096;
 			// _end (Linux's linker script); a kernel linked without one exports wasm-ld's __heap_base.
 			const kernelEnd = ex._end instanceof WebAssembly.Global ? addr("_end") : addr("__heap_base");

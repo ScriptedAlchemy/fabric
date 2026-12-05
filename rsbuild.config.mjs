@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { buildSdk } from "./scripts/build-sdk.mjs";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
@@ -29,6 +31,16 @@ const userPageGrants = WebAssembly.Module.imports(bundledModule).some(i => i.mod
 const hasSmpPatch = WebAssembly.Module.customSections(bundledModule, "unkernel.kernel.smp.kwpatch").length !== 0;
 const smpAssetName = hasSmpPatch ? "unkernel-smp.wasm.gz" : kernelAsset.to;
 const kernelAssets = [kernelAsset];
+const sdkDist = buildSdk(kernelFile);
+const companion = resolve("build/unkernel-memory64.wasm");
+let bankedImage = null;
+if (!process.env.UNKERNEL_KERNEL_FILE) {
+  if (!existsSync(companion)) throw new Error(`Missing ${companion}. Run scripts/build-kernel.sh to build the default kernel and its memory64 companion.`);
+  const bytes = readFileSync(companion);
+  const [limit] = WebAssembly.Module.customSections(new WebAssembly.Module(bytes), "unkernel.smp-cpus");
+  bankedImage = { name: "unkernel-memory64.wasm", digest: createHash("sha256").update(bytes).digest("hex"), cpus: new DataView(limit).getUint32(0, true) };
+  kernelAssets.push({ from: companion, to: bankedImage.name });
+}
 if (hasSmpPatch) {
   const { smpKernelFromBundle } = await import(pathToFileURL(join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/core.mjs")).href);
   kernelAssets.push({ from: kernelFile, to: smpAssetName, async transform(bytes) {
@@ -66,7 +78,7 @@ function remote(environment, target, exposes, extra = {}) {
 }
 
 export default defineConfig({
-  source: { entry: {}, define: { __UNKERNEL_BUNDLED_SMP_ASSET__: JSON.stringify(smpAssetName), __UNKERNEL_USER_PAGE_GRANTS__: JSON.stringify(userPageGrants), __UNKERNEL_PROVIDER_URL__: JSON.stringify(providerUrl ?? ""), __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit) } },
+  source: { entry: {}, define: { __UNKERNEL_BANKED_IMAGE__: JSON.stringify(bankedImage), __UNKERNEL_BUNDLED_SMP_ASSET__: JSON.stringify(smpAssetName), __UNKERNEL_USER_PAGE_GRANTS__: JSON.stringify(userPageGrants), __UNKERNEL_PROVIDER_URL__: JSON.stringify(providerUrl ?? ""), __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit) } },
   output: { cleanDistPath: !process.env.UNKERNEL_BUILD_DIR },
   server: { cors: { origin: /^https?:\/\/127\.0\.0\.1(:\d+)?$/ } },
   environments: {
@@ -74,7 +86,8 @@ export default defineConfig({
       resolve: {
         alias: {
           ...stateAlias,
-          "#unkernel-core": join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/core.mjs"),
+          "#unkernel-core": join(sdkDist, "_chunks/core.mjs"),
+          "#unkernel-banked": join(sdkDist, "node.mjs"),
           "#unkernel-platform": join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/node.mjs"),
           "#unkernel-fabric": resolve("federation/fabric/node.mjs"),
         },
@@ -98,7 +111,7 @@ export default defineConfig({
       performance: { chunkSplit: { strategy: "all-in-one" } },
     },
     web: {
-      resolve: { alias: { ...stateAlias, "#unkernel-fabric": resolve("federation/fabric/web.mjs") } },
+      resolve: { alias: { ...stateAlias, "#unkernel-banked": join(sdkDist, "web.mjs"), "#unkernel-fabric": resolve("federation/fabric/web.mjs") } },
       // An ES module container: standard consumers import() it and preload its
       // module chunks with modulepreload, each resolved from the entry's URL.
       plugins: [remote("web", "web", { "./persistentOwnershipModel": "./federation/browser-ownership-model.mjs" },
@@ -133,10 +146,10 @@ export default defineConfig({
         parser: { importDynamic: false },
       });
       config.module.rules.push({
-        test: /unkernel[\\/]dist[\\/](node|web)\.mjs$/,
+        test: /(?:unkernel|sdk-[^/\\]+)[\\/]dist[\\/](node|web)\.mjs$/,
         parser: { url: false },
       }, {
-        test: /unkernel[\\/]dist[\\/]_chunks[\\/]core\.mjs$/,
+        test: /(?:unkernel|sdk-[^/\\]+)[\\/]dist[\\/]_chunks[\\/]core\.mjs$/,
         parser: { importDynamic: false },
       });
     },

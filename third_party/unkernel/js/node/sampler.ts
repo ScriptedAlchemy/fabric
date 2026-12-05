@@ -12,8 +12,11 @@ import type { SamplerHandle, SamplerInit } from "../core/profile.ts";
 
 const SAMPLER = `"use strict";
 const { workerData: d } = require("node:worker_threads");
-const mem = new Int32Array(d.buffer), ctl = new Int32Array(d.ctl);
-const n = d.cpus, bit = 1 << d.bit, words = d.words >> 2;
+const banks = (d.banks || [d.buffer]).map(buffer => new Int32Array(buffer));
+const stride = banks[0].byteLength, ctl = new Int32Array(d.ctl);
+const n = d.cpus, bit = 1 << d.bit;
+const bank = address => banks[Math.floor(address / stride)];
+const word = address => (address % stride) / 4;
 let next = performance.now();
 for (;;) {
 	next += d.periodMs;
@@ -22,10 +25,11 @@ for (;;) {
 	if (wait > 0) Atomics.wait(ctl, 0, 0, wait);
 	if (Atomics.load(ctl, 0)) break;
 	for (let c = 0; c < n; c++) {
-		const w = c === 0 ? d.irq0 : Atomics.load(mem, words + c) >>> 0;
+		const at = d.words + c * 4;
+		const w = c === 0 ? d.irq0 : Atomics.load(bank(at), word(at)) >>> 0;
 		if (!w) continue;
 		Atomics.add(ctl, 1 + c, 1);
-		if (Atomics.or(mem, w >> 2, bit) & bit) Atomics.add(ctl, 1 + n + c, 1);
+		if (Atomics.or(bank(w), word(w), bit) & bit) Atomics.add(ctl, 1 + n + c, 1);
 	}
 }
 `;

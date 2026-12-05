@@ -77,6 +77,8 @@
 // restore notifier gives back every URB with -ESHUTDOWN too).
 
 /** IRQ bit for the controller (WASM_IRQ_USB). */
+import { guestMemory, type GuestMemory } from "./guest-memory.ts";
+
 export const IRQ_USB = 13;
 /** Ports the controller offers at most; and by default. */
 export const USB_MAX_PORTS = 8;
@@ -445,18 +447,14 @@ export class UsbDevice {
 		if (this.#done.push(c) === 1) this.#raise();
 	}
 
-	#u8(): Uint8Array {
-		return new Uint8Array(this.#memory().buffer);
-	}
-
 	/** Copy `src` into the transfer's buffer at logical offset `at`, across its segments. */
-	#scatter(mem: Uint8Array, x: KXfer, at: number, src: Uint8Array): void {
+	#scatter(mem: GuestMemory, x: KXfer, at: number, src: Uint8Array): void {
 		let off = 0;
 		for (const [addr, len] of x.segs) {
 			if (at < off + len && src.length) {
 				const into = at - off;
 				const n = Math.min(len - into, src.length);
-				mem.set(src.subarray(0, n), addr + into);
+				mem.write(addr + into, src.subarray(0, n));
 				src = src.subarray(n);
 				at += n;
 			}
@@ -491,9 +489,9 @@ export class UsbDevice {
 				return this.end?.portOp(slot >>> 0, op >>> 0) ?? -ENODEV;
 			},
 			wasm_driver_usb_submit: (ptr: number | bigint): number => {
-				const mem = this.#u8();
+				const mem = guestMemory(this.#memory());
 				const at = Number(ptr);
-				const dv = new DataView(mem.buffer, at, USB_XFER_SIZE);
+				const dv = mem.data(at, USB_XFER_SIZE);
 				const id = dv.getUint32(0, true), slot = dv.getUint8(4);
 				const s = this.#slots[slot];
 				if (!s || slot >= this.ports || !s.connected || !this.end) return -ENODEV;
@@ -502,7 +500,7 @@ export class UsbDevice {
 				const segs: Array<[number, number]> = [];
 				let total = 0;
 				if (nseg > 0) {
-					const sv = new DataView(mem.buffer, at + USB_XFER_SIZE, nseg * USB_SEG_SIZE);
+					const sv = mem.data(at + USB_XFER_SIZE, nseg * USB_SEG_SIZE);
 					for (let i = 0; i < nseg; i++) {
 						const a = Number(sv.getBigUint64(i * USB_SEG_SIZE, true)), l = sv.getUint32(i * USB_SEG_SIZE + 8, true);
 						segs.push([a, l]);
@@ -516,10 +514,10 @@ export class UsbDevice {
 				if (type === USB_XFER_CONTROL) {
 					const setup = Number(dv.getBigUint64(32, true));
 					if (!setup) return -EINVAL;
-					x.setup = mem.slice(setup, setup + 8);
+					x.setup = mem.read(setup, 8).slice();
 				}
 				if (npackets) {
-					const pv = new DataView(mem.buffer, iso, npackets * 16);
+					const pv = mem.data(iso, npackets * 16);
 					x.packets = [];
 					for (let i = 0; i < npackets; i++) x.packets.push({ offset: pv.getUint32(i * 16, true), length: pv.getUint32(i * 16 + 4, true) });
 				}
@@ -530,7 +528,7 @@ export class UsbDevice {
 					let n = 0;
 					for (const [a, l] of segs) {
 						const take = Math.min(l, length - n);
-						data.set(mem.subarray(a, a + take), n);
+						data.set(mem.read(a, take), n);
 						n += take;
 						if (n >= length) break;
 					}
@@ -556,10 +554,9 @@ export class UsbDevice {
 			},
 			wasm_driver_usb_reap: (ptr: number | bigint, max: number): number => {
 				if (!this.#done.length) return 0;
-				const mem = this.#u8();
+				const mem = guestMemory(this.#memory());
 				const at = Number(ptr);
 				const n = Math.min(max >>> 0, this.#done.length);
-				const dv = new DataView(mem.buffer, at, n * USB_DONE_SIZE);
 				const batch = this.#done.splice(0, n);
 				for (let i = 0; i < batch.length; i++) {
 					const c = batch[i]!;
@@ -567,17 +564,20 @@ export class UsbDevice {
 					this.#xfers.delete(c.id);
 					let actual = 0, errors = 0;
 					if (x.npackets && c.packets) {
-						const pv = new DataView(mem.buffer, x.iso, x.npackets * 16);
 						for (let p = 0; p < x.npackets; p++) {
 							const r = c.packets[p];
-							const offset = pv.getUint32(p * 16, true), want = pv.getUint32(p * 16 + 4, true);
+							const packet = x.iso + p * 16;
+							const pv = mem.data(packet, 8);
+							const offset = pv.getUint32(0, true), want = pv.getUint32(4, true);
 							let got = Math.min(r?.actual ?? 0, want);
 							if (r?.data && got) {
 								got = Math.min(got, r.data.length);
 								this.#scatter(mem, x, offset, r.data.subarray(0, got));
 							}
-							pv.setUint32(p * 16 + 8, got, true);
-							pv.setInt32(p * 16 + 12, r ? r.status : -EPROTO, true);
+							mem.updateData(packet + 8, 8, result => {
+								result.setUint32(0, got, true);
+								result.setInt32(4, r ? r.status : -EPROTO, true);
+							});
 							if (!r || r.status) errors++;
 							actual += got;
 						}
@@ -589,10 +589,12 @@ export class UsbDevice {
 							this.stats.bytesIn += actual;
 						}
 					}
-					dv.setUint32(i * USB_DONE_SIZE, c.id, true);
-					dv.setInt32(i * USB_DONE_SIZE + 4, c.status, true);
-					dv.setUint32(i * USB_DONE_SIZE + 8, actual, true);
-					dv.setUint32(i * USB_DONE_SIZE + 12, errors, true);
+					mem.updateData(at + i * USB_DONE_SIZE, USB_DONE_SIZE, dv => {
+						dv.setUint32(0, c.id, true);
+						dv.setInt32(4, c.status, true);
+						dv.setUint32(8, actual, true);
+						dv.setUint32(12, errors, true);
+					});
 					this.stats.completed++;
 				}
 				return n;

@@ -16,6 +16,7 @@
 // terminal sessions (tty.ts) do: the guest keeps them through that reset,
 // and the snapshot lists them (`ttys`) for attach().
 
+import type { GuestMemory } from "./guest-memory.ts";
 import type { BlockDevice, DiskSnapshotState } from "./block.ts";
 import type { CameraSnapshot } from "./camera.ts";
 import { MAX_CPUS } from "./cpu.ts";
@@ -328,10 +329,20 @@ export function snapshotTransfer(m: Uint8Array): ArrayBuffer[] {
 	return m.buffer instanceof ArrayBuffer ? [m.buffer] : [];
 }
 
-/** A snapshot to post to another thread: with its used chunks, which receivedSnapshot() takes back. */
+interface PostedSnapshot extends KernelSnapshot {
+	usedChunks?: Uint8Array;
+	memoryRange?: { offset: number; length: number };
+}
+
+/** Preserve the occupied chunks and any view offsets or lengths the engine's structured clone truncates to u32. */
 export function sentSnapshot(s: KernelSnapshot): KernelSnapshot {
-	const used = usedOf(s.memory);
-	return used ? { ...s, usedChunks: used } as KernelSnapshot : s;
+	const usedChunks = usedOf(s.memory);
+	const { byteOffset: offset, byteLength: length } = s.memory;
+	if (offset > 0xffffffff || length > 0xffffffff) {
+		const posted: PostedSnapshot = { ...s, usedChunks, memoryRange: { offset, length } };
+		return posted;
+	}
+	return usedChunks ? { ...s, usedChunks } as PostedSnapshot : s;
 }
 
 /**
@@ -341,10 +352,17 @@ export function sentSnapshot(s: KernelSnapshot): KernelSnapshot {
  * is what a restore gives them. Without `free` it is a plain copy.
  * Returns the copy and the bytes left out.
  */
-export function copySnapshotMemory(mem: Uint8Array, free: Uint8Array | null, bits: number): { memory: Uint8Array; freeBytes: number } {
+export function copySnapshotMemory(mem: Uint8Array | GuestMemory, free: Uint8Array | null, bits: number): { memory: Uint8Array; freeBytes: number } {
 	const out = newSnapshotMemory(mem.byteLength); // zero, and untouched pages cost nothing
+	const copy = (start: number, end: number) => {
+		if (mem instanceof Uint8Array) out.set(mem.subarray(start, end), start);
+		else for (const part of mem.segments(start, end - start)) {
+			out.set(part, start);
+			start += part.length;
+		}
+	};
 	if (!free || !bits) {
-		out.set(mem);
+		copy(0, mem.byteLength);
 		return { memory: out, freeBytes: 0 };
 	}
 	const used = new Uint8Array(Math.ceil(mem.byteLength / CHUNK));
@@ -352,7 +370,7 @@ export function copySnapshotMemory(mem: Uint8Array, free: Uint8Array | null, bit
 	let runStart = -1, skipped = 0;
 	const flush = (end: number) => {
 		if (runStart >= 0) {
-			out.set(mem.subarray(runStart * PAGE, end * PAGE), runStart * PAGE);
+			copy(runStart * PAGE, end * PAGE);
 			used.fill(1, Math.floor((runStart * PAGE) / CHUNK), Math.ceil((end * PAGE) / CHUNK));
 		}
 		runStart = -1;
@@ -369,7 +387,7 @@ export function copySnapshotMemory(mem: Uint8Array, free: Uint8Array | null, bit
 	}
 	flush(pages);
 	if (pages * PAGE < mem.byteLength) {
-		out.set(mem.subarray(pages * PAGE), pages * PAGE);
+		copy(pages * PAGE, mem.byteLength);
 		used.fill(1, Math.floor((pages * PAGE) / CHUNK));
 	}
 	usedChunks.set(out, used);
@@ -387,17 +405,17 @@ function isZero(u8: Uint8Array, off: number): boolean {
 	return true;
 }
 
-/**
- * A snapshot as it arrived from another thread. Node 24's structured clone
- * gives a view of exactly 4 GiB a length of 0 (its buffer arrives whole,
- * 2026-11-22): take the buffer's length then.
- */
+/** Reconstruct a posted view, including snapshots sent by older workers without an explicit extent. */
 export function receivedSnapshot(s: KernelSnapshot): KernelSnapshot {
-	const { usedChunks: used, ...rest } = s as KernelSnapshot & { usedChunks?: Uint8Array };
+	const { usedChunks: used, memoryRange, ...rest } = s as PostedSnapshot;
 	const m = s.memory;
-	const memory = m.byteLength === 0 && m.buffer.byteLength > 0 ? new Uint8Array(m.buffer) : m;
+	let memory = m;
+	if (memoryRange && (m.byteLength !== memoryRange.length || m.byteOffset !== memoryRange.offset))
+		memory = new Uint8Array(m.buffer, memoryRange.offset, memoryRange.length);
+	else if (!memoryRange && m.byteLength === 0 && m.buffer.byteLength > 0)
+		memory = new Uint8Array(m.buffer);
 	if (used instanceof Uint8Array) usedChunks.set(memory, used);
-	return memory === m && used === undefined ? s : { ...rest, memory };
+	return memory === m && used === undefined && memoryRange === undefined ? s : { ...rest, memory };
 }
 
 /**
@@ -410,7 +428,20 @@ export function receivedSnapshot(s: KernelSnapshot): KernelSnapshot {
  * image's `_end`; 0 for a new buffer), everything above it being zero.
  * `dst` gets the snapshot's used chunks, as a snapshot memory of its own.
  */
-export function restoreSnapshotMemory(dst: Uint8Array, src: Uint8Array, dstUsedEnd = dst.byteLength): void {
+export function restoreSnapshotMemory(dst: Uint8Array | GuestMemory, src: Uint8Array, dstUsedEnd = dst.byteLength): void {
+	if (!(dst instanceof Uint8Array)) {
+		if (dst.byteLength !== src.byteLength) throw new RangeError("snapshot memory size differs from guest RAM");
+		const known = usedOf(src);
+		let offset = 0;
+		for (const bank of dst.banks) {
+			const target = new Uint8Array(bank.buffer);
+			const part = src.subarray(offset, offset + target.length);
+			if (known) usedChunks.set(part, known.subarray(offset / CHUNK, (offset + target.length) / CHUNK));
+			restoreSnapshotMemory(target, part, dstUsedEnd - offset);
+			offset += target.length;
+		}
+		return;
+	}
 	if (dst.byteLength !== src.byteLength || src.byteLength % CHUNK || src.byteOffset % 4 || dst.byteOffset % 4) {
 		dst.set(src);
 		return;

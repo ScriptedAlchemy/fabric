@@ -40,7 +40,7 @@ import type { CreateKernelOptions, InstanceStats, KernelHandle, Platform, BootPr
 import type { ExitResult } from "./kernel.ts";
 import type { ProfileReport } from "./profile.ts";
 import { moduleIsMemory64 } from "./kernel.ts";
-import { BootError, loadBytes, loadKernelModule, type BootFailStage, type KernelSource } from "./load.ts";
+import { bankFallbackSource, BootError, loadBytes, loadKernelModule, type BootFailStage, type KernelSource } from "./load.ts";
 import { ConsoleRing, ConsoleRingReader, newConsoleRing } from "./console-ring.ts";
 import { createSoundRing } from "./sound-ring.ts";
 import { createSoundInRing } from "./sound-in-ring.ts";
@@ -1197,8 +1197,13 @@ export class WorkerKernel implements KernelHandle {
  */
 export async function createKernelInWorker(platform: Platform, opts: CreateKernelOptions & { compileInWorker?: boolean; shared?: boolean; transferRestore?: boolean }, progress: (p: BootProgress) => void, gpu?: GpuRenderer, mounts: ReturnType<typeof parseMounts> = [], cameraStore?: CameraFrameStore): Promise<WorkerKernel> {
 	const { signal } = opts;
-	const src = opts.kernel ?? platform.defaultKernel();
-	const compileHere = !opts.compileInWorker && !(src instanceof WebAssembly.Module);
+	const kernelSource = opts.kernel ?? platform.defaultKernel();
+	const memoryMiB = opts.restore ? opts.restore.memory.byteLength / 1048576 : opts.memoryMiB ?? platform.defaultMemoryMiB?.() ?? 2048;
+	const mayResize = !opts.restore && memoryMiB > 16384 && !!(opts.memoryFallbackMiB ?? platform.defaultMemoryFallbackMiB)?.length;
+	// A cloned Module loses its source. Compile on the worker when it may need
+	// a different bank layout after trying the requested allocation.
+	const src = mayResize && kernelSource instanceof WebAssembly.Module ? bankFallbackSource.get(kernelSource) ?? kernelSource : kernelSource;
+	const compileHere = !mayResize && !opts.compileInWorker && !(src instanceof WebAssembly.Module);
 	const log = opts.log ?? ((m: string) => console.error(m));
 	const canShare = opts.shared !== false && sharedMemoryAvailable();
 	if (opts.shared === true && !canShare)
@@ -1239,7 +1244,7 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 		if (compileHere) {
 			const t0 = performance.now();
 			progress({ stage: "compile" });
-			kernel = await loadKernelModule(src, { what: "kernel", readFile: platform.readFile, onProgress: progress, signal, smp: (opts.cpus ?? 1) > 1 });
+			kernel = await loadKernelModule(src, { memoryMiB, what: "kernel", readFile: platform.readFile, onProgress: progress, signal, smp: (opts.cpus ?? 1) > 1 });
 			compileMs = performance.now() - t0;
 			progress({ stage: "compiled", ms: compileMs, memory64: moduleIsMemory64(kernel) });
 		} else [kernel, kernelTransfer] = await toWorkerSource(src, platform, "kernel", progress, signal);

@@ -37,6 +37,8 @@
 // sound-in-ring.ts. A kernel without capture never calls these imports,
 // and a host that does not set the bit gets no capture substream.
 
+import { guestMemory } from "./guest-memory.ts";
+
 import { SoundInRingReader, createSoundInRing } from "./sound-in-ring.ts";
 
 const ENODEV = 19;
@@ -350,7 +352,7 @@ export class SoundHost {
 				const n = Number(bytes);
 				if (!f || n <= 0 || !this.captureState.playing) return 0n;
 				const addr = Number(buf);
-				const mem = this.#memory().buffer;
+				const mem = guestMemory(this.#memory());
 				if (addr + n > mem.byteLength) return 0n;
 				const frames = Math.floor(n / f.frameBytes);
 				if (this.#scratch.length < frames) this.#scratch = new Float32Array(frames);
@@ -362,7 +364,7 @@ export class SoundHost {
 				got = Math.max(0, Math.min(frames, Math.floor(Number(got) || 0)));
 				this.captureStats.frames += frames;
 				this.captureStats.silentFrames += frames - got;
-				if (got) floatToPcm(tmp, got, f, new Uint8Array(mem, addr, got * f.frameBytes));
+				if (got) mem.update(addr, got * f.frameBytes, out => floatToPcm(tmp, got, f, out));
 				return BigInt(got * f.frameBytes);
 			},
 			wasm_driver_sound_write: (buf: bigint, bytes: bigint): bigint => {
@@ -370,7 +372,7 @@ export class SoundHost {
 				const n = Number(bytes);
 				if (!f || n <= 0) return 0n;
 				const addr = Number(buf);
-				const mem = this.#memory().buffer;
+				const mem = guestMemory(this.#memory());
 				if (addr + n > mem.byteLength) return 0n;
 				const frames = Math.floor(n / f.frameBytes);
 				const now = performance.now();
@@ -381,7 +383,7 @@ export class SoundHost {
 				this.stats.frames += frames;
 				const onChunk = this.#sink.onChunk;
 				if (!onChunk) return 0n;
-				const data = new Uint8Array(mem, addr, frames * f.frameBytes).slice();
+				const data = mem.read(addr, frames * f.frameBytes).slice();
 				let queued: number | void = 0;
 				try { queued = onChunk({ format: f, data, frames }); } catch (e) { this.#log(`[sound] onChunk failed: ${e}`); }
 				return BigInt(Math.max(0, Math.round(queued || 0)));

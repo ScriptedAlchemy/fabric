@@ -183,13 +183,13 @@ export class BlockHost {
 			wasm_driver_block_info(dev: number, info: bigint): number {
 				const d = h.disks[dev];
 				if (!d) return -ENODEV;
-				const dv = h.k.dv();
-				const p = Number(info);
 				let flags = d.flags ?? 0;
 				if (d.readOnly) flags |= F_RO;
-				dv.setBigUint64(p, BigInt(d.size), true);
-				dv.setUint32(p + 8, flags, true);
-				dv.setUint32(p + 12, d.blockSize ?? 512, true);
+				h.k.ram.updateData(Number(info), 16, dv => {
+					dv.setBigUint64(0, BigInt(d.size), true);
+					dv.setUint32(8, flags, true);
+					dv.setUint32(12, d.blockSize ?? 512, true);
+				});
 				return 0;
 			},
 			wasm_driver_block_submit: (req: bigint) => h.submit(req),
@@ -198,24 +198,24 @@ export class BlockHost {
 	}
 
 	submit(reqPtr: bigint): number {
-		const dv = this.k.dv();
 		const p = Number(reqPtr);
-		const dev = dv.getUint32(p, true);
-		const op = dv.getUint32(p + 4, true);
-		const off = Number(dv.getBigUint64(p + 8, true)) * 512;
-		const bytes = Number(dv.getBigUint64(p + 16, true));
-		const nseg = dv.getUint32(p + 24, true);
+		const dv = this.k.ram.data(p, REQ_SEGS);
+		const dev = dv.getUint32(0, true);
+		const op = dv.getUint32(4, true);
+		const off = Number(dv.getBigUint64(8, true)) * 512;
+		const bytes = Number(dv.getBigUint64(16, true));
+		const nseg = dv.getUint32(24, true);
 		const d = this.disks[dev];
 		if (!d) return -ENODEV;
 		if (op !== OP_FLUSH && off + bytes > d.size) return -EIO;
 
 		const views: Uint8Array[] = [];
 		if (op === OP_READ || op === OP_WRITE) {
-			const u8 = this.k.u8();
+			const segs = this.k.ram.data(p + REQ_SEGS, 16 * nseg);
 			for (let i = 0; i < nseg; i++) {
-				const a = Number(dv.getBigUint64(p + REQ_SEGS + 16 * i, true));
-				const l = Number(dv.getBigUint64(p + REQ_SEGS + 16 * i + 8, true));
-				views.push(u8.subarray(a, a + l));
+				const a = Number(segs.getBigUint64(16 * i, true));
+				const l = Number(segs.getBigUint64(16 * i + 8, true));
+				views.push(...this.k.ram.segments(a, l));
 			}
 		}
 
@@ -262,7 +262,7 @@ export class BlockHost {
 			return -EIO;
 		}).then((status) => {
 			this.inflight--;
-			this.k.dv().setInt32(p + REQ_STATUS, status, true);
+			this.k.ram.updateData(p + REQ_STATUS, 4, v => v.setInt32(0, status, true));
 			this.done.push(BigInt(p));
 			this.raise();
 		});

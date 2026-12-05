@@ -54,6 +54,8 @@
 // key frame asked for), or returns 0 when no chunk waits: the kernel keeps
 // the buffer for a later tick, never a black or repeated frame.
 
+import { guestMemory } from "./guest-memory.ts";
+
 import { CAMERA_CODECS, cameraCompressed, cameraFrameBytes, cameraPixelFormat, testPattern, type CameraCodec, type CameraStreamFormat } from "./camera-pixels.ts";
 import { CHUNK_CLOCK, CameraChunkQueue, type ChunkCounts, type ChunkRead } from "./camera-chunks.ts";
 import { H264Pattern } from "./camera-h264.ts";
@@ -387,22 +389,24 @@ export class CameraHost {
 					this.stats.blackFrames++;
 					return 0n;
 				}
-				const addr = Number(buf), mem = this.#memory().buffer;
+				const addr = Number(buf), mem = guestMemory(this.#memory());
 				if (addr + n > mem.byteLength) return 0n;
-				let ok = false;
-				const out = new Uint8Array(mem, addr, n);
-				try { ok = !!this.#source.read(out, f); } catch (e) { this.#log(`[camera] read failed: ${e}`); }
+				const src = this.#source;
+				const ok = mem.update(addr, n, out => {
+					try { if (!src.read!(out, f)) return false; }
+					catch (e) { this.#log(`[camera] read failed: ${e}`); return false; }
+					// The frame's id from the inline store or the worker source.
+					try {
+						const id = this.#store ? this.#store.add(out, f, src.lastFrame ? () => src.lastFrame!() : undefined) : (src.frameId?.() ?? null);
+						const at = idp === undefined ? 0 : Number(idp);
+						if (id && at > 0 && at + 16 <= mem.byteLength) mem.write(at, id);
+					} catch (e) { this.#log(`[camera] frame id: ${e}`); }
+					return true;
+				});
 				if (!ok) {
 					this.stats.blackFrames++;
 					return 0n;
 				}
-				// the frame's id: the store's (inline), or the one the frame came with (worker mode); never in the way of the frame
-				try {
-					const src = this.#source;
-					const id = this.#store ? this.#store.add(out, f, src.lastFrame ? () => src.lastFrame!() : undefined) : (src.frameId?.() ?? null);
-					const at = idp === undefined ? 0 : Number(idp);
-					if (id && at > 0 && at + 16 <= mem.byteLength) new Uint8Array(mem, at, 16).set(id);
-				} catch (e) { this.#log(`[camera] frame id: ${e}`); }
 				return bytes;
 			},
 		};
@@ -410,8 +414,9 @@ export class CameraHost {
 
 	/** A compressed stream's frame import: the controls and a key frame asked for, then the next chunk into the buffer. */
 	#chunk(f: CameraFormat, addr: number, n: number, cp: number): bigint {
-		const mem = this.#memory().buffer;
-		const st = cp > 0 && cp % 4 === 0 && cp + CHUNK_STRUCT_BYTES <= mem.byteLength ? new Uint32Array(mem, cp, CHUNK_STRUCT_BYTES >> 2) : null;
+		const mem = guestMemory(this.#memory());
+		const record = cp > 0 && cp % 4 === 0 && cp + CHUNK_STRUCT_BYTES <= mem.byteLength ? mem.read(cp, CHUNK_STRUCT_BYTES) : null;
+		const st = record && new Uint32Array(record.buffer, record.byteOffset, CHUNK_STRUCT_BYTES >> 2);
 		if (!st) {
 			this.#once("struct", "[camera] a compressed stream's frame import has no chunk record: none given");
 			return 0n;
@@ -428,11 +433,11 @@ export class CameraHost {
 		}
 		const c = this.#chunks;
 		if (!c || n !== f.bytes || addr <= 0 || addr + n > mem.byteLength) return 0n;
-		const r = c.read(new Uint8Array(mem, addr, n));
+		const r = mem.update(addr, n, out => c.read(out));
 		if (!r) return 0n;
 		this.stats.frames++;
-		st[CHUNK_FLAGS] = r.key ? KWCAM_CHUNK_KEY : 0;
-		st[CHUNK_AGE_US] = Math.min(0xffffffff, Math.max(0, Math.round(r.ageMs * 1000)));
+		mem.updateData(cp + CHUNK_FLAGS * 4, 4, v => v.setUint32(0, r.key ? KWCAM_CHUNK_KEY : 0, true));
+		mem.updateData(cp + CHUNK_AGE_US * 4, 4, v => v.setUint32(0, Math.min(0xffffffff, Math.max(0, Math.round(r.ageMs * 1000))), true));
 		return BigInt(r.bytes);
 	}
 

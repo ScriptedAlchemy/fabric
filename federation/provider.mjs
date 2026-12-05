@@ -321,7 +321,8 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
     ...(width >= 2 && cpuLimit >= 2 && groupPlacement && wasm32 &&
       { learnedPlacement: true, ...(newLayout && globals.has("kw_fabric_shadow_abi") && { shadowPlacement: true }), maxPlacementMembers: Math.min(width, cpuLimit) }) };
   const maxCpus = Math.min(limits.maxCpus ?? cpuLimit, cpuLimit);
-  const maxMemoryMiB = Math.min(limits.maxMemoryMiB ?? 2048, local.memoryMiB, local.sharedMemory64LimitMiB);
+  const canBank = local.sharedMemory64LimitMiB >= 16384 && (!wasm32 || __UNKERNEL_BANKED_IMAGE__ !== null);
+  const maxMemoryMiB = Math.min(limits.maxMemoryMiB ?? 2048, local.memoryMiB, canBank ? Infinity : local.sharedMemory64LimitMiB);
   const host = hostname();
   let endpoint;
   const sessionPeer = peer => ({ ...peer, ...peer.coordination, key: peerKey,

@@ -97,3 +97,47 @@ test("admit large fixed-residency guests only for a matching two-host kernel", (
   assert.equal(needsNumaPlacement({ placement: "residency" }, { hosts: 2, memoryMiB: 16384 }), true);
   assert.throws(() => needsNumaPlacement({ placement: "residency" }, { hosts: 3, memoryMiB: 8192 }), /two hosts/);
 });
+
+test("banked residency publishes the full logical guest through upper-bank metadata", () => {
+  const page = 65536, bankPages = [262144, 32], regions = bankPages[0] + bankPages[1];
+  const buffers = bankPages.map(n => new WebAssembly.Memory({
+    address: "i64", initial: BigInt(n), maximum: BigInt(n), shared: true,
+  }).buffer);
+  const boundary = buffers[0].byteLength;
+  const exports = {
+    kw_fabric_residency_table: { value: BigInt(boundary + 20 * page + 8) },
+    kw_fabric_residency_regions: { value: BigInt(boundary + 20 * page) },
+    kw_fabric_epoch: { value: BigInt(boundary + 21 * page) },
+  };
+  const pointer = new BigUint64Array(buffers[1], 20 * page + 8, 1);
+  const count = new BigUint64Array(buffers[1], 20 * page, 1);
+  Atomics.store(count, 0, BigInt(regions));
+  const owners = new Uint16Array(regions);
+  owners[0] = owners[page / 2 - 1] = 1;
+  owners[page / 2] = owners[regions - 1] = 2;
+
+  // First point to a table whose first page is in bank zero; then one
+  // entirely in the upper bank, leaving the control fields undisturbed.
+  for (const base of [boundary - page, boundary + 10 * page]) {
+    Atomics.store(pointer, 0, BigInt(base));
+    const { table, epoch } = residencyViews(buffers, exports, regions, "pair64");
+    const publisher = regionPublisher(table);
+    publisher.publish(owners);
+    publisher.publish(owners);
+    const at = i => {
+      const addr = base + i * 2, bank = addr >= boundary ? 1 : 0;
+      return new Uint16Array(buffers[bank], addr - bank * boundary, 1)[0];
+    };
+    for (const index of [0, page / 2 - 1, page / 2, 262144, regions - 1]) assert.equal(at(index), owners[index]);
+    owners[regions - 1] = 3;
+    publisher.publish(owners);
+    assert.equal(at(regions - 1), 3);
+    assert.equal(publisher.stats().writtenBytes, owners.byteLength + 64);
+    Atomics.store(epoch, 0, 42);
+    assert.equal(Atomics.load(new Uint32Array(buffers[1], 21 * page, 1), 0), 42);
+    owners[regions - 1] = 2;
+  }
+  assert.throws(() => residencyViews(buffers, exports, bankPages[0], "pair64"), /region count/);
+  Atomics.store(count, 0, BigInt(bankPages[0]));
+  assert.throws(() => residencyViews(buffers, exports, regions, "pair64"), /capacity/);
+});

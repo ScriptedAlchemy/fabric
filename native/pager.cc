@@ -72,6 +72,58 @@ class FD {
   int value;
 };
 
+// The wire and ownership tables address the concatenation of these fixed V8
+// mappings. The map stays immutable while the fault handler can observe it.
+struct MemoryBank {
+  std::shared_ptr<BackingStore> backing;
+  uintptr_t start;
+  size_t offset, length;
+};
+
+class GuestMemory {
+ public:
+  std::vector<MemoryBank> banks;
+  size_t length = 0;
+
+  void append(Local<Value> value, size_t pageSize) {
+    require(value->IsWasmMemoryObject(), "expected a WebAssembly.Memory bank");
+    auto buf = value.As<WasmMemoryObject>()->Buffer();
+    require(buf->IsSharedArrayBuffer(), "expected shared WebAssembly.Memory");
+    auto backing = buf.As<SharedArrayBuffer>()->GetBackingStore();
+    auto start = reinterpret_cast<uintptr_t>(backing->Data());
+    auto size = backing->ByteLength();
+    require(backing->IsShared() && backing->MaxByteLength() == size,
+            "pager requires fixed-size shared Wasm memory");
+    require(size && size % pageSize == 0 && start % sysconf(_SC_PAGESIZE) == 0 &&
+            size <= UINTPTR_MAX - start && size <= SIZE_MAX - length &&
+            (length + size) / pageSize <= UINT32_MAX, "unaligned or oversized Wasm memory");
+    for (const auto& bank : banks)
+      require(start + size <= bank.start || bank.start + bank.length <= start,
+              "Wasm memory banks overlap");
+    banks.push_back({std::move(backing), start, length, size});
+    length += size;
+  }
+
+  const MemoryBank& bankAt(size_t offset) const {
+    for (const auto& bank : banks)
+      if (offset < bank.offset + bank.length) return bank;
+    throw std::runtime_error("offset outside Wasm memory");
+  }
+
+  uintptr_t address(size_t offset) const {
+    const auto& bank = bankAt(offset);
+    return bank.start + (offset - bank.offset);
+  }
+
+  // Also called from the Darwin signal handler.
+  size_t offsetOf(uintptr_t address) const noexcept {
+    for (const auto& bank : banks)
+      if (address >= bank.start && address - bank.start < bank.length)
+        return bank.offset + (address - bank.start);
+    return SIZE_MAX;
+  }
+};
+
 #ifdef __APPLE__
 #include "darwin-faults.h"
 constexpr size_t fabricPageSize = 65536;
@@ -199,7 +251,7 @@ struct Closing {
 
 class Pager {
  public:
-  std::shared_ptr<BackingStore> backing;
+  const GuestMemory memory;
   std::shared_ptr<Wire> wire;
 #ifdef __APPLE__
   std::unique_ptr<DarwinFaults> darwin;
@@ -208,7 +260,6 @@ class Pager {
   FD uffd, control;
 #endif
   const size_t pageSize, length;
-  uint8_t* const base;
   const bool primary;
   std::atomic<uint64_t> sent{0}, received{0}, invalidations{0};
   PayloadStats outgoing, incoming;
@@ -232,27 +283,21 @@ class Pager {
   std::mutex offsetMutex;
   uint64_t faultEpoch = 0;
   FaultOffsets offsets;
-  Pager(std::shared_ptr<BackingStore> memory, std::shared_ptr<Wire> link, bool primary, bool ahead, bool measure,
+  Pager(GuestMemory banks, std::shared_ptr<Wire> link, bool primary, bool ahead, bool measure,
         bool compress, unsigned maxReadAhead, OwnershipMode ownership,
         std::optional<std::span<const uint8_t>> seed, int pollUs, unsigned holdUs, bool adaptive, bool latencyAware)
-      : backing(std::move(memory)), wire(std::move(link)),
+      : memory(std::move(banks)), wire(std::move(link)),
 #ifndef __APPLE__
         uffd(syscall(SYS_userfaultfd, UFFD_USER_MODE_ONLY | O_NONBLOCK | O_CLOEXEC)),
         control(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)),
 #endif
-        pageSize(fabricPageSize), length(backing->ByteLength()),
-        base(static_cast<uint8_t*>(backing->Data())), primary(primary),
+        pageSize(fabricPageSize), length(memory.length), primary(primary),
         profile(measure || ownership != OwnershipMode::Off ? length / pageSize : 0), pages(length / pageSize),
         ownershipModel(ownership != OwnershipMode::Off), speculate(ownership == OwnershipMode::Predict),
         ahead(ahead), observations(ownershipModel ? pages.size() : 0),
         windowLimit(ahead ? maxReadAhead : 2), zero(pageSize),
         codec(compress ? std::make_unique<Lz4>() : nullptr), decoded(compress ? pageSize : 0) {
     require(!compress || (pageSize > sizeof(uint32_t) + 1 && pageSize <= INT_MAX), "unsupported LZ4 page size");
-    require(length && length % pageSize == 0 &&
-                reinterpret_cast<uintptr_t>(base) % sysconf(_SC_PAGESIZE) == 0 &&
-                pages.size() <= UINT32_MAX, "unaligned or oversized Wasm memory");
-    require(backing->IsShared() && backing->MaxByteLength() == length,
-            "pager requires fixed-size shared Wasm memory");
     if (speculate) auditRandom.seed(std::random_device{}());
     if (seed) modelRestored = PagerModelFormat::restore(*seed, ownershipModel,
         pageSize, pages.size(), [this](uint32_t page, int8_t score) { pages[page].upgradeScore = score; },
@@ -267,24 +312,27 @@ class Pager {
     direct = !strcmp(wire->kind(), "rdma-direct");
 
 #ifdef __APPLE__
-    darwin = std::make_unique<DarwinFaults>(base, length, pageSize, primary);
+    darwin = std::make_unique<DarwinFaults>(memory, pageSize, primary);
 #else
     auto closeFile = [](FILE* file) { fclose(file); };
     std::unique_ptr<FILE, decltype(closeFile)> maps(fopen("/proc/self/maps", "r"), closeFile);
     check(maps != nullptr, "open /proc/self/maps");
     char line[1024];
-    uintptr_t start, end, addressInt = reinterpret_cast<uintptr_t>(base);
-    unsigned long inode;
-    char perms[5];
-    bool anonymous = false;
-    while (fgets(line, sizeof(line), maps.get())) {
-      if (sscanf(line, "%lx-%lx %4s %*x %*s %lu", &start, &end, perms, &inode) == 4 &&
-          start <= addressInt && addressInt + length <= end && !strcmp(perms, "rw-p") && !inode) {
-        anonymous = true;
-        break;
+    for (const auto& bank : memory.banks) {
+      rewind(maps.get());
+      uintptr_t start, end;
+      unsigned long inode;
+      char perms[5];
+      bool anonymous = false;
+      while (fgets(line, sizeof(line), maps.get())) {
+        if (sscanf(line, "%lx-%lx %4s %*x %*s %lu", &start, &end, perms, &inode) == 4 &&
+            start <= bank.start && bank.start + bank.length <= end && !strcmp(perms, "rw-p") && !inode) {
+          anonymous = true;
+          break;
+        }
       }
+      require(anonymous, "Wasm memory must occupy a private anonymous RW Linux mapping");
     }
-    require(anonymous, "Wasm memory must occupy a private anonymous RW Linux mapping");
     uffdio_api api{};
     api.api = UFFD_API;
     api.features = UFFD_FEATURE_PAGEFAULT_FLAG_WP;
@@ -303,15 +351,19 @@ class Pager {
 #else
     check(ioctl(uffd, UFFDIO_API, &api) == 0, "UFFDIO_API");
 #endif
-    uffdio_register reg{};
-    reg.range = {addressInt, length};
-    reg.mode = UFFDIO_REGISTER_MODE_MISSING | UFFDIO_REGISTER_MODE_WP;
-    check(ioctl(uffd, UFFDIO_REGISTER, &reg) == 0, "UFFDIO_REGISTER");
-    uint64_t needed = (1ull << _UFFDIO_COPY) | (1ull << _UFFDIO_WAKE) |
-                      (1ull << _UFFDIO_WRITEPROTECT);
-    require((reg.ioctls & needed) == needed, "missing userfaultfd operations");
+    for (const auto& bank : memory.banks) {
+      uffdio_register reg{};
+      reg.range = {bank.start, bank.length};
+      reg.mode = UFFDIO_REGISTER_MODE_MISSING | UFFDIO_REGISTER_MODE_WP;
+      check(ioctl(uffd, UFFDIO_REGISTER, &reg) == 0, "UFFDIO_REGISTER");
+      uint64_t needed = (1ull << _UFFDIO_COPY) | (1ull << _UFFDIO_WAKE) |
+                        (1ull << _UFFDIO_WRITEPROTECT);
+      require((reg.ioctls & needed) == needed, "missing userfaultfd operations");
+    }
     // A secondary may already have read the engine's demand-zero pages.
-    if (!primary) check(madvise(base, length, MADV_DONTNEED) == 0, "discard fresh secondary");
+    if (!primary)
+      for (const auto& bank : memory.banks)
+        check(madvise(reinterpret_cast<void*>(bank.start), bank.length, MADV_DONTNEED) == 0, "discard fresh secondary");
 
 #endif
     uint64_t hello[3] = {htobe64(pageSize), htobe64(length), htobe64(primary)};
@@ -376,7 +428,9 @@ class Pager {
     size_t hostStride = 1;
     std::vector<unsigned char> resident(pages.size());
 #endif
-    check(mincore(base, length, resident.data()) == 0, "sample page residency");
+    for (const auto& bank : memory.banks)
+      check(mincore(reinterpret_cast<void*>(bank.start), bank.length,
+                    resident.data() + bank.offset / pageSize * hostStride) == 0, "sample page residency");
     const size_t stride = region / pageSize;
     std::vector<int8_t> result((pages.size() + stride - 1) / stride);
     for (size_t i = 0; i < pages.size(); ++i) {
@@ -547,7 +601,7 @@ class Pager {
 
 #ifdef __APPLE__
   struct Range { uintptr_t start; size_t length; };
-  Range range(uint32_t page) const { return {reinterpret_cast<uintptr_t>(base) + size_t(page) * pageSize, pageSize}; }
+  Range range(uint32_t page) const { return {memory.address(size_t(page) * pageSize), pageSize}; }
   void wake(uint32_t page) { darwin->wake(page); }
   void install(uint32_t page, const uint8_t* data, bool readOnly, bool mayExist = false) {
     if (mayExist) wake(page); // The primary mapping is demand-zero until first written.
@@ -558,7 +612,7 @@ class Pager {
   }
 #else
   uffdio_range range(uint32_t page) const {
-    return {reinterpret_cast<uintptr_t>(base + size_t(page) * pageSize), pageSize};
+    return {memory.address(size_t(page) * pageSize), pageSize};
   }
 
   void wake(uint32_t page) {
@@ -830,7 +884,7 @@ class Pager {
     check(n == sizeof(msg), "read userfaultfd");
     tookFault = true;
     require(msg.event == UFFD_EVENT_PAGEFAULT, "unexpected userfaultfd event");
-    auto offset = msg.arg.pagefault.address - reinterpret_cast<uintptr_t>(base);
+    auto offset = memory.offsetOf(msg.arg.pagefault.address);
     require(offset < length, "fault outside Wasm memory");
     Access access = msg.arg.pagefault.flags & (UFFD_PAGEFAULT_FLAG_WRITE | UFFD_PAGEFAULT_FLAG_WP) ? WRITE : READ;
 #endif
@@ -1184,13 +1238,13 @@ void attach(const FunctionCallbackInfo<Value>& args) {
             (args.Length() < 11 || args[10]->IsNull() ||
              (args[10]->IsUint8Array() && node::Buffer::HasInstance(args[10]))) &&
             (args.Length() < 12 || args[11]->IsString()) &&
-            args[0]->IsWasmMemoryObject() &&
+            (args[0]->IsWasmMemoryObject() || args[0]->IsArray()) &&
             (args.Length() < 13 || args[12]->IsNull() || (args[12]->IsUint32() && args[12].As<Uint32>()->Value() <= 5000)) &&
             (args.Length() < 14 || (args[13]->IsUint32() && args[13].As<Uint32>()->Value() <= 5000)) &&
             (args.Length() < 15 || args[14]->IsBoolean()) &&
             (args.Length() < 16 || args[15]->IsBoolean()) &&
             (args[1]->IsInt32() || held) && args[2]->IsBoolean(),
-            "attach requires (WebAssembly.Memory, connectedFd | wire, primary[, readAhead, profile, compression, false, maxReadAhead (2..32), false, predictOwnership, modelSeed, ownershipPolicy, pollMicroseconds (0..5000) | null, holdMicroseconds (0..5000), adaptiveHold, latencyAware])");
+            "attach requires (WebAssembly.Memory | WebAssembly.Memory[], connectedFd | wire, primary[, readAhead, profile, compression, false, maxReadAhead (2..32), false, predictOwnership, modelSeed, ownershipPolicy, pollMicroseconds (0..5000) | null, holdMicroseconds (0..5000), adaptiveHold, latencyAware])");
     require(args.Length() < 16 || !args[15]->IsTrue() || args[9]->IsTrue(),
             "Latency-aware ownership requires online learning");
     require(!held || held->wire != nullptr, "RDMA wire is closed");
@@ -1212,16 +1266,26 @@ void attach(const FunctionCallbackInfo<Value>& args) {
               "ownershipPolicy must match predictOwnership: logistic or observe when enabled, off when disabled");
       if (observe) mode = OwnershipMode::Observe;
     }
-    auto buf = args[0].As<WasmMemoryObject>()->Buffer();
-    require(buf->IsSharedArrayBuffer(), "expected shared WebAssembly.Memory");
-    auto bytes = buf.As<SharedArrayBuffer>()->GetBackingStore();
+    GuestMemory memory;
+    if (args[0]->IsArray()) {
+      auto banks = args[0].As<Array>();
+      uint32_t count = banks->Length();
+      require(count, "expected a nonempty array of Wasm memory banks");
+      for (uint32_t i = 0; i < count; ++i) {
+        Local<Value> bank;
+        if (!banks->Get(ctx, i).ToLocal(&bank)) return;
+        memory.append(bank, fabricPageSize);
+      }
+    } else {
+      memory.append(args[0], fabricPageSize);
+    }
     std::optional<std::span<const uint8_t>> seed;
     if (args.Length() >= 11 && !args[10]->IsNull()) {
       require(!args[10].As<Uint8Array>()->Buffer()->GetBackingStore()->IsShared(),
               "model seed requires an unshared Buffer");
       seed.emplace(reinterpret_cast<const uint8_t*>(node::Buffer::Data(args[10])), node::Buffer::Length(args[10]));
     }
-    auto pager = std::make_unique<Pager>(bytes, std::move(wire),
+    auto pager = std::make_unique<Pager>(std::move(memory), std::move(wire),
                                          args[2].As<Boolean>()->Value(),
                                          args.Length() >= 4 && args[3]->IsTrue(),
                                          args.Length() >= 5 && args[4]->IsTrue(),

@@ -1,5 +1,6 @@
 import { availableParallelism, hostname } from "node:os";
-import { createKernel, loadBytes } from "unkernel";
+import { kernelAsset, needsBanks } from "./banked.mjs";
+import { createKernel as createSingleMemoryKernel, loadBytes } from "unkernel";
 import { bootClusterKernel, endpointStats, runClusterSecondary } from "../cluster-cpu.mjs";
 import { readAsset, readTextAsset } from "./assets.mjs";
 import { probeCapabilities, requireCapabilities } from "./capabilities.mjs";
@@ -21,8 +22,8 @@ export { remoteBase } from "./assets.mjs";
 
 export const hostName = hostname();
 
-async function kernelBytes(kernel, base) {
-  if (kernel === undefined) return readAsset("unkernel.wasm", base);
+async function kernelBytes(kernel, base, memoryMiB) {
+  if (kernel === undefined) return readAsset(kernelAsset(memoryMiB, "unkernel.wasm"), base);
   if (typeof kernel === "string" || kernel instanceof URL) return readAsset(String(kernel), base);
   if (kernel instanceof ArrayBuffer) return new Uint8Array(kernel);
   if (ArrayBuffer.isView(kernel)) return new Uint8Array(kernel.buffer, kernel.byteOffset, kernel.byteLength);
@@ -54,7 +55,9 @@ export async function boot(kernel, { cpus, onlineCpus, ...options } = {}) {
     cpus ??= availableParallelism();
     if (kernel === undefined && __UNKERNEL_BUNDLED_CPU_LIMIT__) cpus = Math.min(cpus, __UNKERNEL_BUNDLED_CPU_LIMIT__);
   }
-  kernel ??= await readAsset(cpus > 1 && onlineCpus === undefined && !options.restore ? __UNKERNEL_BUNDLED_SMP_ASSET__ : "unkernel.wasm");
+  const memoryMiB = options.restore ? options.restore.memory.byteLength / 1048576 : options.memoryMiB;
+  const createKernel = needsBanks(memoryMiB) ? (await import("#unkernel-banked")).createKernel : createSingleMemoryKernel;
+  kernel ??= await readAsset(kernelAsset(memoryMiB, cpus > 1 && onlineCpus === undefined && !options.restore ? __UNKERNEL_BUNDLED_SMP_ASSET__ : "unkernel.wasm"));
   if (onlineCpus === undefined) {
     if (!options.restore) return createKernel({ ...options, kernel, worker: true, cpus });
     if (!(kernel instanceof WebAssembly.Module)) kernel = await loadBytes(kernel);
@@ -90,7 +93,7 @@ export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fab
   const { transport, assetBase: base, primaryCpus, numa, residencyAffinity, bootArgs, placement, disks, modelPath, modelTransferFrom, jit, bootTimeoutMs, log, onOutput, onProgress, validateCpuGrant } = fabric;
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
   const { capabilities, onRoute } = await prepare(fabric);
-  const [bytes, workerSource] = await Promise.all([kernelBytes(kernel, base), readTextAsset("worker/cluster-cpu-worker.js", base)]);
+  const [bytes, workerSource] = await Promise.all([kernelBytes(kernel, base, memoryMiB), readTextAsset("worker/cluster-cpu-worker.js", base)]);
   if (fabric.reserve !== undefined && (!fabric.members || !Array.isArray(fabric.reserve) || !fabric.reserve.length)) throw new TypeError("CPU reservations need initial group members and at least one named slot");
   if (fabric.members && transport) throw new TypeError("Set the transport on each group member");
   const peer = fabric.members ? await openGroupPeer(fabric.members, { base, signal, reserve: fabric.reserve }) : await openPeer("primary", transport, { base, signal });
@@ -103,7 +106,7 @@ export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fab
       placement: policy.placement === undefined ? placement : ["learned", "shadow"].includes(policy.placement) ? policy.placement : undefined,
       ...(bootArgs && { bootArgs }),
       disks, modelPath, modelTransferFrom, jit, bootTimeoutMs, log, onOutput, onProgress, validateCpuGrant,
-      bundledCpuLimit: kernel === undefined && base === undefined ? __UNKERNEL_BUNDLED_CPU_LIMIT__ : undefined,
+      bundledCpuLimit: kernel === undefined && base === undefined ? (memoryMiB > 4096 && __UNKERNEL_BANKED_IMAGE__ ? __UNKERNEL_BANKED_IMAGE__.cpus : __UNKERNEL_BUNDLED_CPU_LIMIT__) : undefined,
       peer: { control: peer.control, paging: peer.paging, regionOwners: peer.regionOwners, addLeaf: peer.addLeaf, abortLeaf: peer.abortLeaf }, attach, workerSource, policy, capabilities,
     });
   } catch (error) {
@@ -153,6 +156,7 @@ export async function joinFabric(kernel, { signal, fabric }) {
   try {
     pager = await runClusterSecondary(bytes, {
       control: peer.control, paging: peer.paging, attach, workerSource, signal, maxMemoryMiB, policy, capabilities, log,
+      companion: kernel === undefined && __UNKERNEL_BANKED_IMAGE__ ? { digest: __UNKERNEL_BANKED_IMAGE__.digest, read: () => readAsset(__UNKERNEL_BANKED_IMAGE__.name, base) } : undefined,
     });
   } finally {
     receipts = await peer.close();

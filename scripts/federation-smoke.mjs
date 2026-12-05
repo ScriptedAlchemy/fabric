@@ -156,6 +156,13 @@ try {
         }
         console.log(`Node ${transport} capabilities: ${Object.entries(capabilities).filter(([, v]) => v?.available).map(([k]) => k).join(", ") || "none"}`);
         // One command on a guest released afterwards, with its placement.
+        if (transport === "HTTP" && files.includes("node/unkernel-memory64.wasm") && capabilities.sharedMemory64LimitMiB >= 16384) {
+          const result = await machine.run("sh", ["-ec", "nproc; grep MemTotal /proc/meminfo"], { cpus: 2, memoryMiB: 18432 });
+          assert.equal(result.exitCode, 0, result.stderr);
+          const match = /^2\nMemTotal:\s+(\d+) kB/m.exec(result.stdout);
+          assert.ok(match && Number(match[1]) > 16 * 1024 ** 2, result.stdout);
+          assert.ok(fetched.includes("/node/unkernel-memory64.wasm"));
+        }
         const ran = await machine.run("sh", ["-c", "grep -c processor /proc/cpuinfo"], { cpus: 2, memoryMiB: 128 });
         assert.equal(ran.stdout, "2\n", ran.stderr);
         assert.equal(ran.placement.mode, "local");

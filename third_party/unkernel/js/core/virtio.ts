@@ -27,6 +27,8 @@
 // Features: VIRTIO_F_VERSION_1 always, plus the model's; no indirect
 // descriptors, no event index, no packed rings, no ACCESS_PLATFORM.
 
+import { guestMemory } from "./guest-memory.ts";
+
 const VIRTIO_F_VERSION_1 = 1n << 32n;
 
 /** Status bits (virtio spec 2.1). */
@@ -110,19 +112,15 @@ export class Virtqueue {
 		this.#onPush = onPush;
 	}
 
-	#dv(): DataView {
-		return new DataView(this.#mem().buffer);
-	}
-
-	#shared(): boolean {
-		return typeof SharedArrayBuffer !== "undefined" && this.#mem().buffer instanceof SharedArrayBuffer;
+	#index(addr: number): Uint16Array {
+		if (addr % 2) throw new RangeError("unaligned virtqueue index");
+		const bytes = guestMemory(this.#mem()).read(addr, 2);
+		return new Uint16Array(bytes.buffer, bytes.byteOffset, 1);
 	}
 
 	/** avail->idx (the driver's), read with acquire semantics on a shared memory. */
 	#availIdx(): number {
-		const a = this.avail + 2;
-		if (this.#shared()) return Atomics.load(new Uint16Array(this.#mem().buffer, a, 1), 0);
-		return this.#dv().getUint16(a, true);
+		return Atomics.load(this.#index(this.avail + 2), 0);
 	}
 
 	/** Chains made available and not popped yet. */
@@ -132,28 +130,27 @@ export class Virtqueue {
 
 	/** The driver asked for no used-buffer interrupts (virtqueue_disable_cb). */
 	noInterrupt(): boolean {
-		return (this.#dv().getUint16(this.avail, true) & VIRTQ_AVAIL_F_NO_INTERRUPT) !== 0;
+		return (guestMemory(this.#mem()).data(this.avail, 2).getUint16(0, true) & VIRTQ_AVAIL_F_NO_INTERRUPT) !== 0;
 	}
 
 	/** Take the next available chain, or null. Throws on a malformed chain (the device is then broken). */
 	pop(): VirtqChain | null {
 		if (!this.alive || !this.pending()) return null;
-		const dv = this.#dv();
-		const size = dv.byteLength;
-		const head = dv.getUint16(this.avail + 4 + 2 * (this.lastAvail % this.num), true);
+		const ram = guestMemory(this.#mem());
+		const head = ram.data(this.avail + 4 + 2 * (this.lastAvail % this.num), 2).getUint16(0, true);
 		this.lastAvail = (this.lastAvail + 1) & 0xffff;
 		if (head >= this.num) throw new Error(`queue ${this.index}: head ${head} out of range`);
 		const chain: VirtqChain = { head, readable: [], writable: [], writableLen: 0 };
 		let i = head;
 		for (let n = 0; ; n++) {
 			if (n >= this.num) throw new Error(`queue ${this.index}: descriptor loop at ${head}`);
-			const d = this.desc + 16 * i;
-			const addr = Number(dv.getBigUint64(d, true));
-			const len = dv.getUint32(d + 8, true);
-			const flags = dv.getUint16(d + 12, true);
-			const next = dv.getUint16(d + 14, true);
+			const dv = ram.data(this.desc + 16 * i, 16);
+			const addr = Number(dv.getBigUint64(0, true));
+			const len = dv.getUint32(8, true);
+			const flags = dv.getUint16(12, true);
+			const next = dv.getUint16(14, true);
 			if (flags & VIRTQ_DESC_F_INDIRECT) throw new Error(`queue ${this.index}: indirect descriptor (not negotiated)`);
-			if (addr + len > size) throw new Error(`queue ${this.index}: buffer 0x${addr.toString(16)}+${len} outside memory`);
+			if (addr + len > ram.byteLength) throw new Error(`queue ${this.index}: buffer 0x${addr.toString(16)}+${len} outside memory`);
 			if (flags & VIRTQ_DESC_F_WRITE) {
 				chain.writable.push({ addr, len });
 				chain.writableLen += len;
@@ -172,12 +169,12 @@ export class Virtqueue {
 	read(chain: VirtqChain, max = Infinity): Uint8Array {
 		const total = Math.min(max, chain.readable.reduce((n, b) => n + b.len, 0));
 		const out = new Uint8Array(total);
-		const mem = new Uint8Array(this.#mem().buffer);
+		const mem = guestMemory(this.#mem());
 		let off = 0;
 		for (const b of chain.readable) {
 			if (off >= total) break;
 			const n = Math.min(b.len, total - off);
-			out.set(mem.subarray(b.addr, b.addr + n), off);
+			out.set(mem.read(b.addr, n), off);
 			off += n;
 		}
 		return out;
@@ -185,12 +182,12 @@ export class Virtqueue {
 
 	/** Write `data` into the chain's writable buffers; returns the bytes written. */
 	write(chain: VirtqChain, data: Uint8Array): number {
-		const mem = new Uint8Array(this.#mem().buffer);
+		const mem = guestMemory(this.#mem());
 		let off = 0;
 		for (const b of chain.writable) {
 			if (off >= data.length) break;
 			const n = Math.min(b.len, data.length - off);
-			mem.set(data.subarray(off, off + n), b.addr);
+			mem.write(b.addr, data.subarray(off, off + n));
 			off += n;
 		}
 		return off;
@@ -199,15 +196,15 @@ export class Virtqueue {
 	/** Return the chain to the driver with `len` bytes written, and tell the transport. */
 	push(chain: VirtqChain, len: number): void {
 		if (!this.alive) return;
-		const dv = this.#dv();
-		const idx = dv.getUint16(this.used + 2, true);
-		const e = this.used + 4 + 8 * (idx % this.num);
-		dv.setUint32(e, chain.head, true);
-		dv.setUint32(e + 4, len, true);
-		const next = (idx + 1) & 0xffff;
-		// The element before the index: on a shared memory the store is a release.
-		if (this.#shared()) Atomics.store(new Uint16Array(this.#mem().buffer, this.used + 2, 1), 0, next);
-		else dv.setUint16(this.used + 2, next, true);
+		const idx = this.#index(this.used + 2);
+		const current = Atomics.load(idx, 0);
+		const e = this.used + 4 + 8 * (current % this.num);
+		guestMemory(this.#mem()).updateData(e, 8, dv => {
+			dv.setUint32(0, chain.head, true);
+			dv.setUint32(4, len, true);
+		});
+		// Publish the element before incrementing the used index.
+		Atomics.store(idx, 0, (current + 1) & 0xffff);
 		this.#onPush(this);
 	}
 
@@ -361,17 +358,17 @@ export class VirtioHost {
 			},
 			wasm_driver_virtio_config: (dev: number, offset: number, buf: bigint, len: number, write: number): void => {
 				const d = this.#slot(dev);
-				const mem = new Uint8Array(this.#memory().buffer);
+				const mem = guestMemory(this.#memory());
 				const at = Number(buf), n = len >>> 0, off = offset >>> 0;
 				if (!d) return;
 				if (write) {
-					d.model.configWrite?.(off, mem.slice(at, at + n));
+					d.model.configWrite?.(off, mem.read(at, n).slice());
 					return;
 				}
 				const cfg = d.model.config();
 				const out = new Uint8Array(n);
 				out.set(cfg.subarray(Math.min(off, cfg.length), Math.min(off + n, cfg.length)));
-				mem.set(out, at);
+				mem.write(at, out);
 			},
 			wasm_driver_virtio_status: (dev: number, status: number): void => {
 				const d = this.#slot(dev);
@@ -397,9 +394,10 @@ export class VirtioHost {
 					return 0;
 				}
 				if (n > d.model.queueSizes[i]! || n & (n - 1)) return -22;
-				const size = this.#memory().buffer.byteLength;
+				const size = guestMemory(this.#memory()).byteLength;
 				const a = [Number(desc), Number(avail), Number(used)];
-				if (a[0]! + 16 * n > size || a[1]! + 6 + 2 * n > size || a[2]! + 6 + 8 * n > size) return -22;
+				if (a.some(value => !Number.isSafeInteger(value) || value < 0) || a[1]! % 2 || a[2]! % 2 ||
+					a[0]! + 16 * n > size || a[1]! + 6 + 2 * n > size || a[2]! + 6 + 8 * n > size) return -22;
 				d.queues[i] = new Virtqueue(i, n, a[0]!, a[1]!, a[2]!, this.#memory, (q) => this.#pushed(d, q));
 				return 0;
 			},

@@ -49,6 +49,8 @@
 // come, as a new id (BluetoothSnapshot keeps the last id handed out).
 
 /** IRQ bit of kwbt (WASM_IRQ_BT). */
+import { guestMemory } from "./guest-memory.ts";
+
 export const IRQ_BT = 14;
 /** wasm_driver_bt_status event bits (cleared by the read); the attached id is bits 16-31. */
 export const BT_EV_RX = 1 << 0;
@@ -234,7 +236,7 @@ export class BluetoothDevice {
 	}
 
 	imports(): Record<string, unknown> {
-		const u8 = () => new Uint8Array(this.#memory().buffer);
+		const ram = () => guestMemory(this.#memory());
 		const current = (id: number) => this.#id !== 0 && (id >>> 0) === this.#id;
 		return {
 			wasm_driver_bt_init: (): number => {
@@ -270,7 +272,7 @@ export class BluetoothDevice {
 				const at = Number(buf);
 				this.#txOut++;
 				this.stats.txPackets++;
-				this.send({ op: "send", gen: this.#gen, data: u8().slice(at, at + n) });
+				this.send({ op: "send", gen: this.#gen, data: ram().read(at, n).slice() });
 				return 0;
 			},
 			wasm_driver_bt_rx_len: (id: number): number => (current(id) && this.#rx.length ? this.#rx[0]!.length : 0),
@@ -278,7 +280,7 @@ export class BluetoothDevice {
 				if (!current(id) || !this.#rx.length) return 0;
 				const p = this.#rx.shift()!;
 				const room = max >>> 0;
-				if (room) u8().set(room >= p.length ? p : p.subarray(0, room), Number(buf));
+				if (room) ram().write(Number(buf), room >= p.length ? p : p.subarray(0, room));
 				this.stats.rxPackets++;
 				this.send({ op: "consumed", gen: this.#gen, n: 1 });
 				return p.length;

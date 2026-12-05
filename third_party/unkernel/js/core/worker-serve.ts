@@ -495,8 +495,8 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			// The API (ShmClient) is the owner's; announcements go there (posted from inside the import).
 			shmDev.onAttach = (info) => post({ t: "shm-attach", info });
 			shmDev.onDetach = (id) => post({ t: "shm-detach", id });
-			// The owner can hold the kernel's memory itself: it then reads in place (shm.ts, at the top).
-			const mem = vm.kernel.memory.buffer;
+			// The in-place SHM protocol shares one contiguous buffer with the owner.
+			const mem = vm.kernel.ram.banks.length === 1 ? vm.kernel.memory.buffer : undefined;
 			if (shared && shmDev.enabled && typeof SharedArrayBuffer === "function" && mem instanceof SharedArrayBuffer) {
 				shmShare = new ShmShareServer(shmDev, (msg) => post({ t: "log", msg }));
 				post({ t: "shm-share", memory: mem, table: shmShare.table });

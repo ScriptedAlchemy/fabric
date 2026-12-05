@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline";
 import { packMemberModels, unpackMemberModels } from "../member-model.mjs";
+import { needsBanks } from "./banked.mjs";
 import { openPeer } from "./transport.mjs";
 import { routePages } from "./page-directory.mjs";
 
@@ -66,17 +67,18 @@ export async function joinGroup({ transport, members, reserve = [], assetBase: b
       return { host: h.host, first, count, ...(reserved.size && { member: index + 1 }), link: down[index].kind, paging: down[index].pagingPath };
     });
     const reserveRanges = [...reserved.values()], modelRanges = [...ranges, ...reserveRanges];
-    parent.send({ ...hellos[0], cores, members: ranges, ...(reserved.size && { reserved: reserveRanges }), host: ranges.map(r => r.host).join(", "),
+    parent.send({ ...hellos[0], bankedMemory: Number(hellos.every(h => h.bankedMemory === 1)),
+      companionDigest: hellos.every(h => h.companionDigest === hellos[0].companionDigest) ? hellos[0].companionDigest : undefined, cores, members: ranges, ...(reserved.size && { reserved: reserveRanges }), host: ranges.map(r => r.host).join(", "),
       maxMemoryMiB: Math.min(...hellos.map(h => h.maxMemoryMiB)), pageModel: Number(hellos.every(h => h.pageModel === 1)),
       modelFormat: Math.min(...hellos.map(h => h.modelFormat ?? 2)),
       observeOwnership: Number(hellos.every(h => h.observeOwnership === 1)),
       resumeControl: Number(hellos.every(h => h.resumeControl === 1)),
       jitControl: Number(hellos.every(h => h.jitControl === 1)),
       capabilities: { lz4: hellos.every(h => h.capabilities?.lz4), members: hellos.map(h => h.capabilities) } });
-    await parent.expect("clock");
+    const { digest } = await parent.expect("clock");
     async function clock(child) {
       const start = now();
-      child.send({ type: "clock" });
+      child.send({ type: "clock", digest });
       const { time } = await child.expect("clock");
       check(Number.isFinite(time), "Invalid fabric member clock");
       return time - (now() + start) / 2;
@@ -128,6 +130,7 @@ export async function joinGroup({ transport, members, reserve = [], assetBase: b
         check(h.lateAdmission === 1 && h.digest === hellos[0].digest && JSON.stringify(h.policy) === JSON.stringify(hellos[0].policy) &&
           Number.isSafeInteger(h.cores) && h.cores >= spec.count && h.cpuRanges === 1 && Number.isFinite(h.maxMemoryMiB) &&
           h.maxMemoryMiB >= firstStart.memoryMiB && typeof h.host === "string" && h.host.length &&
+          (!digest || h.digest === digest || h.companionDigest === digest) && (!needsBanks(firstStart.memoryMiB) || h.bankedMemory === 1) &&
           (!firstStart.jit || h.jitControl === 1) && (!firstStart.observeOwnership || h.observeOwnership === 1) &&
           (hellos[0].policy?.compression !== "lz4" || h.capabilities?.lz4) &&
           (!train || h.pageModel === 1 && h.modelFormat === hellos[0].modelFormat), "Incompatible late fabric member");

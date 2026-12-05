@@ -37,6 +37,8 @@
 // where the renderer runs, which presents it; GlHost), and SET_SCANOUT,
 // RESOURCE_FLUSH and RESOURCE_UNREF of it also go to the backend.
 
+import { guestMemory, type GuestMemory } from "./guest-memory.ts";
+
 import { FOURCC_XRGB8888, type DisplayMode, type DisplaySize, type DisplaySource } from "./display.ts";
 import type { VirtioDeviceModel, VirtqBuffer, VirtqChain, Virtqueue } from "./virtio.ts";
 
@@ -461,7 +463,7 @@ export class VirtioGpu implements VirtioDeviceModel {
 				if (!res) return this.#toBackend(req, GPU_RESP.ERR_INVALID_RESOURCE_ID);
 				const n = dv.getUint32(HDR + 4, true);
 				need(HDR + 8 + 16 * n);
-				const size = this.#memory().buffer.byteLength;
+				const size = guestMemory(this.#memory()).byteLength;
 				const backing: VirtqBuffer[] = [], starts: number[] = [];
 				let total = 0;
 				for (let i = 0; i < n; i++) {
@@ -608,7 +610,7 @@ export class VirtioGpu implements VirtioDeviceModel {
 	#transfer(res: Resource, r: Rect, offset: number): void {
 		const host = res.host!, back = res.backing;
 		if (!back?.length) return;
-		const mem = new Uint8Array(this.#memory().buffer);
+		const mem = guestMemory(this.#memory());
 		const stride = res.width * 4, row = r.width * 4;
 		const order = FORMATS[res.format]!;
 		const direct = order[0] === 0 && order[1] === 1 && order[2] === 2;
@@ -630,7 +632,7 @@ export class VirtioGpu implements VirtioDeviceModel {
 	}
 
 	/** Copy `n` bytes at offset `off` of the backing into `dst` (bytes past the backing stay as they are). */
-	#gather(res: Resource, mem: Uint8Array, off: number, dst: Uint8Array, at: number, n: number): void {
+	#gather(res: Resource, mem: GuestMemory, off: number, dst: Uint8Array, at: number, n: number): void {
 		const back = res.backing!, starts = res.starts;
 		// The last entry that starts at or before off.
 		let lo = 0, hi = starts.length - 1;
@@ -643,7 +645,7 @@ export class VirtioGpu implements VirtioDeviceModel {
 			const b = back[i]!, skip = off - starts[i]!;
 			if (skip >= b.len) continue;
 			const k = Math.min(n, b.len - skip);
-			dst.set(mem.subarray(b.addr + skip, b.addr + skip + k), at);
+			dst.set(mem.read(b.addr + skip, k), at);
 			at += k;
 			off += k;
 			n -= k;

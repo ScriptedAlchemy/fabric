@@ -55,6 +55,8 @@
 // answered ERR_UNSPEC (the driver then caches a zeroed capset; gl.md, The
 // DRM path, for what Mesa makes of that).
 
+import { guestMemory, type GuestMemory } from "./guest-memory.ts";
+
 import { FORMATS, GPU_CMD, GPU_RESP, VIRTIO_GPU_F_VIRGL, type GpuBackend, type GpuBackendContext } from "./virtio-gpu.ts";
 import type { VirtqBuffer } from "./virtio.ts";
 import type { DisplayFrame } from "./display.ts";
@@ -341,7 +343,7 @@ export class VirglGpuBackend implements GpuBackend {
 				if (!res) return resp(GPU_RESP.ERR_INVALID_RESOURCE_ID);
 				const n = dv.getUint32(HDR + 4, true);
 				need(8 + 16 * n);
-				const size = ctx.memory().buffer.byteLength;
+				const size = guestMemory(ctx.memory()).byteLength;
 				const backing: VirtqBuffer[] = [], starts: number[] = [];
 				let total = 0;
 				for (let i = 0; i < n; i++) {
@@ -485,7 +487,7 @@ export class VirglGpuBackend implements GpuBackend {
 		o.setBigUint64(HDR + 24, 0n, true);
 		o.setUint32(HDR + 40, res.target === TARGET_BUFFER ? 0 : p.row, true);
 		o.setUint32(HDR + 44, res.target === TARGET_BUFFER ? 0 : p.row * p.rows, true);
-		const mem = new Uint8Array(ctx.memory().buffer);
+		const mem = guestMemory(ctx.memory());
 		if (toHost) {
 			const data = this.#link.buffer?.(p.len) ?? new Uint8Array(p.len);
 			this.#rows(res, p, (src, at, n) => gather(res, mem, src, data, at, n));
@@ -501,7 +503,7 @@ export class VirglGpuBackend implements GpuBackend {
 			if (!x.code && x.data) {
 				// The guest's memory now: the kernel may have reused nothing of the
 				// backing while the transfer was in flight (its fence holds the object).
-				const m = new Uint8Array(ctx.memory().buffer);
+				const m = guestMemory(ctx.memory());
 				const data = x.data;
 				this.#rows(res, p, (dst, at, n) => scatter(res, m, dst, data, at, n));
 			}
@@ -532,13 +534,13 @@ function entryAt(starts: number[], off: number): number {
 }
 
 /** Copy `n` bytes at offset `off` of the backing into `dst` at `at` (zeros past the backing). */
-function gather(res: Resource3d, mem: Uint8Array, off: number, dst: Uint8Array, at: number, n: number): void {
+function gather(res: Resource3d, mem: GuestMemory, off: number, dst: Uint8Array, at: number, n: number): void {
 	const back = res.backing!, starts = res.starts;
 	for (let i = entryAt(starts, off); n > 0 && i < back.length; i++) {
 		const b = back[i]!, skip = off - starts[i]!;
 		if (skip >= b.len) continue;
 		const k = Math.min(n, b.len - skip);
-		dst.set(mem.subarray(b.addr + skip, b.addr + skip + k), at);
+		dst.set(mem.read(b.addr + skip, k), at);
 		at += k;
 		off += k;
 		n -= k;
@@ -547,13 +549,13 @@ function gather(res: Resource3d, mem: Uint8Array, off: number, dst: Uint8Array, 
 }
 
 /** Copy `n` bytes of `src` at `at` into the backing at offset `off` (what falls past the backing is dropped). */
-function scatter(res: Resource3d, mem: Uint8Array, off: number, src: Uint8Array, at: number, n: number): void {
+function scatter(res: Resource3d, mem: GuestMemory, off: number, src: Uint8Array, at: number, n: number): void {
 	const back = res.backing!, starts = res.starts;
 	for (let i = entryAt(starts, off); n > 0 && i < back.length; i++) {
 		const b = back[i]!, skip = off - starts[i]!;
 		if (skip >= b.len) continue;
 		const k = Math.min(n, b.len - skip);
-		mem.set(src.subarray(at, at + k), b.addr + skip);
+		mem.write(b.addr + skip, src.subarray(at, at + k));
 		at += k;
 		off += k;
 		n -= k;

@@ -98,7 +98,7 @@ export interface CreateKernelOptions {
 	 * no initramfs; else "console=hvc0 rdinit=/init".
 	 */
 	cmdline?: string;
-	/** Kernel memory (fixed for the run). Default 2048 on Node; on the web, autoMemoryMiB(). */
+	/** Kernel memory, fixed for the run. Requests above 16384 MiB use multiple memory64 banks. Default 2048 on Node; on the web, autoMemoryMiB(). */
 	memoryMiB?: number;
 	/** Smaller sizes to try in order if memoryMiB cannot be allocated. Default none on Node; DEFAULT_MEMORY_FALLBACK_MIB on the web. */
 	memoryFallbackMiB?: number[];
@@ -1115,7 +1115,7 @@ export class KernelInstance implements KernelHandle {
 
 	/** Memory actually allocated, in MiB. */
 	get memoryMiB(): number {
-		return this.kernel.memory.buffer.byteLength / 1048576;
+		return this.kernel.ram.byteLength / 1048576;
 	}
 
 	get memory64(): boolean {
@@ -1228,7 +1228,9 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 		vm.attachVa(startVa(vaPrep, vm.vsock, opts.log ?? ((m: string) => console.error(m)), glPrep?.gpu, cameraStore));
 		return vm;
 	}
-	const loadOpts = { signal, readFile: platform.readFile, onProgress: progress };
+	const memoryMiB = restoring ? restoring.memory.byteLength / 1048576 : opts.memoryMiB ?? platform.defaultMemoryMiB?.() ?? 2048;
+	const retainBankSource = !!(opts.memoryFallbackMiB ?? platform.defaultMemoryFallbackMiB)?.length;
+	const loadOpts = { memoryMiB, retainBankSource, signal, readFile: platform.readFile, onProgress: progress };
 
 	const t0 = performance.now();
 	const kernelSource = opts.kernel ?? platform.defaultKernel();
@@ -1314,7 +1316,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	try {
 		kernel = new Kernel({
 			module, initrd, cmdline, disks, net,
-			memoryMiB: opts.memoryMiB ?? platform.defaultMemoryMiB?.() ?? 2048,
+			memoryMiB,
 			memoryFallbackMiB: opts.memoryFallbackMiB ?? platform.defaultMemoryFallbackMiB,
 			memory64: opts.memory64,
 			jit: opts.jit,

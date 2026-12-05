@@ -1,0 +1,24 @@
+{
+  "scope": "Sparse guest RAM checks on one arm64 Mac using Node 26.12.1 and Chrome 159.0.8154.59. The two-member result uses separate processes connected by a local socket. These checks measure addressability and coherence, without a throughput measurement or a sweep of all pages.",
+  "method": [
+    "Build and import the Node Federation machine. Boot with only cpus=2 and memoryMiB=49152, using the default remote's automatically selected memory64 companion. Read nproc and MemTotal.",
+    "In Chrome, load the HTTP web remote, boot with two vCPUs and 18432 MiB, and read nproc and MemTotal. Separately, checkpoint and encode a running 17408 MiB Node-hosted guest, decode and restore it, and verify the saved file, boot ID and MemTotal.",
+    "Boot the recorded NUMA memory64 image with two vCPUs and 49152 MiB through the same machine API. Use kw.numa_split_cpu=1 and kw.fabric_units=0 to exercise NUMA placement. Run the Linux/AArch64 high-physical probe, which pins, writes one word per page, verifies values and frame numbers on CPU 0, rewrites the words, and verifies again on the other vCPU.",
+    "Boot the NUMA image with demos/fabric/local-pair.mjs with two vCPUs per member, kw.fabric_units=0 and 20480 MiB. Run the same high-physical probe from demos/fabric/high-physical.c against the native Mach pager."
+  ],
+  "kernels": {
+    "defaultMemory64Companion": "0a9034ae42ac4203dd6a0865ff0cdbc1138c5acddb9db68d398920c5d2ca998c",
+    "numaMemory64": "a3fab147b6bbec365d84da169cc04ec4bcb163d0220e297c9a21e3dcec66c725"
+  },
+  "defaultBoot": { "memoryMiB": 49152, "nproc": 2, "memTotalKiB": 49417980 },
+  "browserDefaultBoot": { "memoryMiB": 18432, "nproc": 2, "memTotalKiB": 18501376 },
+  "snapshotRoundTrip": { "memoryMiB": 17408, "encodedBytes": 335172033, "memTotalKiB": 17469184, "sameBootIdAndFile": true },
+  "singleHostNuma": {
+    "memoryMiB": 49152, "nproc": 2, "memTotalKiB": 49509236,
+    "probe": "physical-min=0xbe9680000 physical-max-page=0xbffff0000 Linux-pages=16 page-bytes=4096 writes=1,0 verifies=0,1"
+  },
+  "localSocketPair": {
+    "memoryMiB": 20480, "onlineCpus": "0-3", "memTotalKiB": 20590264,
+    "probe": "physical-min=0x4fedc0000 physical-max-page=0x4ffff9000 Linux-pages=16 page-bytes=4096 writes=3,0 verifies=0,3"
+  }
+}
