@@ -29,11 +29,6 @@ const targets = {
       `-I${nodeInclude}`, join(root, "native/pager.cc"),
       // With libibverbs present the pager also carries pages over RDMA itself.
       ...(existsSync("/usr/include/infiniband/verbs.h") ? ["-libverbs"] : [])] },
-    ...(process.arch === "arm64" ? [{
-      name: "cluster-run", file: "cluster-run", when: "/usr/include/libfdt.h",
-      command: ["cc", "-O2", "-pthread", ...["cluster-run", "board", "vcpu", "clock", "coherence", "tlbi"]
-        .map(name => join(root, "third_party/unkernel/tools/kvm-fabric", name + ".c")), "-lfdt", "-ldl"],
-    }] : []),
     { name: "rdma-link", file: "rdma-link", when: "/usr/include/infiniband/verbs.h",
       command: ["c++", "-std=c++20", "-O2", join(root, "native/rdma-link.cc"), "-libverbs"] },
   ],
@@ -53,9 +48,6 @@ const targets = {
 
 const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) : {};
 manifest[key] = {};
-if (["darwin", "linux"].includes(process.platform)) {
-  targets.push({ name: "kvm-pair-launcher", file: "native-kvm-pair.py", source: join(root, "demos/cluster/native-kvm-pair.py") });
-}
 for (const target of targets) {
   if (target.when && !existsSync(target.when)) {
     console.log(`skip ${target.name}: ${target.when} not found`);

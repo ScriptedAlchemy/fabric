@@ -9,7 +9,7 @@ import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-// With RDMA, forward only the control socket via SSH and connect paging with scripts/rdma-link.py.
+// With RDMA, forward only the control socket via SSH and connect paging through an RDMA bridge.
 // Start the secondary first. Use trial ROLE SOCKET_DIR ADDON JSON for each one-connection RDMA bridge.
 const pageBytes = 65536;
 const wordsPerPage = pageBytes / 4;
