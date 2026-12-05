@@ -4,12 +4,12 @@ Run ARM64 Linux commands in a WebAssembly guest from Node.js or Chromium. Module
 
 ## Run one Linux command
 
-From the repository root, install Node.js 24 or newer and start Docker with ARM64 container support and network access. Build the guest and the Module Federation remotes once.
+From the repository root, install Node.js 24 or newer and start Docker with ARM64 container support and network access. Build the kernel, then build the Fabric packages and remotes.
 
 ```sh
 npm ci --ignore-scripts
 scripts/build-kernel.sh
-npx rsbuild build
+npm run build
 ```
 
 In Node, load the local manifest and run `uname -sm`. The command prints `Linux aarch64` and stops the guest.
@@ -226,21 +226,32 @@ JS
 
 Publishers can supply a startup module or snapshot as separate exposes. [Python and Node services](demos/services/README.md) and the [Omarchy guest](demos/omarchy/README.md) show these uses.
 
-## Build
+## Packages and build
 
-Build the default subtree kernel as shown above. It produces `build/unkernel.wasm` and `build/unkernel-memory64.wasm`. Two optional builds add local CPU bring-up or single-vCPU page grant checks. The grant build needs a caller-provided callback. [Page grant example](demos/fabric/user-page-grants.md)
+| Workspace | Owns |
+| --- | --- |
+| `@fabric/guest` | One local Wasm guest or native VM, CPU bring-up, snapshots and guest assets |
+| `@fabric/provider` | HTTP job admission, workspace and filesystem servers, and release hosting |
+| `@fabric/client` | Provider connections, pools, batches, workspace and filesystem clients, and remote loading |
 
-```sh
-scripts/build-kernel.sh --cpu-online
-scripts/build-kernel.sh --user-page-grants
-```
+The provider can import the guest. The client reaches providers over HTTP or
+through Module Federation, and the guest has no dependency on either package.
+The Federation exposes, scripts, demos and tests are composition entry points.
 
-The bundle build writes Node and browser manifests under `dist/`. It uses the default subtree kernel unless you set `UNKERNEL_KERNEL_FILE` to a compatible local variant. The published npm dependency supplies the base guest userland. Build the native helpers **after** the bundle because Rsbuild clears the output directory. The native build needs the platform compilers and the headers for the Node ABI in use.
+`npm run build` checks all three workspace projects and emits JavaScript and
+declarations, bundles their TypeScript source into `dist/`, then builds native
+helpers for the current platform. The bundle step clears `dist/`, so the native
+step runs last.
 
-```sh
-npx rsbuild build
-node scripts/build-native.mjs
-```
+- `npm run typecheck` runs the TypeScript project build independently.
+- `npm run build:federation` builds the remotes and browser app.
+- `npm run build:native` builds native helpers using the platform compilers and Node ABI headers.
+
+The default subtree kernel build produces `build/unkernel.wasm` and
+`build/unkernel-memory64.wasm`. Set `UNKERNEL_KERNEL_FILE` to bundle a compatible
+local variant. The optional `scripts/build-kernel.sh --cpu-online` and
+`scripts/build-kernel.sh --user-page-grants` builds add local CPU bring-up and
+single-vCPU page grant checks, respectively. [Page grant example](demos/fabric/user-page-grants.md)
 
 ## Test
 

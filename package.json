@@ -10,6 +10,8 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
+    "build": "npm run typecheck && npm run build:federation && npm run build:native",
+    "typecheck": "tsc -b",
     "build:federation": "rsbuild build",
     "build:native": "node scripts/build-native.mjs",
     "serve:federation": "node scripts/serve-federation.mjs",

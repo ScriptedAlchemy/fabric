@@ -42,7 +42,8 @@ async function runInWorkspace(job: Job, { cwd, signal, onEvent, env }:
     stdio: ["pipe", "pipe", "pipe"],
   });
   const closed = once(child, "close");
-  for (const stream of ["stdout", "stderr"] as const) {
+  const output: ("stdout" | "stderr")[] = ["stdout", "stderr"];
+  for (const stream of output) {
     child[stream].setEncoding("utf8");
     child[stream].on("data", (data: string) => onEvent({ type: "output", stream, data }));
   }
@@ -78,13 +79,13 @@ export async function createWorkspaceServer({ token, name = hostname(), workspac
   if (!workspaces || typeof workspaces !== "object" || Array.isArray(workspaces) || !Object.keys(workspaces).length) {
     throw new TypeError("Configure at least one named workspace mount");
   }
-  const roots = new Map(await Promise.all(Object.entries(workspaces).map(async ([workspace, mount]) => {
+  const roots = new Map(await Promise.all(Object.entries(workspaces).map(async ([workspace, mount]): Promise<[string, string]> => {
     if (!workspaceName.test(workspace) || typeof mount !== "string" || !isAbsolute(mount)) {
       throw new TypeError("Workspace names must consist of letters, digits, dots, underscores or dashes, with absolute mount paths");
     }
     const root = await realpath(mount);
     if (!(await stat(root)).isDirectory()) throw new TypeError(`Workspace ${workspace} must be a directory`);
-    return [workspace, root] as const;
+    return [workspace, root];
   })));
   const env = Object.fromEntries(["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR"]
     .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
