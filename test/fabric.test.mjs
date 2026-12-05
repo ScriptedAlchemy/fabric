@@ -34,11 +34,7 @@ test("page policies map to the native pager's arguments", () => {
   assert.throws(() => normalizePolicy({ compression: "cuda" }), /Unknown page codec/);
 });
 
-test("retired page and ownership policies report the supported replacements", () => {
-  for (const predictor of ["first-order", "contextual"]) {
-    assert.throws(() => pagerArguments({ predictor }), new RegExp(`${predictor}.*retired.*window.*off`));
-  }
-  assert.throws(() => pagerArguments({ ownership: "heuristic" }), /heuristic.*retired.*logistic.*off/);
+test("unknown page and ownership policies are rejected", () => {
   assert.throws(() => normalizePolicy({ predictor: "unknown" }), /Unknown page predictor/);
   assert.throws(() => normalizePolicy({ ownership: "unknown" }), /Unknown ownership policy/);
 });
@@ -338,7 +334,6 @@ test("a fabric pager's ownership weights open in the exported ownership model", 
   const ownership = fabricOwnership(pager, normalizePolicy({ ownership: "logistic" }), { restored: true, checkpoints: 2 });
   assert.equal(ownership.learning, true);
   assert.equal(fabricOwnership(pager, { ownership: "off" }).learning, false);
-  assert.throws(() => fabricOwnership(pager, { ownership: "heuristic" }), /retired.*logistic/);
   assert.deepEqual(ownership.model, { restored: true, checkpoints: 2 });
   const fromFabric = await ownership.open({ device: null });
   const reference = await createOwnershipModel({ device: null, weights: learned });
@@ -394,11 +389,12 @@ test("only negotiated direct RDMA activates optional policy settings on the page
   }
 });
 
-test("a page hold is validated and reaches the pager after the poll slot", () => {
+test("a fixed page hold is validated and reaches the pager after the poll slot", () => {
   assert.deepEqual(pagerArguments(normalizePolicy({ holdUs: 200 })).slice(6), [false, null, "off", null, 200]);
-  assert.deepEqual(pagerArguments(normalizePolicy({ holdUs: 400, hold: "adaptive", pollUs: 100 })).slice(9), [100, 400, true]);
+  assert.deepEqual(pagerArguments(normalizePolicy({ holdUs: 400, hold: "fixed", pollUs: 100 })).slice(9), [100, 400]);
   assert.equal(pagerArguments(normalizePolicy({ holdUs: 0 })).length, 6);
-  assert.throws(() => normalizePolicy({ hold: "adaptive" }), /needs holdUs as its ceiling/);
+  assert.throws(() => normalizePolicy({ hold: "adaptive" }), /hold must be "fixed"/);
+  assert.throws(() => normalizePolicy({ hold: "adaptive", holdUs: 400 }), /hold must be "fixed"/);
   assert.throws(() => normalizePolicy({ holdUs: 9000 }), /holdUs must be 0\.\.5000/);
 });
 

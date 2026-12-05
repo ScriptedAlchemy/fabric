@@ -182,7 +182,7 @@ Cheaper round trips let a contended page change hands more often, so neither hos
 
 Past 200 µs the waits stop falling while each one lengthens: the mean wait was 63 µs at 200 µs and 140 µs at 500 µs.
 
-`policy.hold: "adaptive"` gives each page its own hold, up to `holdUs`: it doubles from 25 µs when the page comes back within 2 ms of being surrendered and halves when it stays away. A second series compared it with the fixed hold:
+Adaptive page hold was removed because the fixed hold was faster in the following comparisons:
 
 | Arm | Independent pipelines (s) | Page waits | Shared writes (s) | Page waits |
 | --- | ---: | ---: | ---: | ---: |

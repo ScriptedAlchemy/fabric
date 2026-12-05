@@ -3,9 +3,7 @@
 //     50 on sockets.
 //   holdUs: microseconds a host keeps a page it just won exclusively before
 //     giving it up again (0..5000). Default 0: surrender on request.
-//   hold: "fixed" (default) applies holdUs to every such page. "adaptive"
-//     treats holdUs as a ceiling: a page earns a longer hold each time it
-//     bounces straight back, and loses it when it stays away.
+//   hold: "fixed" (the only mode) applies holdUs to every such page.
 export const defaultPolicy = Object.freeze({
   predictor: "window", window: 2, ownership: "off", compression: "off", measure: true,
 });
@@ -66,13 +64,9 @@ export function needsNumaPlacement(policy, { hosts, cpus, memoryMiB } = {}) {
 export function normalizePolicy(policy = {}) {
   needsNumaPlacement(policy);
   const p = { ...defaultPolicy, ...policy };
-  if (p.predictor === "first-order" || p.predictor === "contextual")
-    throw new RangeError(`Page predictor "${p.predictor}" was retired. Use "window" for sequential read-ahead or "off" for demand paging.`);
   if (p.predictor !== "off" && p.predictor !== "window") throw new RangeError(`Unknown page predictor ${p.predictor}`);
   if (!Number.isInteger(p.window) || p.window < 2 || p.window > 32) throw new RangeError("Read-ahead window must be 2..32 pages");
   if (p.predictor !== "window" && p.window !== 2) throw new RangeError("Only the window predictor takes a window size");
-  if (p.ownership === "heuristic")
-    throw new RangeError('Ownership policy "heuristic" was retired. Use "logistic" to learn from writes or "off" for demand-only ownership.');
   if (p.ownership !== "off" && p.ownership !== "logistic") throw new RangeError(`Unknown ownership policy ${p.ownership}`);
   if (!["off", "lz4"].includes(p.compression)) throw new RangeError(`Unknown page codec ${p.compression}`);
   if (p.speculativeOwnership !== undefined && typeof p.speculativeOwnership !== "boolean") throw new TypeError("speculativeOwnership must be a boolean");
@@ -80,8 +74,7 @@ export function normalizePolicy(policy = {}) {
   if (p.latencyAware && p.ownership !== "logistic") throw new RangeError("Latency-aware ownership requires online learning");
   if (p.measurePhases !== undefined && typeof p.measurePhases !== "boolean") throw new TypeError("measurePhases must be a boolean");
   if (typeof p.measure !== "boolean") throw new TypeError("measure must be a boolean");
-  if (p.hold !== undefined && p.hold !== "fixed" && p.hold !== "adaptive") throw new RangeError('hold must be "fixed" or "adaptive"');
-  if (p.hold === "adaptive" && !p.holdUs) throw new RangeError("An adaptive hold needs holdUs as its ceiling");
+  if (p.hold !== undefined && p.hold !== "fixed") throw new RangeError('hold must be "fixed" or omitted');
   if (p.holdUs !== undefined && (!Number.isInteger(p.holdUs) || p.holdUs < 0 || p.holdUs > 5000)) {
     throw new RangeError("holdUs must be 0..5000 microseconds");
   }
@@ -104,8 +97,8 @@ export function pagerArguments(policy, modelSeed) {
   const mode = p.speculativeOwnership === false ? "observe" : "logistic";
   const ownership = p.ownership === "logistic" ? [true, modelSeed ?? null, mode] : [false, null, "off"];
   // The poll budget is the last slot, so setting it fills the ownership slots.
-  if (p.latencyAware) return [...args, ...ownership, p.pollUs ?? null, p.holdUs ?? 0, p.hold === "adaptive", true];
-  if (p.holdUs) return [...args, ...ownership, p.pollUs ?? null, p.holdUs, ...(p.hold === "adaptive" ? [true] : [])];
+  if (p.latencyAware) return [...args, ...ownership, p.pollUs ?? null, p.holdUs ?? 0, false, true];
+  if (p.holdUs) return [...args, ...ownership, p.pollUs ?? null, p.holdUs];
   if (p.pollUs !== undefined) return [...args, ...ownership, p.pollUs];
   return p.ownership === "logistic" ? [...args, ...ownership] : args;
 }
