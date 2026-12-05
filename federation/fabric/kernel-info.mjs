@@ -130,11 +130,6 @@ export function parseGuestProbe(stdout) {
     ...(presentCpus && { present: present.trim(), presentCpus, reservedCpus: presentCpus - onlineCpus }) };
 }
 
-export function hasPlacementGlobals(globals) {
-  return ["kw_fabric_residency", "kw_fabric_epoch", "kw_fabric_members", "kw_fabric_decisions", "kw_fabric_policy"]
-    .every(name => globals.has(name));
-}
-
 export function residencyAbi(globals, memory64) {
   if (!globals.has("kw_fabric_epoch")) return undefined;
   if (memory64) return globals.has("kw_fabric_residency_table") && globals.has("kw_fabric_residency_regions") ? "pair64" : undefined;

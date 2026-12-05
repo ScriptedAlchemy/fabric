@@ -7,7 +7,7 @@ import { probeCapabilities, requireCapabilities } from "./capabilities.mjs";
 import { kernelSupportsCpuOnline } from "../../../federation/fabric/kernel-info.mjs";
 import { CpuOnlineError, onlineCpu, onlineCpusCmdline } from "../../../federation/fabric/cpu-online.mjs";
 import { checkCpuRequest } from "./cpus.mjs";
-import { FabricUnavailableError } from "../../../federation/fabric/errors.mjs";
+import { FabricUnavailableError } from "./errors.mjs";
 import { loadAddon } from "../../../federation/fabric/native.mjs";
 import { fabricOwnership } from "./ownership.mjs";
 import { negotiatedPagePolicy, normalizePolicy, pagerAttach, requiredCapabilities } from "./policy.mjs";

@@ -1,6 +1,6 @@
 import { fabricMemoryShape, legacyPolicyStride, minimumFabricMemoryMiB, residencyAbi } from "../../federation/fabric/kernel-info.mjs";
 import irqWorkerSource from "./fabric/irq-worker.cjs?workerSource";
-import { distributedSnapshotError } from "../../federation/fabric/errors.mjs";
+import { distributedSnapshotError } from "./fabric/errors.mjs";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { availableParallelism, hostname, loadavg } from "node:os";

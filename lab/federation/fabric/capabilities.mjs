@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { availableParallelism, totalmem } from "node:os";
-import { FabricUnavailableError } from "../../../federation/fabric/errors.mjs";
+import { FabricUnavailableError } from "./errors.mjs";
 import { discoverLinks } from "./links.mjs";
 import { hardwareModel } from "../../../federation/fabric/hardware-model.mjs";
 import { hostKey, loadAddon, resolveNative } from "../../../federation/fabric/native.mjs";

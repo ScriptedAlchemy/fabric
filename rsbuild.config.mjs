@@ -92,6 +92,7 @@ export default defineConfig({
     node: {
       resolve: { alias: { ...nodeAliases, "#unkernel-fabric": resolve("federation/fabric/node.mjs") } },
       plugins: [remote("node", "node", {
+        "./sharedMemory": "./federation/shared-memory.mjs",
         "./provider": "./federation/provider.mjs",
         "./workspace": "./federation/fabric/workspace-session.mjs",
       })],

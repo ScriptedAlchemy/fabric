@@ -77,7 +77,7 @@ try {
     env: { ...process.env, UNKERNEL_BUILD_DIR: directory },
   });
   const native = (await readdir(directory, { recursive: true })).filter(file => file.endsWith(".node"));
-  assert.ok(native.every(file => file.startsWith(`node/native/${process.platform}-${process.arch}/`)), native.join());
+  assert.ok(native.every(file => ["node", "lab"].some(remote => file.startsWith(`${remote}/native/${process.platform}-${process.arch}/`))), native.join());
   const bundledKernel = new WebAssembly.Module(await readFile(join(directory, "node/unkernel.wasm")));
   const hasPatch = WebAssembly.Module.customSections(bundledKernel, "unkernel.kernel.smp.kwpatch").length !== 0;
   const cpuLimit = new DataView(WebAssembly.Module.customSections(bundledKernel, "unkernel.smp-cpus")[0]).getUint32(0, true);
@@ -102,33 +102,22 @@ try {
       ]) {
         await assert.rejects(
           bootNodeMachine(manifest, { cluster: {}, cpus: 1, memoryMiB: 128 }),
-          /Both hosts need at least one vCPU/,
+          error => error.capability === "single-host",
         );
         // The standard runtime API, as an application host would use it.
         const federation = createInstance({ name: `smoke_${transport}`, plugins: [nodeRemotes()],
           remotes: [{ name: "unkernel_remote", entry: manifest.href, type: "script" }] });
         const machine = await federation.loadRemote("unkernel_remote/machine");
         for (const request of [() => machine.boot({ execution: "hardware" }),
-          () => machine.run("true", [], { execution: "hardware" }), () => machine.join({ execution: "hardware" })]) {
+          () => machine.run("true", [], { execution: "hardware" })]) {
           await assert.rejects(request(), /use runLinuxImage/);
         }
-        const shape = { cpus: 3, memory: { byteLength: 160 * 1048576 } };
-        for (const incompatible of [{ cpus: 2 }, { memoryMiB: 128 }]) {
-          await assert.rejects(machine.boot({ restore: shape, ...incompatible, fabric: {} }),
-            /saved CPU count and RAM size/);
-        }
+        assert.equal(machine.join, undefined);
         const capabilities = await machine.capabilities();
-        if (!capabilities.coherentPaging.available) {
-          await assert.rejects(machine.boot({ cpus: 2, memoryMiB: 128, fabric: { transport: { kind: "unix", directory: directory } } }),
-            error => error.name === "FabricUnavailableError" && error.capability === "coherentPaging");
+        for (const removed of ["coherentPaging", "userfaultfd", "pager", "lz4", "rdma", "metal", "quic"]) {
+          assert.equal(capabilities[removed], undefined);
         }
-        if (process.platform === "darwin") {
-          assert.equal(capabilities.metal.available, true, capabilities.metal.reason);
-          const { openMetalCodec } = await federation.loadRemote("unkernel_remote/memory");
-          const codec = await openMetalCodec();
-          const page = Buffer.alloc(65536, 0x52);
-          assert.deepEqual(codec.decode(codec.encode(page), page.length), page);
-        }
+        await assert.rejects(machine.boot({ cpus: 2, memoryMiB: 128, fabric: {} }), error => error.capability === "single-host");
         console.log(`Node ${transport} capabilities: ${Object.entries(capabilities).filter(([, v]) => v?.available).map(([k]) => k).join(", ") || "none"}`);
         // One command on a guest released afterwards, with its placement.
         if (transport === "HTTP" && files.includes("node/unkernel-memory64.wasm") && capabilities.sharedMemory64LimitMiB >= 16384) {
@@ -168,8 +157,6 @@ try {
     assert.ok(fetched.includes("/node/mf-manifest.json"));
     assert.ok(fetched.includes("/node/remoteEntry.js"));
     assert.ok(fetched.includes(`/node/${smpAsset}`));
-    assert.ok(fetched.includes("/node/native/manifest.json"));
-    if (process.platform === "darwin") assert.ok(fetched.includes("/node/native/darwin-arm64/metal-codec.node"));
 
     const wasmMemory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
     const memory = new Int32Array(wasmMemory.buffer, 0, 3);

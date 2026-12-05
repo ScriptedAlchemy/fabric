@@ -1,5 +1,9 @@
 import { types } from "node:util";
 
+export function int32View({ buffer, byteOffset, byteLength }) {
+  return new Int32Array(buffer, byteOffset, byteLength / Int32Array.BYTES_PER_ELEMENT);
+}
+
 export function sharedMemoryPlugin(regions) {
   const shares = Object.fromEntries(Object.entries(regions).map(([name, view]) => {
     if (!name.startsWith("memory/") || name === "memory/") {

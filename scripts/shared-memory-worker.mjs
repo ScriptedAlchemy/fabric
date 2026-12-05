@@ -16,7 +16,7 @@ assert.equal(typeof factory, "function");
 const region = factory();
 assert.equal(region.buffer, buffer);
 
-const remote = await loadNodeRemote(manifest, "memory");
+const remote = await loadNodeRemote(manifest, "sharedMemory");
 const view = remote.int32View(region);
 for (let index = 0; index < iterations; index++) {
   Atomics.add(view, 0, 1);

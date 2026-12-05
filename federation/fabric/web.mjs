@@ -2,10 +2,6 @@ import { kernelAsset, needsBanks } from "./banked.mjs";
 import { createKernel as createSingleMemoryKernel } from "unkernel";
 import { FabricUnavailableError } from "./errors.mjs";
 
-// Browsers cannot observe page faults or open verbs queue pairs, so a page
-// boots local guests and reports the fabric as unavailable.
-const reason = "a browser has no userfaultfd, native pager or RDMA transport";
-
 export { FabricUnavailableError };
 
 export const hostName = "browser";
@@ -35,10 +31,5 @@ export async function readAsset(name) {
 }
 
 export async function capabilities() {
-  const no = { available: false, reason };
-  return { host: "browser", sharedArrayBuffer: typeof SharedArrayBuffer === "function" && globalThis.crossOriginIsolated === true,
-    coherentPaging: no, userfaultfd: no, pager: no, lz4: no, rdma: no };
+  return { host: "browser", sharedArrayBuffer: typeof SharedArrayBuffer === "function" && globalThis.crossOriginIsolated === true };
 }
-
-export async function bootFabric() { throw new FabricUnavailableError("coherentPaging", reason); }
-export async function joinFabric() { throw new FabricUnavailableError("coherentPaging", reason); }

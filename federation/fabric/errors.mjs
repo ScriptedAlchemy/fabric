@@ -6,7 +6,3 @@ export class FabricUnavailableError extends Error {
     this.reason = reason;
   }
 }
-
-export function distributedSnapshotError() {
-  return new FabricUnavailableError("distributed-checkpoint", "commit and hold callbacks require a coordinated clock update on every fabric host");
-}

@@ -1,6 +1,6 @@
 import { readTextAsset } from "../../federation/fabric/assets.mjs";
 import { probeCapabilities, requireCapabilities } from "./fabric/capabilities.mjs";
-import { FabricUnavailableError } from "../../federation/fabric/errors.mjs";
+import { FabricUnavailableError } from "./fabric/errors.mjs";
 import { loadAddon } from "../../federation/fabric/native.mjs";
 import { normalizePolicy, pagerArguments, requiredCapabilities } from "./fabric/policy.mjs";
 import { openPeer } from "./fabric/transport.mjs";

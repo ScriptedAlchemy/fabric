@@ -27,21 +27,6 @@ export function negotiatedPagePolicy(policy, defaults, peer) {
 
 const maxPlacementMembers = 256, sectionMiB = 16;
 
-export function placementCapability() {
-  return "residencyPlacement";
-}
-
-export function placementCapacity(kernel, memoryMiB = 4096, mode) {
-  const width = kernel?.maxResidencyMembers;
-  if (!Number.isSafeInteger(width) || width < 2 || !Number.isSafeInteger(kernel.cpuLimit) ||
-      !Number.isSafeInteger(memoryMiB) || memoryMiB < 1) return 0;
-  if (memoryMiB > 4096) {
-    if (mode !== "residency" || kernel.memory64Residency !== true) return 0;
-    return Math.min(2, width, kernel.cpuLimit);
-  }
-  return Math.min(width, kernel.cpuLimit, maxPlacementMembers, Math.floor(memoryMiB / sectionMiB));
-}
-
 export function needsNumaPlacement(policy, { hosts, cpus, memoryMiB } = {}) {
   if (policy?.placement === undefined) return false;
   if (!["numa", "residency"].includes(policy.placement)) throw new RangeError('placement must be "numa", "residency" or omitted');

@@ -27,7 +27,3 @@ export function pairLinks(mine, theirs) {
   }
   return best;
 }
-
-export function directRdmaPair(pair) {
-  return pair?.local.kind === "rdma" && pair.local.direct === true && pair.peer.direct === true;
-}

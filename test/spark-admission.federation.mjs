@@ -11,7 +11,7 @@ import { normalizePolicy } from "../lab/federation/fabric/policy.mjs";
 import { loadNodeRemote } from "../lab/federation/node.mjs";
 
 test("federated admission rejects the peer HELLO before attaching guest RAM or starting CPUs", async t => {
-  const base = pathToFileURL(join(process.env.UNKERNEL_BUILD_DIR, "node") + "/");
+  const base = pathToFileURL(join(process.env.UNKERNEL_BUILD_DIR, "lab") + "/");
   const machine = await loadNodeRemote(new URL("mf-manifest.json", base), "machine");
   const server = createServer().listen(0, "127.0.0.1");
   t.after(() => server.close());

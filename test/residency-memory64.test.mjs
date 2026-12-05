@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { residencyAbi } from "../federation/fabric/kernel-info.mjs";
-import { needsNumaPlacement, placementCapacity } from "../lab/federation/fabric/policy.mjs";
+import { needsNumaPlacement } from "../lab/federation/fabric/policy.mjs";
 import { combineOwners, memory64ResidencyLayout, regionPublisher, residencyViews } from "../lab/federation/fabric/region-owners.mjs";
 
 test("wasm32 owner tables accept linker addresses exported as i64 and reject addresses outside the memory", () => {
@@ -85,12 +85,7 @@ test("size dynamic residency tables beyond 256 GiB without reserving a guest", (
   assert.throws(() => memory64ResidencyLayout(byteLength, slots, capacity, BigInt(byteLength) - 65536n), /extent/);
 });
 
-test("admit large fixed-residency guests only for a matching two-host kernel", () => {
-  const kernel = { cpuLimit: 40, maxResidencyMembers: 2, memory64Residency: true };
-  assert.equal(placementCapacity(kernel, 16384, "residency"), 2);
-  assert.equal(placementCapacity({ ...kernel, memory64Residency: false }, 8192, "residency"), 0);
-  assert.equal(placementCapacity(kernel, 513 * 1024, "residency"), 2);
-  assert.equal(placementCapacity(kernel, 8192, "numa"), 0);
+test("large memory64 placement requires the two-host residency policy", () => {
   assert.throws(() => needsNumaPlacement({ placement: "numa" }, { hosts: 2, memoryMiB: 8192 }), /two hosts/);
   assert.equal(needsNumaPlacement({ placement: "residency" }, { hosts: 2, memoryMiB: 16384 }), true);
   assert.throws(() => needsNumaPlacement({ placement: "residency" }, { hosts: 3, memoryMiB: 8192 }), /two hosts/);

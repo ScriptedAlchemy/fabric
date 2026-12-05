@@ -1,11 +1,7 @@
-import { createRequire } from "node:module";
-import { resolve } from "node:path";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { nodeRemotes } from "./node-remotes.mjs";
 
 export { nodeRemotes };
-
-const require = createRequire(import.meta.url);
 
 const remoteName = "unkernel_remote";
 let federation, registered, pending = Promise.resolve();
@@ -29,34 +25,6 @@ export function loadNodeRemote(manifestUrl, expose) {
   return useRemote(manifestUrl, load => load(expose));
 }
 
-// Earlier callers passed connected streams and a pager attach function.
-function legacyFabric(cluster) {
-  const { peer, attach, ...rest } = cluster;
-  return { ...rest, attach, transport: { kind: "sockets", control: peer?.control, paging: peer?.paging } };
-}
-
 export function bootNodeMachine(manifestUrl, options = {}) {
-  const { cluster, ...rest } = options;
-  return useRemote(manifestUrl, async load => {
-    const machine = await load("machine");
-    return machine.boot(cluster ? { ...rest, fabric: legacyFabric(cluster) } : rest);
-  });
-}
-
-export function joinNodeMachine(manifestUrl, { control, paging, attach, maxMemoryMiB, ...fabric }) {
-  return useRemote(manifestUrl, async load => {
-    const machine = await load("machine");
-    return machine.join({ fabric: { ...fabric, attach, maxMemoryMiB, transport: { kind: "sockets", control, paging } } });
-  });
-}
-
-// The remote's own Metal addon by default. A path overrides it with a local build.
-export function openMetalPageCodec(manifestUrl, nativeAddonPath) {
-  return useRemote(manifestUrl, async load => {
-    const memory = await load("memory");
-    if (!nativeAddonPath) return memory.openMetalCodec();
-    const { readTextAsset } = await import("./fabric/assets.mjs");
-    const source = await readTextAsset("metal-page-codec.metal", new URL(".", manifestUrl));
-    return require(resolve(nativeAddonPath)).openSource(source);
-  });
+  return loadNodeRemote(manifestUrl, "machine").then(machine => machine.boot(options));
 }
