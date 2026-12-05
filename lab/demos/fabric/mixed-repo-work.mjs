@@ -1,5 +1,5 @@
-// BUILD_DISK=<prepared Rspack image> MF_FIXTURE=<mf-runtime-build.tar.gz> node demos/fabric/mixed-repo-work.mjs <kernel> [manifest]
-// Generate MF_FIXTURE with demos/fabric/mf-runtime-build.py.
+// BUILD_DISK=<prepared Rspack image> MF_FIXTURE=<mf-runtime-build.tar.gz> node lab/demos/fabric/mixed-repo-work.mjs <kernel> [manifest]
+// Generate MF_FIXTURE with lab/demos/fabric/mf-runtime-build.py.
 // MIXED_PIN=<static Linux arm64 pin binary> pins the Rust tree to the primary and the Federation tree to the secondary.
 // Run one cold Rspack crate build and one browser runtime bundle/source package concurrently.
 import assert from "node:assert/strict";

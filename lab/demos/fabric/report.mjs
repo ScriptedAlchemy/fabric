@@ -1,6 +1,6 @@
-// Turn fabric trial receipts (RESULT lines from demos/fabric/host.mjs) into one
+// Turn fabric trial receipts (RESULT lines from lab/demos/fabric/host.mjs) into one
 // CSV row per trial phase with both endpoints' counters.
-//   node demos/fabric/report.mjs results.jsonl > fabric-trials.csv
+//   node lab/demos/fabric/report.mjs results.jsonl > fabric-trials.csv
 import { readFileSync } from "node:fs";
 
 const rows = readFileSync(process.argv[2], "utf8").trim().split("\n").map(line => JSON.parse(line));

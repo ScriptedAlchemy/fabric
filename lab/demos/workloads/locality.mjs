@@ -1,4 +1,4 @@
-// node demos/workloads/locality.mjs KERNEL STATIC_ARM64_LOCALITY [MANIFEST]
+// node lab/demos/workloads/locality.mjs KERNEL STATIC_ARM64_LOCALITY [MANIFEST]
 // Prints phase receipts with guest timing and finishing CPUs. The executable
 // checks each sum, and measure() compares its digest across placements and runs.
 import assert from "node:assert/strict";
@@ -7,7 +7,7 @@ import { withPair } from "../fabric/local-pair.mjs";
 
 const [kernelPath, executable, manifest] = process.argv.slice(2);
 await withPair({ self: import.meta.url, kernelPath, manifest }, async ({ vm, cpus, perMember, sh, measure, report }) => {
-  if (!executable) throw new Error("Expected a static AArch64 build of demos/workloads/locality.c");
+  if (!executable) throw new Error("Expected a static AArch64 build of lab/demos/workloads/locality.c");
   assert.ok(perMember >= 2, "The affinity comparison needs two primary vCPUs");
   await vm.mount("/benchmark", { locality: new Uint8Array(await readFile(executable)) }, { readOnly: true });
   await sh("cp /benchmark/locality /tmp/locality && chmod 700 /tmp/locality");

@@ -4,7 +4,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 
 | Rule | Enforced by |
 |---|---|
-| A local two-member measurement boots, times and cleans up through `demos/fabric/local-pair.mjs`, not its own copy. | The scripts in `demos/fabric/` hold only a workload; `withPair()` is the only boot path they have. |
+| A local two-member measurement boots, times and cleans up through `lab/demos/fabric/local-pair.mjs`, not its own copy. | The scripts in `lab/demos/fabric/` hold only a workload; `withPair()` is the only boot path they have. |
 | A timed phase proves its output: the command ends by printing a sha256, and phases doing the same work print the same one. | `measure()` in `local-pair.mjs` throws otherwise; `test/local-pair.test.mjs`. |
 | A script on `withPair()` reads pager counters through its `meter`, never `vm.fabric.stats()`: those counters reset on every read. | `test/local-pair.test.mjs`. |
 | CPU masks are built with `cpuMask()`, never `1 << n`. | `test/local-pair.test.mjs` checks a 20+20 pair. |

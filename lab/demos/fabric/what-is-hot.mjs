@@ -7,7 +7,7 @@
 // It attributes, it does not time: a unit's fetches are split evenly over its
 // sixteen pages, which is an approximation when only one of them is hot.
 // PAIR_LIVE gives the same view of any run, every few seconds (see local-pair.mjs).
-//   node demos/fabric/what-is-hot.mjs <kernel with /proc/kw_what> [manifest]
+//   node lab/demos/fabric/what-is-hot.mjs <kernel with /proc/kw_what> [manifest]
 import { setTimeout as delay } from "node:timers/promises";
 import { jobs } from "./independent-jobs.mjs";
 import { withPair } from "./local-pair.mjs";

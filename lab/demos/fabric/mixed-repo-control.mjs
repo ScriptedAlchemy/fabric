@@ -1,5 +1,5 @@
-// BUILD_DISK=image MF_FIXTURE=fixture node demos/fabric/mixed-repo-control.mjs guest kernel.wasm [manifest]
-// MF_FIXTURE=fixture node demos/fabric/mixed-repo-control.mjs native /absolute/read-only/root
+// BUILD_DISK=image MF_FIXTURE=fixture node lab/demos/fabric/mixed-repo-control.mjs guest kernel.wasm [manifest]
+// MF_FIXTURE=fixture node lab/demos/fabric/mixed-repo-control.mjs native /absolute/read-only/root
 // Use rust/mf on independent guests to prepare each job, wait for GO on stdin, then run.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";

@@ -1,4 +1,4 @@
-// BUILD_DISK=build.img T3_DISK=t3.ext4 CPUS_PER_MEMBER=20 PAIR_MEMORY_MIB=16384 node demos/fabric/coherent-rspack-t3.mjs kernel.wasm [manifest]
+// BUILD_DISK=build.img T3_DISK=t3.ext4 CPUS_PER_MEMBER=20 PAIR_MEMORY_MIB=16384 node lab/demos/fabric/coherent-rspack-t3.mjs kernel.wasm [manifest]
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";

@@ -8,7 +8,7 @@
 // The disk is the image scripts prepare for the Rspack runs (toolchain in
 // /toolchain, sources in /work/rspack, vendored crates in /cargo). Use a copy:
 // it is mounted read-write for its journal, though the build writes only tmpfs.
-//   node demos/fabric/cargo-build.mjs <kernel> <static AArch64 pin> <build.img> [manifest]
+//   node lab/demos/fabric/cargo-build.mjs <kernel> <static AArch64 pin> <build.img> [manifest]
 // CARGO_PACKAGE picks the crate (default css-module-lexer); ARMS the order (default "one two two one").
 // CARGO_JOBS fixes cargo's job count; unset, cargo takes the CPUs it may run on (all of them free, one member's when held).
 import { readFile } from "node:fs/promises";

@@ -57,7 +57,7 @@ The Omarchy remote runs the 4.5.0 ARM64 installer shell in Node or Chromium and 
 
 ### Boot a native Linux image on one host
 
-A Node consumer can import the same machine remote and call `runLinuxImage` to boot a hardware VM on the importing host. Apple Silicon uses the signed Virtualization.framework helper packaged by `npm run build:native`. ARM64 or x86-64 Linux uses the matching `qemu-system-aarch64` or `qemu-system-x86_64`, util-linux `setpriv`, and a readable/writable `/dev/kvm`. Supply a Linux kernel for the host architecture with virtio console support. The root disk, if supplied, is a read-only raw image. The Wasm `boot` API also supports browser execution and distributed guests.
+A Node consumer can import the same machine remote and call `runLinuxImage` to boot a hardware VM on the importing host. Apple Silicon uses the signed Virtualization.framework helper packaged by `npm run build:native`. ARM64 or x86-64 Linux uses the matching `qemu-system-aarch64` or `qemu-system-x86_64`, util-linux `setpriv`, and a readable/writable `/dev/kvm`. Supply a Linux kernel for the host architecture with virtio console support. The root disk, if supplied, is a read-only raw image. The Wasm `boot` API supports local guests in Node and browsers.
 
 ```js
 const guest = await machine.runLinuxImage({
@@ -84,39 +84,12 @@ The same ARM64 LinuxKit 6.12.76 kernel booted through this API on an M1 Ultra (V
 
 A live guest has one kernel execution model. Unkernel's portable kernel is compiled to Wasm and executes ARM64 user programs through its instruction translator. A hardware VM boots an architecture-specific Linux kernel and lets its vCPUs execute guest instructions directly. The two backends can share application binaries and read-only filesystems when the guest ABI and drivers match. Their CPU registers, page tables and snapshot formats differ.
 
-The native ARM64 pair uses a common virtual board, one owner per vCPU, cross-host interrupt and timer delivery, and host-enforced page revocation before transferring write access. A browser contributing a vCPU to that guest would need to emulate the board's privileged ARM64 state. The remote also supports hardware boot on one host and coherent multi-member boot through Wasm. For a working example of those responsibilities on x86 see [GiantVM's vCPU threads](https://github.com/GiantVM/GVM-qemu/blob/da3f3b05d23b/accel/kvm/kvm-accel-ops.c) and [distributed page ownership](https://github.com/GiantVM/GVM-kernel/blob/46e1874790e0/arch/x86/kvm/ivy.c).
-
-### Boot one native guest on two ARM64 hosts
-
-A Linux shell or agent in this experimental guest sees one process tree, one initramfs filesystem and 40 CPUs. Two ARM64 Linux KVM providers each execute 20 vCPUs. The guest scheduler places ordinary child processes. At 256 MiB and above, Fabric defaults to one NUMA node per provider, matching initial page ownership to the guest’s local memory. Set `kvmPair.numa: false` for a single memory node. Each provider needs the native monitor and a working RDMA link. Prepare the hosts and patched guest kernel using the [native KVM guide](third_party/unkernel/tools/kvm-fabric/README.md).
-
-From a Node consumer that has already imported the machine remote:
-
-```js
-const member = alias => ({
-  controller: `ssh -T ${alias}`, directory: "/opt/fabric",
-  device: "rocep1s0f1", port: 1, gidIndex: 5,
-});
-const guest = await machine.runLinuxImage({
-  kvmPair: { primary: member("spark-a"), peer: member("spark-b") },
-  kernel: "Image", initrd: "shell.cpio.gz", memoryMiB: 256,
-  readyText: "FABRIC_SHELL_READY", onConsole: bytes => process.stdout.write(bytes),
-});
-await guest.ready;
-await guest.write("cat /sys/devices/system/cpu/online; uname -sm\n");
-// Other commands use the same shell until the guest shuts down.
-await guest.write("poweroff -f\n");
-await guest.exited;
-```
-
-The controller and device settings come from the operator. The two authenticated management commands establish the links, and the direct RDMA connections carry pages, interrupts and VM control. Image paths resolve on the primary. The current native board supports an initramfs root and serial console. General-purpose disk-backed builds, native Mac membership, and restoring a live native pair still require additional work. CPU 0 stays online to receive console interrupts. In the [earlier physical trial with one memory node](demos/cluster/results/native-kvm-unpinned-hash.json), 160 short hash invocations took a median 20.39 s on the pair and 0.07 s on a single Spark. The [NUMA comparison](demos/cluster/results/native-kvm-numa-local-control.json) used two KVM fragments on one Spark over Unix sockets. Optional page compression is off by default. The [compression trial](demos/cluster/results/native-kvm-page-compression.json) ended before it could establish a speed or bandwidth improvement.
-
 ### Import and compute
 
 Three decisions stay separate:
 - **Loading** the program is Module Federation's job. Importing the machine gives a value in the importing runtime and runs nothing anywhere.
-- **Placement** is explicit. `run()` places a guest in this process (or this tab). `connect()` names an execution provider that accepts work. `fabric` spans a guest across the selected hosts.
-- **Shared storage** is a named region (`memory/*` shares, or lent regions). A JavaScript value is never a cross-host pointer.
+- **Placement** is explicit. `run()` places a guest in this process (or this tab). `connect()` names an execution provider that accepts work. Every job runs on one machine.
+- **Shared storage** is a same-process named region (`memory/*` shares). A JavaScript value is never a cross-host pointer.
 
 A [consumer app](demos/consumer/) builds with Rsbuild and imports the remote at compile time:
 
@@ -131,10 +104,8 @@ const provider = connect("https://compute-a.example:7700", { token });
 const there = await provider.run("sh", ["-c", "uname -m; nproc"], { signal });
 ```
 
-With two hosts, one guest Linux kernel schedules the program's existing threads and child processes across both machines. The program uses normal Linux memory, locks and process APIs. For example, a multithreaded compressor can use both hosts without a Fabric client inside the guest. A single runnable thread uses one vCPU at a time. The executable and its dependencies must run on the guest's Linux/AArch64 userland.
-
-**Guest size.** A guest gets the available cores unless you ask for fewer. A two-host guest also gets the secondary's grant. The kernel's CPU limit caps the total. `run()` asks Linux which CPUs came online and reports them in `placement.guest`.
-- **CPUs.** The online list from `/sys/devices/system/cpu/online` and the kernel's built CPU limit, with `limitedBy` when Linux brought up fewer than asked. A stock 16-CPU kernel offered 20 cores reports `0-15`; the lab kernel reports `0-19`, or `0-39` across both Sparks.
+**Guest size.** A guest gets the available cores unless you ask for fewer. The kernel's CPU limit caps the total. `run()` asks Linux which CPUs came online and reports them in `placement.guest`.
+- **CPUs.** The online list from `/sys/devices/system/cpu/online` and the kernel's built CPU limit, with `limitedBy` when Linux brought up fewer than asked. A stock 16-CPU kernel offered 20 cores reports `0-15`; the lab kernel reports `0-19`.
 - **Memory.** Guest RAM and Linux's `MemTotal`. The difference includes about 9 MiB of emulator state per online CPU: 410 MiB of 2,048 MiB with 40 CPUs.
 
 Guest memory defaults to the SDK's: 2,048 MiB on Node, sized to the device in a browser. Asking for `cpus` or `memoryMiB` explicitly always gives a guest of that size.
@@ -155,7 +126,7 @@ pluginModuleFederation({
 
 [`demos/consumer/rsbuild.config.mjs`](demos/consumer/rsbuild.config.mjs) builds both environments. `npm run test:consumer` serves the remote on one origin and the consumer on another. It runs the Node bundle from an unrelated directory and the page in Chromium. Then it checks that both fetched `remoteEntry.js` and `unkernel.wasm` from the remote's origin.
 
-`run(command, args, options)` boots a guest, runs one command and stops the guest on success, failure or `signal` abort. It resolves to `{ stdout, stderr, exitCode, signal, placement, timing: { bootMs, execMs, stopMs, totalMs } }`, plus `fabric: { policy, stats, receipts }` for a two-host guest. `onEvent` reports `boot`, `booted` (with placement), `exec` and `stop`. `boot()`/`join()` remain for persistent guests, shells, disks and anything that outlives one command. In Node the same code runs through the runtime API: [`demos/consumer/node.mjs`](demos/consumer/node.mjs).
+`run(command, args, options)` boots a local guest, runs one command and stops the guest on success, failure or `signal` abort. It resolves to `{ stdout, stderr, exitCode, signal, placement, timing: { bootMs, execMs, stopMs, totalMs } }`. `onEvent` reports `boot`, `booted` (with placement), `exec` and `stop`. `boot()` remains for persistent local guests, shells, disks and anything that outlives one command. In Node the same code runs through the runtime API: [`demos/consumer/node.mjs`](demos/consumer/node.mjs).
 
 The Node remote exports `serve()` through `unkernel_remote/provider`. An execution provider runs each job on its own machine for Node and browser clients. Save this example as a Node entry script. It handles `session` when the provider starts a child process for a job.
 
@@ -222,22 +193,13 @@ With `FABRIC_PROVIDER` and `FABRIC_TOKEN` set, `npm run test:consumer` also runs
 
 Rsbuild output contains no native code. `npm run build:native` compiles what the current host supports into `dist/node/native/<platform>-<arch>/` and records SHA-256 digests and the Node ABI in `native/manifest.json`. Run it on each platform the remote serves. Linux builds the `userfaultfd` pager and, when `infiniband/verbs.h` exists, the RDMA bridge. macOS builds the Mach VM pager and the Metal page codec. A `file:` remote loads an artifact in place after checking its digest. An HTTP remote downloads it into `~/.cache/unkernel-fabric/<sha256>/`, an owner-only directory, and checks the digest again. A native artifact has the same trust as the remote's JavaScript, which already runs in the host process.
 
-`machine.capabilities()` reports what this host can contribute, with a reason for anything missing:
-
-| Capability | Probe | Gates |
-| --- | --- | --- |
-| `coherentPaging` | Linux userfaultfd with write-protect faults, or macOS Mach VM with a protected guest mapping | One guest spanning hosts |
-| `userfaultfd` | Linux-specific fault and thread-ID support | Linux diagnostics |
-| `lz4` | Linux liblz4 or Apple Compression raw LZ4 blocks | `policy.compression: "lz4"`, checked on both hosts |
-| `rdma` | Active verbs port and GID in sysfs, plus the remote's `rdma-link` | `transport.kind: "rdma"` |
-| `metal` | macOS and the remote's Metal addon | `openMetalCodec()` for lent regions |
-| `sharedMemory64LimitMiB` | Compiles a shared memory64 declaration, without allocating | Largest individual shared Wasm memory this engine accepts |
+`machine.capabilities()` reports the host identifier, hardware model, available cores, host memory, SharedArrayBuffer support, and `sharedMemory64LimitMiB`. The last probe compiles a shared memory64 declaration without allocating it. A browser reports its host and SharedArrayBuffer support. Neither backend advertises guest membership or page trading.
 
 The CUDA codec probe and benchmark were removed because single-fault GPU coding was slower than CPU LZ4 ([measurements](demos/cluster/BENCHMARKS.md#nvidia-gpu-codecs)).
 
-A browser remote reports every native capability as unavailable. Its `boot({ fabric })` throws `FabricUnavailableError`, like a Node host that lacks a required capability.
+A browser remote cannot launch a native hardware hypervisor. `runLinuxImage()` rejects with `FabricUnavailableError`.
 
-The Node-only [memory plugin](federation/shared-memory.mjs) makes named shares such as `memory/testingtesting` available through `loadShare()`. The result contains a shared buffer, byte offset and byte length. In the smoke test, two Node workers load the federated memory module over separate transports and update the same backing memory with atomics.
+The Node-only [memory plugin](federation/shared-memory.mjs) makes named shares such as `memory/testingtesting` available through `loadShare()`. The result contains a shared buffer, byte offset and byte length. In the smoke test, two Node workers load `./sharedMemory` over separate transports and update the same backing memory with atomics.
 
 Run all boot paths, both remotes' capability probes, native resolution and the shared-memory check with `npm exec -- playwright install chromium` followed by `npm run test:federation`.
 
@@ -261,113 +223,19 @@ Each guest boots its own kernel and creates a 4 KiB tmpfs file. In the control, 
 
 This uses one Linux host process, 4 KiB host pages, and two single-vCPU guests with independent 32-bit Wasm memories. Both tmpfs exports stay allocated at a fixed size for the life of the guests. V8's experimental mapping API rejects shared Wasm memories of the kind used for SMP. The experiment covers CPU RAM on one machine. GPU memory, multiple hosts, and general-purpose mapping teardown require separate implementations.
 
-## Boot one Linux guest on two hosts
+## Save and restore a local guest
 
-The fabric has two distinct memory relationships. Pick by what must stay live:
+Call `vm.snapshot({ stop: true })`, then transfer the result of `machine.encodeSnapshot(snapshot)`. Restore it on one host with `machine.boot({ restore: machine.decodeSnapshot(bytes) })`. Supply the saved guest's kernel and compatible disks. [Cross-layout checkpoint records](demos/cluster/results/checkpoint-layouts.csv) are historical evidence, not a live-migration API.
 
-| | One guest across two hosts | Quiesced region exchange |
-| --- | --- | --- |
-| API | `machine.boot({ fabric })` on the primary, `machine.join({ fabric })` on the secondary | `serveQuiescentMemory(memory, …)` from `./memory` |
-| What is shared | One Linux kernel, one guest physical address space, vCPUs on both hosts | One explicitly lent Wasm memory, page by page |
-| Who runs | Linux schedules threads on any vCPU. Affinity works across hosts | The lender pauses all access until the lease ends |
-| Coherence | Single writer per 64 KiB page, many readers, primary arbitrates | Pages move to the borrower. Dirty pages come back at close |
-| Ends | Guest exit or failure of either host | `pager.close()` on the borrower |
+A single host can resume a sparse online CPU set. Bringing up a previously offline CPU after a local restore requires a kernel with version 2 of the `unkernel.cpu-online` marker.
 
-### One guest managed directly
+### Guest RAM above 4 GiB
 
-For a guest you manage directly, pass `fabric.members` to `machine.boot`. Each member supplies a core count and a transport, and calls the usual `machine.join`. With `fabric.modelPath`, one SQLite row retains observation-only CPU model weights for the whole layout. These weights do not affect paging decisions. The member ordering and kernel digest are checked on restore.
+Set `memoryMiB` to the total size the VM should see. The default kernel build also produces a memory64 image. The remote selects it above 4096 MiB and, above 16384 MiB, creates additional Wasm memories automatically. For example, `machine.boot({ cpus: 2, memoryMiB: 49152 })` boots Linux with three 16 GiB banks. The kernel, generated JIT blocks and vCPUs address them as one guest physical address space. A supplied kernel or a deployment pinned with `UNKERNEL_KERNEL_FILE` must itself support memory64. Supply its bytes or URL for automatic rewriting. To reuse a compiled module, prepare it with `loadKernelModule(bytes, { smp: true, memoryMiB })` from the bank-aware SDK at the same size. Rebuild older default images with `scripts/build-kernel.sh` to generate the companion. The optional guest `kwshm` device requires its 32-bit address ABI and rejects banked guests. [Guest RAM measurements](demos/cluster/BENCHMARKS.md#guest-ram-beyond-4-gib)
 
-### One guest across two hosts
+### Removed multi-host experiments
 
-The two-Spark workload runs with 40 online guest vCPUs. Each provider must have 20 available cores and serve a kernel that supports at least 40 vCPUs. Linux reports CPUs 0–39.
-
-```js
-const machine = await federation.loadRemote("unkernel_remote/machine");
-// Secondary host: lend 20 cores and 2 GiB of page frames to a guest booted elsewhere.
-await machine.join({ kernel, fabric: { transport, policy, maxMemoryMiB: 2048 } });
-// Primary host: boot CPUs 0-19 here and 20-39 on the secondary.
-const vm = await machine.boot({ cpus: 40, memoryMiB: 2048, kernel, fabric: {
-  transport, policy: { predictor: "off", compression: "lz4" }, numa: true, primaryCpus: 20 } });
-await vm.exec("nproc");                     // 40
-console.log(await vm.fabric.stats());       // both endpoints' pager counters
-```
-
-With the residency kernel, `residencyAffinity: true` lets Linux wake a task on the host that owns its memory. This is the fixed wake-up rule described in the [residency measurements](demos/cluster/BENCHMARKS.md#scheduling-from-page-residency).
-
-Set `fabric.policy.placement` to `"residency"` to use the fixed wake-up rule. Linux considers eligible idle CPUs near the task's sampled memory and respects its affinity mask. Each Spark supplies 20 vCPUs to the same guest.
-
-Use matching residency kernels. For a two-host guest above 4 GiB, build both remotes with the same `--numa-residency-memory64` image. The original two-node kernel supports a direct pair. Groups and reserved slots require a group kernel wide enough for all members, and reserved slots also require CPU hot-add support.
-
-On two RDMA-connected Sparks, this policy reduced a 10+10-vCPU cold Cargo build from 54.1 to 23.1 seconds and from 67.3 to 40.4 seconds in reverse order. Those trials used raw pages and a fixed 200 µs ownership hold. [20-vCPU measurements and settings](demos/cluster/BENCHMARKS.md#ten-vcpus-from-each-spark)
-
-Cost-based and diagnostic-only wake placement were removed because matched workloads did not beat the fixed rule ([diagnostic record](demos/cluster/results/placement-shadow-local.json), [measurements](demos/cluster/BENCHMARKS.md#cost-based-wake-up-placement)).
-
-A placement policy requests one NUMA node per member and requires at least two members. Eight-member kernels retain their original limit. The expanded fixed-residency ABI supports up to 256 members within the kernel CPU limit, with at least one 16 MiB NUMA section per member and at most 4096 MiB of wasm32 guest RAM. The guest also needs RAM for Linux, emulator state and the workload. Set `placement: "numa"` to expose the memory nodes without fabric residency sampling, or `"residency"` for the fixed wake-up rule. Omit the policy to use the default guest topology.
-
-
-`transport` selects how the two fabric streams, guest control and guest paging, travel:
-
-- `{ kind: "auto", directory, exchange, address, device, port, gidIndex, peerAddress }` negotiates before any fabric state exists. Each host offers RDMA only when its verbs port is active, it has a GID, and the remote ships an `rdma-link` for it. If both hosts offer RDMA, they open one reliable-connected queue pair per stream and send a check through each. Both hosts must report success to keep RDMA. Otherwise both use TLS 1.2 (`PSK-AES256-GCM-SHA384`) on two TCP connections to the secondary's `address`, keyed by a random 32-byte session key from the primary. Each stream authenticates as `<session>:<channel>`, so a client without the key cannot connect, and no connection can take the other stream's slot.
-- With `encryption: "off"` on both hosts, the fallback is authenticated TCP. Each side proves the session key with HMAC-SHA256 over a nonce and the stream name, and the pager reads the TCP socket directly. Use it only on a link you trust: it authenticates both ends but does not encrypt. On this Mac it cut the page round trip from 164–168 µs (TLS with relay) to 62–68 µs ([transport measurements](demos/cluster/BENCHMARKS.md#non-rdma-transports)). QUIC is not offered: no Node build at hand includes `node:quic`.
-- **Pages on RDMA take the pager's own queue pair.** When both hosts' pagers were built with libibverbs, the paging stream is a verbs queue pair inside the pager thread: no bridge process, socket or interrupt sits between a page fault and the NIC. The pager polls it for 200 µs after activity and sleeps when idle. Guest control stays on an `rdma-link` bridge. If either pager lacks the direct transport, or a host sets `paging: "bridge"`, both hosts carry pages over the bridge instead. `vm.fabric.transport.paging` reports `"direct"` or `"bridge"`, and the reason says why.
-- **Every path keeps fail-stop.** A lost peer ends the pager on any transport: at once on sockets, and within about 5 s on the direct queue pair, where an idle pager probes its peer once a second and the NIC retries before reporting the loss.
-- `{ kind: "rdma", … }` requires RDMA and fails if either host lacks it. The dedicated two-Spark experiments use it.
-- `{ kind: "unix", directory }` and `{ kind: "sockets", control, paging }` serve local tests and callers that bring their own streams.
-
-`vm.fabric.transport` and the result of `join()` report `{ kind, reason, offers }`, for example `"this host: RDMA verbs need Linux; peer: RDMA verbs need Linux; using TLS"` or `"RDMA route failed (peer: …); using TLS"`. Offers never include the session key. Fallback happens only while the transport is being chosen. After it returns, the pager handshake starts, and a stream failure ends the session on any transport. TLS relays the paging stream through a socket in the owner-only run directory, because the native pager reads a kernel socket directly. Each endpoint runs its TLS paging relay in a separate Node process. This lets the relay deliver a faulted page even when the guest holds a V8 process-wide lock. The secondary advertises its relay port with the transport offer.
-
-`exchange(channel, message)` carries the offers, RDMA queue coordinates and route results: a few hundred bytes per session, none of them guest data. [`scripts/fabric-launch.mjs`](scripts/fabric-launch.mjs) relays them over SSH, which it also uses to start the two host processes and collect their logs. The [host program](demos/fabric/host.mjs) runs boot, setup, an unpinned compiler workload and the pinned shared-counter proof, and prints both endpoints' receipts per phase.
-
-The paths in the order negotiation prefers them, with the median time for one 64 KiB page read between the two Sparks ([page latency](demos/cluster/BENCHMARKS.md#direct-rdma-paging)): direct RDMA 37 µs, bridge RDMA 145 µs, authenticated TCP 214 µs, TLS 706 µs.
-
-`policy` must be identical on both hosts. The handshake rejects differing policies, different kernel images, compression without LZ4 on both sides, and guests larger than the secondary's `maxMemoryMiB`:
-
-- `holdUs` makes a host keep a page it has just won exclusively for that many microseconds (0–5000) before giving it up, so a contended page stops changing hands on every write. The default is 0. On two Sparks a fixed 200 µs cut two contended workloads to about a sixth of their run time ([measurements](demos/cluster/BENCHMARKS.md#holding-a-page-after-winning-it)).
-- `pollUs` is how long the pager polls its transport after activity before sleeping, 0–5000 µs. Left unset, the transport chooses: 200 on direct RDMA, 50 on sockets. `0` sleeps at once, as before.
-- `predictor` defaults to `"window"`. It reads ahead on a sequential scan, using a two-page window by default. A larger `window` lets the pager grow the window up to the specified cap of 32 pages. Choose `"off"` for demand paging.
-- `ownership` is always `"off"`, which acquires write ownership on demand.
-- `compression`: `"off"` or `"lz4"`. A page that does not shrink travels raw.
-
-**Ownership.** Each 64 KiB guest page has one owner: the primary, the secondary, or both read-only. Only the primary grants write access. A secondary write fault requests the page. The primary recalls or invalidates its copy before granting it, and a competing request waits until the recall is acknowledged. Speculative reads use the ordinary read grant, so a misprediction costs bandwidth, never coherence.
-
-**Dirty pages and integrity.** A page travels only with ownership, so the single writer's copy is the only current one. A recall returns the written page before the primary installs it. The peers compare kernel digests, page size, region size and role at the start, and reject malformed, compressed-without-negotiation and out-of-order frames. RDMA reliable connections deliver bytes in order or fail the queue pair.
-
-**Failures.** One guest across two hosts has no redundancy: the loss of either host, either bridge or either stream ends the guest. A pager that loses its peer exits its process with status 75 rather than return, because returning would let a waiting vCPU read demand-zero memory in place of the peer's page. A bridge whose owner process exits closes its queue pair. A failed launch stops both hosts.
-
-**Teardown.** On guest exit the primary asks the secondary to stop, both hosts join their vCPU workers, and each pager sends `QUIESCED` once its requests are drained. Pagers return when both sides have quiesced. Then each RDMA bridge sends end-of-stream, drains its completions and exits with its byte counts, which `vm.fabric.receipts` and `join()` report.
-
-**Visibility.** Until the guest's first shell responds, only pager counters are observable. `vm.fabric.stats()` is available after `boot()` resolves, and the guest's per-CPU accounting starts with that first sample.
-
-**Measured.** A 4-vCPU guest split across two Sparks booted, compiled four TinyCC units on vCPUs of both hosts, matched the native object hashes and passed the pinned counter proof, with both streams on RDMA. A 40-vCPU guest booted in 147.2 s. [Receipts and pending comparisons](demos/cluster/BENCHMARKS.md#federated-fabric-over-rdma)
-
-The old cluster measurement harness was removed. The benchmark index links to the original results, and the TinyCC and locality workloads run locally through `withPair()`. [Benchmark index](demos/cluster/BENCHMARKS.md) · [TinyCC](demos/workloads/tinycc.mjs) · [Locality](demos/workloads/locality.mjs)
-
-**Move a running service.** Call `vm.snapshot({ stop: true })` on the source. Send the result of `machine.encodeSnapshot(snapshot)` to the destination and call `machine.boot({ restore: machine.decodeSnapshot(bytes), fabric })` there. Supply the saved guest's kernel and compatible disks. Omit `fabric` to resume all vCPUs on one host. New members may take over the original vCPU numbers at restore. Distributed checkpoints currently support ordinary snapshots and stop-after-save. [Hardware results](demos/cluster/results/checkpoint-layouts.csv)
-
-When the saved guest still has offline CPUs, supply a destination worker for each online CPU and reserve the remaining suffix. A NUMA guest needs its saved node boundaries. A single host can resume a sparse online CPU set. Bringing up a previously offline CPU after a single-host restore requires a kernel with version 2 of the `unkernel.cpu-online` marker.
-
-**Guest RAM.** Set `memoryMiB` to the total size the VM should see. The default kernel build also produces a memory64 image. The remote selects it above 4096 MiB and, above 16384 MiB, creates additional Wasm memories automatically. For example, `machine.boot({ cpus: 2, memoryMiB: 49152 })` boots Linux with three 16 GiB banks. The kernel, generated JIT blocks and vCPUs address them as one guest physical address space. A supplied kernel or a deployment pinned with `UNKERNEL_KERNEL_FILE` must itself support memory64. Supply its bytes or URL for automatic rewriting. To reuse a compiled module, prepare it with `loadKernelModule(bytes, { smp: true, memoryMiB })` from the bank-aware SDK at the same size. Rebuild older default images with `scripts/build-kernel.sh` to generate the companion. The optional guest `kwshm` device requires its 32-bit address ABI and rejects banked guests. [Guest RAM measurements](demos/cluster/BENCHMARKS.md#guest-ram-beyond-4-gib)
-
-### How the guest keeps work on one host
-
-Hosts trade guest memory in 64 KiB units, and a unit can be written on one host at a time. A unit that tasks on two hosts both write moves back and forth on every write, so the NUMA fabric kernels (`--numa`, `--numa-residency`, `--numa-residency-memory64`, `--fabric-group`) arrange for that to be rare. All of it is on by default:
-
-- A task's kernel stack and its `task_struct` each fill a unit of their own, and so do each CPU's emulator state and each host's allocator bookkeeping.
-- A process takes its anonymous memory in whole units, so two processes never share one. `kw.fabric_units=0` turns this off.
-- Linux treats the hosts as far apart (distance 40) and no longer places new processes or wake-ups across them. A fork child goes to another host only when its own has no idle CPU, which is the one moment a move costs no memory. `kw.numa_distance=20` and `kw.fabric_spill=0` restore Linux's own spreading.
-- A process with threads keeps them all on the host where it made its first: threads share one address space. `kw.fabric_threads=0` turns this off. A multi-threaded program therefore uses one host's CPUs.
-- Work stays on its host until that host is full, on the residency kernels (`--numa-residency`, `--numa-residency-memory64`, `--fabric-group`). Full means more runnable tasks than the host has CPUs for 200 ms (`kw.fabric_full=<percent>`, `kw.fabric_full_ms=<ms>`); only then may the balancer, a wake-up, an `exec` or a fork place work on another host. Each host publishes one full flag, so an idle host never reads a busy host's run queues.
-- The same kernels measure whether spreading pays. A CPU waiting for memory from another host counts as busy, so spreading pays only while the CPU time used away from the busiest host exceeds the time all hosts spent waiting. The primary writes each host's waiting time into the guest once a second and each host checks every four seconds. After two checks that cost more than they bought, a host stops sending work away for 10 s and the less busy hosts send what they run back; the hold doubles up to 320 s each time a retry loses again. `kw.fabric_adapt=0` turns this off.
-
-Pass a kernel argument through the fabric option `bootArgs: ["kw.fabric_units=0"]`. `/proc/kw_what` names what a page frame holds, `demos/fabric/hot-pages.mjs` and `demos/fabric/what-is-hot.mjs` list the units two hosts fetch from each other most, and `/proc/kwmove` counts `fork_spills`, `thread_kept`, `balance_kept`, `wake_kept`, `member_left`, `spill_holds`, `drained`, `unit_refills` and `unit_fallbacks`. To watch any job run through `demos/fabric/local-pair.mjs`, set `PAIR_LIVE=<file>`: every `PAIR_LIVE_SECONDS` (default 5) it appends one JSON line with the interval's fetches, waits, wire traffic, CPU per member, the measured phase, `/proc/kwmove` changes and what the ten hottest units hold. `node demos/fabric/watch-pair.mjs <file>` follows it.
-
-On two DGX Sparks at 20+20 vCPUs over direct RDMA with the 200 µs hold, forty independent CPU-bound jobs finished in a median 4.2 s against 6.5 to 8.1 s on one Spark ([record](demos/cluster/results/spark-pair-rdma.json)). A cold Cargo build of one Rspack crate, which is mostly serial, took 12 to 16 s left free in most runs against 9.3 to 9.6 s pinned to one Spark, and 38 to 40 s before these changes ([record](demos/cluster/results/spark-pair-cargo.json), [defaults](demos/cluster/results/spark-pair-defaults.json)). A job that fits one host is still fastest on one host.
-
-### Lend a quiesced region
-
-The Node remote exposes `serveQuiescentMemory` and `openMetalCodec` through `./memory`. A lender stops every local read, write and growth of a shared Wasm memory, then lends it to one Linux pager. The borrower faults pages in on demand. At `pager.close()` the lender revokes every grant, stages the dirty pages and copies them back only after the last revocation succeeds. A connection lost midway leaves the lent memory exactly as it was ([test](test/memory-provider.test.mjs)).
-
-On Apple Silicon, `openMetalCodec()` loads the remote's Metal addon and shader and compresses pages with Metal LZ4. Start `node demos/cluster/metal-region.mjs secondary "$PEER_DIR/paging" native/pager.node` on Linux behind an SSH local forward from the Mac's `"$LOCAL_DIR/paging"`, then run `node demos/cluster/metal-region.mjs primary "$LOCAL_DIR/paging" "" dist/node/mf-manifest.json` on the Mac. The M1 Ultra and a Spark verified the full 320 KiB region after Linux read and modified its pages. Four pages traveled from the Mac using 66,349 payload bytes, and three returned using 66,079.
+The public API no longer boots, joins, or grows a guest across machines, and it no longer lends regions between hosts. [Mixed workloads](demos/cluster/results/two-spark-mixed-repo.json), [Rspack and T3 comparisons](demos/cluster/results/rspack-t3-one-vs-two-sparks.json), and the [native split hash](demos/cluster/results/native-kvm-unpinned-hash.json) drove the removal. The internals remain in [`lab/`](lab/README.md) while one experiment decides whether moving a running guest needs page trading.
 
 ## Boot more than 16 vCPUs
 
@@ -400,7 +268,7 @@ Linux schedules all 128 CPUs in one address space. Beyond the host's 20 threads,
 A local guest can boot with CPUs present but offline and bring them online later. Build the kernel with the trigger, boot with `onlineCpus`, then call `vm.onlineCpu(n)`:
 
 ```sh
-scripts/build-kernel.sh --cpu-online   # writes build/unkernel-cpu-online.wasm; combine with --numa and the other SMP flavors
+scripts/build-kernel.sh --cpu-online   # writes build/unkernel-cpu-online.wasm
 node demos/fabric/cpu-online.mjs build/unkernel-cpu-online.wasm build/unkernel.wasm
 ```
 
@@ -443,25 +311,7 @@ Supply a credential resolver that checks the provider origin against the trusted
 
 Actuating learned ownership and its cost-aware variant were removed because matched workloads lost to demand ownership. The browser GPU backend was also removed because the CPU model was faster at every measured batch size ([measurements](demos/cluster/BENCHMARKS.md#browser-ownership-model)).
 
-With `fabric.modelPath`, each pager trains a model from observed reads, writes and page-grant times without using predictions to alter paging. Its 1,307 parameters include 128 running estimates of fetch and upgrade latency. The model uses page history, recent latency, outstanding demands, ownership contention, endpoint role and transport. Local writes to an already writable page are invisible to the pager, so a returned grant alone cannot identify a mistaken prediction.
-
-The primary supplies `fabric.modelPath` in an existing private directory. Fabric atomically updates one SQLite row holding every member's model state. Reopening it with the same kernel and machine shape restores training state on the CPU. For a two-host kernel or geometry change, set `fabric.modelTransferFrom` to the exact previous `{ kernel, cpus, primaryCpus, memoryMiB, numa }`, using the kernel SHA-256. Each host carries over its observation count and address-independent ownership coefficients. Page scores, address-dependent weights and link costs start fresh. The existing row stays intact until the new guest verifies its topology and saves its first checkpoint. Existing 91-coefficient checkpoints seed the larger model on the first boot.
-
-For per-command measurements, set `policy.measurePhases` to capture `result.fabric.beforeExec` after Linux is ready. Subtract cumulative counters there from `result.fabric.stats` for command-phase traffic, waits and training.
-
-```js
-const vm = await machine.boot({ kernel, cpus: 40, memoryMiB: 3840, fabric: { transport, primaryCpus: 20, modelPath,
-  policy: { compression: "lz4" } } });
-vm.fabric.ownership.model;                       // { restored, checkpoints }
-const weights = vm.fabric.ownership.weights();   // the primary's current parameters
-vm.fabric.ownership.weights({ atBoot: true });   // what this boot started from: restored or zero
-const model = await vm.fabric.ownership.open();  // CPU
-const [p] = await model.predict([{ page: 17, score: 3 }]);
-```
-
-The same weights can seed a new browser model with `openBrowserOwnershipModel(name, { weights })`; a name that already has a stored record keeps its own weights. The pager keeps training while the guest runs, so successive `weights()` calls can differ.
-
-`node demos/fabric/ownership-live.mjs` checks observation-only persistence against a live native pager on one Linux host. It compares predictions from the fabric and portable CPU model, then boots a second guest to check its starting weights and training count against the last checkpoint.
+The ownership model and its persistence wrappers remain independent of the quarantined pager. Node and browser consumers can train, save, restore, and query CPU-only weights without changing paging decisions.
 
 The Node and browser Federation remotes expose the CPU-only `./ownershipModel`. The browser also exposes `./persistentOwnershipModel` for training across reloads.
 

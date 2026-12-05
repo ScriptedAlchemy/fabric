@@ -1,4 +1,4 @@
-// Run with scripts/fabric-launch.mjs and a two-host direct RDMA transport.
+// Run with lab/scripts/fabric-launch.mjs and a two-host direct RDMA transport.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";

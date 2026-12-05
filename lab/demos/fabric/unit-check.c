@@ -7,7 +7,7 @@
 // the pages on per-CPU free lists (/proc/zoneinfo "count:"), which MemFree
 // leaves out.
 // Build it static for AArch64 Linux:
-//   gcc -O2 -static -o unit-check demos/fabric/unit-check.c
+//   gcc -O2 -static -o unit-check lab/demos/fabric/unit-check.c
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,7 +1,7 @@
 // Check the fabric ownership learner against a live native pager on one Linux
 // host: both endpoints run here over the unix transport. Boots twice with the
 // same SQLite model so the second boot must restore the first boot's weights.
-//   node demos/fabric/ownership-live.mjs [dist/node/mf-manifest.json]
+//   node lab/demos/fabric/ownership-live.mjs [dist/node/mf-manifest.json]
 // Needs userfaultfd and the pager addon built by scripts/build-native.mjs.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";

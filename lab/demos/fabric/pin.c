@@ -2,7 +2,7 @@
 // pin job <command> [args...]: run it as a session of its own, as a shell or a
 // CI runner starts a job, with no affinity.
 // The guest's BusyBox has no taskset or setsid. Build it static for AArch64 Linux:
-//   gcc -O2 -static -o pin demos/fabric/pin.c
+//   gcc -O2 -static -o pin lab/demos/fabric/pin.c
 #define _GNU_SOURCE
 #include <sched.h>
 #include <stdio.h>

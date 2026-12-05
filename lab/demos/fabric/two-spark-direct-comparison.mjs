@@ -1,4 +1,4 @@
-// One endpoint for scripts/fabric-launch.mjs. Both transports compile the same
+// One endpoint for lab/scripts/fabric-launch.mjs. Both transports compile the same
 // Rspack source from a read-only guest disk, with all build output on tmpfs.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";

@@ -4,7 +4,7 @@
 # unit project runs in a read-only Linux/arm64 container with --network none
 # before export. VITEST_GLOB can select files relative to apps/web (Bash glob).
 # Keep the image private, as it contains the checkout and its dependencies.
-# SCENARIOS=vitest VITEST_DISK=/path/to/vitest.img node demos/fabric/scenarios.mjs KERNEL PIN
+# SCENARIOS=vitest VITEST_DISK=/path/to/vitest.img node lab/demos/fabric/scenarios.mjs KERNEL PIN
 set -euo pipefail
 if [[ $# != 2 ]]; then
   echo "Usage: $0 <t3code checkout> <output.img>" >&2

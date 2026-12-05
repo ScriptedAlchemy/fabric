@@ -1,4 +1,4 @@
-// node demos/workloads/tinycc.mjs KERNEL TINYCC_DIR [MANIFEST] on AArch64 Linux.
+// node lab/demos/workloads/tinycc.mjs KERNEL TINYCC_DIR [MANIFEST] on AArch64 Linux.
 // Prints object SHA-256s and six phase receipts after comparing each guest object
 // with its native TinyCC build. Each phase returns the digest of the checked hash list.
 import { mkdtemp, readFile, rm } from "node:fs/promises";

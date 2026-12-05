@@ -2,7 +2,7 @@
 // The primary lends a 5-page shared Wasm memory. The secondary borrows it,
 // checks three pages, rewrites some of them and closes. The primary then
 // verifies every byte, including the pages it got back.
-//   node demos/fabric/lend.mjs primary|secondary <base64 JSON spec>
+//   node lab/demos/fabric/lend.mjs primary|secondary <base64 JSON spec>
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";

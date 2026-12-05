@@ -10,7 +10,7 @@
 //   builds    several cargo builds at once, each its own tree of compiler processes
 //   vitest    the t3code web unit-test project, with one fork per guest CPU
 // BUILD_DISK and VITEST_DISK supply their respective prepared images.
-//   node demos/fabric/scenarios.mjs <kernel> <static AArch64 pin> [manifest]
+//   node lab/demos/fabric/scenarios.mjs <kernel> <static AArch64 pin> [manifest]
 // SCENARIOS picks a subset ("cpu,builds"); ROUNDS repeats each arm (default 1).
 // WARM=1 warms each builds arm before timing it, then clears the build outputs
 // so the rerun measures compilation with a warmed file cache.

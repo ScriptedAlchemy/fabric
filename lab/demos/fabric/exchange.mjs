@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline";
 
 // RDMA queue coordinates leave as FABRIC-RDMA lines on stdout and arrive as
-// JSON lines on stdin. scripts/fabric-launch.mjs relays them between hosts.
+// JSON lines on stdin. lab/scripts/fabric-launch.mjs relays them between hosts.
 export function stdioExchange() {
   const arrived = new Map();
   const waiting = new Map();

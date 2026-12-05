@@ -1,7 +1,7 @@
 // Follow a PAIR_LIVE file (see local-pair.mjs) and print each line for a
 // person: rates per second, the phase, both members' CPU and what the hottest
 // units hold. Prints the file so far, then waits for more; ^C to stop.
-//   node demos/fabric/watch-pair.mjs <file>
+//   node lab/demos/fabric/watch-pair.mjs <file>
 import { open } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";

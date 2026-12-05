@@ -1,6 +1,6 @@
 // Compare non-RDMA fabric transports on one host with page-shaped traffic.
 // The requester runs here and the responder in a worker thread.
-//   node demos/fabric/transport-bench.mjs [rounds]
+//   node lab/demos/fabric/transport-bench.mjs [rounds]
 // Each transport: 8-byte page requests answered by 64 KiB pages (request
 // latency), then a 512 MiB stream of 64 KiB writes (bulk throughput).
 // "tls-fabric" is the shipped fallback path: TLS-PSK plus the local relay the

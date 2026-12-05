@@ -3,7 +3,7 @@
 //   read     a page this host lacks: request, 64 KiB answer, install
 //   upgrade  a write to a page both hold: invalidate round trip, no payload
 //   recall   (primary) read back pages the secondary now owns exclusively
-// Run through scripts/fabric-launch.mjs --program demos/fabric/wire-latency.mjs.
+// Run through lab/scripts/fabric-launch.mjs --program lab/demos/fabric/wire-latency.mjs.
 // spec: { trial, pages, payload: "random" | "compressible" | "code" | "file", compression,
 //         pollUs, loseAfterMs, touchAfterMs, lossLog, transport: { kind: "rdma", paging: "direct" | "bridge", ... }
 //                         or { kind: "auto", rdma: false, encryption: "off", address } }

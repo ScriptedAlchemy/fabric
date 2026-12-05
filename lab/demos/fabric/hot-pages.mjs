@@ -10,7 +10,7 @@
 // Both job phases do the same work and must print the same digest. The page
 // kinds are read after a phase ends, so they show what a unit holds then, not
 // necessarily what it held while it was hot; the phases also share one boot.
-//   node demos/fabric/hot-pages.mjs <kernel.wasm> <kernel.map> <static AArch64 pin> [manifest]
+//   node lab/demos/fabric/hot-pages.mjs <kernel.wasm> <kernel.map> <static AArch64 pin> [manifest]
 import { readFile } from "node:fs/promises";
 import { jobs } from "./independent-jobs.mjs";
 import { unitBytes, withPair } from "./local-pair.mjs";

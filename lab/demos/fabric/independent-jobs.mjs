@@ -4,7 +4,7 @@
 // primary's CPUs or over both members' CPUs. The work is the same in both.
 //   one   pinned to the primary's CPUs: what one member alone can do
 //   two   unpinned over both members
-//   node demos/fabric/independent-jobs.mjs <numa or residency kernel> <static AArch64 pin> [manifest]
+//   node lab/demos/fabric/independent-jobs.mjs <numa or residency kernel> <static AArch64 pin> [manifest]
 import { readFile } from "node:fs/promises";
 import { withPair } from "./local-pair.mjs";
 

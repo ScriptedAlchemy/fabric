@@ -30,7 +30,7 @@ The historical matrix used four vCPUs (two per host) and 320 MiB of guest RAM. W
 
 The scan reads a word every 64 KiB of guest virtual address space. The counter tests perform 100,000 checked increments. They cover one shared address, two adjacent counters and two counters 64 KiB apart in **guest virtual memory**. `cpu=1` places both writers on the first host, `cpu=3` splits them, and `cpu=-1` lets the guest choose. The program checks pinned affinity and records each writer’s finishing CPU. The guest timer includes scheduling and joining the threads. Host command time also includes starting the program.
 
-The same NUMA-capable kernel image was used for this four-vCPU matrix. Each row covers one boot and all 33 checked application invocations (three per workload/placement combination). Application totals exclude boot, setup and the optional learned-placement trials. Boot timing includes topology verification when two nodes are requested. The runs took place sequentially on live systems. [Locality workload](../workloads/locality.mjs)
+The same NUMA-capable kernel image was used for this four-vCPU matrix. Each row covers one boot and all 33 checked application invocations (three per workload/placement combination). Application totals exclude boot, setup and the optional learned-placement trials. Boot timing includes topology verification when two nodes are requested. The runs took place sequentially on live systems. [Locality workload](../../lab/demos/workloads/locality.mjs)
 
 | Linux NUMA nodes | Page policy | Boot seconds | Boot payload GiB | Application seconds | Application payload GiB |
 | ---: | --- | ---: | ---: | ---: | ---: |
@@ -44,7 +44,7 @@ With one node and raw pages, the in-guest shared-counter median was 261 ms for w
 
 ### Guest JIT in the two-host benchmark
 
-The two-host `demos/fabric/host.mjs` benchmark uses the machine's negotiated guest JIT when the trial spec omits `jit`. Set `"jit": false` to reproduce interpreter runs. The boot record reports the effective mode.
+The two-host `lab/demos/fabric/host.mjs` benchmark uses the machine's negotiated guest JIT when the trial spec omits `jit`. Set `"jit": false` to reproduce interpreter runs. The boot record reports the effective mode.
 
 Four fresh 256 MiB Linux guests ran on an Apple M1 Ultra with Node 26.12.1, using two separate Node processes connected by a Unix socket and one guest CPU per process. With the stock SDK and kernel SHA-256 `b116e5c2b5c266dd511b190126b8c52573b7b1bee2c165d80304254cc4344f89`, BusyBox `sha256sum` hashing its own executable twelve times in one invocation took 1.88 and 1.95 s in the interpreter, versus 0.39 and 0.41 s with the JIT. The `gzip -1 -c /bin/busybox | gzip -dc | sha256sum` pipeline varied from 3.61 to 11.22 s across interpreter runs and 4.83 to 6.43 s with the JIT. All hash outputs matched and pinned threads on CPUs 0 and 1 updated the same heap counter to 2,048 in each guest. The CPU hashing result was repeatable. The gzip timings overlap. [Per-run times and output hashes](results/guest-jit-local.csv)
 
@@ -107,13 +107,13 @@ The 40-vCPU guest (CPUs 0–19 and 20–39, 2,048 MiB) booted in 147.2 s with bo
 
 Earlier trials used one JSON spec per run to compare demand ownership with the removed ownership accelerator. Each pair kept the kernel, placement, deterministic read-ahead window, command and both RDMA streams the same. The actuating option was removed because later matched audits lost to demand ownership.
 
-The two-Spark guest specs used `cpus: 40` and `primaryCpus: 20`. They also named `manifest`, `kernel`, `memoryMiB`, `numa`, `units`, `policy` (`predictor`, `window`, `compression`), `compiler`, `threads`, and `transport` with per-role `peerAddress`. `demos/fabric/report.mjs` generated `results/fabric-trials.csv` from those runs.
+The two-Spark guest specs used `cpus: 40` and `primaryCpus: 20`. They also named `manifest`, `kernel`, `memoryMiB`, `numa`, `units`, `policy` (`predictor`, `window`, `compression`), `compiler`, `threads`, and `transport` with per-role `peerAddress`. `lab/demos/fabric/report.mjs` generated `results/fabric-trials.csv` from those runs.
 
 ## Direct RDMA paging
 
 The link itself answers quickly. `ib_send_lat` between the two Sparks measured 1.5 µs for a 64-byte message and 8.6 µs for 64 KiB one way when polling, and 6.3 µs and 14.0 µs with a 100–140 µs tail when waiting for interrupts. A page through the pager and the `rdma-link` bridge took hundreds of microseconds: each page crossed six thread wake-ups, a UNIX socket and a second process on each host.
 
-`native/wire.h` puts the paging queue pair inside the pager thread, which polls it after activity. [`demos/fabric/wire-latency.mjs`](../fabric/wire-latency.mjs) times each access from a worker thread on the secondary: 2,048 distinct 64 KiB pages of random data read cold, then written (an ownership upgrade with no payload), then read back on the primary (a recall). Every path ran on one build, three runs each in rotation, while another agent's 40-vCPU compile loaded both Sparks. Values are the median run. [All runs](results/direct-rdma-page-latency.csv)
+`native/wire.h` puts the paging queue pair inside the pager thread, which polls it after activity. [`lab/demos/fabric/wire-latency.mjs`](../../lab/demos/fabric/wire-latency.mjs) times each access from a worker thread on the secondary: 2,048 distinct 64 KiB pages of random data read cold, then written (an ownership upgrade with no payload), then read back on the primary (a recall). Every path ran on one build, three runs each in rotation, while another agent's 40-vCPU compile loaded both Sparks. Values are the median run. [All runs](results/direct-rdma-page-latency.csv)
 
 | Paging path | Read p50 (µs) | Read p99 (µs) | Read mean (µs) | Upgrade p50 (µs) | Recall p50 (µs) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -143,7 +143,7 @@ Peer loss: with the primary killed by `SIGKILL`, the secondary's pager ended its
 
 ## LZ4 encoding under guest page churn
 
-On two DGX Sparks, reusing already compressed pages made a two-vCPU Linux guest slower even though the encoder hit its cache on 96% of command-phase page grants. The trial gave each host one guest CPU, with 256 MiB of coherent RAM and direct RDMA for paging. Eight unpinned guest pipelines each compressed and decompressed the first 65,536 bytes of BusyBox. Every pipeline reproduced SHA-256 `7e5a09d62794bf035ec4b3d03bd1d39c563e984b3f249e330a0b528cf914a221`. Kernel SHA-256 was `fab85faf9d6d49ea619fba6b5a35b609763fdb1ca2079a7507ce6b1d1036c54c`. [Guest workload](../fabric/gzip-page-traffic.mjs) · [All guest timings and paging receipts](results/page-encoding-guest.csv)
+On two DGX Sparks, reusing already compressed pages made a two-vCPU Linux guest slower even though the encoder hit its cache on 96% of command-phase page grants. The trial gave each host one guest CPU, with 256 MiB of coherent RAM and direct RDMA for paging. Eight unpinned guest pipelines each compressed and decompressed the first 65,536 bytes of BusyBox. Every pipeline reproduced SHA-256 `7e5a09d62794bf035ec4b3d03bd1d39c563e984b3f249e330a0b528cf914a221`. Kernel SHA-256 was `fab85faf9d6d49ea619fba6b5a35b609763fdb1ca2079a7507ce6b1d1036c54c`. [Guest workload](../../lab/demos/fabric/gzip-page-traffic.mjs) · [All guest timings and paging receipts](results/page-encoding-guest.csv)
 
 | Spark trial, in order | Boot (s) | Gzip (s) | Launch through exit (s) | Command page sends | Command page payload (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -156,7 +156,7 @@ The prototype kept the most recent raw page and LZ4 block in each of 32 direct-m
 
 The cold control runs used a fixed shuffled page order, whole-memory SHA-256 before and after the writes, and matching control and paging receipts in both directions. A second prototype used `LZ4_compress_fast` at acceleration 8 and a reusable output buffer on direct RDMA. On Node executable text, median read/recall mean fault time across four trials per build dropped from 216.2 to 101.7 µs, while encoded traffic rose from 34,928 to 42,850 bytes per page. On 512 sampled pages from the running gzip guest, the same change raised mean fault time from 52.0 to 68.2 µs and median launcher wall from 455 to 487 ms. The two mixed-version runs also passed both digests. [Cold controls and per-trial hashes](results/page-encoding-controls.csv)
 
-To repeat the guest measurement, pass `--program demos/fabric/gzip-page-traffic.mjs` to `scripts/fabric-launch.mjs` with two staged distributions and a direct RDMA transport spec. For cold reads and write recalls, use `--program demos/fabric/wire-latency.mjs` with `pages`, `compression`, and `payload` set to `random`, `compressible`, `code` (the running Node binary), or `file`. File mode reads from `payloadFile` on the primary, starting at optional byte offset `fileOffset`. The bench overwrites the first word in each page with a checked marker. The recorded baseline uses pager source from `546b8ab`. The captured guest memory was discarded after verification.
+To repeat the guest measurement, pass `--program lab/demos/fabric/gzip-page-traffic.mjs` to `lab/scripts/fabric-launch.mjs` with two staged distributions and a direct RDMA transport spec. For cold reads and write recalls, use `--program lab/demos/fabric/wire-latency.mjs` with `pages`, `compression`, and `payload` set to `random`, `compressible`, `code` (the running Node binary), or `file`. File mode reads from `payloadFile` on the primary, starting at optional byte offset `fileOffset`. The bench overwrites the first word in each page with a checked marker. The recorded baseline uses pager source from `546b8ab`. The captured guest memory was discarded after verification.
 
 ## Holding a page after winning it
 
@@ -212,7 +212,7 @@ With the lab kernel (CPU limit 256) and no CPU count, the same provider gave a o
 
 ## Non-RDMA transports
 
-When RDMA is unavailable, `transport.kind: "auto"` falls back to a conventional stream. These loopback measurements on the M1 Ultra (Node 26.12.1) isolate each stack's CPU cost; they do not include a network. A requester sent 2,000 eight-byte page requests, each answered by one 64 KiB page, then streamed 512 MiB in 64 KiB writes. The responder ran in a worker thread. Ranges cover three runs. [All runs](results/transport-loopback.csv) · [Benchmark](../fabric/transport-bench.mjs)
+When RDMA is unavailable, `transport.kind: "auto"` falls back to a conventional stream. These loopback measurements on the M1 Ultra (Node 26.12.1) isolate each stack's CPU cost; they do not include a network. A requester sent 2,000 eight-byte page requests, each answered by one 64 KiB page, then streamed 512 MiB in 64 KiB writes. The responder ran in a worker thread. Ranges cover three runs. [All runs](results/transport-loopback.csv) · [Benchmark](../../lab/demos/fabric/transport-bench.mjs)
 
 | Transport | Page round trip median (µs) | p99 (µs) | Request-response (MiB/s) | Bulk (MiB/s) |
 | --- | ---: | ---: | ---: | ---: |
@@ -234,9 +234,9 @@ The published SMP bundle lowers the kernel to a 32-bit Wasm memory, so one guest
 
 V8 in Node 26.13.1 on both Sparks rejects any memory64 maximum above 262,144 pages (16 GiB): "maximum memory size (3276800 pages) is larger than implementation limit (262144 pages)" for 200 GiB. `--wasm-max-mem-pages` does not raise it. A shared memory64 of exactly 16 GiB was allocated and touched on a Spark. `machine.capabilities().sharedMemory64LimitMiB` reports this limit for any host. The current machine runtime banks guest RAM across multiple memories above that per-memory limit.
 
-One 16 GiB Linux guest spanned two ASUS GX10 Spark-class systems over RoCE v2, with one vCPU on each host. Linux reported 16,486,100 kB of usable RAM. CPU 1 wrote a 64-bit value on each of sixteen 4 KiB pages. CPU 0 checked and inverted the values, and CPU 1 read them back. On all three passes, guest `/proc/self/pagemap` identified the same physical frames between `0x3f74a7000` and `0x3f74b6000` (about 15.86 GiB). The test touched 128 distinct application bytes in a 64 KiB mapping. A sweep of all usable RAM remains unmeasured. [Probe](../fabric/high-physical.c) · [Spark and Mac results](results/memory64-high-physical.json)
+One 16 GiB Linux guest spanned two ASUS GX10 Spark-class systems over RoCE v2, with one vCPU on each host. Linux reported 16,486,100 kB of usable RAM. CPU 1 wrote a 64-bit value on each of sixteen 4 KiB pages. CPU 0 checked and inverted the values, and CPU 1 read them back. On all three passes, guest `/proc/self/pagemap` identified the same physical frames between `0x3f74a7000` and `0x3f74b6000` (about 15.86 GiB). The test touched 128 distinct application bytes in a 64 KiB mapping. A sweep of all usable RAM remains unmeasured. [Probe](../../lab/demos/fabric/high-physical.c) · [Spark and Mac results](results/memory64-high-physical.json)
 
-The probe requires guest root to read page frame numbers. Compile it with `cc -std=c11 -O2 -static high-physical.c -o high-physical` on Linux/AArch64. It alternates between CPU 0 and the highest CPU in its affinity mask. A new two-Spark run requires a memory64 kernel supporting 40 online CPUs and 16 GiB, with CPUs 0–19 on the primary and 20–39 on the peer. The archived measurement used the smaller layout above. For a larger working set, `demos/fabric/touch.c` writes and cross-checks one word on each 4 KiB page in a requested number of MiB.
+The probe requires guest root to read page frame numbers. Compile it with `cc -std=c11 -O2 -static high-physical.c -o high-physical` on Linux/AArch64. It alternates between CPU 0 and the highest CPU in its affinity mask. A new two-Spark run requires a memory64 kernel supporting 40 online CPUs and 16 GiB, with CPUs 0–19 on the primary and 20–39 on the peer. The archived measurement used the smaller layout above. For a larger working set, `lab/demos/fabric/touch.c` writes and cross-checks one word on each 4 KiB page in a requested number of MiB.
 
 ### Multiple shared Wasm memories in Node
 
@@ -252,7 +252,7 @@ On the tested Node build, ordinary typed arrays and worker atomics can address a
 
 ## TinyCC inside the distributed guest
 
-Seven fresh boots ran the same AArch64 TinyCC 0.9.27 executable in a 768 MiB guest, with two vCPUs on each Spark. Its SHA-256 was `febe3accc82fdb3ba19100e923bea4159d13d2c30b5cede669aafcecf37079f1`. Both the control stream and the LZ4-compressed paging stream used RDMA. Each build launched four unpinned compiler processes concurrently, each compiling a different 256-function C translation unit. The guest verified the four object hashes against separate native AArch64 compilations with the same executable and sources. All 168 objects matched over six builds per boot. Build time includes the guest shell, compilation, waiting for the four jobs and hashing their outputs. The cluster harness was removed. The trial record preserves its timings, hashes and counters. [TinyCC workload](../workloads/tinycc.mjs) · [Trial record](results/compiler-learning.csv)
+Seven fresh boots ran the same AArch64 TinyCC 0.9.27 executable in a 768 MiB guest, with two vCPUs on each Spark. Its SHA-256 was `febe3accc82fdb3ba19100e923bea4159d13d2c30b5cede669aafcecf37079f1`. Both the control stream and the LZ4-compressed paging stream used RDMA. Each build launched four unpinned compiler processes concurrently, each compiling a different 256-function C translation unit. The guest verified the four object hashes against separate native AArch64 compilations with the same executable and sources. All 168 objects matched over six builds per boot. Build time includes the guest shell, compilation, waiting for the four jobs and hashing their outputs. The cluster harness was removed. The trial record preserves its timings, hashes and counters. [TinyCC workload](../../lab/demos/workloads/tinycc.mjs) · [Trial record](results/compiler-learning.csv)
 
 | Run, in execution order | Boot (s) | Setup (s) | Six builds (s) | Build-phase payload, both ways (GiB) | Audited next-page correct / evaluated | Audited ownership correct / evaluated |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -568,7 +568,7 @@ Allowing read-only replicas reduced observed boot time from 290.2 s to 116.2 s. 
 
 ## Gzip across physical hosts
 
-Eight unpinned guest pipelines compressed and decompressed the 1,116,408-byte BusyBox executable and verified all eight SHA-256 digests. One 2,048 MiB guest used 20 vCPUs per selected host. The mixed setup connected the two Sparks through an RDMA paging bridge and the Mac over wired 2.5 GbE. On the two-Spark setup the pager used direct RDMA. The hosts shared load with other jobs. All providers reported zero active leases after each recorded run. [Workload](../fabric/gzip-trial.sh) · [Measurements, kernel hashes and transport receipts](results/fabric-critical-path.json)
+Eight unpinned guest pipelines compressed and decompressed the 1,116,408-byte BusyBox executable and verified all eight SHA-256 digests. One 2,048 MiB guest used 20 vCPUs per selected host. The mixed setup connected the two Sparks through an RDMA paging bridge and the Mac over wired 2.5 GbE. On the two-Spark setup the pager used direct RDMA. The hosts shared load with other jobs. All providers reported zero active leases after each recorded run. [Workload](../../lab/demos/fabric/gzip-trial.sh) · [Measurements, kernel hashes and transport receipts](results/fabric-critical-path.json)
 
 | Placement and ownership policy | Boot (s) | Gzip (s) | Gzip pager payload (MiB) |
 | --- | ---: | ---: | ---: |

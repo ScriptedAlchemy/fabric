@@ -2,9 +2,9 @@
 // standard runtime and runs boot, setup, an unpinned compiler workload and the
 // pinned shared-counter proof. Every phase prints both endpoints' counters.
 // spec.commands adds one phase per shell command, run in order in the guest.
-//   node demos/fabric/host.mjs primary|secondary <base64 JSON spec>
+//   node lab/demos/fabric/host.mjs primary|secondary <base64 JSON spec>
 // RDMA queue coordinates travel over this process's stdio (FABRIC-RDMA lines),
-// which scripts/fabric-launch.mjs relays between hosts. Payload uses verbs only.
+// which lab/scripts/fabric-launch.mjs relays between hosts. Payload uses verbs only.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

@@ -5,7 +5,7 @@
 //   away    pinned to the secondary's CPUs
 //   free    unpinned: Linux, with whatever kernel arguments are set, chooses
 // It reports the pages each run pulled across and where the CPU time went.
-//   node demos/fabric/home-host.mjs <numa or residency kernel> <static AArch64 pin> [manifest]
+//   node lab/demos/fabric/home-host.mjs <numa or residency kernel> <static AArch64 pin> [manifest]
 import { readFile } from "node:fs/promises";
 import { withPair } from "./local-pair.mjs";
 

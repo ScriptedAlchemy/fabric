@@ -11,7 +11,7 @@ export function recordProblem(record) {
   if (typeof record.scope !== "string" || !record.scope) return 'no "scope": say what was measured, where, and what it does not show';
   if (typeof record.method !== "string" && !Array.isArray(record.method)) return 'no "method": give the command and the order of the runs';
   const hash = record.kernelSha256 ?? record.kernel?.sha256 ?? record.kernels;
-  if (!hash) return 'no "kernelSha256" (or "kernel.sha256", or "kernels" for several images): a comparison between unnamed kernel images cannot be attributed (demos/fabric/local-pair.mjs report() supplies it)';
+  if (!hash) return 'no "kernelSha256" (or "kernel.sha256", or "kernels" for several images): a comparison between unnamed kernel images cannot be attributed (lab/demos/fabric/local-pair.mjs report() supplies it)';
   return undefined;
 }
 

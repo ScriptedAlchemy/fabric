@@ -1,4 +1,4 @@
-// Compare dirty page handoffs with an earlier tree: node demos/cluster/directory-handoff.mjs <git-revision>
+// Compare dirty page handoffs with an earlier tree: node lab/demos/cluster/directory-handoff.mjs <git-revision>
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
