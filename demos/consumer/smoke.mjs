@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -62,8 +63,13 @@ try {
     assert.equal(results.cancelled, "AbortError");
     assert.equal(results.activeAfterCancel, 0);
   }
-  for (const asset of ["/node/remoteEntry.js", "/node/unkernel.wasm", "/web/remoteEntry.js", "/web/unkernel.wasm"]) {
-    assert.ok(fetched.has(asset), `the consumers did not fetch ${asset} from the remote origin`);
+  // Both consumers ask for two CPUs, so each fetches the SMP kernel: the prepared archive when the build made one.
+  const build = process.env.UNKERNEL_BUILD_DIR ?? join(root, "dist");
+  for (const target of ["node", "web"]) {
+    const kernel = existsSync(join(build, target, "unkernel-smp.wasm.gz")) ? "unkernel-smp.wasm.gz" : "unkernel.wasm";
+    for (const asset of [`/${target}/remoteEntry.js`, `/${target}/${kernel}`]) {
+      assert.ok(fetched.has(asset), `the consumers did not fetch ${asset} from the remote origin`);
+    }
   }
   console.log(`Remote origin served: ${[...fetched].sort().join(", ")}`);
 } finally {
