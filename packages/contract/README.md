@@ -117,7 +117,7 @@ A `lost` outcome means that the provider confirmed the start and then vanished. 
 
 A JSON value contains null, booleans, strings, finite numbers, dense arrays, and plain objects. An object prototype must be null or `Object.prototype`. Every property must be an own enumerable string-keyed data property. Arrays cannot have holes or extra properties. Nesting depth may not exceed 64. A value may contain at most 10,000 nodes.
 
-Dictionaries have null prototypes. A missing key remains `undefined`, including `toString` and `constructor`. An own `__proto__` key remains data.
+Dictionaries have null prototypes, including nested objects returned by `validateAgainstSchema`. A missing key remains `undefined`, including `toString` and `constructor`. An own `__proto__` key remains data. Public open dictionaries use `Dictionary<T>`, equivalent to `Readonly<Partial<Record<string, T>>>`, so indexing has type `T | undefined` even with TypeScript's default indexed-access settings. This package also enables `noUncheckedIndexedAccess`.
 
 String fields and string values contain at most 65,536 UTF-16 code units unless another limit applies. Dictionary keys contain at most 256 characters. Paths contain at most 4,096 characters and every filesystem segment contains at most 255 UTF-8 bytes. Capability IDs contain at most 128 characters. Schema property names contain at most 128 characters. Expose names contain at most 256 characters.
 

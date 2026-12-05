@@ -69,6 +69,7 @@ export type {
   CapturedOutput,
   Checkpoint,
   ContractIncompatibility,
+  Dictionary,
   ExportName,
   Fabric,
   FilesCapability,

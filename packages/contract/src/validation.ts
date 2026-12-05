@@ -59,11 +59,7 @@ export function checkJsonData(value: unknown, path = "$", shallow = false): Pars
       return fail(path, "invalid-type", "Expected a dense array with indexed properties only.");
     }
 
-    const result: JsonValue[] | Record<string, JsonValue> = array
-      ? []
-      : prototype === null
-        ? Object.create(null)
-        : {};
+    const result: JsonValue[] | Record<string, JsonValue> = array ? [] : dictionary<JsonValue>([]);
     ancestors.add(value);
     try {
       for (const key of keys) {

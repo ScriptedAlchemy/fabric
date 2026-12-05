@@ -28,6 +28,7 @@ import {
   textWithoutNulAt,
 } from "./validation.ts";
 import type {
+  ArtifactCapability,
   ArtifactManifest,
   Backend,
   CapabilityDescriptor,
@@ -669,7 +670,7 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
   const capabilitiesPath = child(path, "capabilities");
   const capabilitiesRecord = recordAt(capabilitiesField.value, capabilitiesPath);
   if (!capabilitiesRecord.ok) return capabilitiesRecord;
-  const capabilities: [string, ArtifactManifest["capabilities"][string]][] = [];
+  const capabilities: [string, ArtifactCapability][] = [];
   for (const id of Object.keys(capabilitiesRecord.value)) {
     const capabilityPath = child(capabilitiesPath, id);
     const parsedId = capabilityIdAt(id, capabilityPath);

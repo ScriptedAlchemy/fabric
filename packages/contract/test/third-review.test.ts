@@ -404,3 +404,62 @@ test("third review 9: readLines strips only CRLF and enforces the frame cap whil
   assert.ok(performance.now() - started < 1000, "oversized line was buffered for too long");
   assert.equal((await collect(bytes(" ".repeat(contract.MAX_JSON_BYTES))))[0]?.length, contract.MAX_JSON_BYTES);
 });
+
+test("third review 7: schema validation returns null-prototype dictionaries at every depth", () => {
+  const schema = {
+    type: "object",
+    properties: {
+      nested: { type: "object", properties: { value: { type: "string" } } },
+      list: { type: "array", items: { type: "object" } },
+    },
+  } as const;
+  const data = parsed(contract.validateAgainstSchema(schema, {
+    nested: { value: "ok" },
+    list: [{}],
+  }));
+  assert.equal(typeof data, "object");
+  assert.equal(Object.getPrototypeOf(data), null);
+  assert.equal(Reflect.get(data as object, "constructor"), undefined);
+  assert.equal(Object.getPrototypeOf(Reflect.get(data as object, "nested")), null);
+  const first = Reflect.get(data as object, "list")[0] as object;
+  assert.equal(Object.getPrototypeOf(first), null);
+  assert.equal(Reflect.get(first, "constructor"), undefined);
+});
+
+function assertPlainDictionary(value: object): void {
+  assert.equal(Object.getPrototypeOf(value), null);
+  for (const key of ["constructor", "toString", "valueOf", "hasOwnProperty", "absent"]) {
+    assert.equal(Reflect.get(value, key), undefined);
+  }
+}
+
+test("dictionary safety class: missing prototype names remain absent", () => {
+  const schema = {
+    type: "object",
+    properties: {
+      nested: { type: "object" },
+      list: { type: "array", items: { type: "object" } },
+    },
+  } as const;
+  const data = parsed(contract.validateAgainstSchema(schema, { nested: {}, list: [{}] }));
+  assertPlainDictionary(data as object);
+  assertPlainDictionary(Reflect.get(data as object, "nested") as object);
+  assertPlainDictionary((Reflect.get(data as object, "list") as readonly object[])[0]!);
+
+  const owned = parsed(contract.validateAgainstSchema(
+    JSON.parse('{"type":"object","properties":{"constructor":{"type":"string"},"__proto__":{"type":"string"}}}'),
+    JSON.parse('{"constructor":"kept","__proto__":"kept"}'),
+  ));
+  assert.equal(Object.getPrototypeOf(owned), null);
+  assert.equal(Reflect.get(owned as object, "constructor"), "kept");
+  assert.equal(Reflect.get(owned as object, "__proto__"), "kept");
+
+  const job = parsed(contract.parseJob({ ...guestJob, env: { PATH: "/bin" } }));
+  assert.ok(job.env);
+  assertPlainDictionary(job.env);
+  assertPlainDictionary(parsed(contract.parseProviderCapabilities(providerCapabilities)).contracts);
+  assertPlainDictionary(parsed(contract.parseArtifactManifest(artifactManifest)).capabilities);
+  const input = parsed(contract.parseCapabilityDescriptor(capabilityDescriptor)).verbs[0]!.input;
+  if (input.type !== "object" || input.properties === undefined) assert.fail("Expected an object schema.");
+  assertPlainDictionary(input.properties);
+});

@@ -1,4 +1,6 @@
 import type {
+  ArtifactManifest,
+  Dictionary,
   GuestFilesystem,
   GuestJob,
   Job,
@@ -78,6 +80,18 @@ run.run(placed, { signal: new AbortController().signal, onEvent: () => {} });
 const withSignal = { ...guest, signal: new AbortController().signal };
 // @ts-expect-error Cancellation is per call, not serialisable job data.
 const invalidSignal: Job = withSignal;
+
+declare const manifest: ArtifactManifest;
+// @ts-expect-error Open dictionaries may not contain a requested key.
+manifest.capabilities["absent"].contracts;
+
+type MissingKeyIsVisible<T extends Dictionary<unknown>> =
+  T extends Record<string, NonNullable<T[string]>> ? never : true;
+const capabilitiesOmitMissingKeys: MissingKeyIsVisible<ArtifactManifest["capabilities"]> = true;
+const envOmitsMissingKeys: MissingKeyIsVisible<NonNullable<GuestJob["env"]>> = true;
+const requiredIndex: Record<string, { readonly contracts: readonly number[] }> = {};
+// @ts-expect-error noUncheckedIndexedAccess includes undefined for a required index signature.
+requiredIndex["absent"].contracts;
 
 const invalidFilesystem: GuestFilesystem = {
   // @ts-expect-error The guest package alone can create an opaque filesystem handle.

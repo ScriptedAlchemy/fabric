@@ -2,6 +2,9 @@ export declare const brand: unique symbol;
 
 export type Brand<T, B extends string> = T & { readonly [brand]: B };
 
+/** Open string-keyed dictionaries make a missing lookup explicit. */
+export type Dictionary<T> = Readonly<Partial<Record<string, T>>>;
+
 export type ProviderId = Brand<string, "ProviderId">;
 export type PublisherId = Brand<string, "PublisherId">;
 export type Sha256 = Brand<string, "Sha256">;
@@ -72,7 +75,7 @@ export interface BinaryInput {
 interface JobCommon extends SingleMachineFields {
   readonly command: string;
   readonly args?: readonly string[];
-  readonly env?: Readonly<Record<string, string>>;
+  readonly env?: Dictionary<string>;
   readonly input?: string | BinaryInput;
   readonly cpus?: number;
   readonly timeoutMs?: number;
@@ -253,7 +256,7 @@ export interface ProviderCapabilities {
     readonly version: string;
     readonly artifactManifest: Sha256;
   };
-  readonly contracts: Readonly<Record<string, readonly number[]>>;
+  readonly contracts: Dictionary<readonly number[]>;
   readonly backends: readonly Backend[];
   readonly unavailable: readonly {
     readonly kind: BackendKind;
@@ -284,7 +287,7 @@ export type JsonValue =
   | number
   | string
   | readonly JsonValue[]
-  | { readonly [key: string]: JsonValue };
+  | { readonly [key: string]: JsonValue | undefined };
 
 interface SchemaCommon {
   readonly nullable?: boolean;
@@ -293,7 +296,7 @@ interface SchemaCommon {
 export type JsonSchema =
   | (SchemaCommon & {
       readonly type: "object";
-      readonly properties?: Readonly<Record<string, JsonSchema>>;
+      readonly properties?: Dictionary<JsonSchema>;
       readonly required?: readonly string[];
       readonly items?: never;
       readonly enum?: never;
@@ -348,7 +351,7 @@ export interface ArtifactManifest {
   readonly schema: 1;
   readonly publisher: PublisherId;
   readonly files: readonly ArtifactFile[];
-  readonly capabilities: Readonly<Record<string, ArtifactCapability>>;
+  readonly capabilities: Dictionary<ArtifactCapability>;
   readonly kernels: readonly Sha256[];
 }
 
@@ -358,14 +361,14 @@ export interface OpenedCapability {
 
 export interface CapabilityRequestInit {
   readonly method?: string;
-  readonly headers?: Readonly<Record<string, string>>;
+  readonly headers?: Dictionary<string>;
   readonly body?: string | Uint8Array;
   readonly signal?: AbortSignal;
 }
 
 export interface CapabilityResponse {
   readonly status: number;
-  readonly headers: Readonly<Record<string, string>>;
+  readonly headers: Dictionary<string>;
   readonly body: AsyncIterable<Uint8Array>;
   lines(): AsyncIterable<string>;
   json(): Promise<unknown>;
