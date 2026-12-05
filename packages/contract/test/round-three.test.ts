@@ -111,8 +111,8 @@ test("job constructors convert Uint8Array input to base64 wire data", () => {
   const process = parsed(parseJob(processJob));
   if (guest.isolation !== "guest" || process.isolation !== "process") assert.fail("Unexpected fixture isolation.");
   for (const job of [
-    makeGuestJob({ ...guest, input: new Uint8Array([0, 255]) }),
-    makeProcessJob({ ...process, input: new Uint8Array([0, 255]) }),
+    parsed(makeGuestJob({ ...guest, input: new Uint8Array([0, 255]) })),
+    parsed(makeProcessJob({ ...process, input: new Uint8Array([0, 255]) })),
   ]) {
     assert.deepEqual(job.input, { base64: "AP8=" });
     const result = parseJob(job);

@@ -74,12 +74,23 @@ function wireInput(input: string | BinaryInput | Uint8Array): string | BinaryInp
   return input instanceof Uint8Array ? { base64: base64For(input) } : input;
 }
 
-export function guestJob({ input, ...job }: GuestJobInit): GuestJob {
-  return { ...job, ...(input === undefined ? {} : { input: wireInput(input) }) };
+function wireJob(init: GuestJobInit | ProcessJobInit): unknown {
+  const { input, ...job } = init;
+  return input === undefined ? job : { ...job, input: wireInput(input) };
 }
 
-export function processJob({ input, ...job }: ProcessJobInit): ProcessJob {
-  return { ...job, ...(input === undefined ? {} : { input: wireInput(input) }) };
+export function guestJob(init: GuestJobInit): ParseResult<GuestJob> {
+  const parsed = parseJob(wireJob(init));
+  if (!parsed.ok) return parsed;
+  if (parsed.value.isolation !== "guest") return fail("$", "invalid-value", "guestJob accepts only a guest job.");
+  return ok(parsed.value);
+}
+
+export function processJob(init: ProcessJobInit): ParseResult<ProcessJob> {
+  const parsed = parseJob(wireJob(init));
+  if (!parsed.ok) return parsed;
+  if (parsed.value.isolation !== "process") return fail("$", "invalid-value", "processJob accepts only a process job.");
+  return ok(parsed.value);
 }
 
 export function parseBackendAt(value: unknown, path: string): ParseResult<Backend> {

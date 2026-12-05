@@ -10,7 +10,7 @@ One strict decoder serves every JSON entry point. Before calling the platform JS
 
 Typed callers in the same process can pass an already decoded value to `parseXxx(value)`. That value must be plain JSON data. Every string and member name must be well-formed Unicode. Proxies, accessors, class instances, typed arrays, symbols, and sparse arrays are not JSON data. Hostile objects from the caller's own process are out of scope because that code already has the process's authority. The plain-data check still rejects them instead of interpreting them as contract data.
 
-Job input on the wire is a string or `{ "base64": "..." }`. The `guestJob` and `processJob` constructors convert `Uint8Array` input to that wire shape. Parsers never accept in-process byte arrays.
+Job input on the wire is a string or `{ "base64": "..." }`. The `guestJob` and `processJob` constructors convert `Uint8Array` input to that wire shape and return the same parse result the job parser would. A constructor refuses input that would exceed a parser limit, including a base64 string longer than 65,536 characters. Parsers never accept in-process byte arrays. `releaseNameFor` formats a parsed digest; its result is a release name the release parser accepts.
 
 ## Terms
 

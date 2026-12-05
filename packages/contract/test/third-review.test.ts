@@ -463,3 +463,82 @@ test("dictionary safety class: missing prototype names remain absent", () => {
   if (input.type !== "object" || input.properties === undefined) assert.fail("Expected an object schema.");
   assertPlainDictionary(input.properties);
 });
+
+test("third review 10: a job constructor refuses bytes the parser cannot accept", () => {
+  const over = contract.guestJob({
+    isolation: "guest",
+    where: { kind: "any" },
+    command: "echo",
+    input: new Uint8Array(49_153),
+  });
+  assert.equal(over.ok, false);
+  if (!over.ok) assert.equal(over.error.path, "$.input.base64");
+});
+
+function assertJobRoundTrip(result: { readonly ok: boolean; readonly value?: unknown }): void {
+  assert.equal(typeof result.ok, "boolean");
+  if (!result.ok) return;
+  assert.deepEqual(contract.parseJobJson(JSON.stringify(result.value)), { ok: true, value: result.value });
+}
+
+test("constructor acceptance class: successful constructor output parses back to an equal job", () => {
+  const commands = ["echo", "a".repeat(65_536), "a".repeat(65_537)];
+  const inputs: Array<string | Uint8Array | undefined> = [
+    undefined,
+    "",
+    "payload",
+    "z".repeat(65_536),
+    "z".repeat(65_537),
+    new Uint8Array(0),
+    new Uint8Array([0, 255]),
+    new Uint8Array(49_152),
+    new Uint8Array(49_153),
+  ];
+  let accepted = 0;
+  for (const command of commands) {
+    for (const input of inputs) {
+      const guest = contract.guestJob({
+        isolation: "guest",
+        where: { kind: "any" },
+        command,
+        args: input instanceof Uint8Array ? ["--bytes", String(input.byteLength)] : ["--text"],
+        ...(input === undefined ? {} : { input }),
+      });
+      assertJobRoundTrip(guest);
+      if (guest.ok) accepted += 1;
+    }
+  }
+
+  const processBase = parsed(contract.parseJob(processJob));
+  if (processBase.isolation !== "process") assert.fail("Expected a process fixture.");
+  for (const input of inputs) {
+    const process = contract.processJob({
+      ...processBase,
+      command: input instanceof Uint8Array ? "cargo" : "echo",
+      ...(input === undefined ? {} : { input }),
+    });
+    assertJobRoundTrip(process);
+    if (process.ok) accepted += 1;
+  }
+
+  const digest = parsed(contract.parseSha256(`${"ab".repeat(32)}`));
+  const release = contract.releaseNameFor(digest);
+  assert.deepEqual(contract.parseReleaseNameJson(JSON.stringify(release)), { ok: true, value: release });
+  assert.equal(contract.guestJob({
+    isolation: "guest",
+    where: { kind: "any" },
+    command: "echo",
+    input: new Uint8Array(49_153),
+  }).ok, false);
+  assert.equal(contract.guestJob({
+    isolation: "guest",
+    where: { kind: "any" },
+    command: "echo",
+    input: new Uint8Array(49_152),
+  }).ok, true);
+  assert.equal(contract.processJob({
+    ...processBase,
+    input: new Uint8Array(49_153),
+  }).ok, false);
+  assert.ok(accepted > 10, `expected many accepted jobs, got ${accepted}`);
+});
