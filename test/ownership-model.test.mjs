@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createOwnershipModel } from "../federation/ownership-model.mjs";
+import { createOwnershipModel } from "@fabric/guest/ownership-model";
 
 function samples(seed, n, drift) {
   const next = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return seed >>> 0; };

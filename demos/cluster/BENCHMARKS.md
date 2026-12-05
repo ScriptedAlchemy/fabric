@@ -542,7 +542,7 @@ Chrome 159.0.8154.33 on the Apple Metal 3 hardware adapter ran the portable 91-w
 | 256 | 0.0069 | 0.5119 | 0.0181 | 0.6119 |
 | 4,096 | 0.0656 | 0.6444 | 0.2619 | 2.1700 |
 
-JavaScript was faster at every tested batch size on this adapter. The WebGPU backend and adapter selector were removed for that reason; ownership models now run only on the CPU. [Model](../../federation/ownership-model.mjs)
+JavaScript was faster at every tested batch size on this adapter. The WebGPU backend and adapter selector were removed for that reason; ownership models now run only on the CPU. [Model](../../packages/guest/src/ownership-model.mjs)
 
 ## Historical: One Linux guest across two Sparks and a Mac
 

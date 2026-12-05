@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { createInstance } from "@module-federation/enhanced/runtime";
-import { nodeRemotes } from "../federation/node-remotes.mjs";
+import { nodeRemotes } from "@fabric/client/node-remotes";
 
 const argv = process.argv.slice(2);
 const { values } = parseArgs({ args: argv.slice(1), options: { remote: { type: "string" } }, strict: false });

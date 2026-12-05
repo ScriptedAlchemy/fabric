@@ -1,7 +1,7 @@
 import archive from "#service-archive";
 import script from "#service-script?guest-script";
 import { readAsset } from "#unkernel-fabric";
-import { boot } from "../../federation/machine.mjs";
+import { boot } from "@fabric/guest/machine";
 
 export async function install(vm) {
   const mount = await vm.mount("/payload", {

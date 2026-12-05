@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openFilesystem } from "../federation/fabric/filesystem-client.mjs";
+import { openFilesystem } from "@fabric/client/filesystem-client";
 
 test("filesystem client preserves errno, inode identity, and binary file data", async () => {
   const requests = [];

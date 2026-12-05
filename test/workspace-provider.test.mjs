@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { connect } from "../federation/fabric/client.mjs";
-import { createWorkspaceServer } from "../federation/fabric/workspace-provider.mjs";
-import { openWorkspace } from "../federation/fabric/workspace-session.mjs";
+import { connect } from "@fabric/client/connect";
+import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
+import { openWorkspace } from "@fabric/client/workspace-session";
 
 const token = "workspace-test-token-123";
 const posix = { skip: process.platform === "win32" };

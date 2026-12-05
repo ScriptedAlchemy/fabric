@@ -5,9 +5,9 @@ import { resolve as resolveWorkspacePath } from "node:path/posix";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
 import { pathToFileURL } from "node:url";
-import { connect } from "../federation/fabric/client.mjs";
-import { createWorkspaceServer } from "../federation/fabric/workspace-provider.mjs";
-import { openWorkspace } from "../federation/fabric/workspace-session.mjs";
+import { connect } from "@fabric/client/connect";
+import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
+import { openWorkspace } from "@fabric/client/workspace-session";
 
 const [mode, configPath] = process.argv.slice(2);
 if (!configPath || !["serve", "serve-files", "shell"].includes(mode)) {
@@ -29,7 +29,7 @@ if (mode !== "shell") {
     if (typeof options.root !== "string" || !options.root) throw new TypeError("Configure a filesystem root");
     const root = resolve(dirname(configPath), options.root);
     await mkdir(root, { recursive: true, mode: 0o700 });
-    const { createFilesystemServer } = await import("../federation/fabric/filesystem-provider.mjs");
+    const { createFilesystemServer } = await import("@fabric/provider/filesystem-provider");
     server = await createFilesystemServer({ ...credentials, root });
     ready = { type: "filesystem-ready", root };
   } else {
@@ -48,7 +48,7 @@ if (mode !== "shell") {
 } else {
   let open = openWorkspace;
   if (config.manifest) {
-    const { loadNodeRemote } = await import("../federation/node.mjs");
+    const { loadNodeRemote } = await import("@fabric/client/node");
     const manifest = URL.canParse(config.manifest) ? config.manifest : pathToFileURL(resolve(dirname(configPath), config.manifest)).href;
     ({ openWorkspace: open } = await loadNodeRemote(manifest, "workspace"));
   }

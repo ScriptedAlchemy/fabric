@@ -6,7 +6,7 @@
 // The browser needs no runtime plugin: the web remote is an ES module
 // container. Node loads script remotes through nodeRemotes, registered as a
 // build-time runtime plugin.
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
 import { defineConfig } from "@rsbuild/core";
@@ -37,7 +37,7 @@ export default defineConfig({
       plugins: [consumer("node", "node", {
         remotes: { unkernel_remote: `unkernel_remote@${origin}/node/mf-manifest.json` },
         remoteType: "script",
-        runtimePlugins: [resolve(here, "../../federation/node-remotes.mjs")],
+        runtimePlugins: [fileURLToPath(import.meta.resolve("@fabric/client/node-remotes"))],
       })],
     },
   },

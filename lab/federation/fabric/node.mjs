@@ -1,24 +1,24 @@
 import { availableParallelism, hostname } from "node:os";
-import { kernelAsset, needsBanks } from "../../../federation/fabric/banked.mjs";
+import { kernelAsset, needsBanks } from "@fabric/guest/banked";
 import { createKernel as createSingleMemoryKernel, loadBytes } from "unkernel";
 import { bootClusterKernel, endpointStats, runClusterSecondary } from "../cluster-cpu.mjs";
-import { readAsset, readTextAsset } from "../../../federation/fabric/assets.mjs";
+import { readAsset, readTextAsset } from "@fabric/guest/assets";
 import { probeCapabilities, requireCapabilities } from "./capabilities.mjs";
-import { kernelSupportsCpuOnline } from "../../../federation/fabric/kernel-info.mjs";
-import { CpuOnlineError, onlineCpu, onlineCpusCmdline } from "../../../federation/fabric/cpu-online.mjs";
+import { kernelSupportsCpuOnline } from "@fabric/guest/kernel-info";
+import { CpuOnlineError, onlineCpu, onlineCpusCmdline } from "@fabric/guest/cpu-online";
 import { checkCpuRequest } from "./cpus.mjs";
 import { FabricUnavailableError } from "./errors.mjs";
-import { loadAddon } from "../../../federation/fabric/native.mjs";
+import { loadAddon } from "@fabric/guest/native";
 import { fabricOwnership } from "./ownership.mjs";
 import { negotiatedPagePolicy, normalizePolicy, pagerAttach, requiredCapabilities } from "./policy.mjs";
 import { openGroupPeer } from "./group-peer.mjs";
 import { openPeer } from "./transport.mjs";
 
 export { probeCapabilities as capabilities };
-export { runLinuxImage } from "../../../federation/fabric/linux-image.mjs";
+export { runLinuxImage } from "@fabric/guest/linux-image";
 
 export { FabricUnavailableError, readAsset };
-export { remoteBase } from "../../../federation/fabric/assets.mjs";
+export { remoteBase } from "@fabric/guest/assets";
 
 export const hostName = hostname();
 

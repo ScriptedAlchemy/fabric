@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
-import { readTextAsset, remoteBase } from "../../../federation/fabric/assets.mjs";
+import { readTextAsset, remoteBase } from "@fabric/guest/assets";
 import { openPeer } from "./transport.mjs";
 
 function serializeMember({ cpus, transport }) {

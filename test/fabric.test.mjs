@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
-import { sharedMemory64LimitMiB } from "../federation/fabric/capabilities.mjs";
-import { hostKey, resolveNative } from "../federation/fabric/native.mjs";
+import { sharedMemory64LimitMiB } from "@fabric/guest/capabilities";
+import { hostKey, resolveNative } from "@fabric/guest/native";
 import { negotiatedPagePolicy, normalizePolicy, pagerArguments, pagerAttach } from "../lab/federation/fabric/policy.mjs";
 import { openPeer } from "../lab/federation/fabric/transport.mjs";
 
@@ -325,7 +325,7 @@ test("the authenticated TCP server rejects a client without the session key", as
 
 test("a fabric pager's ownership weights open in the exported ownership model", async () => {
   const { fabricOwnership } = await import("../lab/federation/fabric/ownership.mjs");
-  const { createOwnershipModel } = await import("../federation/ownership-model.mjs");
+  const { createOwnershipModel } = await import("@fabric/guest/ownership-model");
   const learned = new Float32Array(1307);
   learned[0] = 0.4; learned[1] = 1.5; learned[85] = -0.25;
   const pager = { ownershipWeights: () => learned.slice() };

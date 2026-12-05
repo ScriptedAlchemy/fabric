@@ -11,8 +11,8 @@ import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { chromium } from "playwright";
 import { createInstance } from "@module-federation/enhanced/runtime";
-import { bootNodeMachine, loadNodeRemote, nodeRemotes } from "../federation/node.mjs";
-import { serve } from "../federation/serve.mjs";
+import { bootNodeMachine, loadNodeRemote, nodeRemotes } from "@fabric/client/node";
+import { serve } from "@fabric/provider/serve";
 import { checkSharedFilesystem } from "./filesystem-smoke.mjs";
 
 if (process.argv[2] === "session") await import("./fabric-serve.mjs");

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { residencyAbi } from "../federation/fabric/kernel-info.mjs";
+import { residencyAbi } from "@fabric/guest/kernel-info";
 import { needsNumaPlacement } from "../lab/federation/fabric/policy.mjs";
 import { combineOwners, memory64ResidencyLayout, regionPublisher, residencyViews } from "../lab/federation/fabric/region-owners.mjs";
 

@@ -1,5 +1,5 @@
 import { createInstance } from "@module-federation/enhanced/runtime";
-import { createComputePool } from "../federation/compute-pool.mjs";
+import { createComputePool } from "@fabric/client/compute-pool";
 
 export async function exerciseComputePool(remotes, type, plugins = []) {
   const pool = createComputePool({ credentialFor(origin, name) {

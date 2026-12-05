@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { runIndependent } from "../federation/fabric/batch.mjs";
-import { connect } from "../federation/fabric/client.mjs";
+import { runIndependent } from "@fabric/client/batch";
+import { connect } from "@fabric/client/connect";
 
 test("independent work stays on eligible single hosts and is never replayed after a disconnect", async () => {
   const calls = [];

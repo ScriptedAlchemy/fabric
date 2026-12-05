@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createInstance } from "@module-federation/enhanced/runtime";
-import { fabricDiscovery } from "../../federation/discovery.mjs";
-import { nodeRemotes } from "../../federation/node-remotes.mjs";
+import { fabricDiscovery } from "@fabric/client/discovery";
+import { nodeRemotes } from "@fabric/client/node-remotes";
 
 const [registryFile, ...selection] = process.argv.slice(2);
 const registry = JSON.parse(await readFile(registryFile, "utf8"));
@@ -13,7 +13,7 @@ async function credentialFor(origin, name) {
   return (await readFile(registry[name].tokenFile, "utf8")).trim();
 }
 const automatic = selection[0] === "--auto";
-const pool = automatic && (await import("../../federation/compute-pool.mjs")).createComputePool({ credentialFor });
+const pool = automatic && (await import("@fabric/client/compute-pool")).createComputePool({ credentialFor });
 const catalog = new Map();
 const federation = createInstance({ name: "physical_machines", remotes,
   plugins: [nodeRemotes(), pool ? pool.plugin : fabricDiscovery(remote => catalog.set(remote.name, remote))] });

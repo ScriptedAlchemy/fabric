@@ -6,15 +6,15 @@ import { availableParallelism, hostname, totalmem } from "node:os";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { moduleIsMemory64 } from "#unkernel-core";
-import { readAsset } from "./fabric/assets.mjs";
-import { sharedMemory64LimitMiB } from "./fabric/capabilities.mjs";
-import { hardwareModel } from "./fabric/hardware-model.mjs";
-import { kernelCpuLimit } from "./fabric/kernel-info.mjs";
-import { hostKey } from "./fabric/native.mjs";
-import { createComputeServer, serialize } from "./fabric/provider-http.mjs";
-import * as machine from "./machine.mjs";
+import { readAsset } from "@fabric/guest/assets";
+import { sharedMemory64LimitMiB } from "@fabric/guest/capabilities";
+import { hardwareModel } from "@fabric/guest/hardware-model";
+import { kernelCpuLimit } from "@fabric/guest/kernel-info";
+import { hostKey } from "@fabric/guest/native";
+import { createComputeServer, serialize } from "./provider-http.mjs";
+import * as machine from "@fabric/guest/machine";
 
-export { validateJob } from "./fabric/provider-http.mjs";
+export { validateJob } from "./provider-http.mjs";
 
 /**
  * @typedef {object} ProviderOptions

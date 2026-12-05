@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { loadNodeRemote } from "../../federation/node.mjs";
+import { loadNodeRemote } from "@fabric/client/node";
 
 const [source, workload, ...extra] = process.argv.slice(2);
 if (!source || !workload || extra.length) throw new Error("Expected a CPU-online kernel manifest and guest threads executable");

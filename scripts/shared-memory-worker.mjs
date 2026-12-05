@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { workerData } from "node:worker_threads";
 import { createInstance } from "@module-federation/enhanced/runtime";
-import { loadNodeRemote } from "../federation/node.mjs";
-import { sharedMemoryPlugin } from "../federation/shared-memory.mjs";
+import { loadNodeRemote } from "@fabric/client/node";
+import { sharedMemoryPlugin } from "@fabric/guest/shared-memory";
 
 const { buffer, manifest, iterations } = workerData;
 const name = "memory/testingtesting";

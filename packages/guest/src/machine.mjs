@@ -1,14 +1,10 @@
 // The federated local machine and its authenticated one-host provider clients.
 import * as host from "#unkernel-fabric";
-import { ComputeError, connect } from "./fabric/client.mjs";
-import { runCommand } from "./fabric/run.mjs";
+import { runCommand } from "./run.mjs";
 
 export const { FabricUnavailableError, runLinuxImage, probeNativeJob, runNativeJob } = host;
 export { encodeSnapshot, decodeSnapshot } from "unkernel";
-export { ComputeError, connect };
-export { CpuOnlineError } from "./fabric/cpu-online.mjs";
-export { createComputePool } from "./compute-pool.mjs";
-export { runIndependent } from "./fabric/batch.mjs";
+export { CpuOnlineError } from "./cpu-online.mjs";
 
 function checkLocalOptions(options) {
   if (options?.execution === "hardware") {
@@ -38,7 +34,7 @@ export async function boot(kernel, options) {
   options ??= {};
   if (__UNKERNEL_USER_PAGE_GRANTS__) {
     if (typeof options.userPageGrant !== "function") throw new TypeError("This kernel requires a userPageGrant callback");
-    const { createKernelOn } = await import("../third_party/unkernel/js/core/instance.ts");
+    const { createKernelOn } = await import("../../../third_party/unkernel/js/core/instance.ts");
     const image = kernel ?? await host.readAsset("unkernel.wasm");
     return createKernelOn({ defaultKernel: () => image }, { ...options, kernel: image });
   }

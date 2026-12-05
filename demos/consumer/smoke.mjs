@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
-import { serve } from "../../federation/serve.mjs";
+import { serve } from "@fabric/provider/serve";
 
 const root = resolve(new URL("../..", import.meta.url).pathname);
 const fetched = new Set();

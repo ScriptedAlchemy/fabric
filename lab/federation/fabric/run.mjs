@@ -1,6 +1,6 @@
 // One command on a guest that lives only for that command. The guest is
 // released on success, failure and abort, and the result names where it ran.
-import { guestProbe, kernelCpuLimit, parseGuestProbe } from "../../../federation/fabric/kernel-info.mjs";
+import { guestProbe, kernelCpuLimit, parseGuestProbe } from "@fabric/guest/kernel-info";
 
 // The remote's build records its bundled kernel's CPU limit; unbundled
 // callers (tests) read it from the kernel they pass.

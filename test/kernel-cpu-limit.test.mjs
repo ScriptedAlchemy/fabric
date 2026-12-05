@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { bundle } from "../third_party/unkernel/kernel/tools/bundle.mjs";
 import { kernelCpuLimit } from "../third_party/unkernel/js/core/cpu.ts";
-import { fabricMemoryShape, minimumFabricMemoryMiB } from "../federation/fabric/kernel-info.mjs";
+import { fabricMemoryShape, minimumFabricMemoryMiB } from "@fabric/guest/kernel-info";
 import { snapshotCpuMismatch } from "../third_party/unkernel/js/core/snapshot.ts";
 
 test("SMP boot and restore use the bundled CPU limit, including above 16", () => {

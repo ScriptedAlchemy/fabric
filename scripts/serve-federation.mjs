@@ -1,4 +1,4 @@
-import { serve } from "../federation/serve.mjs";
+import { serve } from "@fabric/provider/serve";
 
 const { origin } = await serve(process.env.UNKERNEL_BUILD_DIR ?? "dist", {
   port: Number(process.env.PORT ?? 4173),

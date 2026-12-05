@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openWorkspace } from "../federation/fabric/workspace-session.mjs";
+import { openWorkspace } from "@fabric/client/workspace-session";
 
 function member(host, workspaces, run, { concurrency = 1, active = 0, freeCores = 20 } = {}) {
   return {

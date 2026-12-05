@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createInstance } from "@module-federation/enhanced/runtime";
-import { nodeRemotes } from "../../federation/node-remotes.mjs";
+import { nodeRemotes } from "@fabric/client/node-remotes";
 
 const [manifest, directory, lang] = process.argv.slice(2);
 assert.ok(["python", "node"].includes(lang));

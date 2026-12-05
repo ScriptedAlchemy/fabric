@@ -1,5 +1,5 @@
 import { remoteBase } from "#unkernel-fabric";
-import { connect } from "./fabric/client.mjs";
+import { connect } from "../connect.mjs";
 
 export function endpoint() {
   const url = new URL(__UNKERNEL_PROVIDER_URL__, remoteBase());

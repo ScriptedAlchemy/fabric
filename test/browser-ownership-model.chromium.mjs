@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createOwnershipModel } from "../federation/ownership-model.mjs";
+import { createOwnershipModel } from "@fabric/guest/ownership-model";
 
 function corpus(seed, length) {
   return Array.from({ length }, (_, i) => {
@@ -28,7 +28,7 @@ async function setupTab(context, origin) {
 test("serialized CPU training survives tab and browser restarts", { timeout: 60000 }, async t => {
   const scripts = new Map();
   for (const file of ["browser-ownership-model.mjs", "ownership-model.mjs"]) {
-    scripts.set("/" + file, await readFile(new URL("../federation/" + file, import.meta.url)));
+    scripts.set("/" + file, await readFile(new URL("../packages/guest/src/" + file, import.meta.url)));
   }
   const server = createServer((req, res) => {
     const source = scripts.get(req.url);

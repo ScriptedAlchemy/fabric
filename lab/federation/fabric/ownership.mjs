@@ -1,4 +1,4 @@
-import { createOwnershipModel } from "../../../federation/ownership-model.mjs";
+import { createOwnershipModel } from "@fabric/guest/ownership-model";
 import { normalizePolicy } from "./policy.mjs";
 
 /**

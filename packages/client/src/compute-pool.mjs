@@ -1,8 +1,8 @@
 import { remoteSnapshotInfo } from "./discovery.mjs";
-import { admissionCapacityRefusal, submissionGuard } from "./fabric/client.mjs";
-import { FabricUnavailableError } from "./fabric/errors.mjs";
-import { checkRunOptions } from "./fabric/job-options.mjs";
-import { selectProviders } from "./fabric/select-providers.mjs";
+import { admissionCapacityRefusal, submissionGuard } from "./connect.mjs";
+import { FabricUnavailableError } from "./errors.mjs";
+import { checkRunOptions } from "./job-options.mjs";
+import { selectProviders } from "./select-providers.mjs";
 
 // Federation module loading cannot be cancelled. Stop waiting for a late manifest
 // and check the signal again before opening credentials or contacting the provider.

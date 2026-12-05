@@ -4,10 +4,10 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { connect } from "../federation/fabric/client.mjs";
-import { FabricUnavailableError } from "../federation/fabric/errors.mjs";
-import { runCommand } from "../federation/fabric/run.mjs";
-import { createComputeServer, validateJob } from "../federation/fabric/provider-http.mjs";
+import { connect } from "@fabric/client/connect";
+import { FabricUnavailableError } from "@fabric/client/errors";
+import { runCommand } from "@fabric/guest/run";
+import { createComputeServer, validateJob } from "@fabric/provider/provider-http";
 
 const require = createRequire(import.meta.url);
 
@@ -240,7 +240,7 @@ test("provider timeout emits a terminal error after releasing its CPU grant", as
 });
 
 test("kernel CPU limits come from the bundle, and Linux CPU lists are counted", async () => {
-  const { countCpuList, kernelCpuLimit, parseGuestProbe } = await import("../federation/fabric/kernel-info.mjs");
+  const { countCpuList, kernelCpuLimit, parseGuestProbe } = await import("@fabric/guest/kernel-info");
   const stock = new Uint8Array(await readFile(require.resolve("unkernel/unkernel.wasm")));
   assert.equal(kernelCpuLimit(stock), 16);
   // A module whose only section is unkernel.smp-cpus = 256.

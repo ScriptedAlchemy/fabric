@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import test from "node:test";
-import { qemuArguments, runLinuxImage, serialGuest } from "../federation/fabric/linux-image.mjs";
-import { runLinuxImage as webImage } from "../federation/fabric/web.mjs";
+import { qemuArguments, runLinuxImage, serialGuest } from "@fabric/guest/linux-image";
+import { runLinuxImage as webImage } from "@fabric/guest/web";
 
 test("native images reject distributed options before any host or image lookup", async () => {
   for (const options of [{ fabric: {} }, { hosts: 2 }, { peers: ["test"] }, { policy: {} }, { kvmPair: {} }]) {

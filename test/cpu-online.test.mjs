@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { bundle } from "../third_party/unkernel/kernel/tools/bundle.mjs";
-import { CpuOnlineError, onlineCpu, onlineCpusCmdline } from "../federation/fabric/cpu-online.mjs";
-import { parseGuestProbe } from "../federation/fabric/kernel-info.mjs";
-import { placement } from "../federation/fabric/run.mjs";
+import { CpuOnlineError, onlineCpu, onlineCpusCmdline } from "@fabric/guest/cpu-online";
+import { parseGuestProbe } from "@fabric/guest/kernel-info";
+import { placement } from "@fabric/guest/run";
 
 const emptyWasm = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
 const kernel = bundle(emptyWasm, Buffer.alloc(0), { cmdline: "console=hvc0 rdinit=/init quiet" }).bytes;
@@ -69,7 +69,7 @@ test("receipts report present, online and reserved CPUs", () => {
 });
 
 test("a kernel's cpu-online marker is read from bytes or a module, by version", async () => {
-  const { kernelSupportsCpuOnline } = await import("../federation/fabric/kernel-info.mjs");
+  const { kernelSupportsCpuOnline } = await import("@fabric/guest/kernel-info");
   const header = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0];
   const section = (name, payload) => { const n = [...new TextEncoder().encode(name)]; return [0, 1 + n.length + payload.length, n.length, ...n, ...payload]; };
   const plain = new Uint8Array([...header, ...section("unkernel.smp-cpus", [0, 1, 0, 0])]);

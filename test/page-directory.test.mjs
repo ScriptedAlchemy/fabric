@@ -10,7 +10,7 @@ import { createInterface } from "node:readline";
 import { openGroupPeer } from "../lab/federation/fabric/group-peer.mjs";
 import { openPeer } from "../lab/federation/fabric/transport.mjs";
 import { routePages } from "../lab/federation/fabric/page-directory.mjs";
-import { packMemberModels, unpackMemberModels } from "../federation/member-model.mjs";
+import { packMemberModels, unpackMemberModels } from "@fabric/guest/member-model";
 
 const hello = 0x554b4603;
 function endpoint([peer, router] = duplexPair()) {

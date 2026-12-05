@@ -2,8 +2,8 @@ import { readFile } from "node:fs/promises";
 import { availableParallelism, totalmem } from "node:os";
 import { FabricUnavailableError } from "./errors.mjs";
 import { discoverLinks } from "./links.mjs";
-import { hardwareModel } from "../../../federation/fabric/hardware-model.mjs";
-import { hostKey, loadAddon, resolveNative } from "../../../federation/fabric/native.mjs";
+import { hardwareModel } from "@fabric/guest/hardware-model";
+import { hostKey, loadAddon, resolveNative } from "@fabric/guest/native";
 
 const yes = detail => ({ available: true, ...detail });
 const no = reason => ({ available: false, reason });

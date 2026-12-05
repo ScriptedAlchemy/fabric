@@ -17,7 +17,7 @@ function publicFiles() {
     { cwd: root, env, encoding: "utf8" }).split("\0"))].filter(path =>
     !path.startsWith("lab/") && !path.startsWith("demos/cluster/results/") &&
     (/\.md$/i.test(path) || path === "package.json" || path === "rsbuild.config.mjs" ||
-      /^(?:federation|scripts|demos|packages)\//.test(path)) &&
+      /^(?:scripts|demos|packages)\//.test(path)) &&
     existsSync(resolve(root, path)));
 }
 

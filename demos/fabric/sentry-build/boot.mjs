@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { loadNodeRemote } from "../../../federation/node.mjs";
+import { loadNodeRemote } from "@fabric/client/node";
 
 const [manifest, kernel, root] = process.argv.slice(2);
 assert.ok(manifest && kernel && root, "Pass the Node federation manifest, ARM64 kernel Image, and Sentry root.ext4");

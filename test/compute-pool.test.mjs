@@ -3,9 +3,9 @@ import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { connect } from "../federation/fabric/client.mjs";
-import { createComputeServer } from "../federation/fabric/provider-http.mjs";
-import { createComputePool } from "../federation/compute-pool.mjs";
+import { connect } from "@fabric/client/connect";
+import { createComputeServer } from "@fabric/provider/provider-http";
+import { createComputePool } from "@fabric/client/compute-pool";
 
 const testToken = "pool-test-auth-token";
 

@@ -1,5 +1,5 @@
 import { createInstance } from "@module-federation/enhanced/runtime";
-import { nodeRemotes } from "../../federation/node-remotes.mjs";
+import { nodeRemotes } from "@fabric/client/node-remotes";
 import { verify } from "./verify.mjs";
 
 const [python, node, expected, mode = "resume"] = process.argv.slice(2);

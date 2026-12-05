@@ -7,15 +7,15 @@
 //   connect(url, { token })       the same run() on an execution provider
 //   boot(options) / join(options) persistent guests; `fabric` spans two hosts
 import * as host from "#unkernel-fabric";
-import { ComputeError, connect } from "../../federation/fabric/client.mjs";
+import { ComputeError, connect } from "@fabric/client/connect";
 import { runCommand } from "./fabric/run.mjs";
 
 export const { FabricUnavailableError, runLinuxImage } = host;
 export { encodeSnapshot, decodeSnapshot } from "unkernel";
 export { ComputeError, connect };
-export { CpuOnlineError } from "../../federation/fabric/cpu-online.mjs";
-export { createComputePool } from "../../federation/compute-pool.mjs";
-export { runIndependent } from "../../federation/fabric/batch.mjs";
+export { CpuOnlineError } from "@fabric/guest/cpu-online";
+export { createComputePool } from "@fabric/client/compute-pool";
+export { runIndependent } from "@fabric/client/batch";
 
 function checkExecution(options) {
   if (options?.execution === "hardware" || options?.fabric?.execution === "hardware") {

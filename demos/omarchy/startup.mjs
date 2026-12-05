@@ -1,4 +1,4 @@
-import { boot } from "../../federation/machine.mjs";
+import { boot } from "@fabric/guest/machine";
 
 export const isoUrl = "https://iso.omarchy.org/omarchy-4.5.0-aarch64.iso";
 const root = "/mnt/omarchy-installer";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { selectProviders } from "../federation/fabric/select-providers.mjs";
+import { selectProviders } from "@fabric/client/select-providers";
 
 function offer(name, { origin = "https://" + name, ...advert } = {}) {
   return { name, origin, advert: { api: 1, freeCores: 8, maxGuestMemoryMiB: 2048,

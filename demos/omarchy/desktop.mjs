@@ -1,4 +1,4 @@
-import { boot } from "../../federation/machine.mjs";
+import { boot } from "@fabric/guest/machine";
 import { remoteBase } from "#unkernel-fabric";
 import session from "./desktop-session.sh";
 

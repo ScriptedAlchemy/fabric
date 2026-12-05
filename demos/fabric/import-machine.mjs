@@ -5,7 +5,7 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createInstance } from "@module-federation/enhanced/runtime";
-import { nodeRemotes } from "../../federation/node.mjs";
+import { nodeRemotes } from "@fabric/client/node";
 
 const source = process.argv[2] ?? "dist/node/mf-manifest.json";
 const entry = URL.canParse(source) ? source : pathToFileURL(resolve(source)).href;

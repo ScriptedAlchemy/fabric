@@ -2,7 +2,9 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 
-import { checkHostCount, jobFields } from "./job-options.mjs";
+import { checkHostCount } from "@fabric/guest/job-options";
+
+const jobFields = ["cpus", "memoryMiB", "input", "env", "cwd", "user"];
 
 const maxBody = 16 * 1048576;
 

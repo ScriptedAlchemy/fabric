@@ -12,8 +12,9 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | A commit carries a passing suite. | `.githooks/pre-commit` (enable once per clone: `git config core.hooksPath .githooks`). |
 | A test that runs `git` in a temporary repository drops inherited `GIT_*` variables. | `test/rspack-checkout.test.mjs` does; a hook run that mutates the enclosing repository shows up as a failing commit. |
 | The portable workspace filesystem needs only a directory served by Fabric. | `scripts/filesystem-smoke.mjs` mounts a fresh directory in Node and Chromium guests and checks it from a native shell. |
-| No file under `federation/`, `scripts/`, `demos/` or `packages/` imports from `lab/`; public builds never expose `lab/` modules or `./cluster` and `./memory`. | `test/public-surface.test.mjs`. |
-| Public kernel builds name no lab flavour or patch, and no file under `federation/`, `scripts/` or `packages/` names a machine model. | `test/public-surface.test.mjs`. |
+| No file under `scripts/`, `demos/` or `packages/` imports from `lab/`; public builds never expose `lab/` modules or `./cluster` and `./memory`. | `test/public-surface.test.mjs`. |
+| Public kernel builds name no lab flavour or patch, and no file under `scripts/` or `packages/` names a machine model. | `test/public-surface.test.mjs`. |
+| The client and guest have no runtime dependency on each other or the provider. The provider may import the guest. Federation exposes, scripts, demos, and tests can compose packages. | `test/package-direction.test.mjs`. |
 | Removed public names stay out of code and docs. Historical benchmark sections and specific guards are allowed. | `test/removed-names.test.mjs` checks the inventory in `test/removed-names.json`. |
 
 Judgment calls, which nothing enforces:

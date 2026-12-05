@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { loadNodeRemote } from "../../federation/node.mjs";
+import { loadNodeRemote } from "@fabric/client/node";
 
 const source = process.argv[2] ?? "dist/node/mf-manifest.json";
 const manifest = URL.canParse(source) ? source : pathToFileURL(resolve(source)).href;

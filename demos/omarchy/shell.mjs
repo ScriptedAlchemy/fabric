@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createInstance } from "@module-federation/enhanced/runtime";
-import { nodeRemotes } from "../../federation/node-remotes.mjs";
+import { nodeRemotes } from "@fabric/client/node-remotes";
 
 const [manifest, ...args] = process.argv.slice(2);
 if (!manifest) throw new Error("Usage: node demos/omarchy/shell.mjs MANIFEST [bash arguments]");

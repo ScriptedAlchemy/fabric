@@ -324,17 +324,17 @@
     {"name": "GiantVM", "pattern": "(?<![\\w-])GiantVM(?![\\w-])", "kind": "document section", "commit": "a5c372e", "why": "The nested alternative VMM pilot did not boot either inner guest."}
   ],
   "exceptions": [
-    {"path": "federation/machine.mjs", "name": "options.fabric", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*if \\(options\\?\\.fabric"},
-    {"path": "federation/machine.mjs", "name": "options.cluster", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*if \\(options\\?\\.fabric"},
-    {"path": "federation/machine.mjs", "name": "guest transport", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},
-    {"path": "federation/machine.mjs", "name": "guest primaryCpus", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},
-    {"path": "federation/machine.mjs", "name": "guest members", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},
-    {"path": "federation/machine.mjs", "name": "guest reserve", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},
-    {"path": "federation/machine.mjs", "name": "residencyAffinity", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},
-    {"path": "federation/machine.mjs", "name": "guest numa", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},
-    {"path": "federation/machine.mjs", "name": "guest modelTransferFrom", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},
-    {"path": "federation/page-model.mjs", "name": "guest numa", "reason": "Reads or migrates the persisted topology identity; it never places a job.", "line": "^\\s*const identity = JSON\\.stringify\\("},
-    {"path": "federation/page-model.mjs", "name": "guest members", "reason": "Reads or migrates the persisted topology identity; it never places a job.", "line": "^export function openPageModel\\("},
+    {"path": "packages/guest/src/machine.mjs", "name": "options.fabric", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*if \\(options\\?\\.fabric"},
+    {"path": "packages/guest/src/machine.mjs", "name": "options.cluster", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*if \\(options\\?\\.fabric"},
+    {"path": "packages/guest/src/machine.mjs", "name": "guest transport", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},
+    {"path": "packages/guest/src/machine.mjs", "name": "guest primaryCpus", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},
+    {"path": "packages/guest/src/machine.mjs", "name": "guest members", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},
+    {"path": "packages/guest/src/machine.mjs", "name": "guest reserve", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},
+    {"path": "packages/guest/src/machine.mjs", "name": "residencyAffinity", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},
+    {"path": "packages/guest/src/machine.mjs", "name": "guest numa", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},
+    {"path": "packages/guest/src/machine.mjs", "name": "guest modelTransferFrom", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},
+    {"path": "packages/guest/src/page-model.mjs", "name": "guest numa", "reason": "Reads or migrates the persisted topology identity; it never places a job.", "line": "^\\s*const identity = JSON\\.stringify\\("},
+    {"path": "packages/guest/src/page-model.mjs", "name": "guest members", "reason": "Reads or migrates the persisted topology identity; it never places a job.", "line": "^export function openPageModel\\("},
     {"path": "AGENTS.md", "name": "./cluster", "reason": "The existing project rule explicitly prohibits this expose.", "line": "^\\| No file under .*public builds never expose"},
     {"path": "AGENTS.md", "name": "./memory", "reason": "The existing project rule explicitly prohibits this expose.", "line": "^\\| No file under .*public builds never expose"},
     {"path": "AGENTS.md", "name": "vm.fabric", "reason": "Prohibits direct counter reads in quarantined measurement scripts.", "line": "^\\| A script on `withPair\\(\\)`"},
@@ -342,6 +342,6 @@
     {"path": "scripts/federation-smoke.mjs", "name": "options.cluster", "reason": "Asserts that this retired entry point is absent or rejected.", "line": "^\\s*bootNodeMachine\\(manifest, \\{ cluster:"},
     {"path": "scripts/federation-smoke.mjs", "name": "options.fabric", "reason": "Asserts that this retired entry point is absent or rejected.", "line": "^\\s*await assert\\.rejects\\(machine\\.boot"},
     {"path": "scripts/federation-smoke.mjs", "name": "machine.join", "reason": "Asserts that this retired entry point is absent or rejected.", "line": "^\\s*assert\\.equal\\(machine\\.join, undefined\\);$"},
-    {"path": "federation/fabric/run.mjs", "name": "guest transport", "reason": "The local result describes its transport as absent; this is an output field.", "line": "transport: \\{ kind: \"none\", reason: \"one host\" \\}"}
+    {"path": "packages/guest/src/run.mjs", "name": "guest transport", "reason": "The local result describes its transport as absent; this is an output field.", "line": "transport: \\{ kind: \"none\", reason: \"one host\" \\}"}
   ]
 }

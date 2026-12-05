@@ -1,7 +1,7 @@
 // Runtime plugin that lets a Node host load script remotes from disk as well as
 // HTTP. Register remotes with `type: "script"` and an mf-manifest.json entry.
 //   runtime API:  createInstance({ ..., plugins: [nodeRemotes()] })
-//   build time:   pluginModuleFederation({ ..., runtimePlugins: [require.resolve(".../federation/node-remotes.mjs")] })
+//   build time:   pluginModuleFederation({ ..., runtimePlugins: [require.resolve("@fabric/client/node-remotes")] })
 // Kept free of the runtime itself so a consuming bundle can include it.
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";

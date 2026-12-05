@@ -1,6 +1,6 @@
 import { createInterface } from "node:readline";
-import { packMemberModels, unpackMemberModels } from "../../../federation/member-model.mjs";
-import { needsBanks } from "../../../federation/fabric/banked.mjs";
+import { packMemberModels, unpackMemberModels } from "@fabric/guest/member-model";
+import { needsBanks } from "@fabric/guest/banked";
 import { openPeer } from "./transport.mjs";
 import { routePages } from "./page-directory.mjs";
 

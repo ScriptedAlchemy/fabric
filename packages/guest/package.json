@@ -1,0 +1,13 @@
+{
+  "name": "@fabric/guest",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./*": "./src/*.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

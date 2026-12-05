@@ -42,7 +42,7 @@ Run one job, then submit two independent jobs. Each provider has one slot in thi
 node --input-type=module <<'JS'
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { loadNodeRemote } from "./federation/node.mjs";
+import { loadNodeRemote } from "@fabric/client/node";
 
 const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
 const { connect, runIndependent } = await loadNodeRemote(manifest, "machine");
@@ -100,7 +100,7 @@ Set `LINUX_KERNEL` and `LINUX_ROOT` to absolute paths. The example uses a read-o
 
 ```sh
 node --input-type=module <<'JS'
-import { loadNodeRemote } from "./federation/node.mjs";
+import { loadNodeRemote } from "@fabric/client/node";
 
 const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
 const { runLinuxImage } = await loadNodeRemote(manifest, "machine");
@@ -130,7 +130,7 @@ npm run build:native
 ```
 
 ```js
-import { loadNodeRemote } from "./federation/node.mjs";
+import { loadNodeRemote } from "@fabric/client/node";
 
 const machine = await loadNodeRemote(new URL("./dist/node/mf-manifest.json", import.meta.url), "machine");
 const availability = await machine.probeNativeJob();
@@ -155,7 +155,7 @@ Use the CPU-online kernel from the build section. This check starts with one of 
 node --input-type=module <<'JS'
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { loadNodeRemote } from "./federation/node.mjs";
+import { loadNodeRemote } from "@fabric/client/node";
 
 const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
 const machine = await loadNodeRemote(manifest, "machine");
@@ -185,7 +185,7 @@ With the default kernel build, the Node remote selects the memory64 image above 
 ```sh
 node --input-type=module <<'JS'
 import assert from "node:assert/strict";
-import { loadNodeRemote } from "./federation/node.mjs";
+import { loadNodeRemote } from "@fabric/client/node";
 
 const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
 const { run } = await loadNodeRemote(manifest, "machine");
@@ -206,11 +206,11 @@ Node remotes expose `./sharedMemory` to share named buffers within one host. The
 npm run demo:shared-memory
 ```
 
-Node and browser remotes expose the CPU-only `./ownershipModel`. Train and query it with observed page outcomes. These weights do not change guest scheduling or paging. The browser's `./persistentOwnershipModel` stores weights in IndexedDB. [Model API](federation/ownership-model.mjs)
+Node and browser remotes expose the CPU-only `./ownershipModel`. Train and query it with observed page outcomes. These weights do not change guest scheduling or paging. The browser's `./persistentOwnershipModel` stores weights in IndexedDB. [Model API](packages/guest/src/ownership-model.mjs)
 
 ```sh
 node --input-type=module <<'JS'
-import { loadNodeRemote } from "./federation/node.mjs";
+import { loadNodeRemote } from "@fabric/client/node";
 
 const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
 const { createOwnershipModel } = await loadNodeRemote(manifest, "ownershipModel");

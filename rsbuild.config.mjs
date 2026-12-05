@@ -67,12 +67,12 @@ function remote(environment, target, exposes, extra = {}) {
     filename: "remoteEntry.js",
     ...extra,
     exposes: {
-      "./machine": "./federation/machine.mjs",
-      "./filesystem": "./federation/fabric/filesystem-client.mjs",
-      "./ownershipModel": "./federation/ownership-model.mjs",
-      ...(stateFile && { "./state": "./federation/saved-machine.mjs" }),
+      "./machine": "./packages/guest/src/exposes/machine.mjs",
+      "./filesystem": "./packages/client/src/filesystem-client.mjs",
+      "./ownershipModel": "./packages/guest/src/ownership-model.mjs",
+      ...(stateFile && { "./state": "./packages/guest/src/saved-machine.mjs" }),
       ...(startupFile && { "./startup": startupFile }),
-      ...(providerUrl && { "./compute": "./federation/compute-remote.mjs" }),
+      ...(providerUrl && { "./compute": "./packages/client/src/exposes/compute-remote.mjs" }),
       ...exposes,
     },
     // The SDK is shared at its exact version and bundled as the fallback. A
@@ -89,11 +89,11 @@ export default defineConfig({
   server: { cors: { origin: /^https?:\/\/127\.0\.0\.1(:\d+)?$/ } },
   environments: {
     node: {
-      resolve: { alias: { ...nodeAliases, "#unkernel-fabric": resolve("federation/fabric/node.mjs") } },
+      resolve: { alias: { ...nodeAliases, "#unkernel-fabric": resolve("packages/guest/src/node.mjs") } },
       plugins: [remote("node", "node", {
-        "./sharedMemory": "./federation/shared-memory.mjs",
-        "./provider": "./federation/provider.mjs",
-        "./workspace": "./federation/fabric/workspace-session.mjs",
+        "./sharedMemory": "./packages/guest/src/shared-memory.mjs",
+        "./provider": "./packages/provider/src/provider.mjs",
+        "./workspace": "./packages/client/src/workspace-session.mjs",
       })],
       output: { target: "node", module: false, copy: [...kernelAssets, {
         from: "native/metal-codec.metal", to: "metal-page-codec.metal",
@@ -119,21 +119,21 @@ export default defineConfig({
       performance: { chunkSplit: { strategy: "all-in-one" } },
     },
     web: {
-      resolve: { alias: { ...stateAlias, "#unkernel-banked": join(sdkDist, "web.mjs"), "#unkernel-fabric": resolve("federation/fabric/web.mjs") } },
+      resolve: { alias: { ...stateAlias, "#unkernel-banked": join(sdkDist, "web.mjs"), "#unkernel-fabric": resolve("packages/guest/src/web.mjs") } },
       // An ES module container: standard consumers import() it and preload its
       // module chunks with modulepreload, each resolved from the entry's URL.
-      plugins: [remote("web", "web", { "./persistentOwnershipModel": "./federation/browser-ownership-model.mjs" },
+      plugins: [remote("web", "web", { "./persistentOwnershipModel": "./packages/guest/src/browser-ownership-model.mjs" },
         { library: { type: "module" } })],
       output: { target: "web", module: true, minify: false, assetPrefix: "auto", copy: kernelAssets, distPath: { root: join(dist, "web") } },
     },
     client: {
-      source: { entry: { index: "./federation/client.mjs" } },
+      source: { entry: { index: "./packages/client/src/app.mjs" } },
       output: {
         target: "web",
         distPath: { root: join(dist, "client") },
-        copy: [{ from: "federation/disk-worker.js", to: "disk-worker.js" }],
+        copy: [{ from: "packages/client/src/disk-worker.js", to: "disk-worker.js" }],
       },
-      html: { template: "./federation/browser.html" },
+      html: { template: "./packages/client/src/browser.html" },
     },
   },
   tools: {

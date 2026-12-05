@@ -4,7 +4,7 @@ import { readFileSync, appendFileSync, openSync, closeSync } from "node:fs";
 import https from "node:https";
 import { loadavg, release } from "node:os";
 import { promisify } from "node:util";
-import { runIndependent } from "../../federation/fabric/batch.mjs";
+import { runIndependent } from "@fabric/client/batch";
 
 const exec = promisify(execFile);
 const cfg = JSON.parse(readFileSync(process.argv[3], "utf8"));

@@ -24,7 +24,7 @@ function checkExpose(expose, origin) {
 
 test("public code never imports from the lab", () => {
   const offenders = [];
-  for (const directory of ["federation", "scripts", "demos", "packages"]) {
+  for (const directory of ["scripts", "demos", "packages"]) {
     for (const file of sourceFiles(resolve(root, directory))) {
       const source = readFileSync(file, "utf8");
       for (const match of source.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["']([^"']+)["']/g)) {
@@ -49,7 +49,7 @@ test("public kernel builds name no lab flavour or lab patch", () => {
 });
 
 test("public support directories name no machine model", () => {
-  for (const directory of ["federation", "scripts", "packages"]) {
+  for (const directory of ["scripts", "packages"]) {
     for (const file of sourceFiles(resolve(root, directory), true)) {
       assert.doesNotMatch(readFileSync(file, "utf8"), /spark|gx10|dgx/i, file.slice(root.length));
     }

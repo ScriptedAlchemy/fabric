@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 
 // The host's artifact plugin hands each container the directory it was
-// registered from (federation/remote.mjs, beforeInitContainer).
+// registered from (the artifact plugin's beforeInitContainer hook).
 function registeredBase() {
   const instance = typeof __webpack_require__ === "function" ? __webpack_require__.federation?.instance : undefined;
   return instance?.options?.plugins?.find(plugin => plugin?.name === "unkernel_asset_base")?.assetBase;

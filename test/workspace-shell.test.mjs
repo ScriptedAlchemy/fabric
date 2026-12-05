@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { createWorkspaceServer } from "../federation/fabric/workspace-provider.mjs";
+import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 
 async function workspaceShell(t, names) {
   const stage = await mkdtemp(join(tmpdir(), "workspace-shell-"));

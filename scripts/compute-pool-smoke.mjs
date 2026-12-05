@@ -10,8 +10,8 @@ import { promisify } from "node:util";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { createRsbuild } from "@rsbuild/core";
 import { chromium } from "playwright";
-import { nodeRemotes } from "../federation/node-remotes.mjs";
-import { serve } from "../federation/serve.mjs";
+import { nodeRemotes } from "@fabric/client/node-remotes";
+import { serve } from "@fabric/provider/serve";
 import { exerciseComputePool } from "./compute-pool-consumer.mjs";
 
 async function main() {

@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
-import { serve } from "../../federation/serve.mjs";
+import { serve } from "@fabric/provider/serve";
 
 const run = promisify(execFile);
 const [archiveDirectory] = process.argv.slice(2);

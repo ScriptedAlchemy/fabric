@@ -8,9 +8,9 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
-import { createFilesystemServer } from "../federation/fabric/filesystem-provider.mjs";
-import { bootNodeMachine, loadNodeRemote } from "../federation/node.mjs";
-import { serve } from "../federation/serve.mjs";
+import { createFilesystemServer } from "@fabric/provider/filesystem-provider";
+import { bootNodeMachine, loadNodeRemote } from "@fabric/client/node";
+import { serve } from "@fabric/provider/serve";
 
 const runNative = promisify(execFile);
 

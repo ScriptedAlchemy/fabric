@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { crc32 } from "node:zlib";
-import { packMemberModels, unpackMemberModels } from "../federation/member-model.mjs";
-import { openPageModel } from "../federation/page-model.mjs";
+import { packMemberModels, unpackMemberModels } from "@fabric/guest/member-model";
+import { openPageModel } from "@fabric/guest/page-model";
 
 const shape = { kernel: "a".repeat(64), cpus: 4, primaryCpus: 2, memoryMiB: 128, numa: true };
 
@@ -78,7 +78,7 @@ test("a crashed writer releases its lock and the next session recovers its last 
   t.after(() => rm(dir, { recursive: true, force: true }));
   const path = join(dir, "weights");
   const source = `
-    import { openPageModel } from ${JSON.stringify(new URL("../federation/page-model.mjs", import.meta.url).href)};
+    import { openPageModel } from ${JSON.stringify(import.meta.resolve("@fabric/guest/page-model"))};
     const model = openPageModel(process.argv[1], JSON.parse(process.argv[2]));
     model.save(Buffer.from(process.argv[3], "hex"), Buffer.from(process.argv[4], "hex"));
     process.send("committed");

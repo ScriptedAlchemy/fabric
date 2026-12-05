@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createFilesystemServer } from "../federation/fabric/filesystem-provider.mjs";
+import { createFilesystemServer } from "@fabric/provider/filesystem-provider";
 
 const token = "test-filesystem-credential";
 const origin = "https://workspaces.example";
