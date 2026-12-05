@@ -65,11 +65,15 @@ export type GuestPlacement =
   | (SingleMachineFields & { readonly kind: "any" })
   | (SingleMachineFields & { readonly kind: "provider"; readonly id: ProviderId });
 
+export interface BinaryInput {
+  readonly base64: string;
+}
+
 interface JobCommon extends SingleMachineFields {
   readonly command: string;
   readonly args?: readonly string[];
   readonly env?: Readonly<Record<string, string>>;
-  readonly input?: string | Uint8Array;
+  readonly input?: string | BinaryInput;
   readonly cpus?: number;
   readonly timeoutMs?: number;
   readonly signal?: never;
@@ -95,9 +99,17 @@ export interface ProcessJob extends JobCommon {
 }
 
 export type Job = GuestJob | ProcessJob;
+export type GuestJobInit = Omit<GuestJob, "input"> & {
+  readonly input?: GuestJob["input"] | Uint8Array;
+};
+export type ProcessJobInit = Omit<ProcessJob, "input"> & {
+  readonly input?: ProcessJob["input"] | Uint8Array;
+};
 export type PlacedJob = Brand<
-  | (GuestJob & { readonly where: SingleMachineFields & { readonly kind: "provider"; readonly id: ProviderId } })
-  | ProcessJob,
+  (
+    | (GuestJob & { readonly where: SingleMachineFields & { readonly kind: "provider"; readonly id: ProviderId } })
+    | ProcessJob
+  ) & { readonly provider: ProviderId },
   "PlacedJob"
 >;
 
@@ -169,23 +181,30 @@ export type Refusal =
       readonly requested: ProviderId;
     };
 
+export interface CapturedOutput {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly truncated: { readonly stdout: boolean; readonly stderr: boolean };
+}
+
+export interface OutputCapture {
+  append(stream: "stdout" | "stderr", chunk: string | Uint8Array): void;
+  finish(): CapturedOutput;
+}
+
 export type JobOutcome =
-  | {
+  | (CapturedOutput & {
       readonly status: "done";
       readonly exitCode: number;
-      readonly stdout: string;
-      readonly stderr: string;
       readonly receipt: Receipt;
       readonly signal?: never;
-    }
-  | {
+    })
+  | (CapturedOutput & {
       readonly status: "killed";
       readonly signal: string;
-      readonly stdout: string;
-      readonly stderr: string;
       readonly receipt: Receipt;
       readonly exitCode?: never;
-    }
+    })
   | { readonly status: "refused"; readonly reason: Refusal }
   | { readonly status: "lost"; readonly provider: ProviderId; readonly reason: string }
   /** Dispatch may have started. Fabric never replays this outcome automatically. */
@@ -250,10 +269,30 @@ export type JsonSchema =
       readonly type: "object";
       readonly properties?: Readonly<Record<string, JsonSchema>>;
       readonly required?: readonly string[];
+      readonly items?: never;
+      readonly enum?: never;
     })
-  | (SchemaCommon & { readonly type: "string" | "number" | "integer" | "boolean" })
-  | (SchemaCommon & { readonly type: "array"; readonly items: JsonSchema })
-  | (SchemaCommon & { readonly type?: never; readonly enum: readonly string[] });
+  | (SchemaCommon & {
+      readonly type: "string" | "number" | "integer" | "boolean";
+      readonly properties?: never;
+      readonly required?: never;
+      readonly items?: never;
+      readonly enum?: never;
+    })
+  | (SchemaCommon & {
+      readonly type: "array";
+      readonly items: JsonSchema;
+      readonly properties?: never;
+      readonly required?: never;
+      readonly enum?: never;
+    })
+  | (SchemaCommon & {
+      readonly type?: never;
+      readonly enum: readonly string[];
+      readonly properties?: never;
+      readonly required?: never;
+      readonly items?: never;
+    });
 
 export interface CapabilityVerb {
   readonly name: string;
@@ -301,6 +340,8 @@ export interface CapabilityRequestInit {
 export interface CapabilityResponse {
   readonly status: number;
   readonly headers: Readonly<Record<string, string>>;
+  readonly body: AsyncIterable<Uint8Array>;
+  lines(): AsyncIterable<string>;
   json(): Promise<unknown>;
   text(): Promise<string>;
 }

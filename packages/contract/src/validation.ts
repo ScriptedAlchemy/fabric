@@ -1,12 +1,13 @@
-import type { ParseError, ParseResult } from "./types.ts";
+import type { JsonValue, ParseError, ParseResult } from "./types.ts";
 
 export type UnknownRecord = Record<string, unknown>;
 export type Failure = Extract<ParseResult<never>, { readonly ok: false }>;
 
 export const MAX_STRING_LENGTH = 65_536;
 export const MAX_KEY_LENGTH = 256;
-export const MAX_SNAPSHOT_DEPTH = 64;
-export const MAX_SNAPSHOT_NODES = 10_000;
+const MAX_JSON_DEPTH = 64;
+const MAX_JSON_NODES = 10_000;
+export const MAX_JSON_BYTES = 16 * 1024 * 1024;
 
 export function ok<T>(value: T): ParseResult<T> {
   return { ok: true, value };
@@ -30,94 +31,101 @@ export function dictionary<T>(entries: Iterable<readonly [string, T]>): Record<s
   return result;
 }
 
-interface SnapshotState {
-  nodes: number;
-  readonly ancestors: Set<object>;
-}
+export function checkJsonData(value: unknown, path = "$", shallow = false): ParseResult<JsonValue> {
+  let nodes = 0;
+  const ancestors = new Set<object>();
 
-function snapshotFailure(path: string, message: string): Failure {
-  return fail(path, "invalid-value", message);
-}
-
-function arrayIndex(key: string, length: number): number | undefined {
-  if (key === "") return undefined;
-  const index = Number(key);
-  return Number.isSafeInteger(index) && index >= 0 && index < length && String(index) === key
-    ? index
-    : undefined;
-}
-
-function snapshotAt(value: unknown, path: string, depth: number, state: SnapshotState): ParseResult<unknown> {
-  try {
-    if (depth > MAX_SNAPSHOT_DEPTH) return snapshotFailure(path, `Input exceeds the depth limit of ${MAX_SNAPSHOT_DEPTH}.`);
-    state.nodes++;
-    if (state.nodes > MAX_SNAPSHOT_NODES) return snapshotFailure(path, `Input exceeds the node limit of ${MAX_SNAPSHOT_NODES}.`);
-    if (value === null || typeof value !== "object") return ok(value);
-    if (value instanceof Uint8Array) return ok(new Uint8Array(value));
-    if (state.ancestors.has(value)) return snapshotFailure(path, "Input must not contain cycles.");
+  function check(value: unknown, path: string, depth: number): ParseResult<JsonValue> {
+    if (depth > MAX_JSON_DEPTH) return fail(path, "invalid-value", `Input exceeds the depth limit of ${MAX_JSON_DEPTH}.`);
+    if (++nodes > MAX_JSON_NODES) return fail(path, "invalid-value", `Input exceeds the node limit of ${MAX_JSON_NODES}.`);
+    if (value === null || typeof value === "boolean" || typeof value === "string") return ok(value);
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) return fail(path, "invalid-type", "Expected a JSON value.");
+      return ok(value === 0 ? 0 : value);
+    }
+    if (typeof value !== "object") return fail(path, "invalid-type", "Expected a JSON value.");
+    if (ancestors.has(value)) return fail(path, "invalid-value", "Input must not contain cycles.");
 
     const array = Array.isArray(value);
     const prototype: unknown = Object.getPrototypeOf(value);
-    if (!array && prototype !== Object.prototype && prototype !== null) {
-      return fail(path, "invalid-type", "Expected a plain object.");
+    if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) {
+      return fail(path, "invalid-type", "Expected a plain JSON object or array.");
     }
-    const keys = Object.keys(value);
-    const length = array ? (value as unknown[]).length : keys.length;
-    if (length > MAX_SNAPSHOT_NODES) return snapshotFailure(path, `Input exceeds the node limit of ${MAX_SNAPSHOT_NODES}.`);
+    const keys = Reflect.ownKeys(value);
+    if (array && value.length + 1 !== keys.length) {
+      return fail(path, "invalid-type", "Expected a dense array with indexed properties only.");
+    }
 
-    state.ancestors.add(value);
+    const result: JsonValue[] | Record<string, JsonValue> = array
+      ? []
+      : prototype === null
+        ? Object.create(null)
+        : {};
+    ancestors.add(value);
     try {
-      if (array) {
-        for (const key of keys) {
-          if (arrayIndex(key, length) === undefined) {
-            return fail(child(path, key), "unexpected-field", "Arrays must contain indexed data only.");
-          }
-        }
-        const result: unknown[] = [];
-        result.length = length;
-        for (let index = 0; index < length; index++) {
-          const itemPath = child(path, index);
-          const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
-          if (descriptor === undefined) {
-            result[index] = undefined;
-            continue;
-          }
-          if (!("value" in descriptor)) return fail(itemPath, "invalid-type", "Expected an own enumerable data property.");
-          const item = snapshotAt(descriptor.value, itemPath, depth + 1, state);
-          if (!item.ok) return item;
-          result[index] = item.value;
-        }
-        return ok(result);
-      }
-
-      const result: UnknownRecord = Object.create(null);
       for (const key of keys) {
-        const keyPath = child(path, key);
+        if (array && key === "length") continue;
+        if (typeof key !== "string") return fail(path, "invalid-type", "JSON object keys must be strings.");
+        const index = array ? Number(key) : undefined;
+        const keyPath = child(path, index ?? key);
+        if (array && (String(index) !== key || !Number.isInteger(index) || index! < 0 || index! >= value.length)) {
+          return fail(child(path, key), "unexpected-field", "Arrays must contain indexed data only.");
+        }
         if (key.length > MAX_KEY_LENGTH) {
-          return snapshotFailure(keyPath, `Object keys must contain at most ${MAX_KEY_LENGTH} characters.`);
+          return fail(keyPath, "invalid-value", `Object keys must contain at most ${MAX_KEY_LENGTH} characters.`);
         }
         const descriptor = Object.getOwnPropertyDescriptor(value, key);
-        if (descriptor === undefined) return snapshotFailure(keyPath, "Object changed during snapshotting.");
-        if (!("value" in descriptor)) return fail(keyPath, "invalid-type", "Expected an own enumerable data property.");
-        const item = snapshotAt(descriptor.value, keyPath, depth + 1, state);
-        if (!item.ok) return item;
-        result[key] = item.value;
+        if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value")) {
+          return fail(keyPath, "invalid-type", "Expected an own enumerable data property.");
+        }
+        const checked = shallow ? ok(descriptor.value as JsonValue) : check(descriptor.value, keyPath, depth + 1);
+        if (!checked.ok) return checked;
+        if (array) (result as JsonValue[])[index!] = checked.value;
+        else {
+          Object.defineProperty(result, key, {
+            value: checked.value,
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          });
+        }
       }
-      return ok(result);
+      return ok(result as JsonValue);
     } finally {
-      state.ancestors.delete(value);
+      ancestors.delete(value);
     }
+  }
+
+  try {
+    const checked = check(value, path, 0);
+    if (!checked.ok || shallow || value === null || typeof value !== "object") return checked;
+    // Reflection can make a proxy look plain. Structured clone rejects proxies.
+    structuredClone(value);
+    return checked;
   } catch {
-    return fail(path, "invalid-value", "Input could not be read as plain data.");
+    return fail(path, "invalid-value", "Input could not be read as plain JSON data.");
   }
 }
 
-export function snapshotInput(value: unknown): ParseResult<unknown> {
-  return snapshotAt(value, "$", 0, { nodes: 0, ancestors: new Set() });
+export function jsonParser<T>(parse: (value: unknown) => ParseResult<T>): (text: string) => ParseResult<T> {
+  return (text) => {
+    if (typeof text !== "string") return fail("$", "invalid-type", "Expected JSON text.");
+    if (text.length > MAX_JSON_BYTES ||
+      (text.length > MAX_JSON_BYTES / 3 && new TextEncoder().encode(text).length > MAX_JSON_BYTES)) {
+      return fail("$", "invalid-value", `JSON text exceeds ${MAX_JSON_BYTES} UTF-8 bytes.`);
+    }
+    let value: unknown;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      return fail("$", "invalid-value", "Invalid JSON text.");
+    }
+    return parse(value);
+  };
 }
 
 export function recordAt(value: unknown, path: string): ParseResult<UnknownRecord> {
-  if (typeof value !== "object" || value === null || Array.isArray(value) || value instanceof Uint8Array) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return fail(path, "invalid-type", "Expected an object.");
   }
   const prototype: unknown = Object.getPrototypeOf(value);
@@ -146,11 +154,16 @@ export function onlyFields(
   return undefined;
 }
 
-export function stringAt(value: unknown, path: string, nonEmpty = false): ParseResult<string> {
+export function stringAt(
+  value: unknown,
+  path: string,
+  nonEmpty = false,
+  maxLength = MAX_STRING_LENGTH,
+): ParseResult<string> {
   if (typeof value !== "string") return fail(path, "invalid-type", "Expected a string.");
   if (nonEmpty && value.length === 0) return fail(path, "invalid-value", "String must not be empty.");
-  if (value.length > MAX_STRING_LENGTH) {
-    return fail(path, "invalid-value", `String must contain at most ${MAX_STRING_LENGTH} characters.`);
+  if (value.length > maxLength) {
+    return fail(path, "invalid-value", `String must contain at most ${maxLength} characters.`);
   }
   return ok(value);
 }
@@ -186,7 +199,7 @@ export function numberAt(
   if (options.maximum !== undefined && value > options.maximum) {
     return fail(path, "invalid-value", `Expected a value of at most ${options.maximum}.`);
   }
-  return ok(value);
+  return ok(value === 0 ? 0 : value);
 }
 
 export function arrayAt(value: unknown, path: string): ParseResult<readonly unknown[]> {

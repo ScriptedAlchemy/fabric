@@ -3,6 +3,7 @@ import type {
   GuestJob,
   Job,
   JobOutcome,
+  JsonSchema,
   PlacedJob,
   ProcessJob,
   ProcessReceipt,
@@ -51,12 +52,19 @@ const processUser = { ...process, user: "root" };
 // @ts-expect-error A process job runs as the workspace provider's user.
 const invalidProcessUser: Job = processUser;
 
-const doneWithSignal = { status: "done", exitCode: 0, signal: "SIGTERM", stdout: "", stderr: "", receipt };
+const doneWithSignal = { status: "done", exitCode: 0, signal: "SIGTERM", stdout: "", stderr: "", truncated: { stdout: false, stderr: false }, receipt };
 // @ts-expect-error A done outcome cannot have a signal through a variable.
 const invalidDone: JobOutcome = doneWithSignal;
-const killedWithExit = { status: "killed", exitCode: 1, signal: "SIGTERM", stdout: "", stderr: "", receipt };
+const killedWithExit = { status: "killed", exitCode: 1, signal: "SIGTERM", stdout: "", stderr: "", truncated: { stdout: false, stderr: false }, receipt };
 // @ts-expect-error A killed outcome cannot have an exit code through a variable.
 const invalidKilled: JobOutcome = killedWithExit;
+const enumThroughVariable = { type: "string" as const, enum: ["one"] };
+// @ts-expect-error A schema cannot combine a scalar type with an enum through a variable.
+const mixedSchema: JsonSchema = enumThroughVariable;
+const validEnumSchema: JsonSchema = { enum: ["one"] };
+const binaryThroughVariable = { ...guest, input: new Uint8Array([0, 255]) };
+// @ts-expect-error Wire jobs carry text or base64 input, not an in-process byte array.
+const binaryJob: Job = binaryThroughVariable;
 const processWithPlacement = { ...processReceipt, placement: { onlineCpus: 1, cpuList: "0", memoryMiB: 1024 } };
 // @ts-expect-error A process receipt cannot have guest observations through a variable.
 const invalidReceipt: Receipt = processWithPlacement;

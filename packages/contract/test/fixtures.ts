@@ -107,6 +107,7 @@ export const doneOutcome = {
   exitCode: 0,
   stdout: "digest\n",
   stderr: "",
+  truncated: { stdout: false, stderr: false },
   receipt: guestReceipt,
 };
 

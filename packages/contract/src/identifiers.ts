@@ -1,4 +1,4 @@
-import { fail, ok } from "./validation.ts";
+import { fail, jsonParser, ok } from "./validation.ts";
 import type {
   ExportName,
   JobId,
@@ -57,7 +57,7 @@ export const releaseNameAt = brandedString<ReleaseName>(
   (value) => /^fabric_[0-9a-f]{64}$/.test(value),
 );
 export const workspacePathAt = brandedString<WorkspacePath>(
-  "a /workspace path of at most 4096 characters with a valid workspace name and no empty, dot, or parent-directory segments",
+  "a /workspace path of at most 4096 characters with a valid workspace name and nonempty segments of at most 255 characters other than dot or parent-directory segments",
   (value) => {
     if (
       value.length > maxPathLength ||
@@ -68,7 +68,7 @@ export const workspacePathAt = brandedString<WorkspacePath>(
       return false;
     }
     const parts = value.slice("/workspace/".length).split("/");
-    return safeName.test(parts[0] ?? "") && parts.every((part) => part.length > 0 && part !== "." && part !== "..");
+    return safeName.test(parts[0] ?? "") && parts.every((part) => part.length > 0 && part.length <= 255 && part !== "." && part !== "..");
   },
 );
 
@@ -116,6 +116,15 @@ export function parseExportName(value: unknown): ParseResult<ExportName> {
 export function parseReleaseName(value: unknown): ParseResult<ReleaseName> {
   return releaseNameAt(value, "$");
 }
+
+export const parseProviderIdJson = jsonParser(parseProviderId);
+export const parsePublisherIdJson = jsonParser(parsePublisherId);
+export const parseSha256Json = jsonParser(parseSha256);
+export const parseJobIdJson = jsonParser(parseJobId);
+export const parseWorkspaceNameJson = jsonParser(parseWorkspaceName);
+export const parseWorkspacePathJson = jsonParser(parseWorkspacePath);
+export const parseExportNameJson = jsonParser(parseExportName);
+export const parseReleaseNameJson = jsonParser(parseReleaseName);
 
 export function releaseNameFor(manifestDigest: Sha256): ReleaseName {
   return `fabric_${manifestDigest}` as ReleaseName;

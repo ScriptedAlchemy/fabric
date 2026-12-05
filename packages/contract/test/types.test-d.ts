@@ -34,7 +34,7 @@ const outsideWorkspace: ProcessJob = { ...process, where: { kind: "here" } };
 const workspaceGuest: GuestJob = { ...guest, where: { kind: "workspace", cwd: workspace } };
 
 // @ts-expect-error A completed job has an exit code, not a signal.
-const exitAndSignal: JobOutcome = { status: "done", exitCode: 0, signal: "SIGTERM", stdout: "", stderr: "", receipt };
+const exitAndSignal: JobOutcome = { status: "done", exitCode: 0, signal: "SIGTERM", stdout: "", stderr: "", truncated: { stdout: false, stderr: false }, receipt };
 
 // @ts-expect-error A process receipt cannot contain guest observations.
 const guestObservations: Receipt = { ...processReceipt, placement: { onlineCpus: 2, cpuList: "0-1", memoryMiB: 2048 } };

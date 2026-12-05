@@ -32,7 +32,7 @@ function descriptorWith(input: unknown, output: unknown = { type: "object" }) {
   };
 }
 
-test("finding 1: structured parsers snapshot hostile objects without throwing", () => {
+test("finding 1: structured parsers reject hostile objects without throwing", () => {
   const parsers = [parseJob, parseReceipt, parseJobOutcome, parseOffer, parseProviderCapabilities, parseCapabilityDescriptor];
   const samples = [guestJob, guestReceipt, doneOutcome, offer, providerCapabilities, capabilityDescriptor] as const;
   for (const [index, parser] of parsers.entries()) {

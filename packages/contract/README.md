@@ -2,6 +2,14 @@
 
 This package defines Fabric's shared types and boundary parsers. It has no runtime dependencies.
 
+## Threat model
+
+Untrusted input arrives from another machine as JSON text. Use each `parseXxxJson(text)` entry point at that boundary. The parser rejects text larger than 16 MiB of UTF-8, invalid JSON, and invalid contract data without throwing.
+
+Typed callers in the same process can pass an already decoded value to `parseXxx(value)`. That value must be plain JSON data. Proxies, accessors, class instances, typed arrays, symbols, and sparse arrays are not JSON data. Hostile objects from the caller's own process are out of scope because that code already has the process's authority. The plain-data check still rejects them instead of interpreting them as contract data.
+
+Job input on the wire is a string or `{ "base64": "..." }`. The `guestJob` and `processJob` constructors convert `Uint8Array` input to that wire shape. Parsers never accept in-process byte arrays.
+
 ## Terms
 
 | Term | Meaning |
@@ -101,15 +109,30 @@ A `lost` outcome means that the provider confirmed the start and then vanished. 
 
 `Offer.freeMemoryMiB` is aggregate available memory. The provider still decides admission for each job.
 
-### Snapshot and value limits
+### JSON value and output limits
 
-Every structured parser reads one snapshot of its input. The snapshot contains arrays, binary input, and own enumerable data properties from plain objects. Getters, class instances, cycles, throwing proxies, and failed property reads produce a `ParseError`. Nesting depth may not exceed 64. A snapshot may contain at most 10,000 nodes.
+A JSON value contains null, booleans, strings, finite numbers, dense arrays, and plain objects. An object prototype must be null or `Object.prototype`. Every property must be an own enumerable string-keyed data property. Arrays cannot have holes or extra properties. Nesting depth may not exceed 64. A value may contain at most 10,000 nodes.
 
 Dictionaries have null prototypes. A missing key remains `undefined`, including `toString` and `constructor`. An own `__proto__` key remains data.
 
-String fields and string values contain at most 65,536 UTF-16 code units unless a shorter identifier or path limit applies. Dictionary keys contain at most 256 characters. Paths contain at most 4,096 characters. Capability IDs contain at most 128 characters. Schema property names contain at most 128 characters. Expose names contain at most 256 characters.
+String fields and string values contain at most 65,536 UTF-16 code units unless another limit applies. Dictionary keys contain at most 256 characters. Paths contain at most 4,096 characters. Workspace child segments contain at most 255 characters. Capability IDs contain at most 128 characters. Schema property names contain at most 128 characters. Expose names contain at most 256 characters.
 
-Commands, arguments, environment keys, and environment values cannot contain NUL. Mount destinations are unique within a job. Exit codes are integers from 0 through 255.
+Commands, arguments, environment keys, and environment values cannot contain NUL. Mount destinations collapse repeated slashes and lose their trailing slash. The normalized destination must be absolute and must not be `/`. It cannot contain a dot segment, a parent-directory segment, a comma, or NUL. Uniqueness checks use the normalized destination. Exit codes are integers from 0 through 255.
+
+A completed outcome captures at most `MAX_CAPTURED_OUTPUT_UNITS` UTF-16 code units from each output stream. The constant is 1,048,576. The `truncated` field records whether `captureOutput` discarded later output from either stream. Read complete output from `output` events instead of the captured fields.
+
+```ts
+const captured = captureOutput();
+captured.append("stdout", outputChunk);
+captured.append("stderr", errorChunk);
+const outcome = { status: "done", exitCode: 0, receipt, ...captured.finish() };
+```
+
+### Streaming capability responses
+
+`CapabilityResponse.body` is an `AsyncIterable<Uint8Array>`. A client can read a response before it ends. The response's `lines()` method yields decoded lines. Use the exported `readLines(response.body)` helper to implement that method.
+
+A job client must distinguish three stream endings. A received `done` outcome is `done`. A disconnect after `accepted` is `lost`. A disconnect before `accepted` is `unknown`.
 
 ### What the types enforce
 
@@ -128,11 +151,15 @@ A schema has one of these forms:
 
 All other keywords are invalid. Descriptors contain at least one verb and between 1 and 64 distinct positive safe-integer contract versions.
 
-Use `validateAgainstSchema(schema, value)` before a generic `invoke` call. It returns a `ParseResult` with the first invalid input path.
+Use `validateAgainstSchema(schema, value)` before a generic `invoke` call. It revalidates the schema and returns a `ParseResult` with the first invalid path. Invalid schema objects and input values never cause this function to throw. The schema arms are mutually exclusive in the TypeScript types.
 
 ## Placement and cancellation
 
-`placeJob(job, providerId)` binds a job to one provider. A job pinned to another provider returns a `provider-mismatch` refusal. `RunCapability.run` accepts only the resulting `PlacedJob`.
+`placeJob(job, providerId)` binds a guest job to one provider. A job pinned to another provider returns a `provider-mismatch` refusal. Every `PlacedJob` carries the selected `provider`. `RunCapability.run` accepts only the resulting `PlacedJob`.
+
+Process placement requires `placeJob(job, providerId, workspaceOwners(views))`. It refuses a missing owner with `no-owner`, multiple owners with `ambiguous-owner`, and a different owner with `provider-mismatch`.
+
+Every `RunCapability` implementation must call `assertPlacedFor(placed, providerId)` at dispatch. The assertion also checks the provider after an object spread preserves the brand.
 
 Pass cancellation and event delivery in the second argument to `run`.
 
@@ -143,15 +170,15 @@ await run.run(placedJob, {
 });
 ```
 
-The signal is not part of the serializable job. `workspaceOwners(views)` returns an owner for each unconflicted workspace. A workspace claimed by multiple providers returns an `ambiguous-owner` refusal with every claimant. Other workspaces remain usable.
+The signal is not part of the serializable job. `workspaceOwners(views)` returns an owner for each unconflicted workspace. Reachable providers declare ownership through ready, code-untrusted, and incompatible views. Unreachable views do not declare ownership. Multiple reachable claimants are ambiguous even when only one is ready. Other workspaces remain usable.
 
 ## Release identity
 
-`parseArtifactManifest` accepts schema version 1, a publisher, files, capabilities, and kernel digests. Each file has a normalized relative path, a SHA-256 digest, and a byte length. Each capability maps its ID to an expose name and contract versions. No other fields are accepted.
+`parseArtifactManifest` accepts schema version 1, a publisher, files, capabilities, and kernel digests. Each file has a normalized relative POSIX path, a SHA-256 digest, and a byte length. Paths are unique, and no file path can be a parent directory of another file path. Zero-length files are allowed. Each capability uses the descriptor's ID grammar and maps to an expose name and contract versions. An expose starts with `./` and contains slash-separated segments of letters, digits, dots, dashes, and underscores. Dot and parent-directory segments are invalid. No other fields are accepted.
 
 The manifest digest is the release identity because the manifest lists the digest of every file. `releaseNameFor(manifestDigest)` formats that identity as `fabric_<digest>`. A loader must refuse a known release name when the supplied manifest has a different digest.
 
-`FilesCapability.mount` returns an opaque `GuestFilesystem` handle. Only the guest package can create or consume that handle. The contract does not define filesystem methods.
+`FilesCapability.mount` returns an opaque `GuestFilesystem` handle. Only the guest package can create or consume that handle. The contract never constructs or inspects a `GuestFilesystem` handle.
 
 ## Negotiation
 

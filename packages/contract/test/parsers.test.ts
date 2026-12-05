@@ -168,7 +168,7 @@ test("parseReceipt separates guest and process observations", () => {
 
 test("parseJobOutcome handles every terminal state", () => {
   assert.deepEqual(parseJobOutcome(doneOutcome), { ok: true, value: doneOutcome });
-  const killed = parseJobOutcome({ status: "killed", signal: "SIGTERM", stdout: "", stderr: "", receipt: guestReceipt });
+  const killed = parseJobOutcome({ status: "killed", signal: "SIGTERM", stdout: "", stderr: "", truncated: { stdout: false, stderr: false }, receipt: guestReceipt });
   assert.equal(killed.ok, true);
   const refused = parseJobOutcome({
     status: "refused",
@@ -184,7 +184,7 @@ test("parseJobOutcome handles every terminal state", () => {
 test("parseJobOutcome rejects exit/signal combinations and malformed receipts", () => {
   errorAt(parseJobOutcome({ ...doneOutcome, signal: "SIGTERM" }), "$.signal");
   errorAt(
-    parseJobOutcome({ status: "killed", signal: "SIGTERM", exitCode: 1, stdout: "", stderr: "", receipt: guestReceipt }),
+    parseJobOutcome({ status: "killed", signal: "SIGTERM", exitCode: 1, stdout: "", stderr: "", truncated: { stdout: false, stderr: false }, receipt: guestReceipt }),
     "$.exitCode",
   );
   errorAt(parseJobOutcome({ ...doneOutcome, receipt: { ...guestReceipt, backend: { ...guestReceipt.backend, cost: "cheap" } } }), "$.receipt.backend.cost");

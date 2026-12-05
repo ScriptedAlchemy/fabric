@@ -57,7 +57,11 @@ test("decision a: placeJob resolves one provider and refuses conflicting placeme
 
   const process = parseJob(processJob);
   assert.equal(process.ok, true);
-  if (process.ok) assert.equal(placeJob(process.value, alpha).ok, true);
+  if (process.ok) {
+    assert.equal(placeJob(process.value, alpha).ok, false);
+    const owners = workspaceOwners([provider(alphaText, ["rspack"])]);
+    assert.equal(placeJob(process.value, alpha, owners).ok, true);
+  }
 });
 
 test("decision b: workspaceOwners reports only the workspaces with conflicts", () => {

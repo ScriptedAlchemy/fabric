@@ -1,23 +1,49 @@
 export {
   parseExportName,
+  parseExportNameJson,
   parseJobId,
+  parseJobIdJson,
   parseProviderId,
+  parseProviderIdJson,
   parsePublisherId,
+  parsePublisherIdJson,
   parseReleaseName,
+  parseReleaseNameJson,
   parseSha256,
+  parseSha256Json,
   releaseNameFor,
   parseWorkspaceName,
+  parseWorkspaceNameJson,
   parseWorkspacePath,
+  parseWorkspacePathJson,
 } from "./identifiers.ts";
-export { parseJob, parseJobOutcome, parseReceipt } from "./jobs.ts";
+export {
+  captureOutput,
+  guestJob,
+  MAX_CAPTURED_OUTPUT_UNITS,
+  parseJob,
+  parseJobJson,
+  parseJobOutcome,
+  parseJobOutcomeJson,
+  parseReceipt,
+  parseReceiptJson,
+  processJob,
+} from "./jobs.ts";
 export {
   parseArtifactManifest,
+  parseArtifactManifestJson,
   parseCapabilityDescriptor,
+  parseCapabilityDescriptorJson,
   parseOffer,
+  parseOfferJson,
   parseProviderCapabilities,
+  parseProviderCapabilitiesJson,
   validateAgainstSchema,
 } from "./capabilities.ts";
-export { placeJob, workspaceOwners } from "./placement.ts";
+export { assertPlacedFor, placeJob, workspaceOwners } from "./placement.ts";
+export type { PlacementResult, WorkspaceOwners, WorkspaceOwnership } from "./placement.ts";
+export { readLines } from "./streaming.ts";
+export { MAX_JSON_BYTES } from "./validation.ts";
 export { negotiateContract } from "./negotiate.ts";
 export { PRESETS, TRUST_SCOPES } from "./types.ts";
 export type {
@@ -27,6 +53,7 @@ export type {
   Backend,
   BackendCost,
   BackendKind,
+  BinaryInput,
   Brand,
   CapabilityContext,
   CapabilityDescriptor,
@@ -35,6 +62,7 @@ export type {
   CapabilityRequestInit,
   CapabilityResponse,
   CapabilityVerb,
+  CapturedOutput,
   Checkpoint,
   ContractIncompatibility,
   ExportName,
@@ -44,6 +72,7 @@ export type {
   Guest,
   GuestFilesystem,
   GuestJob,
+  GuestJobInit,
   GuestPlacement,
   GuestReceipt,
   Job,
@@ -61,6 +90,7 @@ export type {
   NegotiationResult,
   Offer,
   OpenedCapability,
+  OutputCapture,
   ParseError,
   ParseResult,
   PlacedJob,
@@ -68,6 +98,7 @@ export type {
   PresetDefinition,
   ProcessBackend,
   ProcessJob,
+  ProcessJobInit,
   ProcessReceipt,
   ProviderCapabilities,
   ProviderId,

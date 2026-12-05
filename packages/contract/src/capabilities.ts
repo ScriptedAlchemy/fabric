@@ -9,17 +9,18 @@ import { parseBackendAt } from "./jobs.ts";
 import {
   arrayAt,
   booleanAt,
+  checkJsonData,
   child,
   dictionary,
   fail,
   fieldAt,
+  jsonParser,
   literalAt,
   numberAt,
   ok,
   onlyFields,
   optionalStringField,
   recordAt,
-  snapshotInput,
   stringAt,
   textWithoutNulAt,
 } from "./validation.ts";
@@ -34,6 +35,15 @@ import type {
   ParseResult,
   ProviderCapabilities,
 } from "./types.ts";
+
+function capabilityIdAt(value: unknown, path: string): ParseResult<string> {
+  const id = textWithoutNulAt(value, path, true);
+  if (!id.ok) return id;
+  if (!/^[A-Za-z][A-Za-z0-9._-]{0,127}$/.test(id.value)) {
+    return fail(path, "invalid-value", "Expected a safe capability id of at most 128 characters.");
+  }
+  return id;
+}
 
 export function parseContractVersionsAt(value: unknown, path: string): ParseResult<readonly number[]> {
   const array = arrayAt(value, path);
@@ -87,9 +97,9 @@ function parseUnavailable(value: unknown, path: string): ParseResult<ProviderCap
 
 export function parseProviderCapabilities(value: unknown): ParseResult<ProviderCapabilities> {
   const path = "$";
-  const snapshot = snapshotInput(value);
-  if (!snapshot.ok) return snapshot;
-  const record = recordAt(snapshot.value, path);
+  const data = checkJsonData(value);
+  if (!data.ok) return data;
+  const record = recordAt(data.value, path);
   if (!record.ok) return record;
   const unexpected = onlyFields(
     record.value,
@@ -258,9 +268,9 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
 
 export function parseOffer(value: unknown): ParseResult<Offer> {
   const path = "$";
-  const snapshot = snapshotInput(value);
-  if (!snapshot.ok) return snapshot;
-  const record = recordAt(snapshot.value, path);
+  const data = checkJsonData(value);
+  if (!data.ok) return data;
+  const record = recordAt(data.value, path);
   if (!record.ok) return record;
   const unexpected = onlyFields(record.value, ["provider", "freeCores", "freeSlots", "freeMemoryMiB", "at"], path);
   if (unexpected) return unexpected;
@@ -299,7 +309,9 @@ function nullableAt(record: Record<string, unknown>, path: string): ParseResult<
 }
 
 function parseSchemaAt(value: unknown, path: string): ParseResult<JsonSchema> {
-  const record = recordAt(value, path);
+  const data = checkJsonData(value, path);
+  if (!data.ok) return data;
+  const record = recordAt(data.value, path);
   if (!record.ok) return record;
 
   if (!Object.hasOwn(record.value, "type") && Object.hasOwn(record.value, "enum")) {
@@ -400,27 +412,29 @@ function parseSchemaAt(value: unknown, path: string): ParseResult<JsonSchema> {
 
 export function parseCapabilityDescriptor(value: unknown): ParseResult<CapabilityDescriptor> {
   const path = "$";
-  const snapshot = snapshotInput(value);
-  if (!snapshot.ok) return snapshot;
-  const record = recordAt(snapshot.value, path);
+  const strictData = checkJsonData(value, path);
+  const data = strictData.ok ? strictData : checkJsonData(value, path, true);
+  if (!data.ok) return data;
+  const record = recordAt(data.value, path);
   if (!record.ok) return record;
   const unexpected = onlyFields(record.value, ["id", "contracts", "verbs"], path);
   if (unexpected) return unexpected;
   const idField = fieldAt(record.value, "id", path);
   if (!idField.ok) return idField;
-  const id = textWithoutNulAt(idField.value, child(path, "id"), true);
+  const id = capabilityIdAt(idField.value, child(path, "id"));
   if (!id.ok) return id;
-  if (!/^[A-Za-z][A-Za-z0-9._-]{0,127}$/.test(id.value)) {
-    return fail(child(path, "id"), "invalid-value", "Expected a safe capability id of at most 128 characters.");
-  }
   const contractsField = fieldAt(record.value, "contracts", path);
   if (!contractsField.ok) return contractsField;
-  const contracts = parseContractVersionsAt(contractsField.value, child(path, "contracts"));
+  const contractsData = checkJsonData(contractsField.value, child(path, "contracts"));
+  if (!contractsData.ok) return contractsData;
+  const contracts = parseContractVersionsAt(contractsData.value, child(path, "contracts"));
   if (!contracts.ok) return contracts;
   const verbsField = fieldAt(record.value, "verbs", path);
   if (!verbsField.ok) return verbsField;
   const verbsPath = child(path, "verbs");
-  const verbArray = arrayAt(verbsField.value, verbsPath);
+  const verbsData = checkJsonData(verbsField.value, verbsPath, true);
+  if (!verbsData.ok) return verbsData;
+  const verbArray = arrayAt(verbsData.value, verbsPath);
   if (!verbArray.ok) return verbArray;
   if (verbArray.value.length === 0) return fail(verbsPath, "invalid-value", "At least one verb is required.");
 
@@ -428,7 +442,9 @@ export function parseCapabilityDescriptor(value: unknown): ParseResult<Capabilit
   const names = new Set<string>();
   for (let index = 0; index < verbArray.value.length; index++) {
     const verbPath = child(verbsPath, index);
-    const verbRecord = recordAt(verbArray.value[index], verbPath);
+    const verbData = checkJsonData(verbArray.value[index], verbPath, true);
+    if (!verbData.ok) return verbData;
+    const verbRecord = recordAt(verbData.value, verbPath);
     if (!verbRecord.ok) return verbRecord;
     const unexpectedVerb = onlyFields(verbRecord.value, ["name", "description", "input", "output"], verbPath);
     if (unexpectedVerb) return unexpectedVerb;
@@ -457,6 +473,7 @@ export function parseCapabilityDescriptor(value: unknown): ParseResult<Capabilit
   }
   const first = verbs[0];
   if (first === undefined) return fail(verbsPath, "invalid-value", "At least one verb is required.");
+  if (!strictData.ok) return strictData;
   return ok({ id: id.value, contracts: contracts.value, verbs: [first, ...verbs.slice(1)] });
 }
 
@@ -500,9 +517,13 @@ function validateValueAt(schema: JsonSchema, value: unknown, path: string): Pars
 }
 
 export function validateAgainstSchema(schema: JsonSchema, value: unknown): ParseResult<JsonValue> {
-  const snapshot = snapshotInput(value);
-  if (!snapshot.ok) return snapshot;
-  return validateValueAt(schema, snapshot.value, "$");
+  const schemaData = checkJsonData(schema);
+  if (!schemaData.ok) return schemaData;
+  const parsedSchema = parseSchemaAt(schemaData.value, "$");
+  if (!parsedSchema.ok) return parsedSchema;
+  const data = checkJsonData(value);
+  if (!data.ok) return data;
+  return validateValueAt(parsedSchema.value, data.value, "$");
 }
 
 function artifactPathAt(value: unknown, path: string): ParseResult<string> {
@@ -521,9 +542,9 @@ function artifactPathAt(value: unknown, path: string): ParseResult<string> {
 
 export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManifest> {
   const path = "$";
-  const snapshot = snapshotInput(value);
-  if (!snapshot.ok) return snapshot;
-  const record = recordAt(snapshot.value, path);
+  const data = checkJsonData(value);
+  if (!data.ok) return data;
+  const record = recordAt(data.value, path);
   if (!record.ok) return record;
   const unexpected = onlyFields(record.value, ["schema", "publisher", "files", "capabilities", "kernels"], path);
   if (unexpected) return unexpected;
@@ -544,6 +565,7 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
   if (!fileArray.ok) return fileArray;
   const files: ArtifactManifest["files"][number][] = [];
   const paths = new Set<string>();
+  const parentPaths = new Set<string>();
   for (let index = 0; index < fileArray.value.length; index++) {
     const filePath = child(filesPath, index);
     const file = recordAt(fileArray.value[index], filePath);
@@ -555,7 +577,21 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
     const relativePath = artifactPathAt(pathField.value, child(filePath, "path"));
     if (!relativePath.ok) return relativePath;
     if (paths.has(relativePath.value)) return fail(child(filePath, "path"), "invalid-value", "Manifest paths must be unique.");
+    const segments = relativePath.value.split("/");
+    let parent = "";
+    for (let index = 0; index < segments.length - 1; index++) {
+      parent += `${index === 0 ? "" : "/"}${segments[index]}`;
+      if (paths.has(parent)) {
+        return fail(child(filePath, "path"), "invalid-value", "A manifest file cannot be a parent directory.");
+      }
+    }
+    if (parentPaths.has(relativePath.value)) {
+      return fail(child(filePath, "path"), "invalid-value", "A manifest file cannot be a parent directory.");
+    }
     paths.add(relativePath.value);
+    for (let index = 0; index < segments.length - 1; index++) {
+      parentPaths.add(segments.slice(0, index + 1).join("/"));
+    }
     const digestField = fieldAt(file.value, "sha256", filePath);
     if (!digestField.ok) return digestField;
     const sha256 = sha256At(digestField.value, child(filePath, "sha256"));
@@ -575,9 +611,8 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
   const capabilities: [string, ArtifactManifest["capabilities"][string]][] = [];
   for (const id of Object.keys(capabilitiesRecord.value)) {
     const capabilityPath = child(capabilitiesPath, id);
-    const parsedId = textWithoutNulAt(id, capabilityPath, true);
+    const parsedId = capabilityIdAt(id, capabilityPath);
     if (!parsedId.ok) return parsedId;
-    if (id.length > 128) return fail(capabilityPath, "invalid-value", "Capability ids must contain at most 128 characters.");
     const capability = recordAt(capabilitiesRecord.value[id], capabilityPath);
     if (!capability.ok) return capability;
     const unexpectedCapability = onlyFields(capability.value, ["expose", "contracts"], capabilityPath);
@@ -586,7 +621,13 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
     if (!exposeField.ok) return exposeField;
     const expose = textWithoutNulAt(exposeField.value, child(capabilityPath, "expose"), true);
     if (!expose.ok) return expose;
-    if (expose.value.length > 256) return fail(child(capabilityPath, "expose"), "invalid-value", "Expose names must contain at most 256 characters.");
+    if (
+      expose.value.length > 256 ||
+      !/^\.\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(expose.value) ||
+      expose.value.slice(2).split("/").some((segment) => segment === "." || segment === "..")
+    ) {
+      return fail(child(capabilityPath, "expose"), "invalid-value", "Expected a normalized Module Federation expose name.");
+    }
     const contractsField = fieldAt(capability.value, "contracts", capabilityPath);
     if (!contractsField.ok) return contractsField;
     const contracts = parseContractVersionsAt(contractsField.value, child(capabilityPath, "contracts"));
@@ -618,3 +659,8 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
     kernels,
   });
 }
+
+export const parseProviderCapabilitiesJson = jsonParser(parseProviderCapabilities);
+export const parseOfferJson = jsonParser(parseOffer);
+export const parseCapabilityDescriptorJson = jsonParser(parseCapabilityDescriptor);
+export const parseArtifactManifestJson = jsonParser(parseArtifactManifest);

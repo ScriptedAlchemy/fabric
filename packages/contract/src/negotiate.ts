@@ -1,13 +1,11 @@
-import { arrayAt, child, fail, numberAt, ok, snapshotInput } from "./validation.ts";
+import { arrayAt, child, fail, numberAt, ok, checkJsonData } from "./validation.ts";
 import type { NegotiationResult, ParseResult } from "./types.ts";
 
 function versionsAt(value: unknown, side: "ours" | "theirs"): ParseResult<readonly number[]> {
   const path = `$.${side}`;
-  const snapshot = snapshotInput(value);
-  if (!snapshot.ok) {
-    return { ok: false, error: { ...snapshot.error, path: path + snapshot.error.path.slice(1) } };
-  }
-  const array = arrayAt(snapshot.value, path);
+  const data = checkJsonData(value, path);
+  if (!data.ok) return data;
+  const array = arrayAt(data.value, path);
   if (!array.ok) return array;
   if (array.value.length > 64) return fail(path, "invalid-value", "At most 64 contract versions are allowed.");
   const versions: number[] = [];
