@@ -1,0 +1,19 @@
+{
+  "scope": "An ordinary Node HTTP service and Node client started from one workspace shell on two physical Sparks. Each command ran natively on the kernel owning its current workspace.",
+  "method": [
+    "Run the same ARM64 Node 26.13.1 image on both Sparks. Register one writable workspace on each, and use the existing authenticated Fabric provider. Publish the member B service port on the wired network.",
+    "From one shell change to the B-owned workspace and run node in the background. Wait for its readiness marker. Change to the A-owned workspace and run a second node command that fetches the first service over the wired link.",
+    "Verify the response belongs to B and the client belongs to A by checking both processes’ distinct Linux boot IDs. Exit the same shell and verify the service port no longer responds."
+  ],
+  "kernelRelease": "7.0.0-1025-nvidia-64k",
+  "kernelSha256": "89e37b195b6b72db7d94fb0b1a3c903e422165dbf4814f210438051164e8a9bc",
+  "nodeImage": "sha256:893ea48106e988a5f91e69629d6472600daa9d0494adf7db87eb0b886ce82255",
+  "clientBootId": "430f7bbb-4083-491f-921e-8af96de2e3ae",
+  "service": {
+    "bootId": "df42af98-266b-49f8-ba95-dba4a5a80f20",
+    "message": "hello from the other Spark"
+  },
+  "serviceMember": "Spark B",
+  "clientMember": "Spark A",
+  "endpointClosedOnShellExit": true
+}
