@@ -1,5 +1,6 @@
 import {
   exportNameAt,
+  filesystemPathAt,
   jobIdAt,
   providerIdAt,
   publisherIdAt,
@@ -578,12 +579,13 @@ export function validateAgainstSchema(schema: JsonSchema, value: unknown): Parse
 }
 
 function artifactPathAt(value: unknown, path: string): ParseResult<string> {
-  const text = textWithoutNulAt(value, path, true);
+  const text = filesystemPathAt(value, path);
   if (!text.ok) return text;
   if (
-    text.value.length > 4096 ||
+    text.value.length === 0 ||
     text.value.startsWith("/") ||
     text.value.includes("\\") ||
+    text.value.includes("\0") ||
     text.value.split("/").some((part) => part.length === 0 || part === "." || part === "..")
   ) {
     return fail(path, "invalid-value", "Expected a normalized relative path of at most 4096 characters.");

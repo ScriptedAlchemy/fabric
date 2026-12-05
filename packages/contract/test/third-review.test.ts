@@ -246,3 +246,61 @@ test("wire parser class: every exported boundary document has a parser pair", ()
     assert.equal(typeof Reflect.get(contract, jsonParser), "function");
   }
 });
+
+test("third review 5: filesystem paths cannot alias through malformed Unicode", () => {
+  const names = ["\uD800", "\uFFFD"];
+  const mounts = names.map((at) => ({ export: "fixtures", at: `/work/${at}`, mode: "ro" }));
+  const files = names.map((path) => ({ path, sha256: "a".repeat(64), bytes: 0 }));
+  assert.equal(contract.parseJob({ ...guestJob, mounts }).ok, false);
+  assert.equal(contract.parseJobJson(JSON.stringify({ ...guestJob, mounts })).ok, false);
+  assert.equal(contract.parseArtifactManifest({ ...artifactManifest, files }).ok, false);
+  assert.equal(contract.parseArtifactManifestJson(JSON.stringify({ ...artifactManifest, files })).ok, false);
+  assert.equal(names.every((name) => contract.parseWorkspacePath(`/workspace/rspack/${name}`).ok), false);
+  assert.equal(contract.parseWorkspacePath("/workspace/rspack/\uFFFD").ok, true);
+});
+
+test("third review 5: workspace segments use UTF-8 bytes and reject mount separators", () => {
+  assert.equal(contract.parseWorkspacePath(`/workspace/rspack/${"é".repeat(127)}`).ok, true);
+  assert.equal(contract.parseWorkspacePath(`/workspace/rspack/${"é".repeat(128)}`).ok, false);
+  assert.equal(contract.parseWorkspacePath("/workspace/rspack/child,with,commas").ok, false);
+  assert.equal(contract.parseWorkspacePath("/workspace/rspack/child\0NUL").ok, false);
+});
+
+test("path canonicalization class: NFC is required for mount, manifest and workspace paths", () => {
+  const nfc = "é";
+  const nfd = "e\u0301";
+  for (const path of [nfc, nfd]) {
+    assert.equal(path.normalize("NFC"), nfc);
+  }
+  for (const [label, input] of [
+    ["mount", { ...guestJob, mounts: [{ export: "one", at: `/work/${nfd}`, mode: "ro" }] }],
+    ["manifest", { ...artifactManifest, files: [{ ...artifactManifest.files[0]!, path: `dist/${nfd}` }] }],
+    ["guest cwd", { ...guestJob, cwd: `/work/${nfd}` }],
+  ] as const) {
+    const parse = label === "manifest" ? contract.parseArtifactManifest : contract.parseJob;
+    assert.equal(parse(input).ok, false, `${label} accepted non-NFC input`);
+  }
+  assert.equal(contract.parseWorkspacePath(`/workspace/rspack/${nfd}`).ok, false);
+  assert.equal(contract.parseWorkspacePath(`/workspace/rspack/${nfc}`).ok, true);
+  assert.equal(contract.parseJob({ ...guestJob, mounts: [{ export: "one", at: `/work/${nfc}`, mode: "ro" }] }).ok, true);
+  assert.equal(contract.parseArtifactManifest({
+    ...artifactManifest,
+    files: [{ ...artifactManifest.files[0]!, path: `dist/${nfc}` }],
+  }).ok, true);
+});
+
+test("path canonicalization class: every path segment is at most 255 UTF-8 bytes", () => {
+  const segment = "😀".repeat(64);
+  assert.equal(new TextEncoder().encode(segment).length, 256);
+  for (const at of [`/work/${segment}`, `/work/${"a".repeat(256)}`]) {
+    assert.equal(contract.parseJob({ ...guestJob, mounts: [{ export: "one", at, mode: "ro" }] }).ok, false);
+  }
+  assert.equal(contract.parseArtifactManifest({
+    ...artifactManifest,
+    files: [{ ...artifactManifest.files[0]!, path: `dist/${segment}` }],
+  }).ok, false);
+  assert.equal(contract.parseJob({
+    ...guestJob,
+    mounts: [{ export: "one", at: `/work//${"a".repeat(255)}/`, mode: "ro" }],
+  }).ok, true);
+});

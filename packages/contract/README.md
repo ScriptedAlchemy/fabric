@@ -119,9 +119,11 @@ A JSON value contains null, booleans, strings, finite numbers, dense arrays, and
 
 Dictionaries have null prototypes. A missing key remains `undefined`, including `toString` and `constructor`. An own `__proto__` key remains data.
 
-String fields and string values contain at most 65,536 UTF-16 code units unless another limit applies. Dictionary keys contain at most 256 characters. Paths contain at most 4,096 characters. Workspace child segments contain at most 255 characters. Capability IDs contain at most 128 characters. Schema property names contain at most 128 characters. Expose names contain at most 256 characters.
+String fields and string values contain at most 65,536 UTF-16 code units unless another limit applies. Dictionary keys contain at most 256 characters. Paths contain at most 4,096 characters and every filesystem segment contains at most 255 UTF-8 bytes. Capability IDs contain at most 128 characters. Schema property names contain at most 128 characters. Expose names contain at most 256 characters.
 
-Commands, arguments, environment keys, and environment values cannot contain NUL. Mount destinations collapse repeated slashes and lose their trailing slash. The normalized destination must be absolute and must not be `/`. It cannot contain a dot segment, a parent-directory segment, a comma, or NUL. Uniqueness checks use the normalized destination. Exit codes are integers from 0 through 255.
+Filesystem paths must be well-formed Unicode in NFC. NFD and other non-NFC spellings are refused rather than normalized, because silently changing a name can select a different existing filesystem object; accepting both forms would make uniqueness dependent on filesystem normalization. Validation and uniqueness use the same canonical string. Mount destinations, manifest paths, guest working directories, and workspace paths all share these Unicode and UTF-8 segment checks.
+
+Commands, arguments, environment keys, and environment values cannot contain NUL. Mount destinations collapse repeated slashes and lose their trailing slash. The normalized destination must be absolute and must not be `/`. It cannot contain a dot segment, a parent-directory segment, a comma, or NUL. Uniqueness checks use the normalized destination. Workspace child segments also reject commas and NUL. Exit codes are integers from 0 through 255.
 
 A completed outcome captures at most `MAX_CAPTURED_OUTPUT_UNITS` UTF-16 code units from each output stream. The constant is 1,048,576. The `truncated` field records whether `captureOutput` discarded later output from either stream. Read complete output from `output` events instead of the captured fields.
 

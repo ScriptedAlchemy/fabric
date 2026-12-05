@@ -1,4 +1,4 @@
-import { fail, jsonParser, ok } from "./validation.ts";
+import { fail, jsonParser, ok, stringAt } from "./validation.ts";
 import type {
   ExportName,
   JobId,
@@ -29,6 +29,23 @@ const safeName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const digest = /^[0-9a-f]{64}$/;
 const fingerprint = /^SHA256:[0-9a-f]{64}$/;
 const maxPathLength = 4096;
+const maxSegmentBytes = 255;
+const utf8 = new TextEncoder();
+
+function canonicalFilesystemText(value: string): boolean {
+  return value.normalize("NFC") === value &&
+    value.split("/").every((segment) => utf8.encode(segment).length <= maxSegmentBytes);
+}
+
+/** Validate the exact path string that will also be used for comparisons. */
+export function filesystemPathAt(value: unknown, path: string): ParseResult<string> {
+  const text = stringAt(value, path, false, maxPathLength);
+  if (!text.ok) return text;
+  if (!canonicalFilesystemText(text.value)) {
+    return fail(path, "invalid-value", "Expected NFC path text with segments of at most 255 UTF-8 bytes.");
+  }
+  return text;
+}
 
 export const providerIdAt = brandedString<ProviderId>(
   "SHA256: followed by 64 lowercase hexadecimal digits",
@@ -62,9 +79,11 @@ export const workspacePathAt = brandedString<WorkspacePath>(
   (value) => {
     if (
       value.length > maxPathLength ||
+      !canonicalFilesystemText(value) ||
       !value.startsWith("/workspace/") ||
       value.includes("\\") ||
-      value.includes("\0")
+      value.includes("\0") ||
+      value.includes(",")
     ) {
       return false;
     }
@@ -74,17 +93,16 @@ export const workspacePathAt = brandedString<WorkspacePath>(
 );
 
 export function absolutePathAt(value: unknown, path: string): ParseResult<`/${string}`> {
-  if (typeof value !== "string") return fail(path, "invalid-type", "Expected a string.");
-  if (!value.isWellFormed()) return fail(path, "invalid-value", "Expected well-formed Unicode text.");
+  const text = filesystemPathAt(value, path);
+  if (!text.ok) return text;
   if (
-    value.length > maxPathLength ||
-    !value.startsWith("/") ||
-    value.includes("\0") ||
-    value.split("/").some((part) => part === "." || part === "..")
+    !text.value.startsWith("/") ||
+    text.value.includes("\0") ||
+    text.value.split("/").some((part) => part === "." || part === "..")
   ) {
     return fail(path, "invalid-value", "Expected an absolute normalized path.");
   }
-  return ok(value as `/${string}`);
+  return ok(text.value as `/${string}`);
 }
 
 export function parseProviderId(value: unknown): ParseResult<ProviderId> {
