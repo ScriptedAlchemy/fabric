@@ -19,6 +19,7 @@ function brandedString<T extends string>(
 ): BrandParser<T> {
   return (value, path) => {
     if (typeof value !== "string") return fail(path, "invalid-type", "Expected a string.");
+    if (!value.isWellFormed()) return fail(path, "invalid-value", "Expected well-formed Unicode text.");
     if (!valid(value)) return fail(path, "invalid-value", `Expected ${expected}.`);
     return ok(value as T);
   };
@@ -74,6 +75,7 @@ export const workspacePathAt = brandedString<WorkspacePath>(
 
 export function absolutePathAt(value: unknown, path: string): ParseResult<`/${string}`> {
   if (typeof value !== "string") return fail(path, "invalid-type", "Expected a string.");
+  if (!value.isWellFormed()) return fail(path, "invalid-value", "Expected well-formed Unicode text.");
   if (
     value.length > maxPathLength ||
     !value.startsWith("/") ||

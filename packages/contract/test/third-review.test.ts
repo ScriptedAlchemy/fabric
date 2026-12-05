@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as contract from "../src/index.ts";
 import type { ProviderView } from "../src/index.ts";
-import { guestJob, offer, processJob, providerCapabilities } from "./fixtures.ts";
+import { artifactManifest, capabilityDescriptor, doneOutcome, guestJob, guestReceipt, offer, processJob, providerCapabilities } from "./fixtures.ts";
 
 function parsed<T>(result: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }): T {
   assert.equal(result.ok, true);
@@ -125,4 +125,61 @@ test("placement authority class: every retargeted or unissued look-alike is refu
   for (const requested of [provider, otherProvider]) {
     assert.equal(Reflect.apply(contract.assertPlacedFor, undefined, [{ ...placed }, requested]).ok, false);
   }
+});
+
+test("third review 4: duplicate JSON members are refused before overwritten content disappears", () => {
+  const deep = "[".repeat(80) + "0" + "]".repeat(80);
+  const text = '{"isolation":"guest","where":{"kind":"any"},"command":' + deep + ',"command":"two"}';
+  assert.equal(contract.parseJobJson(text).ok, false);
+  assert.equal(contract.parseJobJson('{"isolation":"guest","where":{"kind":"any"},"command":"one","\\u0063ommand":"two"}').ok, false);
+  assert.equal(contract.parseJobJson(JSON.stringify({ ...guestJob, command: "one" })).ok, true);
+});
+
+test("third review 4: lossy number tokens and ill-formed JSON strings are refused", () => {
+  const offerText = JSON.stringify({ ...offer, freeCores: "NUMBER" }).replace('"NUMBER"', "0.99999999999999999");
+  assert.equal(contract.parseOfferJson(offerText).ok, false);
+  const exactExponent = JSON.stringify({ ...offer, freeCores: "NUMBER" }).replace('"NUMBER"', "1e3");
+  const acceptedExponent = contract.parseOfferJson(exactExponent);
+  assert.equal(acceptedExponent.ok, true);
+  if (acceptedExponent.ok) assert.equal(acceptedExponent.value.freeCores, 1000);
+  const negativeZero = JSON.stringify({ ...offer, freeCores: "NUMBER" }).replace('"NUMBER"', "-0");
+  const acceptedZero = contract.parseOfferJson(negativeZero);
+  assert.equal(acceptedZero.ok, true);
+  if (acceptedZero.ok) assert.equal(Object.is(acceptedZero.value.freeCores, -0), false);
+
+  for (const text of ['"\\uD800"', '"\uD800"', '"\\uDC00"', '"\\uD800x"']) {
+    assert.equal(contract.parseExportNameJson(text).ok, false);
+  }
+  assert.equal(contract.parseExportNameJson('"fixtures"').ok, true);
+});
+
+test("strict JSON decoder class: every document parser refuses duplicate and malformed text", () => {
+  const documents = [
+    [contract.parseJobJson, guestJob],
+    [contract.parseReceiptJson, guestReceipt],
+    [contract.parseJobOutcomeJson, doneOutcome],
+    [contract.parseOfferJson, offer],
+    [contract.parseProviderCapabilitiesJson, providerCapabilities],
+    [contract.parseCapabilityDescriptorJson, capabilityDescriptor],
+    [contract.parseArtifactManifestJson, artifactManifest],
+  ] as const;
+  for (const [parse, value] of documents) {
+    const valid = JSON.stringify(value);
+    const [firstKey] = Object.keys(value);
+    assert.ok(firstKey);
+    const duplicate = valid.replace(`"${firstKey}":`, `"${firstKey}":null,"${firstKey}":`);
+    assert.equal(parse(valid).ok, true);
+    assert.equal(parse(duplicate).ok, false);
+    const malformed = valid.replace(`"${firstKey}"`, `"${firstKey}\\uD800"`);
+    assert.equal(parse(malformed).ok, false);
+  }
+});
+
+test("value parsers reject ill-formed Unicode before any path or field uses it", () => {
+  assert.equal(contract.parseWorkspacePath("/workspace/rspack/\uD800").ok, false);
+  assert.equal(contract.parseJob({ ...guestJob, command: "\uDC00" }).ok, false);
+  assert.equal(contract.parseArtifactManifest({
+    ...artifactManifest,
+    files: [{ ...artifactManifest.files[0]!, path: "\uD800" }],
+  }).ok, false);
 });

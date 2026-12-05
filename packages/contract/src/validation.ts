@@ -38,7 +38,10 @@ export function checkJsonData(value: unknown, path = "$", shallow = false): Pars
   function check(value: unknown, path: string, depth: number): ParseResult<JsonValue> {
     if (depth > MAX_JSON_DEPTH) return fail(path, "invalid-value", `Input exceeds the depth limit of ${MAX_JSON_DEPTH}.`);
     if (++nodes > MAX_JSON_NODES) return fail(path, "invalid-value", `Input exceeds the node limit of ${MAX_JSON_NODES}.`);
-    if (value === null || typeof value === "boolean" || typeof value === "string") return ok(value);
+    if (value === null || typeof value === "boolean") return ok(value);
+    if (typeof value === "string") {
+      return value.isWellFormed() ? ok(value) : fail(path, "invalid-value", "Expected well-formed Unicode text.");
+    }
     if (typeof value === "number") {
       if (!Number.isFinite(value)) return fail(path, "invalid-type", "Expected a JSON value.");
       return ok(value === 0 ? 0 : value);
@@ -71,6 +74,7 @@ export function checkJsonData(value: unknown, path = "$", shallow = false): Pars
         if (array && (String(index) !== key || !Number.isInteger(index) || index! < 0 || index! >= value.length)) {
           return fail(child(path, key), "unexpected-field", "Arrays must contain indexed data only.");
         }
+        if (!key.isWellFormed()) return fail(keyPath, "invalid-value", "Object keys must contain well-formed Unicode text.");
         if (key.length > MAX_KEY_LENGTH) {
           return fail(keyPath, "invalid-value", `Object keys must contain at most ${MAX_KEY_LENGTH} characters.`);
         }
@@ -107,20 +111,190 @@ export function checkJsonData(value: unknown, path = "$", shallow = false): Pars
   }
 }
 
+function canonicalDecimal(token: string): string {
+  const negative = token.startsWith("-");
+  const unsigned = negative ? token.slice(1) : token;
+  const exponentMarker = unsigned.search(/[eE]/);
+  const mantissa = exponentMarker < 0 ? unsigned : unsigned.slice(0, exponentMarker);
+  let exponent = exponentMarker < 0 ? 0 : Number(unsigned.slice(exponentMarker + 1));
+  const point = mantissa.indexOf(".");
+  if (point >= 0) exponent -= mantissa.length - point - 1;
+  let digits = mantissa.replace(".", "").replace(/^0+/, "");
+  if (digits.length === 0) return "0";
+  const trailing = digits.length - digits.replace(/0+$/, "").length;
+  digits = digits.slice(0, digits.length - trailing);
+  exponent += trailing;
+  return `${negative ? "-" : ""}${digits}e${exponent}`;
+}
+
+/** Validate the JSON text before JSON.parse constructs a value from it. */
+export function decodeJsonText(text: string): ParseResult<unknown> {
+  if (typeof text !== "string") return fail("$", "invalid-type", "Expected JSON text.");
+  if (text.length > MAX_JSON_BYTES ||
+    (text.length > MAX_JSON_BYTES / 3 && new TextEncoder().encode(text).length > MAX_JSON_BYTES)) {
+    return fail("$", "invalid-value", `JSON text exceeds ${MAX_JSON_BYTES} UTF-8 bytes.`);
+  }
+
+  let offset = 0;
+  let nodes = 0;
+  const numberPattern = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+
+  function invalid(): never {
+    throw new SyntaxError("Invalid strict JSON text.");
+  }
+
+  function whitespace(): void {
+    while (offset < text.length && /[\x20\t\r\n]/.test(text[offset]!)) offset++;
+  }
+
+  function hex4(): number {
+    if (offset + 4 > text.length) invalid();
+    const digits = text.slice(offset, offset + 4);
+    if (!/^[0-9A-Fa-f]{4}$/.test(digits)) invalid();
+    offset += 4;
+    return Number.parseInt(digits, 16);
+  }
+
+  function stringToken(): string {
+    if (text[offset] !== '"') invalid();
+    offset++;
+    let chunkStart = offset;
+    let decoded = "";
+    while (offset < text.length) {
+      const code = text.charCodeAt(offset);
+      if (code === 0x22) {
+        decoded += text.slice(chunkStart, offset);
+        offset++;
+        if (!decoded.isWellFormed()) invalid();
+        return decoded;
+      }
+      if (code < 0x20) invalid();
+      if (code === 0x5c) {
+        decoded += text.slice(chunkStart, offset);
+        offset++;
+        const escape = text[offset++];
+        if (escape === "u") {
+          const first = hex4();
+          if (first >= 0xd800 && first <= 0xdbff) {
+            if (text[offset] !== "\\" || text[offset + 1] !== "u") invalid();
+            offset += 2;
+            const second = hex4();
+            if (second < 0xdc00 || second > 0xdfff) invalid();
+            decoded += String.fromCharCode(first, second);
+          } else {
+            if (first >= 0xdc00 && first <= 0xdfff) invalid();
+            decoded += String.fromCharCode(first);
+          }
+        } else {
+          const replacements: Record<string, string> = {
+            '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t",
+          };
+          const replacement = replacements[escape ?? ""];
+          if (replacement === undefined) invalid();
+          decoded += replacement;
+        }
+        chunkStart = offset;
+        continue;
+      }
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const second = text.charCodeAt(offset + 1);
+        if (second < 0xdc00 || second > 0xdfff) invalid();
+        offset += 2;
+        continue;
+      }
+      if (code >= 0xdc00 && code <= 0xdfff) invalid();
+      offset++;
+    }
+    invalid();
+  }
+
+  function value(depth: number): void {
+    if (depth > MAX_JSON_DEPTH) invalid();
+    if (++nodes > MAX_JSON_NODES) invalid();
+    whitespace();
+    const first = text[offset];
+    if (first === '"') {
+      stringToken();
+      return;
+    }
+    if (first === "{") {
+      offset++;
+      whitespace();
+      const names = new Set<string>();
+      if (text[offset] === "}") {
+        offset++;
+        return;
+      }
+      while (offset < text.length) {
+        const name = stringToken();
+        if (names.has(name)) invalid();
+        names.add(name);
+        whitespace();
+        if (text[offset++] !== ":") invalid();
+        value(depth + 1);
+        whitespace();
+        if (text[offset] === "}") {
+          offset++;
+          return;
+        }
+        if (text[offset++] !== ",") invalid();
+        whitespace();
+      }
+      invalid();
+    }
+    if (first === "[") {
+      offset++;
+      whitespace();
+      if (text[offset] === "]") {
+        offset++;
+        return;
+      }
+      while (offset < text.length) {
+        value(depth + 1);
+        whitespace();
+        if (text[offset] === "]") {
+          offset++;
+          return;
+        }
+        if (text[offset++] !== ",") invalid();
+      }
+      invalid();
+    }
+    if (text.startsWith("true", offset)) {
+      offset += 4;
+      return;
+    }
+    if (text.startsWith("false", offset)) {
+      offset += 5;
+      return;
+    }
+    if (text.startsWith("null", offset)) {
+      offset += 4;
+      return;
+    }
+    numberPattern.lastIndex = offset;
+    const match = numberPattern.exec(text);
+    if (match === null) invalid();
+    const token = match[0];
+    offset += token.length;
+    const number = Number(token);
+    if (!Number.isFinite(number) || canonicalDecimal(token) !== canonicalDecimal(String(number))) invalid();
+  }
+
+  try {
+    value(0);
+    whitespace();
+    if (offset !== text.length) invalid();
+    return ok(JSON.parse(text));
+  } catch {
+    return fail("$", "invalid-value", "Invalid strict JSON text.");
+  }
+}
+
 export function jsonParser<T>(parse: (value: unknown) => ParseResult<T>): (text: string) => ParseResult<T> {
   return (text) => {
-    if (typeof text !== "string") return fail("$", "invalid-type", "Expected JSON text.");
-    if (text.length > MAX_JSON_BYTES ||
-      (text.length > MAX_JSON_BYTES / 3 && new TextEncoder().encode(text).length > MAX_JSON_BYTES)) {
-      return fail("$", "invalid-value", `JSON text exceeds ${MAX_JSON_BYTES} UTF-8 bytes.`);
-    }
-    let value: unknown;
-    try {
-      value = JSON.parse(text);
-    } catch {
-      return fail("$", "invalid-value", "Invalid JSON text.");
-    }
-    return parse(value);
+    const decoded = decodeJsonText(text);
+    return decoded.ok ? parse(decoded.value) : decoded;
   };
 }
 
@@ -161,6 +335,7 @@ export function stringAt(
   maxLength = MAX_STRING_LENGTH,
 ): ParseResult<string> {
   if (typeof value !== "string") return fail(path, "invalid-type", "Expected a string.");
+  if (!value.isWellFormed()) return fail(path, "invalid-value", "Expected well-formed Unicode text.");
   if (nonEmpty && value.length === 0) return fail(path, "invalid-value", "String must not be empty.");
   if (value.length > maxLength) {
     return fail(path, "invalid-value", `String must contain at most ${maxLength} characters.`);

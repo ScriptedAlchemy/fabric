@@ -6,7 +6,9 @@ This package defines Fabric's shared types and boundary parsers. It has no runti
 
 Untrusted input arrives from another machine as JSON text. Use each `parseXxxJson(text)` entry point at that boundary. The parser rejects text larger than 16 MiB of UTF-8, invalid JSON, and invalid contract data without throwing.
 
-Typed callers in the same process can pass an already decoded value to `parseXxx(value)`. That value must be plain JSON data. Proxies, accessors, class instances, typed arrays, symbols, and sparse arrays are not JSON data. Hostile objects from the caller's own process are out of scope because that code already has the process's authority. The plain-data check still rejects them instead of interpreting them as contract data.
+One strict decoder serves every JSON entry point. Before calling the platform JSON decoder, it scans the complete input and rejects duplicate member names, including names that differ only by escapes; raw or escaped lone surrogates; depth or node overflow; and lossy number tokens. A number must denote the same decimal value as the JavaScript number it produces. Exact alternative notation such as `1e3`, `1000`, `0.100`, and `0.1` is accepted, while `0.99999999999999999` does not silently become `1`. Negative zero is normalized to zero. No contract value is built until these checks pass.
+
+Typed callers in the same process can pass an already decoded value to `parseXxx(value)`. That value must be plain JSON data. Every string and member name must be well-formed Unicode. Proxies, accessors, class instances, typed arrays, symbols, and sparse arrays are not JSON data. Hostile objects from the caller's own process are out of scope because that code already has the process's authority. The plain-data check still rejects them instead of interpreting them as contract data.
 
 Job input on the wire is a string or `{ "base64": "..." }`. The `guestJob` and `processJob` constructors convert `Uint8Array` input to that wire shape. Parsers never accept in-process byte arrays.
 
