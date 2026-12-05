@@ -30,11 +30,10 @@ func entry(out io.Writer, name string, info fs.FileInfo, data []byte) {
 		mode |= 0040000
 	case info.Mode()&os.ModeSymlink != 0:
 		mode |= 0120000
+	case info.Mode()&os.ModeCharDevice != 0:
+		mode |= 0020000
 	case info.Mode()&os.ModeDevice != 0:
 		mode |= 0060000
-		if info.Mode()&os.ModeCharDevice != 0 {
-			mode |= 0020000
-		}
 	default:
 		mode |= 0100000
 	}

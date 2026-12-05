@@ -376,12 +376,12 @@ func run(control *port, work job) {
 		fail("job", errors.New("the job names no command"))
 		return
 	}
+	release := sync.OnceFunc(func() { detach(work.Mounts) })
+	defer release()
 	if err := attach(work.Mounts); err != nil {
-		detach(work.Mounts)
 		fail("mount", err)
 		return
 	}
-	defer detach(work.Mounts)
 	args := make([]string, len(work.Argv))
 	for i, arg := range work.Argv {
 		args[i] = string(arg)
@@ -461,8 +461,7 @@ func run(control *port, work job) {
 	// output pipes open, so end it and then drain what was already written.
 	_ = syscall.Kill(-1, syscall.SIGKILL)
 	streams.Wait()
-	detach(work.Mounts)
-	work.Mounts = nil
+	release()
 	if err != nil {
 		fail("wait", err)
 		return

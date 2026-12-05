@@ -1,33 +1,31 @@
 #!/usr/bin/env bash
-# Build a pinned native command-VM image. arm64 is the tested target; x86_64 is untested.
+# Build the native command-VM image into build/native-vm/<arch>: a kernel, an
+# initial RAM filesystem holding BusyBox and the command agent, and
+# manifest.json with the digest of each file and of every network input.
+#
+#   scripts/build-native-vm-image.sh            # arm64, the tested target
+#   scripts/build-native-vm-image.sh x86_64     # same recipe; never built or booted
+#
+# NATIVE_VM_IMAGE_DIR=<directory> writes there instead. The build runs in
+# Docker; the first run compiles the kernel and takes a few minutes.
 set -euo pipefail
 arch="${1:-arm64}"
-if [[ "$arch" != "arm64" && "$arch" != "x86_64" ]]; then
-  echo "usage: $0 [arm64|x86_64] (only arm64 and x86_64 have pinned inputs; x86_64 is untested)" >&2
-  exit 2
-fi
-root="$(cd "$(dirname "$0")/.." && pwd)"
 case "$arch" in
-  arm64)
-    docker_arch=arm64
-    alpine_arch=aarch64
-    kernel_sha256=132433447d0470f36d56d4141abaddcae99abe8d21f198d06d416dcb6c795a4d
-    busybox_sha256=0abd6363fa000084690b08e3df5500c3ea890a641d6807666c06ad2b0fa60541
-    ;;
-  x86_64)
-    docker_arch=amd64
-    alpine_arch=x86_64
-    kernel_sha256=39f7de2e7b08e25a79f39b87c6f21ac23eaa65e9e36cb9dc5351b5e4ca28979c
-    busybox_sha256=e2a8dd5f0d83411b35cb0d6940e160d43060e8687379757ef9f7ad610955f99b
-    ;;
+  arm64) platform=linux/arm64 ;;
+  x86_64) platform=linux/amd64 ;;
+  *)
+    echo "usage: $0 [arm64|x86_64] (only arm64 and x86_64 have a recipe; x86_64 is untested)" >&2
+    exit 2 ;;
 esac
+root="$(cd "$(dirname "$0")/.." && pwd)"
 out="${NATIVE_VM_IMAGE_DIR:-$root/build/native-vm/$arch}"
 mkdir -p "$out"
+staging="$(mktemp -d "$out/.build.XXXXXX")"
+trap 'rm -rf "$staging"' EXIT
 started=$SECONDS
-docker build --platform "linux/$docker_arch" \
-  --build-arg "ALPINE_ARCH=$alpine_arch" \
-  --build-arg "KERNEL_SHA256=$kernel_sha256" \
-  --build-arg "BUSYBOX_SHA256=$busybox_sha256" \
-  --output "type=local,dest=$out" \
-  "$root/native/vm-image"
-echo "built $arch native VM image in $((SECONDS - started)) seconds: $out"
+docker build --platform "$platform" --target image --output "type=local,dest=$staging" "$root/native/vm-image"
+kernel="$(sed -n 's/^  "kernel": "\(.*\)",$/\1/p' "$staging/manifest.json")"
+for file in "$kernel" initramfs.cpio.gz manifest.json; do mv -f "$staging/$file" "$out/$file"; done
+# Remove artifacts from the prebuilt-kernel recipe after publishing the manifest.
+rm -f "$out/config"
+echo "built the $arch native VM image in $((SECONDS - started)) seconds: $out"
