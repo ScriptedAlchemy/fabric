@@ -1,5 +1,5 @@
 import { remoteBase } from "#unkernel-fabric";
-import { connect } from "../connect.mjs";
+import { connect } from "../connect.ts";
 
 export function endpoint() {
   const url = new URL(__UNKERNEL_PROVIDER_URL__, remoteBase());
@@ -9,7 +9,7 @@ export function endpoint() {
   return url;
 }
 
-export async function open(credentialFor) {
+export async function open(credentialFor: (origin: string) => string | Promise<string>) {
   const url = endpoint();
   return connect(url, { token: await credentialFor(url.origin) });
 }

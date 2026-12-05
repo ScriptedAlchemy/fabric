@@ -1,0 +1,181 @@
+import type { FsAttr, FsDirEntry, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
+import type { ConnectOptions } from "./connect.ts";
+import { field, isRecord } from "./wire.ts";
+
+const maxTransfer = 128 * 1024;
+
+function filesystemError(code: string, message: string, cause?: unknown) {
+  return Object.assign(new Error(message, { cause }), { code });
+}
+
+function encodeBytes(bytes: Uint8Array) {
+  if (bytes.toBase64) return bytes.toBase64();
+  let text = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    text += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(text);
+}
+
+function decodeBytes(value: unknown) {
+  const text = result(value, (item): item is string => typeof item === "string");
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(text);
+  return Uint8Array.from(atob(text), byte => byte.charCodeAt(0));
+}
+
+function result<T>(value: unknown, matches: (value: unknown) => value is T): T {
+  if (!matches(value)) throw filesystemError("EPROTO", "Invalid filesystem provider result");
+  return value;
+}
+
+function isEntry(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  const { type, ino, dev } = value;
+  return (type === "file" || type === "dir" || type === "symlink") &&
+    [ino, dev].every(id => id === undefined || typeof id === "number" || typeof id === "string" || typeof id === "bigint");
+}
+
+function restoreInode(entry: Record<string, unknown>) {
+  if (typeof entry.ino === "string") entry.ino = BigInt(entry.ino);
+  if (typeof entry.dev === "string") entry.dev = BigInt(entry.dev);
+  return entry;
+}
+
+function hasNumberFields(object: Record<string, unknown>, keys: readonly string[]) {
+  return keys.every(key => object[key] === undefined || typeof object[key] === "number");
+}
+
+function isAttr(value: unknown): value is Record<string, unknown> & FsAttr {
+  return isEntry(value) && [value.ino, value.dev].every(id => typeof id !== "string") &&
+    hasNumberFields(value, ["mode", "size", "uid", "gid", "nlink", "atimeMs", "mtimeMs", "ctimeMs", "version"]);
+}
+
+function isDirEntry(value: unknown): value is Record<string, unknown> & FsDirEntry {
+  return isEntry(value) && typeof value.name === "string" && [value.ino, value.dev].every(id => typeof id !== "string");
+}
+
+function attr(value: unknown) {
+  return result(restoreInode(result(value, isEntry)), isAttr);
+}
+
+function dirEntries(value: unknown) {
+  if (!Array.isArray(value)) throw filesystemError("EPROTO", "Invalid filesystem directory listing");
+  return value.map((entry: unknown) => result(restoreInode(result(entry, isEntry)), isDirEntry));
+}
+
+function isStatFs(value: unknown): value is FsStatFs {
+  return isRecord(value) && hasNumberFields(value, ["bsize", "blocks", "bfree", "bavail", "files", "ffree", "namelen"]);
+}
+
+function isHandle(value: unknown): value is { handle: string; writable: boolean } {
+  return isRecord(value) && typeof value.handle === "string" && typeof value.writable === "boolean";
+}
+
+function isNumber(value: unknown): value is number { return typeof value === "number"; }
+function isString(value: unknown): value is string { return typeof value === "string"; }
+function isEmptyResult(value: unknown): value is null | undefined { return value == null; }
+
+/** An Unkernel Fs backed by a Fabric filesystem provider. */
+export function openFilesystem(origin: string | URL, { token, fetch: fetcher = globalThis.fetch }: ConnectOptions = { token: "" }) {
+  if (typeof token !== "string" || !token) throw new TypeError("openFilesystem() needs the provider's bearer token");
+  const base = new URL(origin);
+  if (!["http:", "https:"].includes(base.protocol) || base.username || base.password) {
+    throw new TypeError("Use an HTTP(S) filesystem provider URL");
+  }
+  if (!base.pathname.endsWith("/")) base.pathname += "/";
+  const url = new URL("v1/filesystem", base);
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  const handles = new Set<() => Promise<void>>();
+  const opening = new Set<Promise<unknown>>();
+  let closed = false;
+
+  async function request(op: string, args: readonly unknown[]): Promise<unknown> {
+    const signal = AbortSignal.timeout(30_000);
+    let response;
+    try {
+      response = await fetcher(url, {
+        method: "POST", headers, credentials: "omit", redirect: "error", signal,
+        body: JSON.stringify({ op, args }),
+      });
+    } catch (cause) {
+      throw filesystemError(signal.aborted ? "ETIMEDOUT" : "ENOTCONN", `Filesystem provider ${url.origin} is unreachable`, cause);
+    }
+    const body: unknown = await response.json().catch(() => undefined);
+    if (!response.ok) {
+      const error = field(body, "error");
+      const code = field(error, "code");
+      const message = field(error, "message");
+      throw filesystemError(typeof code === "string" ? code : response.status === 401 ? "EACCES" : "EIO",
+        typeof message === "string" ? message : `Filesystem provider answered ${response.status}`);
+    }
+    if (!isRecord(body)) {
+      throw filesystemError(signal.aborted ? "ETIMEDOUT" : "EPROTO", "Invalid filesystem provider response");
+    }
+    return body.result;
+  }
+
+  async function call(op: string, ...args: unknown[]) {
+    if (closed) throw filesystemError("EBADF", "Filesystem is closed");
+    return request(op, args);
+  }
+
+  async function openFile(op: "open" | "create", ...args: [string, FsOpenFlags | number]) {
+    const pending = call(op, ...args).then(value => {
+      const { handle, writable } = result(value, isHandle);
+      let closing: Promise<void> | undefined;
+      let released = false;
+      const fileCall = async (method: string, ...fileArgs: unknown[]) => {
+        if (released) throw filesystemError("EBADF", "File is closed");
+        return call(method, handle, ...fileArgs);
+      };
+      const close = () => {
+        released = true;
+        return closing ??= request("closeFile", [handle]).then(() => {
+          handles.delete(close);
+        }, error => {
+          closing = undefined;
+          throw error;
+        });
+      };
+      handles.add(close);
+      return {
+        read: async (offset: number, length: number) => decodeBytes(await fileCall("read", offset, Math.min(length, maxTransfer))),
+        ...(writable && { write: async (offset: number, bytes: Uint8Array) => result(await fileCall("write", offset, encodeBytes(bytes.subarray(0, maxTransfer))), isNumber) }),
+        getattr: async () => attr(await fileCall("fileGetattr")),
+        setattr: async (attrs: FsSetAttr) => result(await fileCall("fileSetattr", attrs), isEmptyResult),
+        fsync: async () => result(await fileCall("fsync"), isEmptyResult),
+        close,
+      };
+    });
+    opening.add(pending);
+    try {
+      const file = await pending;
+      if (closed) throw filesystemError("EBADF", "Filesystem is closed");
+      return file;
+    } finally {
+      opening.delete(pending);
+    }
+  }
+
+  return {
+    getattr: async (path: string) => attr(await call("getattr", path)),
+    readdir: async (path: string) => dirEntries(await call("readdir", path)),
+    open: (path: string, flags: FsOpenFlags) => openFile("open", path, flags),
+    create: (path: string, mode: number) => openFile("create", path, mode),
+    mkdir: async (path: string, mode: number) => result(await call("mkdir", path, mode), isEmptyResult),
+    symlink: async (path: string, target: string) => result(await call("symlink", path, target), isEmptyResult),
+    readlink: async (path: string) => result(await call("readlink", path), isString),
+    remove: async (path: string, dir: boolean) => result(await call("remove", path, dir), isEmptyResult),
+    rename: async (from: string, to: string) => result(await call("rename", from, to), isEmptyResult),
+    link: async (target: string, path: string) => result(await call("link", target, path), isEmptyResult),
+    setattr: async (path: string, attr: FsSetAttr) => result(await call("setattr", path, attr), isEmptyResult),
+    statfs: async () => result(await call("statfs"), isStatFs),
+    async close() {
+      closed = true;
+      await Promise.allSettled(opening);
+      const results = await Promise.allSettled(Array.from(handles, closeFile => closeFile()));
+      const failed = results.find(result => result.status === "rejected");
+      if (failed) throw failed.reason;
+    },
+  };
+}

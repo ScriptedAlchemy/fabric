@@ -1,18 +1,26 @@
-import { FabricUnavailableError } from "./errors.mjs";
-import { checkRunOptions } from "./job-options.mjs";
+import { FabricUnavailableError } from "./errors.ts";
+import { checkRunOptions } from "./job-options.ts";
 
-const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-const byOrigin = (a, b) => compare(a.origin, b.origin) || compare(a.name, b.name);
-const positive = n => Number.isSafeInteger(n) && n > 0;
+import type { JobOptions, ProviderAdvert } from "./contract-pending.ts";
 
-function httpOrigin(value) {
+interface Offer {
+  name: string;
+  origin: string;
+  advert: ProviderAdvert;
+}
+
+const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+const byOrigin = (a: Offer, b: Offer) => compare(a.origin, b.origin) || compare(a.name, b.name);
+const positive = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+
+function httpOrigin(value: unknown) {
   if (typeof value !== "string" || !URL.canParse(value)) return;
   const url = new URL(value);
   if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password &&
       url.pathname === "/" && !url.search && !url.hash) return url.origin;
 }
 
-export function selectProviders(offers, options = {}) {
+export function selectProviders<T extends Offer>(offers: readonly T[], options: JobOptions = {}) {
   checkRunOptions(options);
   const { cpus, memoryMiB } = options;
   if (cpus !== undefined && !positive(cpus)) throw new RangeError("Allow at least one vCPU");
@@ -20,9 +28,9 @@ export function selectProviders(offers, options = {}) {
   const ordered = offers.filter(offer => offer?.advert?.api === 1 && positive(offer.advert.freeCores) &&
     positive(offer.advert.maxGuestMemoryMiB) && offer.advert.maxGuestMemoryMiB >= (memoryMiB ?? 64))
     .map(offer => ({ ...offer, origin: httpOrigin(offer.origin) }))
-    .filter(offer => offer.origin).sort(byOrigin);
-  const seen = new Set();
-  let best;
+    .filter(offer => offer.origin !== undefined).sort(byOrigin);
+  const seen = new Set<string>();
+  let best: (T & { cpus: number }) | undefined;
   for (const offer of ordered) {
     if (seen.has(offer.origin)) continue;
     seen.add(offer.origin);

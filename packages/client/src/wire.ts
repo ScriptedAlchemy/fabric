@@ -1,0 +1,68 @@
+import type { JobEvent, JobOutcome, Placement, ProviderAdvert, ProviderCapabilities } from "./contract-pending.ts";
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function field(value: unknown, key: PropertyKey): unknown {
+  // Error and protocol objects can have symbolic or inherited fields.
+  return value != null ? Reflect.get(Object(value), key) : undefined;
+}
+
+export function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item: unknown) => typeof item === "string");
+}
+
+function optionalNumber(value: unknown): boolean {
+  return value === undefined || typeof value === "number";
+}
+
+function optionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
+export function isCapabilities(value: unknown): value is ProviderCapabilities {
+  if (!isRecord(value) || !isRecord(value.limits)) return false;
+  const { limits, active, freeCores, backend, workspaces } = value;
+  return typeof active === "number" && typeof limits.concurrency === "number" &&
+    typeof limits.maxMemoryMiB === "number" && optionalNumber(limits.maxCpus) &&
+    optionalNumber(limits.oneHostCpus) && optionalNumber(freeCores) && optionalString(backend) &&
+    (workspaces === undefined || isStringArray(workspaces));
+}
+
+export function isAdvert(value: unknown): value is ProviderAdvert {
+  if (!isRecord(value)) return false;
+  const { api, freeCores, maxGuestMemoryMiB, maxGuestCpus, kernel, active, host, hardwareModel, cores, platform } = value;
+  return api === 1 && typeof freeCores === "number" && typeof maxGuestMemoryMiB === "number" &&
+    optionalNumber(maxGuestCpus) && optionalNumber(active) && optionalString(host) &&
+    optionalString(hardwareModel) && optionalNumber(cores) && optionalString(platform) &&
+    (kernel === undefined || isRecord(kernel) && optionalNumber(kernel.cpuLimit) &&
+      (kernel.digest === null || optionalString(kernel.digest)));
+}
+
+function isPlacement(value: unknown): value is Placement {
+  if (!isRecord(value)) return false;
+  const { mode, memoryMiB, hosts, transport, guest, decision } = value;
+  return typeof mode === "string" && optionalNumber(memoryMiB) && Array.isArray(hosts) &&
+    hosts.every((host: unknown) => isRecord(host) && typeof host.name === "string" && typeof host.role === "string" &&
+      (host.cpus === undefined || Array.isArray(host.cpus) && host.cpus.every((cpu: unknown) => typeof cpu === "number"))) &&
+    (transport === undefined || isRecord(transport) && typeof transport.kind === "string" && optionalString(transport.reason)) &&
+    (guest === undefined || isRecord(guest)) &&
+    (decision === undefined || isRecord(decision) && decision.hosts === 1 && typeof decision.reason === "string" &&
+      Array.isArray(decision.providers) && decision.providers.every((provider: unknown) =>
+        isRecord(provider) && typeof provider.provider === "string" && typeof provider.host === "string" && typeof provider.cpus === "number"));
+}
+
+export function isOutcome(value: unknown): value is JobOutcome {
+  if (!isRecord(value)) return false;
+  const { exitCode, command, args, stdout, stderr, signal, placement, timing } = value;
+  return typeof exitCode === "number" && optionalString(command) && optionalString(stdout) && optionalString(stderr) &&
+    (args === undefined || isStringArray(args)) && (signal === null || optionalString(signal) || typeof signal === "number") &&
+    (placement === undefined || isPlacement(placement)) &&
+    (timing === undefined || isRecord(timing) && typeof timing.execMs === "number" && typeof timing.totalMs === "number" &&
+      optionalNumber(timing.bootMs) && optionalNumber(timing.stopMs));
+}
+
+export function isEvent(value: unknown): value is JobEvent {
+  return isRecord(value) && typeof value.type === "string";
+}

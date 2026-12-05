@@ -3,7 +3,7 @@ import { buildSdk } from "./scripts/build-sdk.mjs";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
-import { createRequire } from "node:module";
+import { createRequire, stripTypeScriptTypes } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
 import { defineConfig } from "@rsbuild/core";
@@ -68,11 +68,11 @@ function remote(environment, target, exposes, extra = {}) {
     ...extra,
     exposes: {
       "./machine": "./packages/guest/src/exposes/machine.mjs",
-      "./filesystem": "./packages/client/src/filesystem-client.mjs",
+      "./filesystem": "./packages/client/src/filesystem-client.ts",
       "./ownershipModel": "./packages/guest/src/ownership-model.mjs",
       ...(stateFile && { "./state": "./packages/guest/src/saved-machine.mjs" }),
       ...(startupFile && { "./startup": startupFile }),
-      ...(providerUrl && { "./compute": "./packages/client/src/exposes/compute-remote.mjs" }),
+      ...(providerUrl && { "./compute": "./packages/client/src/exposes/compute-remote.ts" }),
       ...exposes,
     },
     // The SDK is shared at its exact version and bundled as the fallback. A
@@ -93,7 +93,7 @@ export default defineConfig({
       plugins: [remote("node", "node", {
         "./sharedMemory": "./packages/guest/src/shared-memory.mjs",
         "./provider": "./packages/provider/src/provider.mjs",
-        "./workspace": "./packages/client/src/workspace-session.mjs",
+        "./workspace": "./packages/client/src/workspace-session.ts",
       })],
       output: { target: "node", module: false, copy: [...kernelAssets, {
         from: "native/metal-codec.metal", to: "metal-page-codec.metal",
@@ -127,11 +127,12 @@ export default defineConfig({
       output: { target: "web", module: true, minify: false, assetPrefix: "auto", copy: kernelAssets, distPath: { root: join(dist, "web") } },
     },
     client: {
-      source: { entry: { index: "./packages/client/src/app.mjs" } },
+      source: { entry: { index: "./packages/client/src/app.ts" } },
       output: {
         target: "web",
         distPath: { root: join(dist, "client") },
-        copy: [{ from: "packages/client/src/disk-worker.js", to: "disk-worker.js" }],
+        copy: [{ from: "packages/client/src/disk-worker.ts", to: "disk-worker.js",
+          transform: bytes => stripTypeScriptTypes(bytes.toString("utf8")) }],
       },
       html: { template: "./packages/client/src/browser.html" },
     },

@@ -1,4 +1,8 @@
-import { bootRemote, createRemoteLoader } from "./remote.mjs";
+import { bootRemote, createRemoteLoader } from "./remote.ts";
+import type { MachineBootOptions, RemoteLoader } from "./remote.ts";
+import { isRecord } from "./wire.ts";
+
+export type BrowserRemoteSource = string | URL | FileList | readonly File[];
 
 const createRemote = createRemoteLoader("unkernel_browser", {
   createScript({ url }) {
@@ -9,20 +13,20 @@ const createRemote = createRemoteLoader("unkernel_browser", {
   },
 });
 
-async function mountDirectory(files) {
+async function mountDirectory(files: FileList | readonly File[]) {
   const mount = `/__disk/${crypto.randomUUID()}/`;
   const assets = new Map(Array.from(files, file => [file.webkitRelativePath.split("/").slice(1).join("/"), file]));
-  const reply = ({ data, ports }) => {
-    if (data?.type !== "unkernel-disk-read" || !data.path.startsWith(mount)) return;
+  const reply = ({ data, ports }: MessageEvent<unknown>) => {
+    if (!isRecord(data) || data.type !== "unkernel-disk-read" || typeof data.path !== "string" || !data.path.startsWith(mount)) return;
     const path = decodeURIComponent(data.path.slice(mount.length));
-    ports[0].postMessage(assets.get(path) ?? null);
+    ports[0]?.postMessage(assets.get(path) ?? null);
   };
 
   navigator.serviceWorker.addEventListener("message", reply);
   try {
     await navigator.serviceWorker.register("/disk-worker.js");
     if (!navigator.serviceWorker.controller) {
-      await new Promise(resolve => navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true }));
+      await new Promise<Event>(resolve => navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true }));
     }
   } catch (error) {
     navigator.serviceWorker.removeEventListener("message", reply);
@@ -35,7 +39,7 @@ async function mountDirectory(files) {
   };
 }
 
-async function useRemote(source, use) {
+async function useRemote<T>(source: BrowserRemoteSource, use: (remote: RemoteLoader) => Promise<T>) {
   if (typeof source === "string" || source instanceof URL) return use(createRemote(source));
 
   const mount = await mountDirectory(source);
@@ -46,10 +50,10 @@ async function useRemote(source, use) {
   }
 }
 
-export function bootBrowserMachine(source, options) {
+export function bootBrowserMachine(source: BrowserRemoteSource, options?: MachineBootOptions) {
   return useRemote(source, remote => bootRemote(remote, options));
 }
 
-export function loadBrowserRemote(source, expose) {
-  return useRemote(source, remote => remote.load(expose));
+export function loadBrowserRemote<T = unknown>(source: BrowserRemoteSource, expose: string) {
+  return useRemote(source, remote => remote.load<T>(expose));
 }

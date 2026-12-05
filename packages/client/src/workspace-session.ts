@@ -1,15 +1,34 @@
 import { normalize } from "node:path/posix";
-import { checkRunOptions } from "./job-options.mjs";
+import type { JobOptions, ProbeOptions, WorkspaceProvider } from "./contract-pending.ts";
+import { checkRunOptions } from "./job-options.ts";
 
-function workspaceQueue(provider, signal) {
-  const queue = [];
-  let budget, refreshing = false, running = 0;
+interface Budget {
+  cores: number;
+  memoryMiB: number;
+  slots: number;
+  defaultCpus: number;
+}
+
+interface Work<Result> {
+  command: string;
+  args: readonly string[];
+  options: JobOptions;
+  resolve(result: Result): void;
+  reject(error: unknown): void;
+}
+
+type WorkspaceOptions = Omit<JobOptions, "cwd" | "user"> & { cwd: string; user?: never };
+
+function workspaceQueue<Result>(provider: WorkspaceProvider<Result>, signal?: AbortSignal) {
+  const queue: Work<Result>[] = [];
+  let budget: Budget | undefined;
+  let refreshing = false, running = 0;
 
   async function refresh() {
     refreshing = true;
     try {
       const { limits, active, freeCores } = await provider.capabilities({ signal });
-      const capacity = freeCores ?? limits.oneHostCpus ?? limits.maxCpus;
+      const capacity = freeCores ?? limits.oneHostCpus ?? limits.maxCpus ?? Number.NaN;
       const availableSlots = limits.concurrency - active;
       const slots = active && freeCores === undefined ? Math.min(1, availableSlots) : availableSlots;
       budget = {
@@ -24,9 +43,9 @@ function workspaceQueue(provider, signal) {
     }
   }
 
-  async function execute(work, cpus) {
-    budget.cores -= cpus;
-    budget.slots--;
+  async function execute(work: Work<Result>, cpus: number, slotBudget: Budget) {
+    slotBudget.cores -= cpus;
+    slotBudget.slots--;
     running++;
     try {
       const result = await Promise.resolve().then(() => {
@@ -38,8 +57,8 @@ function workspaceQueue(provider, signal) {
       work.reject(error);
     } finally {
       running--;
-      budget.cores += cpus;
-      budget.slots++;
+      slotBudget.cores += cpus;
+      slotBudget.slots++;
       if (!running) budget = undefined;
       drain();
     }
@@ -54,28 +73,29 @@ function workspaceQueue(provider, signal) {
       if (!refreshing) void refresh();
       return;
     }
-    while (queue.length) {
-      const work = queue[0];
+    for (let work; (work = queue[0]);) {
       const cpus = work.options.cpus ?? budget.defaultCpus;
       const fits = cpus > 0 && cpus <= budget.cores && budget.slots > 0;
       if ((work.options.memoryMiB ?? 0) > budget.memoryMiB || (!running && !fits)) {
-        queue.shift().reject(new Error("No available provider fits this command"));
+        queue.shift();
+        work.reject(new Error("No available provider fits this command"));
       } else if (!fits) {
         break;
       } else {
-        void execute(queue.shift(), cpus);
+        queue.shift();
+        void execute(work, cpus, budget);
       }
     }
     if (!running) budget = undefined;
   }
 
-  return (command, args, options) => {
+  return (command: string, args: readonly string[], options: JobOptions) => {
     const { signal: cancellation, cpus } = options;
     cancellation?.throwIfAborted();
     if (cpus !== undefined && (!Number.isSafeInteger(cpus) || cpus < 1)) {
       throw new TypeError("cpus must be a positive integer");
     }
-    const { promise, resolve, reject } = Promise.withResolvers();
+    const { promise, resolve, reject } = Promise.withResolvers<Result>();
     const work = { command, args, options, resolve, reject };
     if (cancellation) {
       const abort = () => {
@@ -94,14 +114,13 @@ function workspaceQueue(provider, signal) {
   };
 }
 
-export async function openWorkspace(providers, { signal } = {}) {
-  const byName = new Map();
-  const offers = await Promise.all(providers.map(provider => provider.capabilities({ signal })));
-  for (const [index, offer] of offers.entries()) {
+export async function openWorkspace<Result>(providers: readonly WorkspaceProvider<Result>[], { signal }: ProbeOptions = {}) {
+  const byName = new Map<string, ReturnType<typeof workspaceQueue<Result>>>();
+  const offers = await Promise.all(providers.map(async provider => ({ provider, offer: await provider.capabilities({ signal }) })));
+  for (const { provider, offer } of offers) {
     if (offer.backend !== "workspace" || !Array.isArray(offer.workspaces)) {
-      throw new Error(`${providers[index].url} is not a workspace provider`);
+      throw new Error(`${provider.url} is not a workspace provider`);
     }
-    const provider = providers[index];
     const submit = workspaceQueue(provider, signal);
     for (const name of offer.workspaces) {
       if (typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
@@ -115,16 +134,16 @@ export async function openWorkspace(providers, { signal } = {}) {
 
   return {
     workspaces: [...byName.keys()].sort(),
-    async run(command, args = [], options = {}) {
-      checkRunOptions(options);
-      const { cwd, signal: jobSignal } = options;
+    async run(command: string, args: readonly string[] | undefined, options: WorkspaceOptions) {
+      checkRunOptions(options ?? {});
+      const { cwd, signal: jobSignal } = options ?? {};
       const cancellation = signal && jobSignal ? AbortSignal.any([signal, jobSignal]) : signal ?? jobSignal;
       cancellation?.throwIfAborted();
       const path = typeof cwd === "string" && normalize(cwd);
       const name = path && /^\/workspace\/([^/]+)/.exec(path)?.[1];
-      const submit = byName.get(name);
-      if (!submit) throw new Error(`No provider owns workspace path ${cwd ?? "(missing)"}`);
-      return submit(command, args, { ...options, cwd: path, signal: cancellation, cancelAndWait: true });
+      const submit = name ? byName.get(name) : undefined;
+      if (!submit || path === false) throw new Error(`No provider owns workspace path ${cwd ?? "(missing)"}`);
+      return submit(command, args ?? [], { ...options, cwd: path, signal: cancellation, cancelAndWait: true });
     },
   };
 }
