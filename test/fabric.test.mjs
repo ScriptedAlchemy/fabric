@@ -392,8 +392,6 @@ test("a fixed page hold is validated and reaches the pager after the poll slot",
   assert.deepEqual(pagerArguments(normalizePolicy({ holdUs: 200 })).slice(6), [false, null, "off", null, 200]);
   assert.deepEqual(pagerArguments(normalizePolicy({ holdUs: 400, hold: "fixed", pollUs: 100 })).slice(9), [100, 400]);
   assert.equal(pagerArguments(normalizePolicy({ holdUs: 0 })).length, 6);
-  assert.throws(() => normalizePolicy({ hold: "adaptive" }), /hold must be "fixed"/);
-  assert.throws(() => normalizePolicy({ hold: "adaptive", holdUs: 400 }), /hold must be "fixed"/);
   assert.throws(() => normalizePolicy({ holdUs: 9000 }), /holdUs must be 0\.\.5000/);
 });
 

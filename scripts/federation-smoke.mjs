@@ -252,9 +252,9 @@ try {
             const factory = await container.get("./persistentOwnershipModel");
             const { openBrowserOwnershipModel } = factory();
             const event = { page: 9, score: 2, wrote: true };
-            const first = await openBrowserOwnershipModel("smoke", { device: null });
+            const first = await openBrowserOwnershipModel("smoke");
             try { await first.train([event]); } finally { await first.dispose(); }
-            const second = await openBrowserOwnershipModel("smoke", { device: null });
+            const second = await openBrowserOwnershipModel("smoke");
             try { return (await second.predict([event]))[0]; } finally { await second.dispose(); }
           }, new URL("/web/remoteEntry.js", hosting.origin).href);
           assert.ok(resumed > 0.5, "Browser remote lost its trained weights");

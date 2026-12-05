@@ -232,9 +232,10 @@ Rsbuild output contains no native code. `npm run build:native` compiles what the
 | `userfaultfd` | Linux-specific fault and thread-ID support | Linux diagnostics |
 | `lz4` | Linux liblz4 or Apple Compression raw LZ4 blocks | `policy.compression: "lz4"`, checked on both hosts |
 | `rdma` | Active verbs port and GID in sysfs, plus the remote's `rdma-link` | `transport.kind: "rdma"` |
-| `cuda` | `libcuda.so.1` | Reported only. Per-page GPU LZ4 was 150x slower than CPU LZ4 ([CUDA codecs](demos/cluster/BENCHMARKS.md#nvidia-gpu-codecs)) |
 | `metal` | macOS and the remote's Metal addon | `openMetalCodec()` for lent regions |
 | `sharedMemory64LimitMiB` | Compiles a shared memory64 declaration, without allocating | Largest individual shared Wasm memory this engine accepts |
+
+The CUDA codec probe and benchmark were removed because single-fault GPU coding was slower than CPU LZ4 ([measurements](demos/cluster/BENCHMARKS.md#nvidia-gpu-codecs)).
 
 A browser remote reports every native capability as unavailable. Its `boot({ fabric })` throws `FabricUnavailableError`, like a Node host that lacks a required capability.
 
@@ -287,7 +288,7 @@ console.log(result.stdout, result.placement.hosts);
 
 Each link negotiates independently. A directory process on the primary routes vCPU control messages and arbitrates page ownership. Readers may hold copies on multiple hosts. A writer must wait for every other copy to be revoked. The Spark link can use a verbs bridge while the Mac uses wired TCP or TLS. The provider selects LZ4 automatically when every participant advertises support. An explicit compression policy takes precedence.
 
-For a guest you manage directly, pass `fabric.members` to `machine.boot`. Each member supplies a core count and a transport, and calls the usual `machine.join`. With `ownership: "logistic"` and `fabric.modelPath`, one SQLite row retains the current weights for the whole layout. The member ordering and kernel digest are checked on restore. A hosted primary accepts `--model-path /private/directory/layout.model` to enable this learner for its fabric jobs and resume the same layout on its next run.
+For a guest you manage directly, pass `fabric.members` to `machine.boot`. Each member supplies a core count and a transport, and calls the usual `machine.join`. With `fabric.modelPath`, one SQLite row retains observation-only CPU model weights for the whole layout. These weights do not affect paging decisions. The member ordering and kernel digest are checked on restore. A hosted primary accepts `--model-path /private/directory/layout.model` to resume the same layout on its next run.
 
 ### One guest across two hosts
 
@@ -304,7 +305,7 @@ await vm.exec("nproc");                     // 40
 console.log(await vm.fabric.stats());       // both endpoints' pager counters
 ```
 
-With the residency kernel, `residencyAffinity: true` lets Linux wake a task on the host that owns its memory. Adding the experimental `placement: "learned"` prices staying against moving from the measured page wait and calibrates that decision from its outcomes while the guest runs. `vm.fabric.placement` reports the statistics and the strata table ([details](demos/cluster/BENCHMARKS.md#cost-based-wake-up-placement)).
+With the residency kernel, `residencyAffinity: true` lets Linux wake a task on the host that owns its memory. This is the fixed wake-up rule described in the [residency measurements](demos/cluster/BENCHMARKS.md#scheduling-from-page-residency).
 
 Set `policy.placement` to `"residency"` to use the fixed wake-up rule through the pool or a named provider. Linux considers eligible idle CPUs near the task's sampled memory and respects its affinity mask. Each Spark supplies 20 vCPUs to the same guest.
 
@@ -319,18 +320,9 @@ Use matching residency kernels. For a two-host guest above 4 GiB, build both rem
 
 On two RDMA-connected Sparks, this policy reduced a 10+10-vCPU cold Cargo build from 54.1 to 23.1 seconds and from 67.3 to 40.4 seconds in reverse order. Those trials used raw pages and a fixed 200 µs ownership hold. [20-vCPU measurements and settings](demos/cluster/BENCHMARKS.md#ten-vcpus-from-each-spark)
 
-To see what Linux would choose, use `policy: { placement: "shadow" }` with a shadow-capable wasm32 group kernel on all providers. Linux selects the CPU. Fabric prices alternatives and reports the last sampled disagreement in `result.fabric.placement.shadow.lastDisagreement`, including the Linux CPU, the recommended CPU, and where the task was later sampled. The host can resume a saved calibration without treating hypothetical moves as training outcomes. Short jobs may finish before a disagreement is sampled. [Verified guest and restore examples](demos/cluster/results/placement-shadow-local.json)
+Cost-based and diagnostic-only wake placement were removed because matched workloads did not beat the fixed rule ([diagnostic record](demos/cluster/results/placement-shadow-local.json), [measurements](demos/cluster/BENCHMARKS.md#cost-based-wake-up-placement)).
 
-For learned placement through Federation, request the wake-up policy when selecting the guest. The primary and peers must serve the same wasm32 N-way residency kernel (build with `scripts/build-kernel.sh --fabric-group` and set `UNKERNEL_KERNEL_FILE=build/unkernel-fabric-group.wasm` when bundling each Node remote).
-
-```js
-const options = { hosts: 3, cpus: 6, memoryMiB: 768, policy: { placement: "learned" } };
-const result = await pool.run("sh", ["-ec", "cat /sys/devices/system/node/node*/cpulist"], options);
-// With explicitly selected providers, pass { ...options, peers: [peerB, peerC] } to primary.run().
-console.log(result.fabric.placement.kwmove, result.fabric.placement.members);
-```
-
-This policy requests one NUMA node per member and requires at least two members. The provider advertises the supported ABI width in `kernel.maxPlacementMembers`. New bundles also advertise their kernel, initrd and per-vCPU memory reservations. Admission checks that each member will have usable RAM after those allocations. Eight-member kernels retain their original limit. The expanded ABI supports up to 256 members within the kernel CPU limit, with at least one 16 MiB NUMA section per member and at most 4096 MiB of wasm32 guest RAM. The guest also needs RAM for Linux, emulator state and the workload. With `hosts: "auto"` the pool chooses an eligible group. `result.fabric.placement` includes the kernel's wake-up decision and redirect counts, sampled page waits by member, calibration outcomes by member pair in `strata`, and owner-table sampling counts for groups. Short commands can finish before a sample. Set `placement: "numa"` to expose the same memory nodes and let Linux schedule wake-ups without fabric residency sampling. Omit the policy to use the default guest topology.
+A placement policy requests one NUMA node per member and requires at least two members. The provider advertises the supported width in `kernel.maxResidencyMembers`. New bundles also advertise their kernel, initrd and per-vCPU memory reservations. Admission checks that each member will have usable RAM after those allocations. Eight-member kernels retain their original limit. The expanded fixed-residency ABI supports up to 256 members within the kernel CPU limit, with at least one 16 MiB NUMA section per member and at most 4096 MiB of wasm32 guest RAM. The guest also needs RAM for Linux, emulator state and the workload. With `hosts: "auto"` the pool chooses an eligible group. Set `placement: "numa"` to expose the memory nodes without fabric residency sampling, or `"residency"` for the fixed wake-up rule. Omit the policy to use the default guest topology.
 
 
 `transport` selects how the two fabric streams, guest control and guest paging, travel:
@@ -353,7 +345,7 @@ The paths in the order negotiation prefers them, with the median time for one 64
 - `holdUs` makes a host keep a page it has just won exclusively for that many microseconds (0–5000) before giving it up, so a contended page stops changing hands on every write. The default is 0. On two Sparks a fixed 200 µs cut two contended workloads to about a sixth of their run time ([measurements](demos/cluster/BENCHMARKS.md#holding-a-page-after-winning-it)).
 - `pollUs` is how long the pager polls its transport after activity before sleeping, 0–5000 µs. Left unset, the transport chooses: 200 on direct RDMA, 50 on sockets. `0` sleeps at once, as before.
 - `predictor` defaults to `"window"`. It reads ahead on a sequential scan, using a two-page window by default. A larger `window` lets the pager grow the window up to the specified cap of 32 pages. Choose `"off"` for demand paging.
-- `ownership` defaults to `"off"`, which acquires write ownership on demand. Choose `"logistic"` to let the pager learn which reads lead to writes.
+- `ownership` is always `"off"`, which acquires write ownership on demand.
 - `compression`: `"off"` or `"lz4"`. A page that does not shrink travels raw.
 
 **Ownership.** Each 64 KiB guest page has one owner: the primary, the secondary, or both read-only. Only the primary grants write access. A secondary write fault requests the page. The primary recalls or invalidates its copy before granting it, and a competing request waits until the recall is acknowledged. Speculative reads use the ordinary read grant, so a misprediction costs bandwidth, never coherence.
@@ -486,35 +478,35 @@ federation.registerRemotes([{ name: "spark_b", entry: manifestURL, type: "script
 const result = await job;
 ```
 
-The pool checks available members after boot and when another remote registers. The primary admits a mutually trusted provider with a matching kernel, available cores, guest memory capacity and a usable link. The new worker joins the running Linux guest and faults in its existing pages on demand. The default guest presents one memory node. Select `policy.placement: "numa"` or `"learned"` when you want Linux to see separate NUMA nodes. A direct client can name the provider with `client.addMember(runId, { slot: "extra", provider: origin })` after the `booted` event. On a partially completed admission, retry the same slot and provider. An online worker stays with its guest until shutdown.
+The pool checks available members after boot and when another remote registers. The primary admits a mutually trusted provider with a matching kernel, available cores, guest memory capacity and a usable link. The new worker joins the running Linux guest and faults in its existing pages on demand. The default guest presents one memory node. Select `policy.placement: "numa"` when you want Linux to see separate NUMA nodes without residency sampling. A direct client can name the provider with `client.addMember(runId, { slot: "extra", provider: origin })` after the `booted` event. On a partially completed admission, retry the same slot and provider. An online worker stays with its guest until shutdown.
 
 `node demos/fabric/discover.mjs registry.json --auto 3` selects three providers for one coherent guest. `node scripts/compute-pool-smoke.mjs` exercises live registration from Node and Chromium using two local HTTP providers.
 
-## Online page ownership learning
+## Page ownership observation and persistence
 
-During boot and application execution, the pager trains one ownership model from observed reads, writes and page-grant times. Its 1,307 parameters include 128 running estimates of fetch and upgrade latency. Predictions use page history, recent latency, outstanding demands, ownership contention, endpoint role and transport. The default threshold for requesting exclusive ownership on a read is 80%. With `latencyAware: true`, the pager can decline an exclusive request when the predicted saving on a later upgrade is smaller than the estimated cost of a peer fetching an unnecessarily revoked page. It uses observed grant times from the same context and keeps the 80% minimum. The cost of a future peer fetch is an estimate. Each pager randomly holds back one prediction in every four consecutive qualifying reads, including first visits to new pages, to observe whether a write follows. The pager records how long completed upgrades waited on audited reads and attributes those samples to the original decision context. It also counts early exclusive grants later returned to a peer reader or writer. Local writes to an already writable page are invisible to the pager, so a return alone cannot identify a mistaken prediction. The native pager, JavaScript CPU and WebGPU implementations use the same feature order and weights. [Guest benchmarks](demos/cluster/BENCHMARKS.md)
+Actuating learned ownership and its cost-aware variant were removed because matched workloads lost to demand ownership. The browser GPU backend was also removed because the CPU model was faster at every measured batch size ([measurements](demos/cluster/BENCHMARKS.md#browser-ownership-model)).
 
-For per-command measurements, set `policy.measurePhases` to capture `result.fabric.beforeExec` after Linux is ready. Subtract cumulative counters there from `result.fabric.stats` for command-phase traffic, waits and training. With those two samples, the final per-page fault counts and hottest-page list cover the command interval.
+With `fabric.modelPath`, each pager trains a model from observed reads, writes and page-grant times without using predictions to alter paging. Its 1,307 parameters include 128 running estimates of fetch and upgrade latency. The model uses page history, recent latency, outstanding demands, ownership contention, endpoint role and transport. Local writes to an already writable page are invisible to the pager, so a returned grant alone cannot identify a mistaken prediction.
 
-For a demand-only measurement with online training, set `speculativeOwnership: false` alongside `ownership: "logistic"`. The pager trains and saves the same weights while requesting writes only on actual write faults.
+The primary supplies `fabric.modelPath` in an existing private directory. Fabric atomically updates one SQLite row holding every member's model state. Reopening it with the same kernel and machine shape restores training state on the CPU. For a two-host kernel or geometry change, set `fabric.modelTransferFrom` to the exact previous `{ kernel, cpus, primaryCpus, memoryMiB, numa }`, using the kernel SHA-256. Each host carries over its observation count and address-independent ownership coefficients. Page scores, address-dependent weights and link costs start fresh. The existing row stays intact until the new guest verifies its topology and saves its first checkpoint. Existing 91-coefficient checkpoints seed the larger model on the first boot.
 
-To enable learning, both hosts pass `policy: { ownership: "logistic" }`. To resume training between boots, the primary supplies `fabric.modelPath` in an existing private directory. The fabric atomically updates one SQLite row holding all participating hosts’ model states as the guest runs. Reopening it with the same kernel and machine shape restores their training state. With learned wake-up placement, a changed member layout can reuse placement outcomes keyed by host pair under the same kernel. The native page models start fresh for that layout because their page addresses and member slots have changed. For a two-host kernel or geometry change, set `fabric.modelTransferFrom` to the exact previous `{ kernel, cpus, primaryCpus, memoryMiB, numa }`, using the kernel SHA-256. Each host carries over its observation count and address-independent ownership coefficients. Page scores, address-dependent weights, link costs and placement history start fresh. The existing row stays intact until the new guest verifies its topology and saves its first checkpoint. Existing 91-coefficient checkpoints seed the larger model on the first boot. Use `vm.fabric.ownership` to read the primary's weights or run predictions with them.
+For per-command measurements, set `policy.measurePhases` to capture `result.fabric.beforeExec` after Linux is ready. Subtract cumulative counters there from `result.fabric.stats` for command-phase traffic, waits and training.
 
 ```js
 const vm = await machine.boot({ kernel, cpus: 40, memoryMiB: 3840, fabric: { transport, primaryCpus: 20, modelPath,
-  policy: { ownership: "logistic", latencyAware: true, compression: "lz4" } } });
+  policy: { compression: "lz4" } } });
 vm.fabric.ownership.model;                       // { restored, checkpoints }
 const weights = vm.fabric.ownership.weights();   // the primary's current parameters
 vm.fabric.ownership.weights({ atBoot: true });   // what this boot started from: restored or zero
-const model = await vm.fabric.ownership.open();  // WebGPU when available, else CPU
+const model = await vm.fabric.ownership.open();  // CPU
 const [p] = await model.predict([{ page: 17, score: 3 }]);
 ```
 
 The same weights can seed a new browser model with `openBrowserOwnershipModel(name, { weights })`; a name that already has a stored record keeps its own weights. The pager keeps training while the guest runs, so successive `weights()` calls can differ.
 
-`node demos/fabric/ownership-live.mjs` checks this against a live native pager on one Linux host, with both endpoints connected over the Unix transport. A four-vCPU guest writes shared pages on both endpoints. The demo compares predictions from the fabric and portable model, then boots a second guest to check that its starting weights and training count match the last checkpoint.
+`node demos/fabric/ownership-live.mjs` checks observation-only persistence against a live native pager on one Linux host. It compares predictions from the fabric and portable CPU model, then boots a second guest to check its starting weights and training count against the last checkpoint.
 
-The Node and browser Federation remotes expose `./ownershipModel`. It accepts a WebGPU device or uses an available browser adapter. Passing `device: null` selects CPU execution. The browser also exposes `./persistentOwnershipModel` for training across reloads.
+The Node and browser Federation remotes expose the CPU-only `./ownershipModel`. The browser also exposes `./persistentOwnershipModel` for training across reloads.
 
 ```js
 const { openBrowserOwnershipModel } =

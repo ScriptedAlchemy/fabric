@@ -66,11 +66,7 @@ For a single patterned page the CPU encoded LZ4 in 2.8 µs on both machines. Dev
 
 A synchronized repeat found one other compute process on each GPU and 0% device utilization in all ten preceding 200 ms samples. Empty launch plus synchronization took about 5 µs on both machines. The repeated single-page timing was within 2% of the first measurement. Sampling cannot establish what either host would do when exclusively reserved. [NVIDIA nvCOMP documentation](https://docs.nvidia.com/cuda/nvcomp/)
 
-```sh
-c++ -std=c++20 -O2 -I"$CUDA_HOME/include" -I"$NVCOMP/include" native/codec-bench.cc \
-  -L"$NVCOMP/lib" -L"$CUDA_HOME/lib64" -lnvcomp -lcudart -lcuda -l:liblz4.so.1 -o codec-bench
-LD_LIBRARY_PATH="$NVCOMP/lib:$CUDA_HOME/lib64" ./codec-bench
-```
+The CUDA codec benchmark and capability probe were removed because single-fault GPU coding was slower than CPU LZ4.
 
 ## Apple Silicon Metal pages
 
@@ -86,7 +82,7 @@ The baseline 64 KiB verbs RDMA WRITE test measured 109.03 Gbit/s on one 200 Gbit
 
 Across four paired cold 16 MiB scans, increasing the forward window from 2 to 32 raised median useful throughput for raw incompressible data from 58.68 to 288.22 MiB/s. Compressible inputs with CPU LZ4 went from 69.94 to 346.40 MiB/s. All 32 scans passed digest verification. Generate the inputs with `node native/read-ahead-bench.mjs --cases rdma-window`. [Per-run measurements](results/transport-summary.csv)
 
-A separate 24-run comparison measured the first-order successor and contextual predictors on held-out access sequences. With an ambiguous recurring page, contextual prediction reduced median unnecessary transfers from 168.5 to 54.5 pages per 864 useful pages. Median useful throughput moved from 48.49 to 49.23 MiB/s. When successors changed halfway through, throughput fell from 43.77 to 30.83 MiB/s across four matched seeds. All 768 epochs passed digest verification. Both learned page-successor policies have since been retired. [Per-run measurements](results/context-summary.csv)
+A separate 24-run comparison measured the first-order successor and contextual predictors on held-out access sequences. With an ambiguous recurring page, contextual prediction reduced median unnecessary transfers from 168.5 to 54.5 pages per 864 useful pages. Median useful throughput moved from 48.49 to 49.23 MiB/s. When successors changed halfway through, throughput fell from 43.77 to 30.83 MiB/s across four matched seeds. All 768 epochs passed digest verification. Both learned page-successor policies were removed because demand and window prediction superseded them. [Per-run measurements](results/context-summary.csv)
 
 The 40-vCPU intermediate trial used RDMA for paging and SSH for guest control. Boot took 232.80 s, setup 57.95 s and the shared-counter command 6.56 s, with a final counter of 2048. A whole-guest predictor comparison needs both control and paging over RDMA, the same kernel and workload in each arm, and measurements from guest startup onward.
 
@@ -107,18 +103,11 @@ Each endpoint's bridge counted the same bytes the other received. Control carrie
 
 The 40-vCPU guest (CPUs 0–19 and 20–39, 2,048 MiB) booted in 147.2 s with both streams on RDMA. The earlier 40-vCPU run with RDMA paging and SSH control booted in 232.80 s. The two runs differ in control transport, competing load and pager build, so the difference is not attributable to the transport alone. During boot the primary served 181,529 pages and received 163,695. The secondary host's Node process used 322 CPU-seconds against the primary's 69. Its 20 vCPUs raised 947,684 read faults to the primary's 148,710. This run was stopped during setup to yield the link to the other agent's experiment, so it has no bridge receipts.
 
-### Running a two-host comparison
+### Historical two-host comparison setup
 
-Use one JSON spec per trial to compare ownership disabled with logistic ownership. Keep the kernel, placement, deterministic read-ahead window, command and both RDMA streams the same.
+Earlier trials used one JSON spec per run to compare demand ownership with the removed ownership accelerator. Each pair kept the kernel, placement, deterministic read-ahead window, command and both RDMA streams the same. The actuating option was removed because later matched audits lost to demand ownership.
 
-```sh
-node scripts/fabric-launch.mjs --primary ./ssh-primary --secondary ./ssh-secondary \
-  --primary-stage "$PRIMARY_STAGE" --secondary-stage "$SECONDARY_STAGE" \
-  --spec p40-logistic.json --out fabric.jsonl --logs fabric-logs
-node demos/fabric/report.mjs fabric.jsonl > results/fabric-trials.csv
-```
-
-The two-Spark guest spec uses `cpus: 40` and `primaryCpus: 20`. It also names `manifest`, `kernel`, `memoryMiB`, `numa`, `units`, `policy` (`predictor`, `window`, `compression`), `compiler`, `threads`, and `transport` with per-role `peerAddress`. The RDMA lend test runs with `--program demos/fabric/lend.mjs`.
+The two-Spark guest specs used `cpus: 40` and `primaryCpus: 20`. They also named `manifest`, `kernel`, `memoryMiB`, `numa`, `units`, `policy` (`predictor`, `window`, `compression`), `compiler`, `threads`, and `transport` with per-role `peerAddress`. `demos/fabric/report.mjs` generated `results/fabric-trials.csv` from those runs.
 
 ## Direct RDMA paging
 
@@ -413,29 +402,29 @@ One distributed Linux guest compiled Rspack's `css-module-lexer` and four depend
 
 The enabled runs made 121 and 270 residency-based scheduling choices during compilation. The disabled run made zero. The first three residency-kernel comparisons used the same pager and bridge build. The optimized RDMA build booted 60–65% faster than the two earlier affinity runs but took 59–66% longer in Cargo. Mean grant time improved slightly while the number of waits increased about 2.8-fold. The hosts ran concurrent work, so one run cannot establish which change caused the different access pattern. The 20-vCPU single-Spark guest took 8.83 seconds on the same package. This small build still benefits most from staying within one host's memory.
 
-### Cost-based wake-up placement
+### Historical cost-based wake-up placement
 
-A pool or named provider can compare scheduler decisions with `policy: { placement: "shadow" }`. Build the guest with `scripts/build-kernel.sh --fabric-group` and use it on every member. Each eligible wake returns Linux's original CPU. `result.fabric.placement.kwmove` counts all priced comparisons (`shadow_decisions`) and how often Fabric proposed another CPU (`shadow_proposed_moves`). The `shadow` field reports the subset with a later unambiguous residency sample, including the Linux, recommended and subsequently observed CPU for the last disagreement. Linux can migrate a task between the wake and the sample. This mode reads the calibration for the matching guest shape and leaves its saved outcomes intact. Guest counters in `/proc/kwmove` cover the Linux boot lifetime. The host starts a fresh comparison window on snapshot resume. The policy uses the wasm32 learned-placement layout, up to 4 GiB.
+Actuating cost-based wake placement and its diagnostic-only comparison mode were removed because matched physical workloads did not beat the fixed rule. The following records preserve those experiments.
 
-For a local differential with identical synthetic page owners and waits, run `node demos/fabric/placement-capacity.mjs <kernel.wasm> 3 shadow`, then repeat with `learned`. Append `--restore` to the shadow command to check that a running guest resumes with fresh comparisons. To run over local federated peers with real page ownership and waits, set `PLACEMENT=shadow` when invoking `demos/fabric/placement-local.mjs`. A four-vCPU public provider run priced 93 wakes and proposed 10 moves. The guest recorded zero policy and residency redirects. [Local, restored and public-provider trials](results/placement-shadow-local.json)
+The diagnostic mode returned Linux's original CPU while recording the proposed CPU and a later residency sample. A four-vCPU public provider run priced 93 wakes and proposed 10 moves. The guest recorded zero policy and residency redirects. [Local, restored and public-provider trials](results/placement-shadow-local.json)
 
-The residency kernel moves a waking task toward the member that holds most of its memory. A member is one host of the guest: the primary or one leaf of a member group. `placement: "learned"` replaces the fixed threshold with prices. This option is experimental and this section reports no measurements. It needs `numa: true`, `residencyAffinity: true`, and a kernel that exports `kw_fabric_policy`, `kw_fabric_decisions` and `kw_fabric_members` (`scripts/build-kernel.sh --fabric-group` or `--numa-residency`). Without the option the same kernel applies the fixed threshold.
+The actuating experiment replaced the fixed threshold with measured page-wait prices. A member was one host of the guest, either the primary or one leaf of a member group. The same kernel applied the fixed threshold when the experiment was disabled.
 
 #### Topology
 
-The guest gives each member a NUMA node, starting with the primary at node 0. Each member needs an admitted vCPU and at least one free 16 MiB Linux memory section. The kernel divides the contiguous usable sections after reserving its image, SMP initialization flag and initrd. Each node receives enough sections for its assigned secondary CPU emulator states before the remaining sections are shared. The bundle records the reservation sizes so admission can check the proposed grants. The primary passes `kw.numa_split_cpu=<first leaf CPU>` and, for a group, `kw.fabric_members=<first CPU of each leaf>`. Older kernels with eight compiled nodes retain that limit. The runtime layout sizes policy tables and outcome rings for the members actually present.
+The guest gives each member a NUMA node, starting with the primary at node 0. Each member needs an admitted vCPU and at least one free 16 MiB Linux memory section. The kernel divides the contiguous usable sections after reserving its image, SMP initialization flag and initrd. Each node receives enough sections for its assigned secondary CPU emulator states before the remaining sections are shared. The bundle records the reservation sizes so admission can check the proposed grants. The primary passes `kw.numa_split_cpu=<first leaf CPU>` and, for a group, `kw.fabric_members=<first CPU of each leaf>`. Older kernels with eight compiled nodes retain that limit.
 
-A kernel without `kw_fabric_members` ignores the member map and puts every leaf on node 1. Such a kernel still runs the fixed threshold for two members. It cannot run learned placement, and it cannot run residency affinity for a group.
+A kernel without `kw_fabric_members` ignores the member map and puts every leaf on node 1. Such a kernel still runs the fixed threshold for two members. Residency affinity for a group requires `kw_fabric_members`.
 
 Guest RAM, present vCPUs and their possible NUMA nodes are declared at boot. A marked CPU-online kernel can leave named CPU slots offline until another provider registers. Linux then brings up the reserved CPUs in the running guest. The three-provider admission trial verified the guest PID, boot ID, resident process state and a shared counter across the change. [Trial receipt](results/provider-hot-add.json)
 
-Three successive local Unix-domain guest boots shared one SQLite model file. Boot one had three members and recorded six placement outcomes. Boot two used two members, restored the pair calibration, discarded the old native page histories, and recorded a seventh outcome. Boot three kept the two-member layout and restored both models. To repeat, set `PLACEMENT_MODEL` to the same file for three invocations of `demos/fabric/placement-local.mjs` with member counts 3, 2 and 2. [Guest counters and checkpoint restores](results/placement-layout-restart.json)
+Three successive local Unix-domain guest boots shared one SQLite model file. Boot one had three members and recorded six placement outcomes. Boot two used two members, restored the pair calibration, discarded the old native page histories, and recorded a seventh outcome. Boot three kept the two-member layout and restored both models. [Guest counters and checkpoint restores](results/placement-layout-restart.json)
 
 #### Owner table
 
 Every two seconds the primary writes one 16-bit owner per 64 KiB guest region. 0 means no exclusive owner, 1 means the primary, and `2 + i` means leaf `i`. The guest must be 4 GiB or less. The primary's pager says whether the primary or its peer owns a region exclusively. With two members the peer is owner 2. With a group the primary asks the group directory which leaf owns each region (`peer.regionOwners()`). A region that the pager gives to the peer and that the directory gives to no single leaf is written as 0.
 
-One directory scan runs at a time, and a tick that finds a scan pending skips. A directory table is used for at most 3 ticks after its scan began. After that the primary writes an all-zero table, so Linux places alone, until a fresh valid table arrives. The primary rejects a table of the wrong length or with a leaf id that does not exist. A leaf that owns nothing may be absent. A scan that completes after the guest stops, or under another membership layout, is discarded. `vm.fabric.placement.stats().owners` counts `tables`, `stale`, `discarded`, `skipped`, `rejected` and `failed`.
+One directory scan runs at a time, and a tick that finds a scan pending skips. A directory table is used for at most 3 ticks after its scan began. After that the primary writes an all-zero table, so Linux places alone, until a fresh valid table arrives. The primary rejects a table of the wrong length or with a leaf id that does not exist. A leaf that owns nothing may be absent. A scan that completes after the guest stops, or under another membership layout, is discarded. The experiment counted `tables`, `stale`, `discarded`, `skipped`, `rejected` and `failed`.
 
 #### Prices
 
@@ -485,35 +474,15 @@ Accept or reject the policy by wall time and page wait on hardware. The outcome 
 
 #### Reports and state
 
-`vm.fabric.placement.stats()` reports the logged outcomes, the member identities, the mean wait of each member's faults (`waitUs[f]`, 0 when unknown), the coefficients and the owner-table counters. `vm.fabric.placement.strata()` lists each pair and stratum that has outcomes, with greedy and explored counts per action and the override. `/proc/kwmove` reports `policy_decisions`, `policy_redirects`, `policy_explored`, `policy_hysteresis` and `moved_to_<member>` for each member. `moved_to` counts moves by the fixed threshold and by the prices. `policy_hysteresis` counts decisions that the prices favoured and the dwell held.
+The experiment reported logged outcomes, member identities, each member's mean fault wait, coefficients and owner-table counters. Its report listed greedy and explored outcomes per pair and stratum. `/proc/kwmove` reported `policy_decisions`, `policy_redirects`, `policy_explored`, `policy_hysteresis` and `moved_to_<member>` for each member. `moved_to` counted moves by the fixed threshold and by the prices. `policy_hysteresis` counted decisions that the prices favoured and the dwell held.
 
-Each member's identity is its host name from the members data that the hosts exchange at boot. The hosts negotiate no better stable id. When two members share a host name, the later ones get `#2`, `#3` in member order.
+Each member's identity was its host name from the members data that the hosts exchanged at boot. The hosts negotiated no better stable id. When two members shared a host name, the later ones got `#2`, `#3` in member order.
 
-With `fabric.modelPath` the counts and coefficients are saved in the page model's row as state version 3. Version 3 keys each pair by its two member identities, not by index. On the next boot, pairs whose members are both present move to the members' current indices. Pairs with an absent member are kept, unused, and come back when that member does. A new member starts with empty counts. A version 2 row held one table for both directions of two hosts. With two members it seeds both directions, and with more members only its coefficients are restored. A version 1 row opens with empty counts. The page model file requires `ownership: "logistic"` on every host. The page waits are measured again on every boot.
+The experiment saved counts and coefficients in the page model's row as state version 3, keyed by member identity pairs rather than indices. On the next boot, pairs whose members were both present moved to the members' current indices. Pairs with an absent member were kept, unused, and returned when that member did. A new member started with empty counts. Version 2 held one table for both directions of two hosts. Version 1 opened with empty counts. Page waits were measured again on every boot.
 
-`node demos/fabric/placement-local.mjs <kernel.wasm> [members] [seconds]` boots a guest over local unix endpoints with learned placement and prints the nodes, the command line, `/proc/kwmove` and the placement statistics. All members run on one machine, so its page waits are local and say nothing about speed.
+#### The four historical arms
 
-#### Run the four arms
-
-Run `scripts/fabric-launch.mjs` once per arm with the same kernel, transport and commands. Each arm adds these fields to the trial spec:
-
-| Arm | Trial spec fields |
-| --- | --- |
-| Linux only | `"numa": true, "residencyAffinity": false` |
-| Fixed locality | `"numa": true, "residencyAffinity": true` |
-| Cost-based, cold | `"numa": true, "residencyAffinity": true, "placement": "learned"`, and a new `modelPath` |
-| Cost-based, restored | The same fields as the cold arm, with the `modelPath` file that the cold arm wrote |
-
-The cost-based arms use this form:
-
-```json
-{ "numa": true, "residencyAffinity": true, "placement": "learned",
-  "policy": { "predictor": "off", "compression": "lz4", "ownership": "logistic" },
-  "primary": { "modelPath": "/private/directory/placement.model" },
-  "phases": [], "commands": ["nproc", "cd /tmp/build && ./threads"] }
-```
-
-Keep `policy` identical across the four arms, because `ownership: "logistic"` changes paging by itself. Each string in `commands` runs in the guest as one timed phase. The result line of a phase carries the command's wall time, a SHA-256 of its output, both hosts' pager counters and the `/proc/kwmove` counters. In the cost-based arms the line also carries the placement statistics, the waits per member and the strata table. Compare `commandMs`, `waited` and `waitNs` across arms.
+Each trial used the same kernel, transport and commands for Linux alone, fixed locality, a cold cost-based model and a restored cost-based model. Each command ran in the guest as one timed phase. The result line carried wall time, a SHA-256 of its output, both hosts' pager counters and the `/proc/kwmove` counters. Cost-based lines also carried placement statistics, waits per member and the strata table. The comparison used `commandMs`, `waited` and `waitNs` across arms.
 
 ### Interrupt and profiler page placement
 
@@ -589,7 +558,7 @@ Chrome 159.0.8154.33 on the Apple Metal 3 hardware adapter ran the portable 91-w
 | 256 | 0.0069 | 0.5119 | 0.0181 | 0.6119 |
 | 4,096 | 0.0656 | 0.6444 | 0.2619 | 2.1700 |
 
-JavaScript was faster at every tested batch size on this adapter. Native Spark page faults use the CPU. WebGPU is available to clients that already use a GPU device. [Model](../../federation/ownership-model.mjs)
+JavaScript was faster at every tested batch size on this adapter. The WebGPU backend and adapter selector were removed for that reason; ownership models now run only on the CPU. [Model](../../federation/ownership-model.mjs)
 
 ### One Linux guest across two Sparks and a Mac
 

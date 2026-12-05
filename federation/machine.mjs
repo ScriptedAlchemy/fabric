@@ -77,7 +77,7 @@ export async function join(options = {}) {
   return host.joinFabric(options.kernel, options);
 }
 
-/** What this host can contribute: userfaultfd, LZ4, CUDA, Metal, RDMA, address limits. */
+/** What this host can contribute: userfaultfd, LZ4, Metal, RDMA, address limits. */
 export function capabilities(options) {
   return host.capabilities(options);
 }
