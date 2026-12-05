@@ -53,18 +53,14 @@ Register the runtime plugin `fabricDiscovery(onRemote)` to observe expose names 
 
 ```js
 const open = async name => (await federation.loadRemote(name + "/compute")).open(origin => credentials.get(origin));
-const [sparkA, sparkB, mac] = await Promise.all(["spark_a", "spark_b", "mac"].map(open));
-const local = await mac.run("uname", ["-m"], { hosts: 1 });
-const distributed = await sparkA.run("cat", ["/sys/devices/system/cpu/online"], {
-  cpus: 40, peers: [{ url: sparkB.url, cpus: 20 }],
-});
+const [sparkA, mac] = await Promise.all(["spark_a", "mac"].map(open));
+const local = await mac.run("uname", ["-m"]);
+const remote = await sparkA.run("cat", ["/sys/devices/system/cpu/online"], { cpus: 20 });
 ```
 
-Each physical provider has its own remote name, manifest, API origin and credential. The [discovery consumer](../fabric/discover.mjs) accepts a JSON registry mapping each name to `{ entry, origin, tokenFile }`. Passing `--each` starts a separate Linux guest on every provider. Passing `--batch` measures six independent SHA-256 guest jobs across the available hosts. Explicit selection sends the selected peer origins to the primary. The primary must implement authenticated `GET /v1/advert` and trust that origin before the client submits the job. Earlier servers can serve single-host jobs; explicit peer selection fails closed.
+Each physical provider has its own remote name, manifest, API origin and credential. The [discovery consumer](../fabric/discover.mjs) accepts a JSON registry mapping each name to `{ entry, origin, tokenFile }`. Passing `--each` starts a separate Linux guest on every provider. Passing `--batch` measures six independent SHA-256 guest jobs across the available hosts. Explicit selection names one provider. Passing `--auto` asks the compute pool to select one provider with enough capacity. Every provider implements authenticated `GET /v1/advert`.
 
 The three-provider trial ran a 20-vCPU guest independently on each physical machine. The separate coherent-guest trial used two preconfigured Spark endpoints, negotiated both RDMA channels and booted Linux with CPUs 0–39 and 2 GiB of configured RAM. That run predates explicit per-job peer selection. A three-provider guest has also run across both Sparks and the wired Mac. Linux brought CPUs 0–2 online, and three pinned threads incremented one heap counter to 3,072. With one idle task per 64 KiB fabric page, the same three providers offered 20 cores each. A 2 GiB guest reported CPUs 0–59 and released every provider after the shell command. [60-vCPU run](../cluster/results/mixed-sixty.json)
-
-A running service can admit a new compute provider into a named slot declared at boot. The provider starts the reserved vCPUs and joins the existing guest memory. To relocate the service, save with `vm.snapshot({ stop: true })` and resume with the same kernel, guest CPU count, RAM size and compatible disks. The destination may place the guest’s online vCPUs on different hosts. [CPU admission and reservations](../../README.md#boot-more-than-16-vcpus)
 
 Six independent unmodified guest commands each hashed 64 MiB. Alternating one Spark, all three providers twice, and one Spark again gave 14.39 seconds mean on Spark A and 5.08 seconds across both Sparks and the wired Mac. Each physical host finished two jobs in each three-provider run. Inputs were generated inside each guest; this measures compute placement for independent jobs with small inputs and outputs. [Trial results](../cluster/results/physical-batch.csv).
 

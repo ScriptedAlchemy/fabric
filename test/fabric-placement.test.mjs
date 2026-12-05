@@ -8,8 +8,8 @@ test("independent work stays on eligible single hosts and is never replayed afte
   function provider(name, cores, active = 0) {
     return { url: "https://" + name, async capabilities() {
       return { active, limits: { concurrency: 1, oneHostCpus: cores, maxMemoryMiB: 512 } };
-    }, async run(command, args, options) {
-      calls.push([name, command, options.hosts]);
+    }, async run(command) {
+      calls.push([name, command]);
       if (command === "lost") throw Object.assign(new Error("lost"), { name: "ProviderDisconnected" });
       return name;
     } };
@@ -20,7 +20,7 @@ test("independent work stays on eligible single hosts and is never replayed afte
   assert.deepEqual(result.map(r => r.status), ["fulfilled", "rejected", "fulfilled", "rejected"]);
   assert.equal(result[0].value, "wide");
   assert.equal(calls.filter(c => c[1] === "lost").length, 1);
-  assert.ok(calls.every(([host, , hosts]) => host !== "busy" && hosts === 1));
+  assert.ok(calls.every(([host]) => host !== "busy"));
 });
 
 test("independent guests overlap within the remaining CPU and slot budgets", async () => {
@@ -65,28 +65,15 @@ test("a healthy provider completes work while another provider is still being di
   assert.deepEqual(await runIndependent([slow, fast], [{ command: "true" }]), [{ status: "fulfilled", value: "true" }]);
 });
 
-test("explicit peers require primary admission and serialize only the selected physical origin", async () => {
+test("provider client sends one job and rejects unsupported options before submitting", async () => {
   const requests = [];
-  const api = connect("https://primary", { token: "primary-token", fetch: async (url, init) => {
-    requests.push([url.pathname, init]);
-    if (url.pathname === "/v1/advert") return Response.json({ api: 1, trustedPeers: ["https://secondary"] });
-    return new Response(JSON.stringify({ type: "result", result: { exitCode: 0 } }) + "\n");
+  const api = connect("https://compute", { token: "provider-token", fetch: async (url, init) => {
+    requests.push({ path: url.pathname, method: init.method, redirect: init.redirect, body: JSON.parse(init.body) });
+    return new Response('{"type":"accepted","id":"job"}\n{"type":"result","result":{"exitCode":0}}\n');
   } });
-  const secondary = connect("https://secondary", { token: "secondary-token" });
-  await api.run("true", [], { peers: [secondary] });
-  const posted = JSON.parse(requests.at(-1)[1].body);
-  assert.equal(posted.hosts, 2);
-  assert.deepEqual(posted.peers, [{ provider: "https://secondary" }]);
-  assert.ok(!JSON.stringify(posted).includes("token"));
-  const posts = () => requests.filter(([path]) => path === "/v1/runs").length;
-  await assert.rejects(api.run("true", [], { peers: ["https://other"] }), { name: "PeerNotTrusted" });
-  await assert.rejects(api.run("true", [], { peers: [secondary, "https://third"] }), { capability: "topology" });
-  await assert.rejects(api.run("true", [], { cpus: 3, peers: [{ url: secondary.url, cpus: 2 }] }),
-    { capability: "peerCpuGrants" });
-  assert.equal(posts(), 1);
-  const old = connect("https://old", { token: "x", fetch: async url => {
-    assert.equal(url.pathname, "/v1/advert");
-    return new Response(null, { status: 404 });
-  } });
-  await assert.rejects(old.run("true", [], { peers: [secondary] }), { status: 404 });
+  await assert.rejects(api.run("true", [], { reserve: [] }), TypeError);
+  assert.deepEqual(requests, []);
+  assert.equal((await api.run("true", [], { cpus: 2 })).provider.id, "job");
+  assert.deepEqual(requests, [{ path: "/v1/runs", method: "POST", redirect: "error",
+    body: { command: "true", args: [], cpus: 2 } }]);
 });

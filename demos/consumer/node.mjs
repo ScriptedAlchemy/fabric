@@ -1,6 +1,6 @@
 // The same consumer in Node, with the standard runtime and a disk or HTTP remote.
 //   node demos/consumer/node.mjs [dist/node/mf-manifest.json | http://.../node/mf-manifest.json]
-//   FABRIC_PROVIDER=https://host:7700 FABRIC_TOKEN=... FABRIC_HOSTS=2 node demos/consumer/node.mjs
+//   FABRIC_PROVIDER=https://host:7700 FABRIC_TOKEN=... node demos/consumer/node.mjs
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createInstance } from "@module-federation/enhanced/runtime";
@@ -19,9 +19,9 @@ const report = ({ stdout, exitCode, placement, timing, provider }) => console.lo
 report(await run(...command, { cpus: 2 }));
 
 // There: an execution provider that accepts work, when one is configured.
-const { FABRIC_PROVIDER: url, FABRIC_TOKEN: token, FABRIC_HOSTS: hosts = "1" } = process.env;
+const { FABRIC_PROVIDER: url, FABRIC_TOKEN: token } = process.env;
 if (url && token) {
   const provider = connect(url, { token });
-  report(await provider.run(...command, { hosts: Number(hosts), cpus: 2 * Number(hosts), memoryMiB: 512,
+  report(await provider.run(...command, { cpus: 2, memoryMiB: 512,
     onEvent: event => console.error(`[provider] ${event.type}`) }));
 }

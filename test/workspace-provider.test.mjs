@@ -54,7 +54,7 @@ test("workspace provider advertises its mounts and runs a command with streamed 
     console.error(process.env.JOB_VALUE);
     process.exitCode = 7;
   `], {
-    hosts: 1, cwd: "/workspace/project/nested", input: Buffer.from([0, 255, 7]), env: { JOB_VALUE: "démo" },
+    cwd: "/workspace/project/nested", input: Buffer.from([0, 255, 7]), env: { JOB_VALUE: "démo" },
     onEvent(event) { if (event.type === "output") output[event.stream] += event.data; },
   });
   assert.equal(result.exitCode, 7);
@@ -66,13 +66,13 @@ test("workspace provider advertises its mounts and runs a command with streamed 
 test("workspace provider rejects unmounted roots, cwd escapes and user switches", posix, async t => {
   const { client, workspace, directory } = await fixture(t);
   await symlink(directory, join(workspace, "outside"));
-  const run = (cwd, options) => client.run("true", [], { hosts: 1, cwd, ...options });
+  const run = (cwd, options) => client.run("true", [], { cwd, ...options });
   await assert.rejects(run(undefined), /No configured workspace/);
   await assert.rejects(run("/workspace/missing"), /No configured workspace/);
   await assert.rejects(run("/workspace/project/.."), /outside workspace project/);
   await assert.rejects(run("/workspace/project/outside"), /outside workspace project/);
-  await assert.rejects(run("/workspace/project", { user: "root" }), /member's configured user/);
-  await assert.rejects(client.run("/does-not-exist", [], { hosts: 1, cwd: "/workspace/project" }), { code: "ENOENT" });
+  await assert.rejects(run("/workspace/project", { user: "root" }), /provider's configured user/);
+  await assert.rejects(client.run("/does-not-exist", [], { cwd: "/workspace/project" }), { code: "ENOENT" });
 });
 
 test("disconnect terminates the running job and its descendants before releasing capacity", { ...posix, timeout: 5000 }, async t => {
@@ -91,7 +91,7 @@ test("disconnect terminates the running job and its descendants before releasing
   let stdout = "";
   try {
     await assert.rejects(client.run(process.execPath, ["-e", parent], {
-      hosts: 1, cwd: "/workspace/project", signal: controller.signal,
+      cwd: "/workspace/project", signal: controller.signal,
       onEvent(event) {
         if (event.type !== "output" || event.stream !== "stdout") return;
         stdout += event.data;
@@ -103,7 +103,7 @@ test("disconnect terminates the running job and its descendants before releasing
   while (server.active.size) await delay(10, undefined, { signal: deadline });
   assert.equal(await readFile(join(workspace, "term"), "utf8"), "received");
   const result = await client.run(process.execPath, ["-e", "process.kill(process.pid, 'SIGTERM')"], {
-    hosts: 1, cwd: "/workspace/project",
+    cwd: "/workspace/project",
   });
   assert.equal(result.exitCode, 143);
   assert.equal(result.signal, "SIGTERM");

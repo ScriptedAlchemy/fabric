@@ -76,8 +76,8 @@ export async function createWorkspaceServer({ token, name = hostname(), workspac
     token, tls, host: { name, cores: cpus }, limits: { maxCpus: cpus, concurrency, maxSeconds },
     capabilities: async () => ({ backend: "workspace", host: name, workspaces: [...roots.keys()] }),
     async startJob(job, { signal, onEvent }) {
-      if (job.hosts !== 1 || job.user !== undefined) {
-        throw new TypeError("Workspace commands run on one member as the member's configured user");
+      if (job.user !== undefined) {
+        throw new TypeError("Workspace commands run as the provider's configured user");
       }
       const [, workspace, suffix = ""] = workspacePath.exec(job.cwd ?? "") ?? [];
       const root = roots.get(workspace);

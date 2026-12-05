@@ -1,8 +1,7 @@
 import { remoteSnapshotInfo } from "./discovery.mjs";
-import { admissionCapacityRefusal, poolRdmaDefaults, submissionGuard } from "./fabric/client.mjs";
+import { admissionCapacityRefusal, submissionGuard } from "./fabric/client.mjs";
 import { FabricUnavailableError } from "./fabric/errors.mjs";
-import { followReservedSlots } from "./fabric/pool-membership.mjs";
-import { directRdmaPair, pairLinks } from "./fabric/pair-links.mjs";
+import { checkRunOptions } from "./fabric/job-options.mjs";
 import { selectProviders } from "./fabric/select-providers.mjs";
 
 // Federation module loading cannot be cancelled. Stop waiting for a late manifest
@@ -20,7 +19,7 @@ function untilAbort(start, signal) {
 export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 5000 }) {
   if (typeof credentialFor !== "function") throw new TypeError("A compute pool needs a credential resolver");
   if (!Number.isSafeInteger(probeTimeoutMs) || probeTimeoutMs < 1) throw new RangeError("probeTimeoutMs must be a positive integer");
-  const members = new Map(), withdrawnFrom = new Map(), listeners = new Set();
+  const members = new Map(), withdrawnFrom = new Map();
   const plugin = {
     name: "unkernel_compute_pool",
     registerRemote({ remote, origin }) {
@@ -28,7 +27,6 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
       withdrawnFrom.delete(remote.name);
       members.set(remote.name, { name: remote.name, entry: remote.entry, runtime: origin, lifetime: new AbortController() });
       previous?.lifetime.abort();
-      for (const refresh of listeners) refresh();
     },
     afterLoadSnapshot(args) {
       const { name, entry, exposes } = remoteSnapshotInfo(args);
@@ -86,7 +84,7 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
           if (!current(offer)) continue;
           offers.push(offer);
           if (finished && !winner && advert?.freeCores >= options.cpus) {
-            try { winner = selectProviders([offer], { ...options, hosts: 1 }); }
+            try { winner = selectProviders([offer], options); }
             catch (error) { if (error.capability !== "placement") throw error; }
             if (winner) finished.abort();
           }
@@ -115,7 +113,10 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
 
   return {
     plugin,
-    async plan(options) { return (await plan(options)).map(({ member, ...offer }) => offer); },
+    async plan(options) {
+      const { member, ...offer } = await plan(options);
+      return [offer];
+    },
     remove(name) {
       const member = members.get(name);
       if (!members.delete(name)) return false;
@@ -131,59 +132,37 @@ export function createComputePool({ runtime, credentialFor, probeTimeoutMs = 500
       return true;
     },
     async run(command, args = [], options = {}) {
-      if (options.peers !== undefined) throw new TypeError("Use provider.run to select peers explicitly");
-      const excluded = new Set(), tried = new Set();
+      checkRunOptions(options);
+      const excluded = new Set();
       const budget = Math.max(1, members.size);
-      const firstFit = options.reserve === undefined && options.policy?.placement === undefined && Number.isSafeInteger(options.cpus) && options.cpus > 0 &&
-        (options.hosts === undefined || options.hosts === "auto" || options.hosts === 1);
+      const firstFit = Number.isSafeInteger(options.cpus) && options.cpus > 0;
       let refusal;
       for (let attempt = 0; attempt < budget; attempt++) {
-        let layout;
-        try { layout = await plan(options, excluded, firstFit); }
+        let offer;
+        try { offer = await plan(options, excluded, firstFit); }
         catch (error) {
           options.signal?.throwIfAborted();
           if (refusal && error.capability === "placement") throw refusal;
           throw error;
         }
-        options.signal?.throwIfAborted();
-        const key = JSON.stringify(layout.map(({ origin, cpus }) => [origin, cpus]));
-        if (tried.has(key)) throw refusal;
-        tried.add(key);
-        const [primary, ...rest] = layout;
-        const peers = rest.map(({ provider, cpus }) =>
-          options.cpus !== undefined && primary.advert.peerCpuGrants ? { url: provider.url, cpus } : provider);
-        const withdrawn = new FabricUnavailableError("placement", "a selected provider was withdrawn before submission");
+        const withdrawn = new FabricUnavailableError("placement", "the selected provider was withdrawn before submission");
         const guard = {
-          signal: AbortSignal.any([...layout.map(({ member }) => member.lifetime.signal), ...(options.signal ? [options.signal] : [])]),
           check() {
             options.signal?.throwIfAborted();
-            if (!layout.every(current)) throw withdrawn;
+            if (!current(offer)) throw withdrawn;
           },
         };
-        const membership = options.reserve && followReservedSlots({ layout, ...options, listeners, current,
-          discover: async (signal, used) => (await discover({ signal }, used)).offers });
-        const direct = peers.length === 1 && !options.reserve && options.policy === undefined &&
-          directRdmaPair(pairLinks(primary.advert.links, rest[0].advert.links));
         try {
           guard.check();
-          return await primary.provider.run(command, args, { ...options, hosts: layout.length,
-            ...(peers.length && { peers }),
-            ...(direct && { [poolRdmaDefaults]: true }), ...(membership && { onEvent: membership.event }), [submissionGuard]: guard });
+          return await offer.provider.run(command, args, { ...options, [submissionGuard]: guard });
         } catch (error) {
           options.signal?.throwIfAborted();
-          if (error === withdrawn) {
-            tried.delete(key);
-            refusal = error;
-            continue;
+          if (error !== withdrawn) {
+            if (error?.[admissionCapacityRefusal] !== "primary") throw error;
+            excluded.add(offer.origin);
           }
-          if (error?.[admissionCapacityRefusal] === "primary") excluded.add(primary.origin);
-          else if (error?.[admissionCapacityRefusal] === "secondary" && rest.length) {
-            const peer = rest.length === 1 ? rest[0] : rest.find(p => p.origin === error.refusedProvider);
-            // Older primaries omit the refusing peer. Reprobe the group and require a different layout.
-            if (peer) excluded.add(peer.origin);
-          } else throw error;
           refusal = error;
-        } finally { membership?.close(); }
+        }
       }
       throw refusal;
     },

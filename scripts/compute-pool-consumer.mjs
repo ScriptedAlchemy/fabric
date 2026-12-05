@@ -10,7 +10,7 @@ export async function exerciseComputePool(remotes, type, plugins = []) {
   const runtime = createInstance({ name: "pool_smoke_" + type, plugins: [...plugins, pool.plugin] });
   const [small, large] = remotes;
   const register = remote => runtime.registerRemotes([{ name: remote.name, entry: remote.entry, type }]);
-  const options = cpus => ({ cpus, memoryMiB: 128, hosts: "auto" });
+  const options = cpus => ({ cpus, memoryMiB: 128 });
   const plan = async cpus => (await pool.plan(options(cpus))).map(({ name, origin, cpus }) => ({ name, origin, cpus }));
   const run = async cpus => {
     const result = await pool.run("cat", ["/sys/devices/system/cpu/online"], options(cpus));

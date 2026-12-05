@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { fabricDiscovery } from "../../federation/discovery.mjs";
-import { checkSparkRanges, isSparkPair, sparkCpus, sparkHostTrialCpus, sparkTrialShape } from "./spark-cpus.mjs";
+import { isSparkPair, sparkCpus, sparkHostTrialCpus } from "./spark-cpus.mjs";
 import { nodeRemotes } from "../../federation/node-remotes.mjs";
 
 const [registryFile, ...selection] = process.argv.slice(2);
@@ -31,54 +31,32 @@ for (const { name } of automatic ? [] : remotes) {
   machines.set(name, provider);
   identities.set(name, { name, host: status.host, platform: status.platform, hardwareModel: status.capabilities.hardwareModel });
   console.log(JSON.stringify({ name, host: status.host, hostCores: status.limits.hostCores,
-    hostMemoryMiB: status.capabilities.memoryMiB, pager: status.capabilities.coherentPaging ?? status.capabilities.userfaultfd, rdma: status.capabilities.rdma }));
+    hostMemoryMiB: status.capabilities.memoryMiB }));
 }
 const cpuRequest = process.env.FABRIC_TRIAL_CPUS ? { cpus: Number(process.env.FABRIC_TRIAL_CPUS) } : {};
-async function run(names, hosts = names.length, independentSpark = false) {
-  const clients = names.map(name => {
-    if (!machines.has(name)) throw new Error("Unknown machine " + name);
-    return machines.get(name);
-  });
-  const [primary, ...peers] = clients;
-  if (peers.length && typeof primary.advert !== "function") throw new Error("Rebuild the primary remote with explicit peer selection support");
-  const requested = { ...cpuRequest };
-  if (process.env.FABRIC_TRIAL_PHASES === "1") requested.policy = { ...requested.policy, measurePhases: true };
-  const layout = pool && await pool.plan({ ...requested, hosts });
-  const sparkPair = isSparkPair(layout ? layout.map(({ advert, name }) => ({ ...advert, name })) : names.map(name => identities.get(name)));
-  if (layout) {
-    // Freeze this trial's membership before applying hardware-specific limits.
-    if (layout.length === 2) {
-      for (const { name } of remotes) if (!layout.some(offer => offer.name === name)) pool.remove(name);
-    }
-    hosts = layout.length;
-  }
-  if (independentSpark) requested.cpus = sparkHostTrialCpus(requested.cpus);
-  if (sparkPair) requested.cpus = sparkTrialShape(requested).cpus;
-  const options = { ...requested, hosts, ...(peers.length && { peers: sparkPair ? [{ url: peers[0].url, cpus: sparkCpus }] : peers }) };
-  if (sparkPair && pool) {
-    const planned = await pool.plan(options);
-    assert.deepEqual(planned.map(p => p.cpus), [20, 20], "Need 20 available cores on each Spark");
-  }
+async function run(name, independentSpark = false) {
+  const runner = pool || machines.get(name);
+  if (!runner) throw new Error("Unknown machine " + name);
+  const options = independentSpark ? { cpus: sparkHostTrialCpus(cpuRequest.cpus) } : cpuRequest;
   const script = process.env.FABRIC_TRIAL_SCRIPT;
-  const runner = pool || primary;
-  const expected = sparkPair ? "0-39" : independentSpark ? "0-19" : undefined;
+  const expected = independentSpark ? "0-19" : undefined;
   const guard = expected ? `test "$(cat /sys/devices/system/cpu/online)" = ${expected} || { echo "Expected guest CPUs ${expected}" >&2; exit 1; }\n` : "";
   const result = script
     ? await runner.run("sh", ["-ec", guard + "cat /sys/devices/system/cpu/online\n" + await readFile(script, "utf8")], options)
     : await runner.run("cat", ["/sys/devices/system/cpu/online"], options);
-  if (result.exitCode !== 0 || (hosts !== "auto" && result.placement.hosts.length !== hosts)) throw new Error("Guest trial failed or returned an unexpected placement: " + (result.stderr ?? ""));
+  if (result.exitCode !== 0 || result.placement.hosts.length !== 1) throw new Error("Guest trial failed or returned an unexpected placement: " + (result.stderr ?? ""));
   const [online, ...output] = result.stdout.trim().split("\n");
   if (expected) {
     assert.equal(online, expected);
     assert.equal(result.placement.guest.online, expected);
   }
-  if (sparkPair) checkSparkRanges(...result.placement.hosts.map(host => host.cpus));
   const selected = pool ? result.placement.decision.providers.map(({ provider }) =>
-    Object.keys(registry).find(name => registry[name].origin === provider)) : names;
-  console.log(JSON.stringify({ selected, online, ...(script && { output }), placement: result.placement, timing: result.timing, fabric: result.fabric }));
+    Object.keys(registry).find(name => registry[name].origin === provider)) : [name];
+  console.log(JSON.stringify({ selected, online, ...(script && { output }), placement: result.placement, timing: result.timing }));
 }
 if (automatic) {
-  await run([], selection[1] === undefined ? "auto" : Number(selection[1]));
+  if (selection.length !== 1) throw new Error("--auto selects one available provider");
+  await run();
 } else if (selection[0] === "--batch") {
   const { runIndependent } = await federation.loadRemote(remotes[0].name + "/machine");
   const chosen = selection.length > 1 ? selection.slice(1) : [...machines.keys()];
@@ -104,7 +82,8 @@ if (automatic) {
   console.log(JSON.stringify({ selected: chosen, jobs: count, wallMs: Math.round(performance.now() - start), placements }));
 } else if (selection.length === 1 && selection[0] === "--each") {
   const sparkPair = isSparkPair([...identities.values()]);
-  await Promise.all(remotes.map(({ name }) => run([name], 1, sparkPair)));
+  await Promise.all(remotes.map(({ name }) => run(name, sparkPair)));
 } else if (selection.length) {
-  await run(selection);
+  if (selection.length !== 1) throw new Error("Select one provider, --auto, --each or --batch");
+  await run(selection[0]);
 }

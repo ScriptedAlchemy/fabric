@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { createServer } from "node:http";
 import test from "node:test";
 import { connect } from "../federation/fabric/client.mjs";
 import { createComputeServer } from "../federation/fabric/provider-http.mjs";
@@ -48,7 +47,7 @@ function setup(resolveToken = () => testToken) {
   };
   function add(name, freeCores, exposes = ["compute"]) {
     const data = { exposes, entry: "https://" + name + "/mf-manifest.json", advert: async () => ({
-      api: 1, kernel: { cpuLimit: 256 }, roles: ["primary"], freeCores, maxGuestMemoryMiB: 2048,
+      api: 1, kernel: { cpuLimit: 256 }, freeCores, maxGuestMemoryMiB: 2048,
     }) };
     entries.set(name, data);
     const remote = { name, entry: data.entry };
@@ -70,7 +69,7 @@ test("automatic placement sees new manifests, refreshes capacity and submits a c
   big.advert = async () => { throw new Error("Provider offline"); };
   assert.equal(await pool.run("uname", []), "small");
   assert.deepEqual(calls.map(x => x.name), ["small", "big", "big", "small"]);
-  assert.ok(calls.every(x => x.options.hosts === 1 && !x.options.peers));
+  assert.deepEqual(calls.map(call => call.options.cpus), [undefined, 12, 12, undefined]);
 });
 
 test("withdrawal during advert lookup applies before dispatch and re-registration restores membership", async () => {
@@ -111,7 +110,7 @@ test("a pool can attach to an existing Federation runtime and discover its regis
       this.options.plugins[0].afterLoadSnapshot({ host: this, moduleInfo: registered, remoteSnapshot: { modules: [{ moduleName: "compute" }] } });
     },
     async loadRemote() { return { open: async () => ({ url: "https://existing", advert: async () => ({
-      api: 1, freeCores: 8, maxGuestMemoryMiB: 2048, roles: ["primary"], kernel: { cpuLimit: 16 },
+      api: 1, freeCores: 8, maxGuestMemoryMiB: 2048, kernel: { cpuLimit: 16 },
     }) }) }; },
   };
   const options = { runtime, credentialFor: () => "key" };
@@ -195,82 +194,6 @@ test("a structured capacity error in the accepted stream or an unauthorized run 
   }
 });
 
-function wireGroup(add, names, fetcher) {
-  for (const [i, name] of names.entries()) {
-    const member = add(name, 1);
-    member.url = "https://" + name;
-    member.advert = async () => ({
-      api: 1, memberGroups: true, peerCpuGrants: true, freeCores: 1, maxGuestMemoryMiB: 128,
-      kernel: { cpuLimit: 3, digest: "match" }, roles: i === 0 ? ["primary", "secondary"] : ["secondary"],
-      trustedPeers: (i === 0 ? names.slice(1) : ["leader"]).map(peer => "https://" + peer),
-      links: [{ kind: "tcp", address: "10.0.1." + (i + 1), prefix: 24 }],
-    });
-    member.fetch = (url, init) => fetcher(name, member, url, init);
-  }
-}
-
-test("only an unconfigured pair with reciprocal direct RDMA offers requests pool defaults", async () => {
-  const { pool, add } = setup(), posts = [];
-  let direct = true;
-  wireGroup(add, ["leader", "b", "c"], async (name, member, url, init) => {
-    if (url.pathname === "/v1/advert") {
-      const advert = await member.advert();
-      advert.links = advert.links.map(link => ({ ...link, kind: "rdma", device: "test", port: 1, gidIndex: 0,
-        direct: name === "leader" || direct }));
-      return Response.json(advert);
-    }
-    posts.push(JSON.parse(init.body));
-    return new Response('{"type":"result","result":{"exitCode":0}}\n');
-  });
-  for (const options of [{ cpus: 1 }, { cpus: 2 }, { hosts: 3, cpus: 3 }, { cpus: 2, policy: {} },
-    { cpus: 2, policy: { holdUs: 0 } }, { cpus: 2, policy: { compression: "off" } }]) {
-    await pool.run("true", [], options);
-  }
-  direct = false;
-  await pool.run("true", [], { cpus: 2 });
-  assert.deepEqual(posts.map(p => !!p.poolDefaults), [false, true, false, false, false, false, false]);
-  assert.deepEqual(posts.slice(3, 6).map(p => p.policy), [{}, { holdUs: 0 }, { compression: "off" }]);
-});
-
-test("a refusing group member is replaced while the primary and healthy peer are retained", async () => {
-  const { pool, add } = setup();
-  const posts = [];
-  let reportOrigin = true;
-  wireGroup(add, ["leader", "a", "b", "c"], async (name, member, url, init) => {
-    if (url.pathname === "/v1/advert") return Response.json(await member.advert());
-    assert.equal(name, "leader");
-    const { peers } = JSON.parse(init.body);
-    posts.push(peers.map(p => p.provider));
-    if (peers.some(p => p.provider === "https://b")) {
-      return Response.json({ ...(reportOrigin && { refusedProvider: "https://b" }),
-        error: { name: "InsufficientCores", refusedProvider: "https://a" } }, { status: 422 });
-    }
-    return new Response('{"type":"result","result":{"exitCode":0}}\n');
-  });
-  const options = { hosts: 3, cpus: 3, memoryMiB: 128 };
-  assert.equal((await pool.run("example", [], options)).exitCode, 0);
-  assert.deepEqual(posts, [["https://a", "https://b"], ["https://a", "https://c"]]);
-  reportOrigin = false;
-  posts.length = 0;
-  await assert.rejects(pool.run("example", [], options), { name: "InsufficientCores", status: 422 });
-  assert.deepEqual(posts, [["https://a", "https://b"]]);
-});
-
-test("a primary attributes a lease refusal to the server that answered", async t => {
-  const unrelated = "http://other.invalid";
-  const peer = await listen(t, createServer((request, response) => {
-    assert.equal(request.url, "/v1/leases");
-    response.writeHead(409, { "content-type": "application/json" }).end(JSON.stringify({
-      error: { name: "Busy", message: "no slot", refusedProvider: unrelated },
-    }));
-  }));
-  const primary = await listen(t, createComputeServer({ token: testToken, trustedPeers: [peer],
-    peerKey: Buffer.alloc(32, 9), limits: { maxCpus: 2 }, host: { capabilities: { coherentPaging: { available: true } } },
-    capabilities: async () => ({}), startJob: () => assert.fail("started a guest without its peer") }));
-  await assert.rejects(connect(primary, { token: testToken }).run("example", [], { cpus: 2, peers: [peer] }),
-    { name: "Busy", status: 409, refusedProvider: peer });
-});
-
 test("a fixed single-host fit dispatches while other adverts are pending and leaves queued providers untouched", async () => {
   const { pool, add, calls, credentials } = setup();
   const advertStarted = Promise.withResolvers(), openStarted = Promise.withResolvers(), release = Promise.withResolvers();
@@ -308,7 +231,7 @@ test("deterministic planning and omitted CPU demand consider late offers", async
   const { pool, add } = setup();
   const fast = add("z", 4), slow = add("a", 8);
   const small = await fast.advert(), large = await slow.advert();
-  for (const operation of [() => pool.plan({ hosts: 1, cpus: 2 }), () => pool.run("uname")]) {
+  for (const operation of [() => pool.plan({ cpus: 2 }), () => pool.run("uname")]) {
     const started = Promise.withResolvers(), release = Promise.withResolvers();
     fast.advert = () => { started.resolve(); return small; };
     slow.advert = () => release.promise;
@@ -334,7 +257,7 @@ test("withdrawing the winning member as the other probes cancel reselects before
       listening.resolve();
     });
   };
-  assert.equal(await pool.run("uname", [], { cpus: 2, hosts: 1 }), "fallback");
+  assert.equal(await pool.run("uname", [], { cpus: 2 }), "fallback");
   assert.deepEqual(calls.map(call => call.name), ["fallback"]);
 });
 
@@ -384,115 +307,36 @@ test("an old registration cannot receive a pending credential after it is replac
   }
 });
 
-test("withdrawal during group preflight replans before POST and withdrawal after acceptance leaves the guest running", async () => {
+test("withdrawing a provider after acceptance leaves its job running", async () => {
   const { pool, add } = setup();
-  const checking = Promise.withResolvers(), release = Promise.withResolvers(), accepted = Promise.withResolvers();
-  const posts = [];
+  const accepted = Promise.withResolvers();
   const caller = new AbortController();
-  let adverts = 0, stream, submittedSignal;
-  wireGroup(add, ["leader", "a", "b"], async (name, member, url, init) => {
-    if (url.pathname === "/v1/advert") {
-      if (name === "leader" && ++adverts === 2) {
-        checking.resolve(init.signal);
-        await release.promise;
-      }
-      return Response.json(await member.advert());
-    }
-    posts.push(JSON.parse(init.body).peers.map(p => p.provider));
+  const remote = add("provider", 2);
+  remote.url = "https://provider";
+  let stream, submittedSignal;
+  remote.fetch = async (url, init) => {
+    if (url.pathname === "/v1/advert") return Response.json(await remote.advert());
     submittedSignal = init.signal;
     return new Response(new ReadableStream({ start(controller) {
       stream = controller;
       stream.enqueue(new TextEncoder().encode('{"type":"accepted","id":"job"}\n'));
     } }));
-  });
-  const job = pool.run("uname", [], { hosts: 2, cpus: 2, memoryMiB: 128, signal: caller.signal,
+  };
+  const job = pool.run("uname", [], { cpus: 2, memoryMiB: 128, signal: caller.signal,
     onEvent: event => { if (event.type === "accepted") accepted.resolve(); } });
-  const signal = await checking.promise;
-  assert.equal(pool.remove("a"), true);
-  assert.equal(signal.aborted, true);
-  release.resolve();
   await accepted.promise;
-  pool.remove("leader");
+  assert.ok(pool.remove("provider"));
   assert.equal(submittedSignal, caller.signal);
   assert.equal(submittedSignal.aborted, false);
   stream.enqueue(new TextEncoder().encode('{"type":"result","result":{"exitCode":0}}\n'));
   stream.close();
   assert.equal((await job).exitCode, 0);
-  assert.deepEqual(posts, [["https://b"]]);
 });
 
-test("NUMA and fixed residency select N-way providers and send the chosen policy", async () => {
-  const { pool, add } = setup();
-  const posts = [];
-  let fixed = true;
-  wireGroup(add, ["leader", "old", "b", "c"], async (name, member, url, init) => {
-    if (url.pathname === "/v1/advert") {
-      const advert = await member.advert();
-      advert.freeCores = 4;
-      if (fixed && name !== "old") advert.kernel.maxResidencyMembers = 4;
-      return Response.json(advert);
-    }
-    posts.push(JSON.parse(init.body));
-    return new Response('{"type":"result","result":{"exitCode":0}}\n');
-  });
-  const numa = { placement: "numa", measure: false };
-  assert.equal((await pool.plan({ cpus: 3 })).length, 1);
-  assert.equal((await pool.plan({ cpus: 3, policy: numa })).length, 2);
-  assert.equal((await pool.run("true", [], { hosts: 3, cpus: 3, policy: numa })).exitCode, 0);
-  assert.deepEqual(posts[0].policy, numa);
-  assert.deepEqual(posts[0].peers.map(p => p.provider), ["https://b", "https://c"]);
-  for (const options of [{ hosts: 1 }, { cpus: 1 }, { hosts: 257 }, { hosts: 9, memoryMiB: 128 }, { memoryMiB: 4097 }]) {
-    await assert.rejects(pool.run("true", [], { ...options, policy: numa }), RangeError);
-  }
-  const residency = { placement: "residency", measure: false };
-  assert.equal((await pool.run("true", [], { hosts: 3, cpus: 3, policy: residency })).exitCode, 0);
-  assert.deepEqual(posts[1].policy, residency);
-  assert.deepEqual(posts[1].peers, posts[0].peers);
-  fixed = false;
-  await assert.rejects(pool.run("true", [], { cpus: 3, policy: residency }), { capability: "residencyPlacement" });
-  assert.equal(posts.length, 2);
-});
-
-test("reserved pool slots admit a newly registered remote after Linux boots", async () => {
-  const { pool, add } = setup();
-  const id = "11111111-2222-4333-8444-555555555555";
-  const booted = Promise.withResolvers(), joined = Promise.withResolvers(), posts = [];
-  let stream;
-  const names = ["leader", "initial", "late"];
-  const publish = (name, index) => {
-    const member = add(name, 1);
-    member.url = "https://" + name;
-    const advert = { api: 1, memberGroups: true, peerCpuGrants: true, freeCores: 1, maxGuestMemoryMiB: 256,
-      kernel: { cpuLimit: 3, digest: "same", cpuHotplug: true, maxResidencyMembers: 3 },
-      roles: index === 0 ? ["primary", "secondary"] : ["secondary"],
-      trustedPeers: names.filter(n => n !== name).map(n => "https://" + n),
-      links: [{ kind: "tcp", address: "10.0.1." + (index + 1), prefix: 24 }] };
-    member.fetch = async (url, init) => {
-      if (url.pathname === "/v1/advert") return Response.json(advert);
-      const body = JSON.parse(init.body);
-      posts.push([name, url.pathname, body]);
-      if (url.pathname.endsWith("/members")) return Response.json({ online: "0-2" });
-      return new Response(new ReadableStream({ start(controller) {
-        stream = controller;
-        controller.enqueue(new TextEncoder().encode(JSON.stringify({ type: "accepted", id }) + '\n{"type":"booted"}\n'));
-      } }));
-    };
-  };
-  publish("leader", 0); publish("initial", 1);
-  const reserve = [{ slot: "expansion", cpus: 1 }];
-  const run = pool.run("sh", [], { cpus: 3, hosts: 2, memoryMiB: 128, reserve, onEvent(event) {
-    if (event.type === "booted") booted.resolve();
-    if (event.type === "member-online") joined.resolve(event);
-    if (event.type === "member-error") joined.reject(event.error);
-  } });
-  await booted.promise;
-  publish("late", 2);
-  assert.equal((await joined.promise).member.online, "0-2");
-  stream.enqueue(new TextEncoder().encode('{"type":"result","result":{"exitCode":0}}\n'));
-  stream.close();
-  assert.equal((await run).exitCode, 0);
-  assert.equal(posts.length, 2);
-  assert.deepEqual(posts[0][2].peers, [{ provider: "https://initial", cpus: 1 }]);
-  assert.deepEqual(posts[0][2].reserve, reserve);
-  assert.deepEqual(posts[1], ["leader", "/v1/runs/" + id + "/members", { slot: "expansion", provider: "https://late" }]);
+test("a job that cannot fit any one provider is never submitted", async () => {
+  const { pool, add, calls } = setup();
+  add("first", 2);
+  add("second", 2);
+  await assert.rejects(pool.run("true", [], { cpus: 3 }), { capability: "placement" });
+  assert.deepEqual(calls, []);
 });

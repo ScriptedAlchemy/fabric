@@ -23,7 +23,7 @@ test("logical paths route commands and their options to the workspace owner", as
   const calls = [];
   const output = [];
   const front = member("a", ["frontend"], async (command, args, options) => {
-    calls.push({ command, args, cwd: options.cwd, env: options.env, input: options.input, hosts: options.hosts });
+    calls.push({ command, args, cwd: options.cwd, env: options.env, input: options.input });
     options.onEvent({ type: "output", stream: "stdout", data: "done\n" });
     return { exitCode: 7 };
   });
@@ -43,11 +43,21 @@ test("logical paths route commands and their options to the workspace owner", as
     cwd: "/workspace/frontend/src",
     env: { NODE_ENV: "test" },
     input: "fixture",
-    hosts: 1,
   }]);
   assert.deepEqual(output.filter(event => event.type === "output"), [{ type: "output", stream: "stdout", data: "done\n" }]);
   await assert.rejects(async () => session.run("node", [], { cwd: "/workspace/missing" }));
   assert.equal(calls.length, 1);
+});
+
+test("workspace session rejects provider negotiation options before submitting", async () => {
+  const calls = [];
+  const session = await openWorkspace([
+    member("a", ["frontend"], async () => { calls.push("submitted"); return { exitCode: 0 }; }),
+  ]);
+  for (const options of [{ hosts: 2 }, { peers: [] }, { reserve: [] }, { policy: {} }]) {
+    await assert.rejects(session.run("true", [], { cwd: "/workspace/frontend", ...options }), TypeError);
+  }
+  assert.deepEqual(calls, []);
 });
 
 test("session discovery rejects duplicate writable workspace ownership", async () => {

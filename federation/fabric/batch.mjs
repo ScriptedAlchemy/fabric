@@ -1,13 +1,11 @@
+import { checkRunOptions } from "./job-options.mjs";
+
 /** Schedule independent commands at guest boundaries. A running guest keeps its memory on its provider. */
 export async function runIndependent(providers, jobs, { signal } = {}) {
   if (!jobs.length) return [];
   const origins = new Set(providers.map(p => new URL(p.url).origin));
   if (origins.size !== providers.length) throw new TypeError("Select each physical provider once");
-  for (const job of jobs) {
-    if (job.options?.peers !== undefined || (job.options?.hosts !== undefined && job.options.hosts !== 1)) {
-      throw new TypeError("An independent command needs a single host");
-    }
-  }
+  for (const job of jobs) checkRunOptions(job.options ?? {});
   signal?.throwIfAborted();
   const queue = jobs.map((job, index) => {
     const cpus = job.options?.cpus;
@@ -29,7 +27,7 @@ export async function runIndependent(providers, jobs, { signal } = {}) {
       running++;
       try {
         const jobSignal = signal && job.options?.signal ? AbortSignal.any([signal, job.options.signal]) : signal ?? job.options?.signal;
-        const value = await provider.run(job.command, job.args, { ...job.options, hosts: 1, signal: jobSignal });
+        const value = await provider.run(job.command, job.args, { ...job.options, signal: jobSignal });
         results[index] = { status: "fulfilled", value };
       } catch (reason) {
         results[index] = { status: "rejected", reason };

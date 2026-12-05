@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { registerHooks } from "node:module";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -19,56 +18,26 @@ import { checkSharedFilesystem } from "./filesystem-smoke.mjs";
 if (process.argv[2] === "session") await import("./fabric-serve.mjs");
 
 async function checkProvider(federation, machine, manifest) {
-  const { serve, planPlacement, validateJob } = await federation.loadRemote("unkernel_remote/provider");
-  assert.equal(typeof planPlacement, "function");
+  const { serve, validateJob } = await federation.loadRemote("unkernel_remote/provider");
   assert.equal(typeof validateJob, "function");
   const token = "federation-smoke-token";
-  const peerKey = Buffer.alloc(32, 42).toString("base64");
-  const socket = createServer().listen(0, "127.0.0.1");
-  await once(socket, "listening");
-  const { port } = socket.address();
-  await socket[Symbol.asyncDispose]();
-  const origin = `http://127.0.0.1:${port}`;
-  const secondary = await serve({ remote: manifest, listen: { host: "127.0.0.1", port: 0 },
-    token: "secondary-smoke-token", peerKey, trustedPeers: [origin], coordinationPort: 0 });
-  const peer = `http://127.0.0.1:${secondary.address.port}`;
-  let provider;
+  const provider = await serve({ remote: manifest, listen: { host: "127.0.0.1", port: 0 }, token });
+  const origin = `http://127.0.0.1:${provider.address.port}`;
   try {
-    provider = await serve({ remote: manifest, listen: { host: "127.0.0.1", port },
-      token, peerKey, trustedPeers: [peer], coordinationPort: 0 });
-    const readAdvert = async (url, bearer = token) => {
-      const response = await fetch(`${url}/v1/advert`, { headers: { authorization: `Bearer ${bearer}` } });
-      assert.equal(response.status, 200);
-      return response.json();
-    };
-    const [localAdvert, peerAdvert] = await Promise.all([readAdvert(origin), readAdvert(peer, "secondary-smoke-token")]);
-    assert.equal(localAdvert.api, 1);
-    assert.deepEqual(localAdvert.trustedPeers, [peer]);
-    assert.deepEqual(peerAdvert.trustedPeers, [origin]);
-    assert.deepEqual(localAdvert.kernel, peerAdvert.kernel);
-    assert.match(localAdvert.kernel.digest, /^sha256:[a-f0-9]{64}$/);
-    assert.ok(localAdvert.roles.includes("primary"));
-    assert.equal(localAdvert.active, 0);
-    assert.equal(peerAdvert.active, 0);
+    await assert.rejects(machine.connect(origin, { token: "invalid" }).advert(), { status: 401 });
     const client = machine.connect(origin, { token });
-    const result = await client.run("sh", ["-c", "grep -c processor /proc/cpuinfo"], { cpus: 2 });
+    const advert = await client.advert();
+    assert.equal(advert.api, 1);
+    assert.match(advert.kernel.digest, /^sha256:[a-f0-9]{64}$/);
+    assert.equal(advert.active, 0);
+    const events = [];
+    const result = await client.run("sh", ["-c", "grep -c processor /proc/cpuinfo"], {
+      cpus: 2, onEvent: event => events.push(event.type),
+    });
     assert.equal(result.stdout, "2\n", result.stderr);
+    assert.deepEqual(events, ["accepted", "plan", "boot", "booted", "exec", "stop"]);
     assert.equal(result.placement.decision.hosts, 1);
-    assert.deepEqual(result.placement.decision.providers, [{ provider: origin, host: localAdvert.host, role: "primary", cpus: 2 }]);
-    await assert.rejects(client.run("true", [], { hosts: 2 }), { name: "PeerRequired", status: 400 });
-
-    if (!peerAdvert.roles.includes("secondary")) {
-      const spanning = await fetch(`${origin}/v1/runs`, { method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ command: "true", hosts: 2, peers: [{ provider: peer }] }) });
-      assert.equal(spanning.status, 503);
-      const { error } = await spanning.json();
-      assert.equal(error.name, "FabricUnavailableError");
-      assert.equal(error.capability, "coherentPaging");
-      assert.equal((await readAdvert(origin)).active, 0);
-      assert.equal((await readAdvert(peer, "secondary-smoke-token")).active, 0);
-      console.log("Two-host admission: 503 FabricUnavailableError (coherentPaging); both providers idle");
-    }
+    assert.deepEqual(result.placement.decision.providers, [{ provider: origin, host: advert.host, cpus: 2 }]);
 
     const controller = new AbortController();
     await assert.rejects(client.run("sleep", ["60"], {
@@ -84,7 +53,7 @@ async function checkProvider(federation, machine, manifest) {
     } while (active && Date.now() < deadline);
     assert.equal(active, 0);
   } finally {
-    await Promise.all([provider?.close(), secondary.close()]);
+    await provider.close();
   }
 }
 
@@ -92,9 +61,13 @@ const directory = await mkdtemp(join(tmpdir(), "unkernel-federation-"));
 // A fresh digest cache, so HTTP remotes must download their native artifacts.
 process.env.XDG_CACHE_HOME = join(directory, "cache");
 try {
-  await promisify(execFile)("npm", ["run", "build:federation"], {
-    env: { ...process.env, UNKERNEL_BUILD_DIR: directory },
-  });
+  if (process.env.UNKERNEL_BUILD_DIR) {
+    await cp(process.env.UNKERNEL_BUILD_DIR, directory, { recursive: true });
+  } else {
+    await promisify(execFile)("npm", ["run", "build:federation"], {
+      env: { ...process.env, UNKERNEL_BUILD_DIR: directory },
+    });
+  }
 
   const files = await readdir(directory, { recursive: true });
   assert.ok(files.every(file => !file.endsWith(".node")), "Rsbuild output must stay free of native code");
@@ -171,7 +144,7 @@ try {
         assert.deepEqual(ran.placement.hosts[0].cpus, [0, 1]);
         console.log(`Node ${transport} run(): ${ran.timing.totalMs} ms on ${ran.placement.hosts[0].name}`);
         await checkProvider(federation, machine, manifest);
-        console.log(`Node ${transport} providers: adverts, 2 CPUs on one host, explicit peer admission, cancelled job released its slot`);
+        console.log(`Node ${transport} provider: authenticated advert, events, 2 CPUs on one host, cancelled job released its slot`);
         const { createOwnershipModel } = await loadNodeRemote(manifest, "ownershipModel");
         const model = await createOwnershipModel();
         try {

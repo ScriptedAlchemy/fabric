@@ -128,7 +128,7 @@ const here = await run("sh", ["-c", "uname -m; nproc"], { cpus: 2 });
 here.placement;   // { mode: "local", hosts: [{ name: "browser", role: "local", cpus: [0, 1] }], transport: { kind: "none" } }
 
 const provider = connect("https://compute-a.example:7700", { token });
-const there = await provider.run("sh", ["-c", "uname -m; nproc"], { hosts: 1, signal });
+const there = await provider.run("sh", ["-c", "uname -m; nproc"], { signal });
 ```
 
 With two hosts, one guest Linux kernel schedules the program's existing threads and child processes across both machines. The program uses normal Linux memory, locks and process APIs. For example, a multithreaded compressor can use both hosts without a Fabric client inside the guest. A single runnable thread uses one vCPU at a time. The executable and its dependencies must run on the guest's Linux/AArch64 userland.
@@ -157,7 +157,7 @@ pluginModuleFederation({
 
 `run(command, args, options)` boots a guest, runs one command and stops the guest on success, failure or `signal` abort. It resolves to `{ stdout, stderr, exitCode, signal, placement, timing: { bootMs, execMs, stopMs, totalMs } }`, plus `fabric: { policy, stats, receipts }` for a two-host guest. `onEvent` reports `boot`, `booted` (with placement), `exec` and `stop`. `boot()`/`join()` remain for persistent guests, shells, disks and anything that outlives one command. In Node the same code runs through the runtime API: [`demos/consumer/node.mjs`](demos/consumer/node.mjs).
 
-A browser needs an execution provider to run a two-host guest. The Node remote exports `serve()` through `unkernel_remote/provider`. Save this example as a Node entry script. It handles `session` when the provider starts a child process for a job.
+The Node remote exports `serve()` through `unkernel_remote/provider`. An execution provider runs each job on its own machine for Node and browser clients. Save this example as a Node entry script. It handles `session` when the provider starts a child process for a job.
 
 ```js
 import { createInstance } from "@module-federation/enhanced/runtime";
@@ -180,26 +180,26 @@ else await serve({ remote, listen: { host: "127.0.0.1", port: 7700 }, token: pro
 
 The provider accepts work over HTTP(S). For the CLI, use [`scripts/fabric-serve.mjs`](scripts/fabric-serve.mjs).
 
-- **Requests.** `GET /v1/advert` reports the provider's kernel digest, CPU and memory limits, free cores, links, roles, trusted peer origins, and active jobs. `GET /v1/capabilities` reports runtime capabilities. Both use bearer authentication. `POST /v1/runs` streams NDJSON events ending in `result` or `error`.
-- **Authorization.** Use an owner-only token file. For browser requests, allow the application's origin with `--allow-origin`. Each provider lists the other provider's origin with `--trust-peer` and loads the same owner-only key file with `--peer-key-file`. Use at least 32 random bytes encoded as base64.
-- **Placement.** `hosts` defaults to `"auto"` and uses one host when the job fits there. `hosts: 2` requires one `peers` entry. For three hosts, pass two peers. The primary reserves resources on each selected provider before boot and releases earlier grants if a later admission fails. The secondary checks the kernel digest, capacity, and fabric capabilities. The providers sign lease requests with the shared peer key. The bearer token stays with the primary.
-- **Release.** A lease uses a job slot. It expires if the primary never joins, and the providers release it when the guest ends or the primary cancels. A busy secondary returns 409 during admission. A busy provider returns 429 to new job requests. Each job runs in its own process inside a guest without network access.
-- **Receipt.** The `plan` event names each provider origin, host, role, and vCPU count. It includes the lease ID of each secondary. `result.placement.decision` repeats the plan and records the selected transport, paging path, and which streams passed each transport attempt.
+- **Requests.** `GET /v1/advert` reports the provider's kernel digest, CPU and memory limits, free cores, and active jobs. `GET /v1/capabilities` reports runtime capabilities. Both use bearer authentication. `POST /v1/runs` streams NDJSON events ending in `result` or `error`.
+- **Authorization.** Use an owner-only token file. For browser requests, allow the application's origin with `--allow-origin`.
+- **Placement.** Each job runs on one provider. Omit `hosts` or set it to `1`. The accepted `"auto"` value also selects one provider. A request for more than one provider is rejected before execution.
+- **Release.** A busy provider returns 429 to new job requests. Completion, cancellation, timeout, and shutdown release the job's CPU and concurrency capacity. Each job runs in its own process inside a guest without network access.
+- **Receipt.** The `plan` event names the provider origin, host, and vCPU count. `result.placement.decision` repeats the plan.
 
-Run `serve` once on each host. Pass `--origin` when clients use an origin that differs from the listen address. The coordination listener uses TLS with the shared peer key and defaults to the HTTP port plus 10. Each provider discovers its RDMA and IPv4 links. To select a particular interface, use `--link-address` and the `--rdma-device`, `--rdma-port`, and `--rdma-gid` overrides.
+Run `serve` once on each host. Pass `--origin` when clients use an origin that differs from the listen address.
 
 ```sh
 # Host A
 node scripts/fabric-serve.mjs serve --remote dist/node/mf-manifest.json --listen 192.168.231.63:7700 \
   --origin https://compute-a.example:7700 --token-file token --tls-key key.pem --tls-cert cert.pem \
-  --allow-origin http://localhost:3300 --trust-peer https://compute-b.example:7700 --peer-key-file peer.key
+  --allow-origin http://localhost:3300
 # Host B
 node scripts/fabric-serve.mjs serve --remote dist/node/mf-manifest.json --listen 192.168.231.248:7700 \
   --origin https://compute-b.example:7700 --token-file token --tls-key key.pem --tls-cert cert.pem \
-  --allow-origin http://localhost:3300 --trust-peer https://compute-a.example:7700 --peer-key-file peer.key
+  --allow-origin http://localhost:3300
 ```
 
-Publish each host's Module Federation remote with its own `UNKERNEL_REMOTE_NAME` and set `UNKERNEL_PROVIDER_URL` to the provider origin when you build it. The `./compute` expose then carries the endpoint for that host. Send a two-host job to the primary's origin and name the secondary in `peers`.
+Publish each host's Module Federation remote with its own `UNKERNEL_REMOTE_NAME` and set `UNKERNEL_PROVIDER_URL` to the provider origin when you build it. The `./compute` expose then carries the endpoint for that host. Send each job to the origin of the provider that will run it.
 
 ```js
 const response = await fetch("https://compute-a.example:7700/v1/runs", {
@@ -208,17 +208,15 @@ const response = await fetch("https://compute-a.example:7700/v1/runs", {
   body: JSON.stringify({
     command: "sh",
     args: ["-c", "uname -m; nproc"],
-    hosts: 2,
-    cpus: 40,
-    peers: [{ provider: "https://compute-b.example:7700", cpus: 20 }],
+    cpus: 2,
   }),
   signal,
 });
 ```
 
-If the peer is missing, the primary returns 400 `PeerRequired`. An origin outside the trusted list returns 403 `PeerNotTrusted`. A missing fabric capability, such as `userfaultfd`, returns 503 `FabricUnavailableError` with the capability and reason. During a running guest, losing the peer stops the job with `PeerLost`.
+A provider without enough free CPU or job capacity returns 429 `Busy`. The client does not replay a job after acceptance or an ambiguous disconnect.
 
-With `FABRIC_PROVIDER` and `FABRIC_TOKEN` set, `npm run test:consumer` also runs a job on that provider from both consumers and cancels a second job in the browser. [Placement costs](demos/cluster/BENCHMARKS.md#placement-through-run) reports measured overhead for a guest across two hosts.
+With `FABRIC_PROVIDER` and `FABRIC_TOKEN` set, `npm run test:consumer` also runs a job on that provider from both consumers and cancels a second job in the browser.
 
 ### Native artifacts and capabilities
 
@@ -275,20 +273,9 @@ The fabric has two distinct memory relationships. Pick by what must stay live:
 | Coherence | Single writer per 64 KiB page, many readers, primary arbitrates | Pages move to the borrower. Dirty pages come back at close |
 | Ends | Guest exit or failure of either host | `pager.close()` on the borrower |
 
-### One guest across several providers
+### One guest managed directly
 
-Each physical machine can expose its own `./compute` module. The primary must trust each selected provider. A Node or browser consumer can run the same call after opening the three remotes.
-
-```js
-const result = await sparkA.run("cat", ["/sys/devices/system/cpu/online"], {
-  peers: [sparkB, mac],
-});
-console.log(result.stdout, result.placement.hosts);
-```
-
-Each link negotiates independently. A directory process on the primary routes vCPU control messages and arbitrates page ownership. Readers may hold copies on multiple hosts. A writer must wait for every other copy to be revoked. The Spark link can use a verbs bridge while the Mac uses wired TCP or TLS. The provider selects LZ4 automatically when every participant advertises support. An explicit compression policy takes precedence.
-
-For a guest you manage directly, pass `fabric.members` to `machine.boot`. Each member supplies a core count and a transport, and calls the usual `machine.join`. With `fabric.modelPath`, one SQLite row retains observation-only CPU model weights for the whole layout. These weights do not affect paging decisions. The member ordering and kernel digest are checked on restore. A hosted primary accepts `--model-path /private/directory/layout.model` to resume the same layout on its next run.
+For a guest you manage directly, pass `fabric.members` to `machine.boot`. Each member supplies a core count and a transport, and calls the usual `machine.join`. With `fabric.modelPath`, one SQLite row retains observation-only CPU model weights for the whole layout. These weights do not affect paging decisions. The member ordering and kernel digest are checked on restore.
 
 ### One guest across two hosts
 
@@ -307,22 +294,15 @@ console.log(await vm.fabric.stats());       // both endpoints' pager counters
 
 With the residency kernel, `residencyAffinity: true` lets Linux wake a task on the host that owns its memory. This is the fixed wake-up rule described in the [residency measurements](demos/cluster/BENCHMARKS.md#scheduling-from-page-residency).
 
-Set `policy.placement` to `"residency"` to use the fixed wake-up rule through the pool or a named provider. Linux considers eligible idle CPUs near the task's sampled memory and respects its affinity mask. Each Spark supplies 20 vCPUs to the same guest.
+Set `fabric.policy.placement` to `"residency"` to use the fixed wake-up rule. Linux considers eligible idle CPUs near the task's sampled memory and respects its affinity mask. Each Spark supplies 20 vCPUs to the same guest.
 
-```js
-const result = await sparkA.run("nproc", [], {
-  cpus: 40, peers: [{ url: sparkB.url, cpus: 20 }], policy: { placement: "residency" },
-});
-console.log(result.stdout, result.fabric.placement.kwmove.residency_redirects);
-```
-
-Use matching residency kernels. For a two-host guest above 4 GiB, build both remotes with the same `--numa-residency-memory64` image. Each provider advertises `kernel.maxResidencyMembers`. The original two-node kernel supports a direct pair. Groups and reserved slots require a group kernel wide enough for all members, and reserved slots also require CPU hot-add support.
+Use matching residency kernels. For a two-host guest above 4 GiB, build both remotes with the same `--numa-residency-memory64` image. The original two-node kernel supports a direct pair. Groups and reserved slots require a group kernel wide enough for all members, and reserved slots also require CPU hot-add support.
 
 On two RDMA-connected Sparks, this policy reduced a 10+10-vCPU cold Cargo build from 54.1 to 23.1 seconds and from 67.3 to 40.4 seconds in reverse order. Those trials used raw pages and a fixed 200 µs ownership hold. [20-vCPU measurements and settings](demos/cluster/BENCHMARKS.md#ten-vcpus-from-each-spark)
 
 Cost-based and diagnostic-only wake placement were removed because matched workloads did not beat the fixed rule ([diagnostic record](demos/cluster/results/placement-shadow-local.json), [measurements](demos/cluster/BENCHMARKS.md#cost-based-wake-up-placement)).
 
-A placement policy requests one NUMA node per member and requires at least two members. The provider advertises the supported width in `kernel.maxResidencyMembers`. New bundles also advertise their kernel, initrd and per-vCPU memory reservations. Admission checks that each member will have usable RAM after those allocations. Eight-member kernels retain their original limit. The expanded fixed-residency ABI supports up to 256 members within the kernel CPU limit, with at least one 16 MiB NUMA section per member and at most 4096 MiB of wasm32 guest RAM. The guest also needs RAM for Linux, emulator state and the workload. With `hosts: "auto"` the pool chooses an eligible group. Set `placement: "numa"` to expose the memory nodes without fabric residency sampling, or `"residency"` for the fixed wake-up rule. Omit the policy to use the default guest topology.
+A placement policy requests one NUMA node per member and requires at least two members. Eight-member kernels retain their original limit. The expanded fixed-residency ABI supports up to 256 members within the kernel CPU limit, with at least one 16 MiB NUMA section per member and at most 4096 MiB of wasm32 guest RAM. The guest also needs RAM for Linux, emulator state and the workload. Set `placement: "numa"` to expose the memory nodes without fabric residency sampling, or `"residency"` for the fixed wake-up rule. Omit the policy to use the default guest topology.
 
 
 `transport` selects how the two fabric streams, guest control and guest paging, travel:
@@ -434,7 +414,7 @@ await vm.onlineCpu(2); // { cpu: 2, online: "0-2", onlineCpus: 3 }
 - **Add only.** CPUs must be declared at boot as `cpus`. A CPU cannot be removed: a task's kernel stack lives on its CPU's host thread (`ARCH_TASKS_STAY_ON_CPU`), so taking the CPU away would take the stacks with it.
 - **Reserved CPUs cost RAM.** Each present CPU holds about 9 MiB of kwemu state in guest RAM whether online or not. Measured MemTotal on a 1024 MiB guest: 1001732 KiB with 2 present, 983172 KiB with 4 present and 2 online, 983172 KiB with 4 online, so 9280 KiB per reserved CPU.
 - **RAM stays fixed.** The guest's shared Wasm memory has a fixed size for its lifetime.
-- **Local and distributed boots.** Use `onlineCpus` for a local Node guest. To add a remote worker to a running fabric job, declare a named CPU reserve as shown below. A browser can submit and observe that job through its compute pool.
+- **Local boots.** Use `onlineCpus` for a local Node guest.
 
 ## Automatic placement across federated providers
 
@@ -452,35 +432,12 @@ const pool = createComputePool({ runtime: federation,
 
 federation.registerRemotes([{ name: "spark_b", entry: sparkManifest, type: "script" }]);
 const job = await pool.run("uname", ["-m"], { cpus: 32 });
-const group = await pool.plan({ hosts: 3 });
+const [offer] = await pool.plan({ cpus: 32 });
 ```
 
-Supply a credential resolver that checks the provider origin against the trusted origin for that remote. The pool prefers a single host when it fits. When the guest needs several hosts, the planner checks available cores, guest memory limits, kernel compatibility, mutual peer admission and link offers. It favors RDMA among otherwise comparable layouts. Omit `cpus` to use the cores the selected layout offers within the kernel limit. Use `pool.remove(name)` to withdraw a provider from future placements and `pool.add(name)` to rejoin its existing registration. The current compute client checks membership again immediately before submitting a group job. Providers recheck capacity when reserving it. If a provider refuses capacity before accepting a command, the pool can try another layout. After acceptance or an ambiguous disconnect, the caller receives the outcome or error without automatic replay. The guest keeps its declared memory and CPU ceiling for its lifetime. For a partial CPU request spanning RDMA and TCP peers, the planner fills the RDMA side first while assigning at least one vCPU to every requested host.
+Supply a credential resolver that checks the provider origin against the trusted origin for that remote. The pool selects one provider with enough free cores, guest memory, and kernel CPU capacity for the whole job. Omit `cpus` to use the cores the selected provider offers within its kernel limit. Use `pool.remove(name)` to withdraw a provider from future placements and `pool.add(name)` to rejoin its existing registration. The client checks registration immediately before submitting a job. Providers recheck capacity before accepting it. If a provider refuses capacity before accepting a command, the pool tries another provider. After acceptance or an ambiguous disconnect, the caller receives the outcome or error without automatic replay. The guest keeps its declared memory and CPU ceiling for its lifetime.
 
-When `pool.run()` selects two hosts and you omit `policy`, compatible providers negotiate raw pages and a 200 µs ownership hold over direct RDMA. The pool enables fixed residency when both kernels support it at the requested RAM size and the CPU grants fit the guest’s NUMA layout. A persistent ownership learner keeps the topology associated with its saved weights. Older peers negotiate the settings they support. Bridged RDMA, TCP, TLS, reserved slots and larger groups keep their ordinary policy. [Verified automatic 40-vCPU, 16 GiB pool run](demos/cluster/results/pool-auto-direct-memory64.json)
-
-Pass `policy: {}` to retain the previous pool behavior. Any explicit policy, including `{ holdUs: 0 }` or `{ compression: "off" }`, opts out of these automatic settings. Calling a provider directly with `connect().run()` leaves placement and page hold under your control.
-
-To let a new provider contribute to a running job, build and serve the same `scripts/build-kernel.sh --fabric-group --cpu-online` image on each host. The following job starts with two providers and two online CPUs. Its third CPU is present and offline until a suitable compute remote is available. Register each machine as its own Module Federation remote.
-
-```js
-const job = pool.run("sh", ["-c", "./my-workload"], {
-  hosts: 2,
-  cpus: 3,
-  memoryMiB: 256,
-  reserve: [{ slot: "extra", cpus: 1 }],
-  onEvent(event) {
-    if (event.type === "member-online") console.log(event.provider, event.member.online);
-    if (event.type === "member-error") console.error(event.slot, event.error);
-  },
-});
-federation.registerRemotes([{ name: "spark_b", entry: manifestURL, type: "script" }]);
-const result = await job;
-```
-
-The pool checks available members after boot and when another remote registers. The primary admits a mutually trusted provider with a matching kernel, available cores, guest memory capacity and a usable link. The new worker joins the running Linux guest and faults in its existing pages on demand. The default guest presents one memory node. Select `policy.placement: "numa"` when you want Linux to see separate NUMA nodes without residency sampling. A direct client can name the provider with `client.addMember(runId, { slot: "extra", provider: origin })` after the `booted` event. On a partially completed admission, retry the same slot and provider. An online worker stays with its guest until shutdown.
-
-`node demos/fabric/discover.mjs registry.json --auto 3` selects three providers for one coherent guest. `node scripts/compute-pool-smoke.mjs` exercises live registration from Node and Chromium using two local HTTP providers.
+`node demos/fabric/discover.mjs registry.json --auto` selects one available provider. `node scripts/compute-pool-smoke.mjs` exercises live registration and independent jobs from Node and Chromium using two local HTTP providers.
 
 ## Page ownership observation and persistence
 

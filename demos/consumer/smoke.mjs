@@ -4,7 +4,7 @@
 // run a job on that provider; the page cancels a second one. The provider must
 // allow this page's origin (http://localhost:3300 by default).
 //   npm run test:consumer
-//   FABRIC_PROVIDER=https://host:7700 FABRIC_TOKEN=... FABRIC_HOSTS=2 npm run test:consumer
+//   FABRIC_PROVIDER=https://host:7700 FABRIC_TOKEN=... npm run test:consumer
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -22,7 +22,7 @@ const fetched = new Set();
 const remote = await serve(process.env.UNKERNEL_BUILD_DIR ?? join(root, "dist"), { onAsset: path => fetched.add(path) });
 const out = await mkdtemp(join(tmpdir(), "uk-consumer-"));
 const port = Number(process.env.PORT ?? 3300);
-const { FABRIC_PROVIDER: provider, FABRIC_TOKEN: token, FABRIC_HOSTS: hosts = "1" } = process.env;
+const { FABRIC_PROVIDER: provider, FABRIC_TOKEN: token } = process.env;
 let browser, site;
 try {
   execFileSync(process.execPath, [join(root, "node_modules/@rsbuild/core/bin/rsbuild.js"), "build", "-c", "demos/consumer/rsbuild.config.mjs"],
@@ -46,7 +46,7 @@ try {
   });
   site.listen(port, "localhost");
   await once(site, "listening");
-  const query = provider ? `?provider=${encodeURIComponent(provider)}&hosts=${hosts}#token=${encodeURIComponent(token)}` : "";
+  const query = provider ? `?provider=${encodeURIComponent(provider)}#token=${encodeURIComponent(token)}` : "";
   browser = await chromium.launch();
   // A self-signed provider certificate is trusted for this check only.
   const page = await (await browser.newContext({ ignoreHTTPSErrors: Boolean(process.env.FABRIC_INSECURE_TLS) })).newPage();
@@ -59,7 +59,7 @@ try {
   assert.equal(results.here.stdout, "aarch64\n2\n");
   assert.equal(results.here.placement.hosts[0].name, "browser");
   if (provider) {
-    assert.equal(results.provider.placement.hosts.length, Number(hosts));
+    assert.equal(results.provider.placement.hosts.length, 1);
     assert.equal(results.cancelled, "AbortError");
     assert.equal(results.activeAfterCancel, 0);
   }

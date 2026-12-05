@@ -21,10 +21,8 @@ async function main() {
   const providerUrl = params.get("provider");
   if (!providerUrl || !token) return;
   const provider = connect(providerUrl, { token });
-  const hosts = params.get("hosts") === "auto" || !params.get("hosts") ? "auto" : Number(params.get("hosts"));
   const there = await provider.run("sh", ["-c", "uname -m; grep -c processor /proc/cpuinfo"], {
-    // No cpus or memoryMiB: every core the provider places the guest on.
-    hosts,
+    // Omit cpus and memoryMiB to use the provider defaults.
     // The provider says where the job will run, and why, before it boots.
     onEvent: event => event.type === "plan" ? (window.fabricResults.plan = event.plan, show("plan", event.plan)) : show("event", event.type) });
   show("provider", summary(there));

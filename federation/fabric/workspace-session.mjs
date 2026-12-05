@@ -1,4 +1,5 @@
 import { normalize } from "node:path/posix";
+import { checkRunOptions } from "./job-options.mjs";
 
 function workspaceQueue(provider, signal) {
   const queue = [];
@@ -115,6 +116,7 @@ export async function openWorkspace(providers, { signal } = {}) {
   return {
     workspaces: [...byName.keys()].sort(),
     async run(command, args = [], options = {}) {
+      checkRunOptions(options);
       const { cwd, signal: jobSignal } = options;
       const cancellation = signal && jobSignal ? AbortSignal.any([signal, jobSignal]) : signal ?? jobSignal;
       cancellation?.throwIfAborted();
@@ -122,8 +124,7 @@ export async function openWorkspace(providers, { signal } = {}) {
       const name = path && /^\/workspace\/([^/]+)/.exec(path)?.[1];
       const submit = byName.get(name);
       if (!submit) throw new Error(`No provider owns workspace path ${cwd ?? "(missing)"}`);
-      if (options.peers !== undefined) throw new TypeError("An independent command needs a single host");
-      return submit(command, args, { ...options, cwd: path, hosts: 1, signal: cancellation, cancelAndWait: true });
+      return submit(command, args, { ...options, cwd: path, signal: cancellation, cancelAndWait: true });
     },
   };
 }

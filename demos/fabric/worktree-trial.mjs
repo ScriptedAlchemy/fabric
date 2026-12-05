@@ -127,7 +127,7 @@ if (process.argv[2] === "serve") {
     },
   }));
   function tasks(ids, phase) {
-    return ids.map((id) => ({ command: id, args: [phase], options: { cpus: 5, hosts: 1 } }));
+    return ids.map((id) => ({ command: id, args: [phase], options: { cpus: 5 } }));
   }
   function checked(rows) {
     return rows.map((r) => {
