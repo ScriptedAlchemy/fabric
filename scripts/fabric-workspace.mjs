@@ -40,7 +40,7 @@ if (mode === "serve") {
     ({ openWorkspace: open } = await loadNodeRemote(manifest, "workspace"));
   }
   const session = await open(config.providers.map(({ url, tokenFile }) => connect(url, { token: token(tokenFile) })));
-  await shell(session, config.cwd ?? "/workspace");
+  await shell(session, config.cwd ?? "/workspace", config.jobCpus);
 }
 
 function background(line) {
@@ -58,8 +58,10 @@ function background(line) {
   return !quote && !escaped;
 }
 
-async function shell(session, cwd) {
+async function shell(session, cwd, cpus) {
+  if (cpus !== undefined && (!Number.isSafeInteger(cpus) || cpus < 1)) throw new Error("jobCpus must be a positive integer");
   const root = "/workspace";
+  const roots = new Set([root, ...session.workspaces.map(name => `${root}/${name}`)]);
   const writable = { stdout: process.stdout, stderr: process.stderr };
   const jobs = new Map();
   const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: !!process.stdin.isTTY });
@@ -70,7 +72,7 @@ async function shell(session, cwd) {
 
   async function run(args, controller, path = cwd) {
     try {
-      const result = await session.run("/bin/sh", args, { cwd: path, signal: controller.signal,
+      const result = await session.run("/bin/sh", args, { cwd: path, cpus, signal: controller.signal,
         onEvent(event) { if (event.type === "output") writable[event.stream]?.write(event.data); },
       });
       return result.exitCode;
@@ -96,7 +98,7 @@ async function shell(session, cwd) {
     const cd = /^cd(?:\s+(?:"([^"]*)"|'([^']*)'|([^\s'";|&$<>`]+)))?$/.exec(command);
     if (cd) {
       const next = resolveWorkspacePath(cwd, cd[1] ?? cd[2] ?? cd[3] ?? root);
-      if (next === root) { cwd = next; return 0; }
+      if (roots.has(next)) { cwd = next; return 0; }
       foreground = new AbortController();
       const result = await run(["-c", ":"], foreground, next);
       if (result === 0) cwd = next;

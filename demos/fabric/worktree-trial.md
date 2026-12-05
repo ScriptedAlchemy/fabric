@@ -42,3 +42,15 @@ node demos/fabric/worktree-trial.mjs measure coordinator.json
 ```
 
 Each JSONL row contains the cold queue, tracked-source edit rebuilds, repeated unit tests, per-job verified outputs, host CPU/pressure deltas, and sampled container memory. The default is four jobs of each kind, in the arm order one/two, two/one, one/two. For the separate saturation pair, set `"jobsPerKind":8` and `"sequence":["two","one"]`. Acquisition of inputs and starting the two environments precede timing. Completed worktrees are removed between arms. Stop the two captured container IDs and the two adapters after the last arm.
+
+## Run the same jobs through the workspace shell
+
+Use the [workspace provider](workspace-shell.md) on each member with the same image, fixture mounts, `/work` tmpfs, and CPU and memory limits. Mount the job script at `/runner/worktree-job.mjs`. Advertise distinct workspace mounts named `rust-1` and `t3-1` through the requested count. The mounted directories must exist before a provider starts. Each job creates its own checkout under `/work` during the cold run. Use `jobCpus: 5` in the shell config and `concurrency: 4` on each provider.
+
+```sh
+node demos/fabric/workspace-build-queue.mjs shell.json 4 cold
+node demos/fabric/workspace-build-queue.mjs shell.json 4 warm
+node demos/fabric/workspace-build-queue.mjs shell.json 4 clean
+```
+
+The driver sends ordinary background command lines to one shell and records command placement, elapsed time, and verified outputs. Use `8` in place of `4` for sixteen worktrees.

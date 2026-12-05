@@ -11,7 +11,9 @@ On each member, prepare an unprivileged execution environment and a private bear
   "name": "spark-a",
   "workspaces": { "rspack": "/workspace/rspack" },
   "tokenFile": "spark-a.token",
-  "port": 47438
+  "port": 47438,
+  "cpus": 20,
+  "concurrency": 4
 }
 ```
 
@@ -26,7 +28,8 @@ Use a shell JSON file with the provider URLs and local paths to their correspond
   "providers": [
     { "url": "https://spark-a:47438", "tokenFile": "spark-a.token" },
     { "url": "https://spark-b:47438", "tokenFile": "spark-b.token" }
-  ]
+  ],
+  "jobCpus": 5
 }
 ```
 
@@ -46,4 +49,4 @@ wait
 
 Each command line runs under `/bin/sh` on the selected member. A foreground command streams output and Ctrl-C requests cancellation. Use `kill %1` to cancel a background job and `wait %1` to get its exit status. The launcher accepts a whole command line, including pipelines and redirection. Its session keeps the current directory and job state. The provider API also accepts finite stdin data. Commands that require a terminal or persistent shell variables across lines need a terminal session on a member.
 
-The workspaces form one namespace for the coordinator. A program runs against the filesystem of its member, using the tools and mounts there. Place common read-only files at the same path in the base image. Configure shared storage separately if programs on different members need to access the same mutable file. Job CPU counts reserve admission capacity. Use the member's normal container or OS resource controls for hard CPU and memory limits.
+The workspaces form one namespace for the coordinator. A program runs against the filesystem of its member, using the tools and mounts there. Place common read-only files at the same path in the base image. Configure shared storage separately if programs on different members need to access the same mutable file. The example reserves five CPUs per command so four jobs can run at once on a 20-core member. Omit `jobCpus` to reserve the member's available CPUs for each command. Use the member's normal container or OS resource controls for hard CPU and memory limits.

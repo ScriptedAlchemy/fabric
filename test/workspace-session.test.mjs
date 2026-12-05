@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { openWorkspace } from "../federation/fabric/workspace-session.mjs";
 
-function member(host, workspaces, run) {
+function member(host, workspaces, run, { concurrency = 1, active = 0, freeCores = 20 } = {}) {
   return {
     url: `https://${host}.example`,
     async capabilities() {
@@ -10,9 +10,9 @@ function member(host, workspaces, run) {
         backend: "workspace",
         host,
         workspaces,
-        limits: { concurrency: 1, oneHostCpus: 20, maxMemoryMiB: 2048 },
-        active: 0,
-        freeCores: 20,
+        limits: { concurrency, oneHostCpus: 20, maxMemoryMiB: 2048 },
+        active,
+        freeCores,
       };
     },
     run,
@@ -58,7 +58,7 @@ test("session discovery rejects duplicate writable workspace ownership", async (
   ]), /frontend/i);
 });
 
-test("commands on different members run concurrently and one member's queue is serialized", { timeout: 5000 }, async () => {
+test("commands without a CPU grant reserve the member while other members run independently", { timeout: 5000 }, async () => {
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
   const calls = [];
@@ -69,7 +69,7 @@ test("commands on different members run concurrently and one member's queue is s
       await release.promise;
     }
     return { exitCode: 0 };
-  });
+  }, { concurrency: 4 });
   const api = member("b", ["api"], async command => {
     calls.push(command);
     return { exitCode: 0 };
@@ -87,6 +87,44 @@ test("commands on different members run concurrently and one member's queue is s
   await Promise.all([first, second]);
   assert.deepEqual(calls, ["first", "parallel", "second"]);
 });
+
+for (const { name, limits, slots } of [
+  { name: "four five-core jobs occupy all twenty cores", limits: { concurrency: 4 }, slots: 4 },
+  { name: "other sessions' CPU use reduces local admission", limits: { concurrency: 8, active: 1, freeCores: 15 }, slots: 3 },
+  { name: "other sessions' occupied slots reduce local admission", limits: { concurrency: 4, active: 2, freeCores: 18 }, slots: 2 },
+]) {
+  test(name, { timeout: 5000 }, async () => {
+    const commands = Array.from({ length: slots + 1 }, (_, index) => `job${index}`);
+    const started = commands.map(() => Promise.withResolvers());
+    const finished = commands.map(() => Promise.withResolvers());
+    const calls = [];
+    const provider = member("a", ["project"], async (command, args, options) => {
+      assert.equal(options.cpus, 5);
+      const index = commands.indexOf(command);
+      calls.push(command);
+      started[index].resolve();
+      await finished[index].promise;
+      return { exitCode: index };
+    }, limits);
+    const session = await openWorkspace([provider]);
+    const run = command => session.run(command, [], { cwd: "/workspace/project", cpus: 5 });
+    const jobs = commands.slice(0, slots).map(run);
+    try {
+      await Promise.all(started.slice(0, slots).map(event => event.promise));
+      jobs.push(run(commands[slots]));
+      await Promise.resolve();
+      assert.deepEqual(calls, commands.slice(0, slots));
+
+      finished[0].resolve();
+      await started[slots].promise;
+      assert.deepEqual(calls, commands);
+      assert.deepEqual(await jobs[0], { exitCode: 0 });
+    } finally {
+      for (const finish of finished) finish.resolve();
+      await Promise.all(jobs);
+    }
+  });
+}
 
 test("already canceled and queued canceled jobs never reach their provider", { timeout: 5000 }, async () => {
   const started = Promise.withResolvers();
