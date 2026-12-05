@@ -1,4 +1,4 @@
-import type { FsAttr, FsDirEntry, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
+import type { Fs, FsAttr, FsDirEntry, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
 import type { ConnectOptions } from "./connect.ts";
 import { field, isRecord } from "./wire.ts";
 
@@ -73,7 +73,9 @@ function isHandle(value: unknown): value is { handle: string; writable: boolean 
 
 function isNumber(value: unknown): value is number { return typeof value === "number"; }
 function isString(value: unknown): value is string { return typeof value === "string"; }
-function isEmptyResult(value: unknown): value is null | undefined { return value == null; }
+function acknowledge(value: unknown): void {
+  if (value != null) throw filesystemError("EPROTO", "Invalid filesystem provider result");
+}
 
 /** An Unkernel Fs backed by a Fabric filesystem provider. */
 export function openFilesystem(origin: string | URL, { token, fetch: fetcher = globalThis.fetch }: ConnectOptions = { token: "" }) {
@@ -142,8 +144,8 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
         read: async (offset: number, length: number) => decodeBytes(await fileCall("read", offset, Math.min(length, maxTransfer))),
         ...(writable && { write: async (offset: number, bytes: Uint8Array) => result(await fileCall("write", offset, encodeBytes(bytes.subarray(0, maxTransfer))), isNumber) }),
         getattr: async () => attr(await fileCall("fileGetattr")),
-        setattr: async (attrs: FsSetAttr) => result(await fileCall("fileSetattr", attrs), isEmptyResult),
-        fsync: async () => result(await fileCall("fsync"), isEmptyResult),
+        setattr: async (attrs: FsSetAttr) => acknowledge(await fileCall("fileSetattr", attrs)),
+        fsync: async () => acknowledge(await fileCall("fsync")),
         close,
       };
     });
@@ -162,13 +164,13 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
     readdir: async (path: string) => dirEntries(await call("readdir", path)),
     open: (path: string, flags: FsOpenFlags) => openFile("open", path, flags),
     create: (path: string, mode: number) => openFile("create", path, mode),
-    mkdir: async (path: string, mode: number) => result(await call("mkdir", path, mode), isEmptyResult),
-    symlink: async (path: string, target: string) => result(await call("symlink", path, target), isEmptyResult),
+    mkdir: async (path: string, mode: number) => acknowledge(await call("mkdir", path, mode)),
+    symlink: async (path: string, target: string) => acknowledge(await call("symlink", path, target)),
     readlink: async (path: string) => result(await call("readlink", path), isString),
-    remove: async (path: string, dir: boolean) => result(await call("remove", path, dir), isEmptyResult),
-    rename: async (from: string, to: string) => result(await call("rename", from, to), isEmptyResult),
-    link: async (target: string, path: string) => result(await call("link", target, path), isEmptyResult),
-    setattr: async (path: string, attr: FsSetAttr) => result(await call("setattr", path, attr), isEmptyResult),
+    remove: async (path: string, dir: boolean) => acknowledge(await call("remove", path, dir)),
+    rename: async (from: string, to: string) => acknowledge(await call("rename", from, to)),
+    link: async (target: string, path: string) => acknowledge(await call("link", target, path)),
+    setattr: async (path: string, attr: FsSetAttr) => acknowledge(await call("setattr", path, attr)),
     statfs: async () => result(await call("statfs"), isStatFs),
     async close() {
       closed = true;
@@ -177,5 +179,5 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
       const failed = results.find(result => result.status === "rejected");
       if (failed) throw failed.reason;
     },
-  };
+  } satisfies Fs;
 }

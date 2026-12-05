@@ -67,3 +67,17 @@ test("closing a filesystem also releases handles still opening", async () => {
   await Promise.all([open, close]);
   assert.deepEqual(closed, ["late"]);
 });
+
+test("filesystem mutations map empty wire results to the Unkernel void API", async () => {
+  const fs = openFilesystem("https://example.test", {
+    token: "test-token",
+    async fetch(_url, init) {
+      const { op } = JSON.parse(init.body);
+      return Response.json({ result: op === "open" ? { handle: "file", writable: false } : null });
+    },
+  });
+  assert.equal(await fs.mkdir("/work", 0o700), undefined);
+  const file = await fs.open("/work/a", { read: true, write: false, truncate: false, append: false });
+  assert.equal(await file.fsync(), undefined);
+  await fs.close();
+});
