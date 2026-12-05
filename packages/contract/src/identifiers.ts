@@ -1,0 +1,113 @@
+import { fail, ok } from "./validation.ts";
+import type {
+  ExportName,
+  JobId,
+  ParseResult,
+  ProviderId,
+  PublisherId,
+  ReleaseName,
+  Sha256,
+  WorkspaceName,
+  WorkspacePath,
+} from "./types.ts";
+
+type BrandParser<T extends string> = (value: unknown, path: string) => ParseResult<T>;
+
+function brandedString<T extends string>(
+  expected: string,
+  valid: (value: string) => boolean,
+): BrandParser<T> {
+  return (value, path) => {
+    if (typeof value !== "string") return fail(path, "invalid-type", "Expected a string.");
+    if (!valid(value)) return fail(path, "invalid-value", `Expected ${expected}.`);
+    return ok(value as T);
+  };
+}
+
+const safeName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const digest = /^[0-9a-f]{64}$/;
+const fingerprint = /^SHA256:[0-9a-f]{64}$/;
+
+export const providerIdAt = brandedString<ProviderId>(
+  "SHA256: followed by 64 lowercase hexadecimal digits",
+  (value) => fingerprint.test(value),
+);
+export const publisherIdAt = brandedString<PublisherId>(
+  "SHA256: followed by 64 lowercase hexadecimal digits",
+  (value) => fingerprint.test(value),
+);
+export const sha256At = brandedString<Sha256>("64 lowercase hexadecimal digits", (value) =>
+  digest.test(value),
+);
+export const jobIdAt = brandedString<JobId>(
+  "a non-empty identifier of at most 128 letters, digits, dots, underscores, colons, or hyphens",
+  (value) => /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value),
+);
+export const workspaceNameAt = brandedString<WorkspaceName>(
+  "a safe workspace name of at most 64 characters",
+  (value) => safeName.test(value),
+);
+export const exportNameAt = brandedString<ExportName>(
+  "a safe export name of at most 64 characters",
+  (value) => safeName.test(value),
+);
+export const releaseNameAt = brandedString<ReleaseName>(
+  "fabric_ followed by the 64-digit lowercase release digest",
+  (value) => /^fabric_[0-9a-f]{64}$/.test(value),
+);
+export const workspacePathAt = brandedString<WorkspacePath>(
+  "an absolute /workspace path with no empty, dot, or parent-directory segments",
+  (value) => {
+    if (!value.startsWith("/workspace/") || value.includes("\\") || value.includes("\0")) {
+      return false;
+    }
+    return value
+      .slice("/workspace/".length)
+      .split("/")
+      .every((part) => part.length > 0 && part !== "." && part !== "..");
+  },
+);
+
+export function absolutePathAt(value: unknown, path: string): ParseResult<`/${string}`> {
+  if (typeof value !== "string") return fail(path, "invalid-type", "Expected a string.");
+  if (
+    !value.startsWith("/") ||
+    value.includes("\0") ||
+    value.split("/").some((part) => part === "." || part === "..")
+  ) {
+    return fail(path, "invalid-value", "Expected an absolute normalized path.");
+  }
+  return ok(value as `/${string}`);
+}
+
+export function parseProviderId(value: unknown): ParseResult<ProviderId> {
+  return providerIdAt(value, "$");
+}
+
+export function parsePublisherId(value: unknown): ParseResult<PublisherId> {
+  return publisherIdAt(value, "$");
+}
+
+export function parseSha256(value: unknown): ParseResult<Sha256> {
+  return sha256At(value, "$");
+}
+
+export function parseJobId(value: unknown): ParseResult<JobId> {
+  return jobIdAt(value, "$");
+}
+
+export function parseWorkspaceName(value: unknown): ParseResult<WorkspaceName> {
+  return workspaceNameAt(value, "$");
+}
+
+export function parseWorkspacePath(value: unknown): ParseResult<WorkspacePath> {
+  return workspacePathAt(value, "$");
+}
+
+export function parseExportName(value: unknown): ParseResult<ExportName> {
+  return exportNameAt(value, "$");
+}
+
+export function parseReleaseName(value: unknown): ParseResult<ReleaseName> {
+  return releaseNameAt(value, "$");
+}
