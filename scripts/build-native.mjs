@@ -6,7 +6,7 @@
 // macOS: pager.node (Mach VM), metal-codec.node and unkernel-vz (Apple Silicon).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 const root = resolve(dirname(new URL(import.meta.url).pathname), "..");
@@ -76,3 +76,4 @@ for (const target of targets) {
   console.log(`${key}/${target.file} ${sha256}`);
 }
 writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+if (existsSync(join(dist, "lab/mf-manifest.json"))) cpSync(join(dist, "node/native"), join(dist, "lab/native"), { recursive: true });

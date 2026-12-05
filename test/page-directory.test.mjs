@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
-import { openGroupPeer } from "../federation/fabric/group-peer.mjs";
-import { openPeer } from "../federation/fabric/transport.mjs";
-import { routePages } from "../federation/fabric/page-directory.mjs";
+import { openGroupPeer } from "../lab/federation/fabric/group-peer.mjs";
+import { openPeer } from "../lab/federation/fabric/transport.mjs";
+import { routePages } from "../lab/federation/fabric/page-directory.mjs";
 import { packMemberModels, unpackMemberModels } from "../federation/member-model.mjs";
 
 const hello = 0x554b4603;
@@ -265,7 +265,7 @@ test("sampling a memory64-sized directory rejects without allocating a region ta
 test("group peer samples the directory process over IPC and cancels pending reads on close", { timeout: 5000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), "uk-hint-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const worker = new URL("../federation/fabric/group-worker.mjs", import.meta.url);
+  const worker = new URL("../lab/federation/fabric/group-worker.mjs", import.meta.url);
   await mkdir(join(dir, "worker"));
   await writeFile(join(dir, "worker/group-worker.js"), `
     if (process.pid === ${process.pid}) throw new Error("Page directory shares the guest process");
@@ -304,7 +304,7 @@ test("group peer samples the directory process over IPC and cancels pending read
 });
 
 test("an aborted group releases every stream while waiting for the member hellos", { timeout: 3000 }, async t => {
-  const { joinGroup } = await import("../federation/fabric/group.mjs");
+  const { joinGroup } = await import("../lab/federation/fabric/group.mjs");
   const dir = await mkdtemp(join(tmpdir(), "uk-group-abort-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const controller = new AbortController();
@@ -334,7 +334,7 @@ test("the directory releases its private socket path when its owner process disc
   await mkdir(directory, { mode: 0o700 });
   const members = [1, 2].map(i => ({ cpus: 1, transport: { kind: "unix", directory: join(dir, String(i)) } }));
   for (const member of members) await mkdir(member.transport.directory, { mode: 0o700 });
-  const worker = fork(new URL("../federation/fabric/group-worker.mjs", import.meta.url), [], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  const worker = fork(new URL("../lab/federation/fabric/group-worker.mjs", import.meta.url), [], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
   const exited = once(worker, "exit");
   t.after(async () => { worker.kill(); await exited; });
   worker.send({ type: "start", options: { members, directory } });
@@ -351,7 +351,7 @@ test("a running directory admits a cold leaf in its reserved range without losin
   const dir = await mkdtemp(join(tmpdir(), "uk-late-leaf-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, "worker"));
-  const worker = new URL("../federation/fabric/group-worker.mjs", import.meta.url);
+  const worker = new URL("../lab/federation/fabric/group-worker.mjs", import.meta.url);
   await writeFile(join(dir, "worker/group-worker.js"), 'import(' + JSON.stringify(worker.href) + ')');
   async function transport(id) {
     const directory = join(dir, id);

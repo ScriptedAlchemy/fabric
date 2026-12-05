@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { checkSparkGuest, isSparkPair, sparkHostTrialCpus, sparkTrialShape } from "../demos/fabric/spark-cpus.mjs";
+import { checkSparkGuest, isSparkPair, sparkHostTrialCpus, sparkTrialShape } from "../lab/demos/fabric/spark-cpus.mjs";
 
-const launcher = fileURLToPath(new URL("../scripts/fabric-launch.mjs", import.meta.url));
+const launcher = fileURLToPath(new URL("../lab/scripts/fabric-launch.mjs", import.meta.url));
 
 test("physical Spark trials require 40 vCPUs with 20 per host", () => {
   assert.deepEqual(sparkTrialShape({}), { cpus: 40, primaryCpus: 20 });
@@ -56,7 +56,7 @@ test("launcher rejects small primary and secondary overrides before starting eit
   for (const role of ["primary", "secondary"]) {
     await writeFile(file, JSON.stringify({ cpus: 40, primaryCpus: 20, [role]: { cpus: 4, primaryCpus: 2 } }));
     for (const program of ["host.mjs", "guest-pair.mjs", "gzip-page-traffic.mjs", "two-spark-direct-comparison.mjs"]) {
-      const run = spawnSync(process.execPath, [launcher, "--spec", file, "--logs", dir, "--program", "demos/fabric/" + program,
+      const run = spawnSync(process.execPath, [launcher, "--spec", file, "--logs", dir, "--program", "lab/demos/fabric/" + program,
         "--primary", wrappers[0], "--secondary", wrappers[1], "--primary-stage", dir, "--secondary-stage", dir], { encoding: "utf8" });
       assert.equal(run.status, 1, run.stderr);
       assert.match(run.stderr, /require exactly 40 vCPUs/);

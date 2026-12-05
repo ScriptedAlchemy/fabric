@@ -16,7 +16,7 @@ import { nodeRemotes } from "../../federation/node.mjs";
 
 const [first, directory] = process.argv.slice(2);
 const role = first === "secondary" ? "secondary" : "primary";
-const source = (role === "primary" ? first : process.env.FABRIC_MANIFEST) ?? "dist/node/mf-manifest.json";
+const source = (role === "primary" ? first : process.env.FABRIC_MANIFEST) ?? "dist/lab/mf-manifest.json";
 const entry = URL.canParse(source) ? source : pathToFileURL(resolve(source)).href;
 const federation = createInstance({ name: `ownership_${role}`, plugins: [nodeRemotes()],
   remotes: [{ name: "unkernel_remote", entry, type: "script" }] });

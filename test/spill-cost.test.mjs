@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { spillCost } from "../federation/fabric/placement.mjs";
+import { spillCost } from "../lab/federation/fabric/placement.mjs";
 
 test("spillCost writes each member's wait into a kernel that exports the table", () => {
   const memory = new WebAssembly.Memory({ initial: 3, maximum: 3, shared: true });

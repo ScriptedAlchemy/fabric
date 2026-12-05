@@ -69,7 +69,7 @@ export const cpuMask = (first, count) => (((1n << BigInt(count)) - 1n) << BigInt
  * body also gets `meter`, the pair's pagerMeter, and `sample(window, { top })`,
  * which takes a window and names its hottest units in one guest shell.
  */
-export async function withPair({ self, kernelPath, manifest = "dist/node/mf-manifest.json", memoryMiB = Number(process.env.PAIR_MEMORY_MIB ?? 1536), disk }, body) {
+export async function withPair({ self, kernelPath, manifest = "dist/lab/mf-manifest.json", memoryMiB = Number(process.env.PAIR_MEMORY_MIB ?? 1536), disk }, body) {
   const leaf = process.env.FABRIC_PAIR_LEAF && JSON.parse(process.env.FABRIC_PAIR_LEAF);
   // PAIR_POLICY adds pager policy fields as JSON, for example {"holdUs":200}.
   const policy = { placement: process.env.PLACEMENT ?? "numa", ...JSON.parse(process.env.PAIR_POLICY ?? "{}") };

@@ -1,7 +1,7 @@
 // Launch one two-host fabric trial from a management machine.
-//   node scripts/fabric-launch.mjs --primary CMD --secondary CMD \
+//   node lab/scripts/fabric-launch.mjs --primary CMD --secondary CMD \
 //     --primary-stage DIR --secondary-stage DIR --spec trial.json [--out results.jsonl] [--logs DIR]
-//     [--program demos/fabric/lend.mjs]
+//     [--program lab/demos/fabric/lend.mjs]
 // CMD runs one shell command on that host (for example an SSH wrapper). SSH
 // carries only process launch, RDMA queue coordinates and these logs. Guest
 // control and paging use one verbs queue pair each between the link addresses.
@@ -17,7 +17,7 @@ const { values } = parseArgs({ options: {
   "primary-stage": { type: "string" }, "secondary-stage": { type: "string" },
   spec: { type: "string" }, out: { type: "string" }, logs: { type: "string", default: "fabric-logs" },
   timeout: { type: "string", default: "3600" },
-  program: { type: "string", default: "demos/fabric/host.mjs" },
+  program: { type: "string", default: "lab/demos/fabric/host.mjs" },
 } });
 for (const key of ["primary", "secondary", "primary-stage", "secondary-stage", "spec"]) {
   if (!values[key]) throw new Error(`Missing --${key}`);
@@ -34,7 +34,7 @@ const program = basename(values.program);
 const probeHosts = ["host.mjs", "guest-pair.mjs"].includes(program);
 const fixedPair = ["two-spark-direct-comparison.mjs", "gzip-page-traffic.mjs"].includes(program);
 const trialHosts = probeHosts ? roles.map(role => {
-  const probe = "import {trialHost} from './demos/fabric/trial-host.mjs'; console.log(JSON.stringify(await trialHost()))";
+  const probe = "import {trialHost} from './lab/demos/fabric/trial-host.mjs'; console.log(JSON.stringify(await trialHost()))";
   return JSON.parse(run(role, `cd ${quote(values[role + "-stage"])} && bin/node --input-type=module -e ${quote(probe)}`));
 }) : undefined;
 const pair = fixedPair || (trialHosts && isSparkPair(trialHosts));

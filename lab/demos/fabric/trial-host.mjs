@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { hostname } from "node:os";
-import { hardwareModel } from "../../federation/fabric/hardware-model.mjs";
+import { hardwareModel } from "../../../federation/fabric/hardware-model.mjs";
 import { isSparkPair } from "./spark-cpus.mjs";
 
 export async function trialHost() {

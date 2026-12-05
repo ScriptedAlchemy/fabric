@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { reservedCpuSlots } from "../federation/fabric/cpu-slots.mjs";
+import { reservedCpuSlots } from "../lab/federation/fabric/cpu-slots.mjs";
 
 const leaf = { slot: "extra", member: 2, identity: "remote", cpus: [2, 3], link: "unix" };
 function setup(exec, abortLeaf) {

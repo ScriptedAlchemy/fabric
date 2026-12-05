@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { checkWork, cpuMask } from "../demos/fabric/local-pair.mjs";
-import { hotUnits, kind, pagerMeter } from "../demos/fabric/pair-sample.mjs";
+import { checkWork, cpuMask } from "../lab/demos/fabric/local-pair.mjs";
+import { hotUnits, kind, pagerMeter } from "../lab/demos/fabric/pair-sample.mjs";
 
 const digest = "a".repeat(64);
 
@@ -101,7 +101,7 @@ test("a unit's pages are named by what they hold", () => {
 test("only the pair's meter reads the pagers' counters", () => {
   // A second caller of vm.fabric.stats() resets the fault counts under measure() and the live sampler.
   for (const group of ["fabric", "workloads"]) {
-    const directory = new URL(`../demos/${group}/`, import.meta.url);
+    const directory = new URL(`../lab/demos/${group}/`, import.meta.url);
     for (const name of readdirSync(directory).filter(name => name.endsWith(".mjs"))) {
       const source = readFileSync(new URL(name, directory), "utf8");
       const harness = group === "fabric" && name === "local-pair.mjs";

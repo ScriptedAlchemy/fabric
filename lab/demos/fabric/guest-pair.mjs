@@ -14,7 +14,7 @@ import { stdioExchange } from "./exchange.mjs";
 const [role, encoded] = process.argv.slice(2);
 assert.ok(["primary", "secondary"].includes(role));
 const spec = JSON.parse(Buffer.from(encoded, "base64"));
-const base = pathToFileURL(resolve(spec.manifest ?? "dist/node/mf-manifest.json"));
+const base = pathToFileURL(resolve(spec.manifest ?? "dist/lab/mf-manifest.json"));
 const machine = await loadNodeRemote(base, "machine");
 const exchange = stdioExchange();
 const transport = { ...spec.transport, exchange };

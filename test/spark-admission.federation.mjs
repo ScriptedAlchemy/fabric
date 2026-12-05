@@ -6,9 +6,9 @@ import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { sparkTrialShape } from "../demos/fabric/spark-cpus.mjs";
-import { normalizePolicy } from "../federation/fabric/policy.mjs";
-import { loadNodeRemote } from "../federation/node.mjs";
+import { sparkTrialShape } from "../lab/demos/fabric/spark-cpus.mjs";
+import { normalizePolicy } from "../lab/federation/fabric/policy.mjs";
+import { loadNodeRemote } from "../lab/federation/node.mjs";
 
 test("federated admission rejects the peer HELLO before attaching guest RAM or starting CPUs", async t => {
   const base = pathToFileURL(join(process.env.UNKERNEL_BUILD_DIR, "node") + "/");

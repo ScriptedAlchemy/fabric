@@ -15,7 +15,7 @@ import { pathToFileURL } from "node:url";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { nodeRemotes } from "../../federation/node.mjs";
 import { ClusterFileDisk } from "../../federation/cluster-disk.mjs";
-import { measureRspack } from "../cluster/rspack-learning.mjs";
+import { measureRspack } from "../../../demos/cluster/rspack-learning.mjs";
 import { checkSparkGuest, isSparkPair, sparkTrialShape } from "./spark-cpus.mjs";
 import { trialHost } from "./trial-host.mjs";
 import { stdioExchange } from "./exchange.mjs";

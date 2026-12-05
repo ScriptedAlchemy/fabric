@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { ClusterFileDisk } from "../../federation/cluster-disk.mjs";
-import { nodeRemotes } from "../../federation/node-remotes.mjs";
+import { nodeRemotes } from "../../federation/node.mjs";
 import { checkSparkGuest, sparkTrialShape } from "./spark-cpus.mjs";
 import { stdioExchange } from "./exchange.mjs";
 

@@ -15,7 +15,7 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { loadAddon } from "../../federation/fabric/native.mjs";
+import { loadAddon } from "../../../federation/fabric/native.mjs";
 import { openPeer } from "../../federation/fabric/transport.mjs";
 import { stdioExchange } from "./exchange.mjs";
 

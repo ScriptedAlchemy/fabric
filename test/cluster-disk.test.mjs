@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ClusterFileDisk } from "../federation/cluster-disk.mjs";
+import { ClusterFileDisk } from "../lab/federation/cluster-disk.mjs";
 
 test("cluster block I/O touches guest pages in userspace", async t => {
   const directory = await mkdtemp(join(tmpdir(), "cluster-disk-"));

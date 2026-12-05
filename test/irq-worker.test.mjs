@@ -4,7 +4,7 @@ import { Worker } from "node:worker_threads";
 
 test("a remote interrupt wakes a vCPU while its host event loop is blocked", async () => {
   const words = new Int32Array(new SharedArrayBuffer(32));
-  const worker = new Worker(new URL("../federation/fabric/irq-worker.cjs", import.meta.url), {
+  const worker = new Worker(new URL("../lab/federation/fabric/irq-worker.cjs", import.meta.url), {
     workerData: { buffer: words.buffer, slots: [4], irqWord0: 12 },
   });
   try {

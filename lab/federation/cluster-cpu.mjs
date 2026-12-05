@@ -1,21 +1,21 @@
-import { fabricMemoryShape, legacyPolicyStride, minimumFabricMemoryMiB, residencyAbi } from "./fabric/kernel-info.mjs";
+import { fabricMemoryShape, legacyPolicyStride, minimumFabricMemoryMiB, residencyAbi } from "../../federation/fabric/kernel-info.mjs";
 import irqWorkerSource from "./fabric/irq-worker.cjs?workerSource";
-import { distributedSnapshotError } from "./fabric/errors.mjs";
+import { distributedSnapshotError } from "../../federation/fabric/errors.mjs";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { availableParallelism, hostname, loadavg } from "node:os";
 import { createInterface } from "node:readline";
 import { Worker } from "node:worker_threads";
-import { needsBanks } from "./fabric/banked.mjs";
+import { needsBanks } from "../../federation/fabric/banked.mjs";
 import { Kernel } from "#unkernel-banked";
 import { bundledKernelUrl } from "unkernel/node";
 import { bundledBoot, createKernelOn, loadKernelModule, moduleIsMemory64 } from "#unkernel-core";
 import { nodePlatform } from "#unkernel-platform";
-import { ConsoleRing, ConsoleRingReader } from "../third_party/unkernel/js/core/console-ring.ts";
+import { ConsoleRing, ConsoleRingReader } from "../../third_party/unkernel/js/core/console-ring.ts";
 
 import { reservedCpuSlots } from "./fabric/cpu-slots.mjs";
 import { checkCpuRequest, negotiateCpus } from "./fabric/cpus.mjs";
-import { decodePageModel, openPageModel } from "./page-model.mjs";
+import { decodePageModel, openPageModel } from "../../federation/page-model.mjs";
 import { spillCost } from "./fabric/placement.mjs";
 import { combineOwners, ownerSampler, regionPublisher, residencyViews } from "./fabric/region-owners.mjs";
 

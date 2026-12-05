@@ -10,8 +10,8 @@ import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { sharedMemory64LimitMiB } from "../federation/fabric/capabilities.mjs";
 import { hostKey, resolveNative } from "../federation/fabric/native.mjs";
-import { negotiatedPagePolicy, normalizePolicy, pagerArguments, pagerAttach } from "../federation/fabric/policy.mjs";
-import { openPeer } from "../federation/fabric/transport.mjs";
+import { negotiatedPagePolicy, normalizePolicy, pagerArguments, pagerAttach } from "../lab/federation/fabric/policy.mjs";
+import { openPeer } from "../lab/federation/fabric/transport.mjs";
 
 test("page policies map to the native pager's arguments", () => {
   assert.deepEqual(pagerArguments(), [true, true, false, false, 2, false]);
@@ -184,7 +184,7 @@ test("negotiation selects TLS with each host's reason when RDMA is unavailable, 
   assert.equal(primary.offers.peer.psk, undefined, "Receipts must not carry the session key");
 
   // A real operation: lend two pages, take one back dirty, quiesce.
-  const { serveQuiescentMemory } = await import("../federation/memory-provider.mjs");
+  const { serveQuiescentMemory } = await import("../lab/federation/memory-provider.mjs");
   const pageSize = 65536;
   const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
   Buffer.from(memory.buffer).fill(17);
@@ -324,7 +324,7 @@ test("the authenticated TCP server rejects a client without the session key", as
 });
 
 test("a fabric pager's ownership weights open in the exported ownership model", async () => {
-  const { fabricOwnership } = await import("../federation/fabric/ownership.mjs");
+  const { fabricOwnership } = await import("../lab/federation/fabric/ownership.mjs");
   const { createOwnershipModel } = await import("../federation/ownership-model.mjs");
   const learned = new Float32Array(1307);
   learned[0] = 0.4; learned[1] = 1.5; learned[85] = -0.25;

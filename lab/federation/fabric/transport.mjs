@@ -8,7 +8,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { setTimeout as delay } from "node:timers/promises";
 import { connect as tlsConnect, createServer as tlsCreateServer } from "node:tls";
 import { rdma as probeRdma } from "./capabilities.mjs";
-import { loadAddon, resolveNative } from "./native.mjs";
+import { loadAddon, resolveNative } from "../../../federation/fabric/native.mjs";
 
 export const channels = ["control", "paging"];
 

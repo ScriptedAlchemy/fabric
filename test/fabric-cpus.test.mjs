@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkCpuRequest, negotiateCpus } from "../federation/fabric/cpus.mjs";
+import { checkCpuRequest, negotiateCpus } from "../lab/federation/fabric/cpus.mjs";
 
 test("an unspecified guest uses all offered cores including unequal hosts", () => {
   for (const [local, remote] of [[20, 20], [4, 20], [20, 4]]) {

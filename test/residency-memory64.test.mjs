@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { residencyAbi } from "../federation/fabric/kernel-info.mjs";
-import { needsNumaPlacement, placementCapacity } from "../federation/fabric/policy.mjs";
-import { combineOwners, memory64ResidencyLayout, regionPublisher, residencyViews } from "../federation/fabric/region-owners.mjs";
+import { needsNumaPlacement, placementCapacity } from "../lab/federation/fabric/policy.mjs";
+import { combineOwners, memory64ResidencyLayout, regionPublisher, residencyViews } from "../lab/federation/fabric/region-owners.mjs";
 
 test("wasm32 owner tables accept linker addresses exported as i64 and reject addresses outside the memory", () => {
   const buffer = new SharedArrayBuffer(3 * 65536);

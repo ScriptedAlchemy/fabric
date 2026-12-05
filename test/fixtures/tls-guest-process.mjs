@@ -1,4 +1,4 @@
-import { openPeer } from "../../federation/fabric/transport.mjs";
+import { openPeer } from "../../lab/federation/fabric/transport.mjs";
 
 const pending = new Map();
 let peer;

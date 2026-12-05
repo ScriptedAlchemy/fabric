@@ -55,6 +55,12 @@ if (!cpuSection) {
   throw new Error(`${kernelFile} has no unkernel.smp-cpus section, so it was not built by scripts/build-kernel.sh from third_party/unkernel.`);
 }
 const bundledCpuLimit = new DataView(cpuSection).getUint32(0, true);
+const nodeAliases = {
+  ...stateAlias,
+  "#unkernel-core": join(sdkDist, "_chunks/core.mjs"),
+  "#unkernel-banked": join(sdkDist, "node.mjs"),
+  "#unkernel-platform": join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/node.mjs"),
+};
 
 function remote(environment, target, exposes, extra = {}) {
   return pluginModuleFederation({
@@ -84,18 +90,8 @@ export default defineConfig({
   server: { cors: { origin: /^https?:\/\/127\.0\.0\.1(:\d+)?$/ } },
   environments: {
     node: {
-      resolve: {
-        alias: {
-          ...stateAlias,
-          "#unkernel-core": join(sdkDist, "_chunks/core.mjs"),
-          "#unkernel-banked": join(sdkDist, "node.mjs"),
-          "#unkernel-platform": join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/node.mjs"),
-          "#unkernel-fabric": resolve("federation/fabric/node.mjs"),
-        },
-      },
+      resolve: { alias: { ...nodeAliases, "#unkernel-fabric": resolve("federation/fabric/node.mjs") } },
       plugins: [remote("node", "node", {
-        "./memory": "./federation/memory.mjs",
-        "./cluster": "./federation/cluster-cpu.mjs",
         "./provider": "./federation/provider.mjs",
         "./workspace": "./federation/fabric/workspace-session.mjs",
       })],
@@ -103,12 +99,22 @@ export default defineConfig({
         from: "native/metal-codec.metal", to: "metal-page-codec.metal",
       }], distPath: { root: join(dist, "node") } },
     },
-    clusterWorker: {
-      source: { entry: { "cluster-cpu-worker": "./third_party/unkernel/js/node/cpu-entry.ts", "group-worker": "./federation/fabric/group-worker.mjs" } },
+    lab: {
+      resolve: { alias: { ...nodeAliases, "#unkernel-fabric": resolve("lab/federation/fabric/node.mjs") } },
+      plugins: [remote("lab", "node", {
+        "./machine": "./lab/federation/machine.mjs",
+        "./memory": "./lab/federation/memory.mjs",
+      })],
+      output: { target: "node", module: false, copy: [...kernelAssets, {
+        from: "native/metal-codec.metal", to: "metal-page-codec.metal",
+      }], distPath: { root: join(dist, "lab") } },
+    },
+    labWorker: {
+      source: { entry: { "cluster-cpu-worker": "./third_party/unkernel/js/node/cpu-entry.ts", "group-worker": "./lab/federation/fabric/group-worker.mjs" } },
       output: {
         target: "node", module: false,
         filename: { js: "[name].js" },
-        distPath: { root: join(dist, "node/worker"), js: "" },
+        distPath: { root: join(dist, "lab/worker"), js: "" },
       },
       performance: { chunkSplit: { strategy: "all-in-one" } },
     },
@@ -132,7 +138,7 @@ export default defineConfig({
   },
   tools: {
     rspack(config, { environment }) {
-      if (["node", "web"].includes(environment.name)) config.entry = {};
+      if (["node", "web", "lab"].includes(environment.name)) config.entry = {};
       config.module.rules.push({ resourceQuery: /^\?workerSource$/, type: "asset/source" });
       if (environment.name === "web") {
         // URL-keyed chunks allow the same page to switch remote origins.

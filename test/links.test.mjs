@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { discoverLinks, pairLinks } from "../federation/fabric/links.mjs";
+import { discoverLinks, pairLinks } from "../lab/federation/fabric/links.mjs";
 
 test("discoverLinks maps active RoCE v2 GIDs to host interfaces and supports overrides", async () => {
   const root = "/sys/class/infiniband";

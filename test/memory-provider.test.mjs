@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { serveQuiescentMemory } from "../federation/memory.mjs";
+import { serveQuiescentMemory } from "../lab/federation/memory.mjs";
 
 test("a truncated dirty return leaves the entire lent Wasm region intact", { skip: process.platform === "win32" }, async t => {
   const directory = await mkdtemp(join(tmpdir(), "uk-lease-"));

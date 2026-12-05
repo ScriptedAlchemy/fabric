@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { readMixedReceipt, verifyCargoEvents } from "../demos/fabric/mixed-repo-work.mjs";
+import { readMixedReceipt, verifyCargoEvents } from "../lab/demos/fabric/mixed-repo-work.mjs";
 
 const historical = JSON.parse(readFileSync(new URL("../demos/cluster/results/rspack-direct-hold.json", import.meta.url)));
 const libs = Object.entries(historical.runs[0].librarySha256).sort(([a], [b]) => a.localeCompare(b, "en"));

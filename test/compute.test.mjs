@@ -56,6 +56,7 @@ test("run() reports fewer online CPUs than asked, and why", async () => {
 });
 
 test("run() names both hosts and the negotiated transport of a fabric guest", async () => {
+  const { runCommand } = await import("../lab/federation/fabric/run.mjs");
   const fabric = { hosts: { primary: "a", secondary: "b" }, cpus: { primary: [0, 1], secondary: [2, 3] },
     transport: { kind: "rdma", reason: "both offered" }, policy: { ownership: "off" },
     stats: async () => ({ primary: { sent: 1 }, secondary: { sent: 2 } }), receipts: [{ channel: "paging", sent: 9 }] };
@@ -255,6 +256,7 @@ test("kernel CPU limits come from the bundle, and Linux CPU lists are counted", 
 });
 
 test("fixed placement returns kernel wake-up counters without a calibration model", async () => {
+  const { runCommand } = await import("../lab/federation/fabric/run.mjs");
   const fabric = { hosts: { primary: "a", secondary: "b" }, cpus: { primary: [0, 0], secondary: [1, 1] },
     policy: { placement: "residency" }, transport: { kind: "tls" }, stats: async () => ({}) };
   const { boot } = fakeBoot({ fabric, exec: (_signal, cmd, args) => ({ exitCode: 0,
