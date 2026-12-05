@@ -39,7 +39,7 @@ git --no-optional-locks diff --no-ext-diff --quiet "$revision" -- ||
 if "$repaired"; then sync; fi
 git rev-parse HEAD`;
 
-export async function measureRspack(vm, checkpoint, { preflight = process.env.PAGER_RSPACK_PREFLIGHT === "1" } = {}) {
+export async function measureRspack(vm, checkpoint, { preflight = false } = {}) {
   async function command(label, args, onLine, receipt) {
     console.log("WORKLOAD", JSON.stringify({ phase: label, timeMs: Date.now() }));
     const child = await vm.spawn(args[0], args.slice(1), { pty: false, timeout: 240_000 });

@@ -1,4 +1,4 @@
-// node demos/fabric/restore-cpu-online.mjs <node/mf-manifest.json> <static Linux aarch64 build of demos/cluster/threads.c> [--fabric]
+// node demos/fabric/restore-cpu-online.mjs <node/mf-manifest.json> <static Linux aarch64 build of demos/workloads/threads.c> [--fabric]
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";

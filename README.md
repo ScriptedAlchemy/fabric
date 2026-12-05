@@ -368,6 +368,8 @@ The paths in the order negotiation prefers them, with the median time for one 64
 
 **Measured.** A 4-vCPU guest split across two Sparks booted, compiled four TinyCC units on vCPUs of both hosts, matched the native object hashes and passed the pinned counter proof, with both streams on RDMA. A 40-vCPU guest booted in 147.2 s. [Receipts and pending comparisons](demos/cluster/BENCHMARKS.md#federated-fabric-over-rdma)
 
+The old cluster measurement harness was removed. The benchmark index links to the original results, and the TinyCC and locality workloads run locally through `withPair()`. [Benchmark index](demos/cluster/BENCHMARKS.md) · [TinyCC](demos/workloads/tinycc.mjs) · [Locality](demos/workloads/locality.mjs)
+
 **Move a running service.** Call `vm.snapshot({ stop: true })` on the source. Send the result of `machine.encodeSnapshot(snapshot)` to the destination and call `machine.boot({ restore: machine.decodeSnapshot(bytes), fabric })` there. Supply the saved guest's kernel and compatible disks. Omit `fabric` to resume all vCPUs on one host. New members may take over the original vCPU numbers at restore. Distributed checkpoints currently support ordinary snapshots and stop-after-save. [Hardware results](demos/cluster/results/checkpoint-layouts.csv)
 
 When the saved guest still has offline CPUs, supply a destination worker for each online CPU and reserve the remaining suffix. A NUMA guest needs its saved node boundaries. A single host can resume a sparse online CPU set. Bringing up a previously offline CPU after a single-host restore requires a kernel with version 2 of the `unkernel.cpu-online` marker.

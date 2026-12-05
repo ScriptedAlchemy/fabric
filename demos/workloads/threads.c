@@ -1,3 +1,5 @@
+/* Prints the participating CPUs and their shared counter. Each thread checks
+ * its affinity, and the program requires 1,024 increments per thread. */
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <sched.h>

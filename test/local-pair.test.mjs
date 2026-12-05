@@ -100,11 +100,14 @@ test("a unit's pages are named by what they hold", () => {
 
 test("only the pair's meter reads the pagers' counters", () => {
   // A second caller of vm.fabric.stats() resets the fault counts under measure() and the live sampler.
-  const directory = new URL("../demos/fabric/", import.meta.url);
-  for (const name of readdirSync(directory).filter(name => name.endsWith(".mjs"))) {
-    const source = readFileSync(new URL(name, directory), "utf8");
-    if (!source.includes("./local-pair.mjs") && name !== "local-pair.mjs") continue;
-    const calls = source.match(/fabric\.stats\(/g)?.length ?? 0;
-    assert.equal(calls, name === "local-pair.mjs" ? 1 : 0, `${name} calls vm.fabric.stats(); read through the meter withPair() passes`);
+  for (const group of ["fabric", "workloads"]) {
+    const directory = new URL(`../demos/${group}/`, import.meta.url);
+    for (const name of readdirSync(directory).filter(name => name.endsWith(".mjs"))) {
+      const source = readFileSync(new URL(name, directory), "utf8");
+      const harness = group === "fabric" && name === "local-pair.mjs";
+      if (!harness && !source.includes("/local-pair.mjs")) continue;
+      const calls = source.match(/fabric\.stats\(/g)?.length ?? 0;
+      assert.equal(calls, harness ? 1 : 0, `${group}/${name} calls vm.fabric.stats(); read through the meter withPair() passes`);
+    }
   }
 });

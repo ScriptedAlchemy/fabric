@@ -27,7 +27,7 @@ const digest = createHash("sha256").update(kernel).digest("hex");
 const counterBuild = spawnSync("docker", [
   "run", "--rm", "-i", "--platform", "linux/arm64", "node:26.13.1-bookworm", "sh", "-ec",
   "cc -O2 -static -s -pthread -x c - -o /tmp/threads && cat /tmp/threads",
-], { input: await readFile(join(root, "demos/cluster/threads.c")), maxBuffer: 4 * 1048576 });
+], { input: await readFile(join(root, "demos/workloads/threads.c")), maxBuffer: 4 * 1048576 });
 assert.equal(counterBuild.status, 0, counterBuild.stderr?.toString());
 const host =
   process.env.HOTJOIN_ADDR ??

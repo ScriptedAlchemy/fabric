@@ -1,3 +1,6 @@
+/* Prints elapsed milliseconds, finishing CPUs for writers, and the result sum.
+ * Checks pinned CPU affinity and exits successfully only if the sum is correct.
+ * On AArch64 Linux: cc -std=c11 -O2 -static -pthread locality.c -o locality */
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <sched.h>

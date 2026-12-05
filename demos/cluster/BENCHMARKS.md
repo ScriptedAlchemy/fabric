@@ -24,13 +24,13 @@ node native/read-ahead-bench.mjs primary "$LOCAL_DIR" native/pager.node 256 4
 
 ## Guest workloads
 
-Build the optional kernel with `scripts/build-kernel.sh --numa`. Use the resulting `build/unkernel-numa.wasm` as `UNKERNEL_KERNEL_FILE` when building the Federation remote on both hosts. The standard boot instructions apply. `PAGER_NUMA=1` on the primary enables two Linux NUMA nodes and verifies vCPU membership against the host split. Linux assigns the lower and upper halves of guest physical memory to the two nodes. The pager can move ownership after a fault. A guest node ID describes Linux allocation and CPU affinity, and does not guarantee that a physical copy stays on that Spark.
+The cluster harness was removed. The trial record preserves the measurements from that harness. [Per-phase measurements and fault counts](results/guest.csv)
 
-Compile `demos/cluster/locality.c` as a static ARM64 executable with `cc -std=c11 -O2 -static -pthread`. Pass this executable to the primary in place of `threads`. Set `PAGER_BENCH=1` on both hosts. The historical matrix below used four vCPUs (two per host) and 320 MiB of guest RAM. With `PAGER_READ_AHEAD=1` each host can issue up to two speculative read requests after a sequence of forward page misses. With `PAGER_COMPRESSION=1` on both hosts, the pager negotiates raw LZ4 block compression and sends the original page whenever it would be smaller. CPU compression needs `liblz4.so.1`.
+The historical matrix used four vCPUs (two per host) and 320 MiB of guest RAM. With two NUMA nodes, Linux assigned the lower and upper halves of guest physical memory to the nodes. The harness verified vCPU membership against the host split. The pager could move ownership after a fault. The read-ahead arm allowed up to two speculative requests per host after forward page misses. With compression enabled, the pager used CPU LZ4 blocks and sent raw pages when smaller.
 
 The scan reads a word every 64 KiB of guest virtual address space. The counter tests perform 100,000 checked increments. They cover one shared address, two adjacent counters and two counters 64 KiB apart in **guest virtual memory**. `cpu=1` places both writers on the first host, `cpu=3` splits them, and `cpu=-1` lets the guest choose. The program checks pinned affinity and records each writer’s finishing CPU. The guest timer includes scheduling and joining the threads. Host command time also includes starting the program.
 
-The same NUMA-capable kernel image was used for this four-vCPU matrix. Each row covers one boot and all 33 checked application invocations (three per workload/placement combination). Application totals exclude boot, setup and the optional learned-placement trials. Boot timing includes topology verification when two nodes are requested. The runs took place sequentially on live systems. [Per-phase measurements and fault counts](results/guest.csv)
+The same NUMA-capable kernel image was used for this four-vCPU matrix. Each row covers one boot and all 33 checked application invocations (three per workload/placement combination). Application totals exclude boot, setup and the optional learned-placement trials. Boot timing includes topology verification when two nodes are requested. The runs took place sequentially on live systems. [Locality workload](../workloads/locality.mjs)
 
 | Linux NUMA nodes | Page policy | Boot seconds | Boot payload GiB | Application seconds | Application payload GiB |
 | ---: | --- | ---: | ---: | ---: | ---: |
@@ -48,11 +48,11 @@ The two-host `demos/fabric/host.mjs` benchmark uses the machine's negotiated gue
 
 Four fresh 256 MiB Linux guests ran on an Apple M1 Ultra with Node 26.12.1, using two separate Node processes connected by a Unix socket and one guest CPU per process. With the stock SDK and kernel SHA-256 `b116e5c2b5c266dd511b190126b8c52573b7b1bee2c165d80304254cc4344f89`, BusyBox `sha256sum` hashing its own executable twelve times in one invocation took 1.88 and 1.95 s in the interpreter, versus 0.39 and 0.41 s with the JIT. The `gzip -1 -c /bin/busybox | gzip -dc | sha256sum` pipeline varied from 3.61 to 11.22 s across interpreter runs and 4.83 to 6.43 s with the JIT. All hash outputs matched and pinned threads on CPUs 0 and 1 updated the same heap counter to 2,048 in each guest. The CPU hashing result was repeatable. The gzip timings overlap. [Per-run times and output hashes](results/guest-jit-local.csv)
 
-To repeat the local Mac compatibility test, run both benchmark processes on the same Mac with a shared Unix transport directory, `cpus: 2`, `primaryCpus: 1`, `memoryMiB: 256`, `numa: false`, and compression, ownership and predictor set to `off`. Use the static AArch64 build of `demos/cluster/threads.c` for `threads`, `phases: ["pinned"]`, and the two commands above. Alternate fresh boots in interpreter, negotiated, negotiated, interpreter order. A separate two-Spark 40-vCPU trial also measured the public negotiated mode. [Two-Spark JIT measurements](results/public-jit.csv)
+To repeat the local Mac compatibility test, run both benchmark processes on the same Mac with a shared Unix transport directory, `cpus: 2`, `primaryCpus: 1`, `memoryMiB: 256`, `numa: false`, and compression, ownership and predictor set to `off`. Use a static AArch64 build of `demos/workloads/threads.c` for `threads`, `phases: ["pinned"]`, and the two commands above. Alternate fresh boots in interpreter, negotiated, negotiated, interpreter order. A separate two-Spark 40-vCPU trial also measured the public negotiated mode. [Two-Spark JIT measurements](results/public-jit.csv)
 
-## Reproduce the 40-vCPU comparison
+## Historical 40-vCPU comparison
 
-Build the optional NUMA kernel and both Node remotes as above. Use the original statically linked `threads.c` workload. Follow the two-host boot instructions with 40 vCPUs and 2048 MiB. In the environments of both Node processes, set `PAGER_NUMA=1 PAGER_MEASURE_PROOF=1 PAGER_READ_AHEAD=1 PAGER_COMPRESSION=1`. Set `UNKERNEL_BOOT_TIMEOUT_MS=540000` on the primary and give the outer launchers sufficient time for boot, setup and workload completion. For the matched raw control, start fresh processes and sockets using the same kernel, with both read-ahead and compression set to zero.
+The cluster harness was removed. The trial record covers the 2,048 MiB guest with read-ahead and LZ4 enabled and the matched raw control with both disabled. [Per-phase proof and transfer counts](results/forty-vcpu.csv)
 
 The kernel SHA-256 for the 40-vCPU trials was `e03cf0e59aec5f322915e49fade112bfa54bf5ab5e05b4d277bcef4244cf5c31`. The guest executable was `d4ffef1b50f7f19cb3c769503eb9b21ee295842374e3b0640c09be99f2bf3505`. Both hosts brought up CPUs 0–39 in one Linux guest, with the host boundary between CPUs 19 and 20. The workload fixes its writers on CPUs 0 and 39 so that every configuration proves cross-host sharing. The timer for the counter command includes starting the guest process, scheduling, and collecting its output.
 
@@ -202,7 +202,7 @@ An unmodified XZ Utils 5.4.5 binary from the Spark, sent into the guest with its
 | Two Sparks, fixed 200 µs | 222.0 (206.4–230.0) | 1.5–3.8 M | 88–131 |
 | Two Sparks, adaptive, 400 µs ceiling | 223.4 (175.7–256.8) | 0.65–2.0 M | 156–185 |
 
-The hold made no measurable difference to XZ. It cut the number of waits three to five times, and each wait grew by about as much, so the time threads spent blocked stayed near 330 s summed across threads with and without it. One Spark ran XZ 2.6 times faster than two. The older cluster harness takes it as `PAGER_HOLD_US=200` (and `PAGER_HOLD=adaptive`, `PAGER_POLL_US`) on both hosts; that harness pages through bridge sockets, so it measures the hold without direct RDMA.
+The hold made no measurable difference to XZ. It cut the number of waits three to five times, and each wait grew by about as much, so the time threads spent blocked stayed near 330 s summed across threads with and without it. One Spark ran XZ 2.6 times faster than two.
 
 ## Placement through run()
 
@@ -263,7 +263,7 @@ On the tested Node build, ordinary typed arrays and worker atomics can address a
 
 ## TinyCC inside the distributed guest
 
-Seven fresh boots ran the same AArch64 TinyCC 0.9.27 executable in a 768 MiB guest, with two vCPUs on each Spark. Its SHA-256 was `febe3accc82fdb3ba19100e923bea4159d13d2c30b5cede669aafcecf37079f1`. Both the control stream and the LZ4-compressed paging stream used RDMA. Each build launched four unpinned compiler processes concurrently, each compiling a different 256-function C translation unit. The guest verified the four object hashes against separate native AArch64 compilations with the same executable and sources. All 168 objects matched over six builds per boot. Build time includes the guest shell, compilation, waiting for the four jobs and hashing their outputs. [Workload](compiler-learning.mjs) · [Per-phase timings, hashes and counters](results/compiler-learning.csv)
+Seven fresh boots ran the same AArch64 TinyCC 0.9.27 executable in a 768 MiB guest, with two vCPUs on each Spark. Its SHA-256 was `febe3accc82fdb3ba19100e923bea4159d13d2c30b5cede669aafcecf37079f1`. Both the control stream and the LZ4-compressed paging stream used RDMA. Each build launched four unpinned compiler processes concurrently, each compiling a different 256-function C translation unit. The guest verified the four object hashes against separate native AArch64 compilations with the same executable and sources. All 168 objects matched over six builds per boot. Build time includes the guest shell, compilation, waiting for the four jobs and hashing their outputs. The cluster harness was removed. The trial record preserves its timings, hashes and counters. [TinyCC workload](../workloads/tinycc.mjs) · [Trial record](results/compiler-learning.csv)
 
 | Run, in execution order | Boot (s) | Setup (s) | Six builds (s) | Build-phase payload, both ways (GiB) | Audited next-page correct / evaluated | Audited ownership correct / evaluated |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -293,7 +293,7 @@ python3 demos/cluster/prepare-rspack-disk.py ./rspack-build.img
 
 The script checks the installed `rustc` build and target. Use `--toolchain /path/to/nightly-2026-11-13-aarch64-unknown-linux-gnu` for a custom installation. The host stages dependencies with a temporary home, and only the pinned mirror, public dependency data and build tools enter the image. A read-only filesystem check precedes publication to a new output path. Use `--size-gib` to change logical capacity. Temporary staging uses the output directory’s filesystem.
 
-Pass the image path as `PAGER_RSPACK_DISK` to the primary cluster workload. Its chroot uses `PATH=/toolchain/bin:/usr/bin:/bin`, `HOME=/home`, `CARGO_HOME=/cargo` and `CARGO_NET_OFFLINE=true`. An interactive login shell inside the mounted image gets the same settings from `/etc/profile`.
+The [two-provider example below](#building-the-same-library-in-three-placements) passes the idle image path as `primary.rspackDisk`. Its chroot uses `PATH=/toolchain/bin:/usr/bin:/bin`, `HOME=/home`, `CARGO_HOME=/cargo` and `CARGO_NET_OFFLINE=true`. An interactive login shell inside the mounted image gets the same settings from `/etc/profile`.
 
 ### Rspack CSS lexer on two Sparks
 
@@ -321,11 +321,7 @@ With all 20 host cores available, no host affinity override, and Cargo selecting
 
 Three interleaved rounds tested the updated AArch64 emulator on the same Spark and workload. Each trial booted a new 20-vCPU NUMA/locality guest, removed the previous Cargo target inside its dedicated test disk and hashed the resulting library. All nine hashes matched. Cargo reported 8.80, 8.90 and 8.93 s with the released SDK and original kernel. With the SDK and kernel built from upstream `c17c6b7`, with the Fabric CPU limit from the kernel configuration, it reported 8.81, 8.69 and 8.50 s. With JIT chaining disabled on that build it reported 8.66, 8.73 and 8.79 s. The median moved from 8.90 to 8.69 seconds. The small sample and overlapping times leave the independent effect of JIT chaining unresolved. Three fresh boots of the final NUMA/locality bundle produced the same library in 9.03, 8.64 and 8.67 seconds. Linux reported CPUs 0–19 in each boot.
 
-To use single-host placement, build a Node remote with a kernel supporting the host's vCPU count, then run the following with a prepared disk that is idle. The command runs the full Rust workload by default. Set `PAGER_RSPACK_PREFLIGHT=1` for the lexer alone. Cargo chooses its job count unless the caller explicitly supplies `CARGO_BUILD_JOBS`.
-
-```sh
-node demos/cluster/rspack-local.mjs dist/node/mf-manifest.json /path/to/rspack-build.img
-```
+The old single-host Rspack runner was removed. The paragraphs above record those timings and the verified library hash. A later comparison also recorded two fresh single-Spark guest builds. [Later single-Spark comparison](results/rspack-one-versus-two-sparks.json)
 
 To build across two providers, use the [two-host launcher](#running-a-two-host-comparison) with a working wired link spec and add the following fields. The build disk belongs to the primary and must be idle. An existing checkout of the pinned revision can be reused when its host UID differs from guest root.
 
@@ -551,7 +547,7 @@ Each cell is the median of eight trials per build and payload. The builds altern
 
 Total user and system CPU time across both Node processes and their bridges, including setup, hashing and readback, rose from 1.04 to 1.34 CPU-seconds per compressible trial and from 1.14 to 1.60 per random trial. The RDMA paging bridge polls for up to 40 µs after activity and sleeps when idle. `fabric.transport.pollUs: 0` selects interrupt-only operation. The primary avoids installing an already resident page, and both pagers send ready frames immediately. The verbs bridge uses inline sends when supported and requests a completion event after one completion. The microbenchmark measures these changes together.
 
-Run `scripts/fabric-launch.mjs` with two Linux stages and `--program demos/fabric/page-latency.mjs`. Select `transport.kind: "rdma"` and the interface and peer addresses in the spec. Set `payload` to `"compressible"` or `"random"`. [Benchmark program](../fabric/page-latency.mjs)
+The page-fault harness was removed. Its round-trip timings are preserved in the trial record. [Trial record](results/pager-rdma-roundtrip.csv)
 
 ### Two Sparks: no placement policy beat Linux alone
 
