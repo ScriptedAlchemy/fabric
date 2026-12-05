@@ -51,6 +51,7 @@ function remote(environment, target, exposes, extra = {}) {
     ...extra,
     exposes: {
       "./machine": "./federation/machine.mjs",
+      "./filesystem": "./federation/fabric/filesystem-client.mjs",
       "./ownershipModel": "./federation/ownership-model.mjs",
       ...(stateFile && { "./state": "./federation/saved-machine.mjs" }),
       ...(startupFile && { "./startup": startupFile }),

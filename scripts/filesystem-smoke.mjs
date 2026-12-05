@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { chromium } from "playwright";
+import { createFilesystemServer } from "../federation/fabric/filesystem-provider.mjs";
+import { bootNodeMachine, loadNodeRemote } from "../federation/node.mjs";
+import { serve } from "../federation/serve.mjs";
+
+const runNative = promisify(execFile);
+
+async function mountBrowser(page, manifest, origin, token) {
+  await page.evaluate(async ({ manifest, origin, token }) => {
+    if (!globalThis.crossOriginIsolated) throw new Error("The browser guest needs cross-origin isolation");
+    const response = await fetch(manifest);
+    if (!response.ok) throw new Error(`Browser manifest returned HTTP ${response.status}`);
+    const { metaData } = await response.json();
+    const { name, path, type } = metaData.remoteEntry;
+    if (type !== "module") throw new Error(`Expected a module container, found ${type}`);
+    const container = await import(new URL(`${path ? `${path}/` : ""}${name}`, manifest).href);
+    await container.init({});
+    const { boot } = (await container.get("./machine"))();
+    const { openFilesystem } = (await container.get("./filesystem"))();
+    globalThis.smokeGuest = await boot({ cpus: 1, memoryMiB: 128 });
+    await globalThis.smokeGuest.mount("/work", openFilesystem(origin, { token }));
+  }, { manifest, origin, token });
+}
+
+async function checkedExec(exec, command) {
+  const result = await exec;
+  assert.equal(result.exitCode, 0, `${command}\n${result.stderr}`);
+  return result.stdout;
+}
+
+export async function checkSharedFilesystem(dist, { nodeOnly = false } = {}) {
+  const root = await mkdtemp(join(tmpdir(), "fabric-filesystem-"));
+  const token = randomBytes(32).toString("hex");
+  let hosting, storage, browser, page, node;
+  try {
+    hosting = await serve(dist);
+    storage = await createFilesystemServer({ root, token, allowOrigins: [hosting.origin] });
+    storage.listen(0, "127.0.0.1");
+    await once(storage, "listening");
+    const origin = `http://127.0.0.1:${storage.address().port}`;
+
+    const payload = randomBytes(256 * 1024);
+    const checksum = createHash("sha256").update(payload).digest("hex");
+    await writeFile(join(root, "payload"), payload);
+
+    const nodeManifest = new URL("/node/mf-manifest.json", hosting.origin);
+    const { openFilesystem } = await loadNodeRemote(nodeManifest, "filesystem");
+    node = await bootNodeMachine(nodeManifest, { cpus: 1, memoryMiB: 128 });
+    await node.mount("/work", openFilesystem(origin, { token }));
+    const nodeExec = command => checkedExec(node.exec("sh", ["-ec", command], {
+      signal: AbortSignal.timeout(15_000),
+    }), command);
+
+    assert.equal((await nodeExec("sha256sum /work/payload")).split(" ")[0], checksum);
+    await nodeExec("echo node-guest > /work/from-node");
+    assert.equal((await runNative("cat", [join(root, "from-node")])).stdout, "node-guest\n");
+
+    const shared = join(root, "shared");
+    let browserExec;
+    if (!nodeOnly) {
+      browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+      page = await browser.newPage();
+      await page.goto(hosting.origin);
+      await mountBrowser(page, `${hosting.origin}/web/mf-manifest.json`, origin, token);
+      browserExec = command => checkedExec(page.evaluate(command =>
+        globalThis.smokeGuest.exec("sh", ["-ec", command], { signal: AbortSignal.timeout(15_000) }), command), command);
+
+      assert.equal((await browserExec("sha256sum /work/payload")).split(" ")[0], checksum);
+      assert.equal(await browserExec("cat /work/from-node"), "node-guest\n");
+      await browserExec("mv /work/from-node /work/shared && echo peer-guest >> /work/shared");
+    } else {
+      await runNative("sh", ["-ec", 'mv "$1" "$2" && echo peer-guest >> "$2"', "sh", join(root, "from-node"), shared]);
+    }
+
+    await assert.rejects(access(join(root, "from-node")), { code: "ENOENT" });
+    const previous = "node-guest\npeer-guest\n";
+    assert.equal((await runNative("cat", [shared])).stdout, previous);
+    assert.equal(await nodeExec("cat /work/shared"), previous);
+    const updated = "host-hello\npeer-guest\n";
+    await runNative("sh", ["-ec", 'printf "%s" "$1" > "$2"', "sh", updated, shared]);
+    assert.equal(await nodeExec("cat /work/shared"), updated);
+    if (browserExec) assert.equal(await browserExec("cat /work/shared"), updated);
+
+    await Promise.all([
+      runNative("sh", ["-ec", 'cd "$1" && mkdir host-tree && cp payload host-tree/output', "sh", root]),
+      nodeExec("cd /work && mkdir node-tree && cp payload node-tree/output"),
+      browserExec?.("cd /work && mkdir browser-tree && cp payload browser-tree/output"),
+    ]);
+    assert.equal((await nodeExec("sha256sum /work/host-tree/output")).split(" ")[0], checksum);
+    await runNative("cmp", [join(root, "payload"), join(root, "node-tree/output")]);
+    if (browserExec) {
+      assert.equal((await browserExec("sha256sum /work/node-tree/output")).split(" ")[0], checksum);
+      await runNative("cmp", [join(root, "payload"), join(root, "browser-tree/output")]);
+    }
+    console.log(`Fabric filesystem: native host and ${page ? "Node and Chromium guests" : "Node guest"} verified shared reads, writes, rename and concurrent workspace outputs`);
+  } finally {
+    await Promise.allSettled([node?.stop(), page?.evaluate(() => globalThis.smokeGuest?.stop())]);
+    await Promise.allSettled([browser?.close(), storage?.[Symbol.asyncDispose](), hosting?.close()]);
+    await rm(root, { recursive: true });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = process.argv.slice(2);
+  await checkSharedFilesystem(args.find(arg => arg !== "--node-only") ?? process.env.UNKERNEL_BUILD_DIR ?? "dist", {
+    nodeOnly: args.includes("--node-only"),
+  });
+}

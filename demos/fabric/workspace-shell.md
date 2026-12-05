@@ -51,4 +51,41 @@ Each command line runs under `/bin/sh` on the selected member. A foreground comm
 
 A background service listens on its member's network interfaces. Provision a reachable address or a port forward for clients. `exit` stops the shell's background jobs, including services.
 
-The workspaces form one namespace for the coordinator. A program runs against the filesystem of its member, using the tools and mounts there. Place common read-only files at the same path in the base image. Configure shared storage separately if programs on different members need to access the same mutable file. By default the shell divides the member's available cores across its available job slots. A free 20-core member with four slots offers five cores per command. Set `jobCpus` to request a specific reservation. Use the member's normal container or OS resource controls for hard CPU and memory limits.
+The workspaces form one namespace for the coordinator. A program runs against the filesystem of its member, using the tools and mounts there. By default the shell divides the member's available cores across its available job slots. A free 20-core member with four slots offers five cores per command. Set `jobCpus` to request a specific reservation. Use the member's normal container or OS resource controls for hard CPU and memory limits.
+
+## Share files with browser and Node guests
+
+Start Fabric's filesystem provider on a Mac or Linux host. It creates a workspace directory on that host and exports it over HTTP(S). Native commands on the storage host can use the same directory directly. An Unkernel guest mounts it at a Linux path and uses its usual tools there.
+
+Create a private token file with `umask 077; openssl rand -hex 32 > workspace.token`. Save this as `storage.json` beside it. The root is relative to that config file.
+
+```json
+{
+  "root": "./workspace-data",
+  "tokenFile": "workspace.token",
+  "port": 47439,
+  "allowOrigins": ["http://127.0.0.1:4173"]
+}
+```
+
+```sh
+npm run fabric:workspace -- serve-files storage.json
+```
+
+Use the Node or browser manifest for your consumer. With the browser's module container, obtain the exposure using `container.get("./filesystem")`. With the Node runtime, use `federation.loadRemote("unkernel_remote/filesystem")`.
+
+```js
+const files = openFilesystem("http://127.0.0.1:47439", { token });
+const vm = await machine.boot({ mounts: { "/workspace": files } });
+try {
+  const result = await vm.exec("sh", ["-c", "pwd; ls"], { cwd: "/workspace" });
+  console.log(result.stdout);
+} finally {
+  await vm.stop();
+  await files.close();
+}
+```
+
+For machines on the LAN, configure `bind` and `tls` with a key and certificate trusted by your clients. Add each browser application's origin to `allowOrigins` and use the HTTPS provider URL. Supply the token at runtime. A token gives full write access to the exported tree, so choose a dedicated directory and share credentials only with trusted clients.
+
+The directory on the storage host is authoritative. Use separate worktrees for concurrent Git operations. The guest's 9P mount may cache metadata briefly, and POSIX file locks are local to each guest. Keep write-heavy build caches on the execution member. A native process on a different host needs a native filesystem bridge to mount the tree.

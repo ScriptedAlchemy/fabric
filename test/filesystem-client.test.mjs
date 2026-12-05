@@ -1,0 +1,69 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { openFilesystem } from "../federation/fabric/filesystem-client.mjs";
+
+test("filesystem client preserves errno, inode identity, and binary file data", async () => {
+  const requests = [];
+  const bytes = Uint8Array.from([255, 0, 128, 9]);
+  const inode = "18014398509481985";
+  const fs = openFilesystem("https://example.test/disk", {
+    token: "test-token",
+    async fetch(url, init) {
+      assert.equal(url.href, "https://example.test/disk/v1/filesystem");
+      assert.equal(init.headers.authorization, "Bearer test-token");
+      assert.equal(init.redirect, "error");
+      assert.equal(init.credentials, "omit");
+      const { op, args } = JSON.parse(init.body);
+      requests.push([op, ...args]);
+      switch (op) {
+        case "open": return Response.json({ result: { handle: "readonly", writable: false } });
+        case "create": return Response.json({ result: { handle: "writer", writable: true } });
+        case "readdir": return Response.json({ result: [{ name: "a", type: "file", ino: inode, dev: "7" }] });
+        case "fileGetattr": return Response.json({ result: { type: "file", ino: inode, dev: "7", version: 0 } });
+        case "read": return Response.json({ result: "AP+ACQ==" });
+        case "write": return Response.json({ result: Buffer.from(args[2], "base64").length });
+        case "closeFile": return Response.json({});
+        default: return Response.json({ error: { code: "ENOENT", message: "missing" } }, { status: 404 });
+      }
+    },
+  });
+  const flags = { read: true, write: false, truncate: false, append: false };
+  const reader = await fs.open("/a", flags);
+  const writer = await fs.create("/b", 0o600);
+  const identity = { ino: BigInt(inode), dev: 7n };
+  assert.deepEqual(await fs.readdir("/"), [{ ...identity, name: "a", type: "file" }]);
+  assert.deepEqual(await reader.getattr(), { ...identity, type: "file", version: 0 });
+  assert.equal(reader.write, undefined);
+  assert.deepEqual(await reader.read(2, 200_000), Uint8Array.of(0, 255, 128, 9));
+  assert.equal(await writer.write(4, bytes), bytes.length);
+  await assert.rejects(fs.getattr("/missing"), { code: "ENOENT", message: "missing" });
+  await reader.close();
+  await reader.close();
+  await fs.close();
+  await assert.rejects(writer.read(0, 4), { code: "EBADF" });
+  assert.deepEqual(requests, [
+    ["open", "/a", flags], ["create", "/b", 0o600], ["readdir", "/"], ["fileGetattr", "readonly"],
+    ["read", "readonly", 2, 131_072], ["write", "writer", 4, "/wCACQ=="], ["getattr", "/missing"],
+    ["closeFile", "readonly"], ["closeFile", "writer"],
+  ]);
+});
+
+test("closing a filesystem also releases handles still opening", async () => {
+  const created = Promise.withResolvers();
+  const closed = [];
+  const fs = openFilesystem("https://example.test", {
+    token: "test-token",
+    async fetch(_url, init) {
+      const { op, args } = JSON.parse(init.body);
+      if (op === "create") return created.promise;
+      assert.equal(op, "closeFile");
+      closed.push(args[0]);
+      return Response.json({});
+    },
+  });
+  const open = assert.rejects(fs.create("/a", 0o600), { code: "EBADF" });
+  const close = fs.close();
+  created.resolve(Response.json({ result: { handle: "late", writable: true } }));
+  await Promise.all([open, close]);
+  assert.deepEqual(closed, ["late"]);
+});
