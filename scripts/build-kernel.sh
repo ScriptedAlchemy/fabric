@@ -37,7 +37,6 @@ if [ "$cpu_online" = 1 ]; then
   fi
   output="${base%.wasm}-cpu-online.wasm"
   patches+=(third_party/unkernel/kernel/experiments/fabric-cpu-online.patch)
-  bundle_fabric_memory=1
 fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 export BASE="$base" OUTPUT="$output" CPU_ONLINE="$cpu_online"
