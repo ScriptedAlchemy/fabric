@@ -14,6 +14,7 @@ import { chromium } from "playwright";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { bootNodeMachine, loadNodeRemote, nodeRemotes } from "../federation/node.mjs";
 import { serve } from "../federation/serve.mjs";
+import { checkSharedFilesystem } from "./filesystem-smoke.mjs";
 
 if (process.argv[2] === "session") await import("./fabric-serve.mjs");
 
@@ -109,7 +110,8 @@ try {
   const cpuLimit = new DataView(WebAssembly.Module.customSections(bundledKernel, "unkernel.smp-cpus")[0]).getUint32(0, true);
   const smpAsset = hasPatch ? "unkernel-smp.wasm.gz" : "unkernel.wasm";
   const browserManifest = JSON.parse(await readFile(join(directory, "web/mf-manifest.json"), "utf8"));
-  assert.deepEqual(browserManifest.exposes.map(expose => expose.path).sort(), ["./machine", "./ownershipModel", "./persistentOwnershipModel"]);
+  assert.deepEqual(browserManifest.exposes.map(expose => expose.path).sort(), ["./filesystem", "./machine", "./ownershipModel", "./persistentOwnershipModel"]);
+  await checkSharedFilesystem(directory, { nodeOnly: process.argv.includes("--node-only") });
 
   const fetched = [];
   const hosting = await serve(directory, { onAsset: path => fetched.push(path) });

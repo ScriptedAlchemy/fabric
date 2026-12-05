@@ -1,0 +1,39 @@
+{
+  "scope": "A stopped 40-vCPU coherent guest attempt on the two physical Sparks, running the same four full Rspack builds and four T3 worktrees as the native eight-job comparison. The run was stopped at the user’s direction during cold work. Four T3 reports were verified. No full Cargo queue or warm phase result is recorded.",
+  "method": [
+    "Use the same pinned ARM64 Node userspace, Rspack toolchain, Git repositories and T3 fixture as the native trial. Run 20 vCPUs per Spark under the committed memory64 kernel and direct RDMA, with placement=numa and holdUs=200. Attempt 48 GiB, then boot at 16 GiB with a 46 GiB writable ext4 work disk backed by Spark A’s host tmpfs.",
+    "Run and clean one untimed T3 worktree. Then launch the four Rspack and four T3 cold jobs as UID/GID 1000 inside the shared guest. Use the same worktree-job.mjs and five Cargo workers per build. The native arms used direct tmpfs workspaces, so the storage path differs.",
+    "Capture nonoverlapping cold phase windows from the pager meter and guest /proc/stat. The summed windows are a lower bound for elapsed time at cancellation. Verify the four T3 reports from the work disk using demos/fabric/t3-worktree/verify.cjs. Terminate the owned guest and verify both its processes and its RDMA helpers exit."
+  ],
+  "kernelSha256": "a3fab147b6bbec365d84da169cc04ec4bcb163d0220e297c9a21e3dcec66c725",
+  "userspaceImageSha256": "766dbb348371ca6a94c373faacb809775e340dfad280889381eedbadfa94f590",
+  "attempts": [
+    {
+      "memoryGiB": 48,
+      "status": "rejected before boot",
+      "nodeVersion": "26.12.1",
+      "reason": "The shared WebAssembly.Memory constructor rejected 786432 initial pages above its 262144-page limit."
+    },
+    {
+      "memoryGiB": 16,
+      "vcpus": 40,
+      "vcpusPerMember": 20,
+      "transport": "direct RDMA",
+      "status": "stopped during cold phase",
+      "coldSecondsSampled": 1981.67,
+      "sampleWindows": 66,
+      "wireGiBSent": 333.044,
+      "pageFaults": 12382594,
+      "pageWaits": 10487776,
+      "busyCpuJiffiesByMember": {
+        "a": 3679664,
+        "b": 20878
+      },
+      "secondaryBusyPercent": 0.564,
+      "verifiedT3Cases": 240,
+      "t3Proof": "T3_OK 8c8e9dfb3650ed2085f17ab4f80a16c2f97d5c73 60/60 7a6e0d1d597c0983a7da011c3c93e32afb22c2ebbe959c66537780c605688023",
+      "nativePairColdSeconds": 60.165,
+      "coherentToNativePairElapsedRatioLowerBound": 32.937
+    }
+  ]
+}

@@ -1,0 +1,767 @@
+{
+  "scope": "Matched real Linux ARM64 workspace-shell contention on two physical NVIDIA GB10 Sparks. Each worktree belongs to one Linux kernel. One host vs both had the same fixed jobs, source, flags and input fixture. CPU, memory and loaded application objects are local to each host.",
+  "method": [
+    "One Spark first, two Sparks second. One origin owns every checkout on A in the single-host arm. The two-host arm assigns odd indices to A and even indices to B for each of the three repositories. The actual shell discovers the named workspace owners, starts background commands and waits for all of them. Each host has a hard 20-CPU cpuset/quota, 90 GiB cgroup limit, 60 GiB writable /work tmpfs and up to sixteen concurrent job reservations of one core. Cargo can use five inner build jobs; the provider reservation controls admission, while the kernel shares the CPU quota among running processes. Existing host services stay active.",
+    "Cold Rspack clones the pinned bare repository, checks out a real worktree, and runs cargo build --locked --offline -p rspack with an empty target. All eight build the top-level library and 565 Cargo artifacts with zero fresh results. Warm appends a valid Rust public constant, rebuilds the library and validates 564 reused artifacts and one changed output. CARGO_INCREMENTAL=0; the retained targets provide dependency reuse. Per-worktree artifact paths affect binary digests; each ID must match its equivalent across layouts.",
+    "Cold T3 makes a fresh shallow clone, performs a frozen offline @t3tools/pstack install with lifecycle scripts disabled, and runs the two checked-in Vitest suites. Warm uses the retained installation. All eight invocations in each phase verify 60 passing case identities. TraceDecay independently clones the pinned repository with sparse scripts, SDK and .github content and runs scripts/test-bench-hot-paths.py and the TypeScript SDK native-package test. Each job validates the identities of 14 benchmark-harness unit tests plus one native packaging test. The TraceDecay tests exercise its performance harness and packaging; they do not measure a production index.",
+    "The clock starts before launching the actual workspace shell and includes admission, cloning, compilation/tests and validating all returned outputs through shell exit. Workload inputs were prepared and distributed before timing. Cleanup and provider startup are outside the clock. Prior OS and registry caches remain in place. These are individual controlled pairs in a live fleet, not randomized replicated estimates. Timeline rows give [worktree, physical host, actual start ms, verified completion ms] on a single coordinator clock. Peak concurrent and overlap refer to received command markers. Memory and Linux cgroup PSI were sampled approximately every two seconds; charged tmpfs and anonymous process memory are reported separately.",
+    "The additional 25-job cold pair reversed the order to two hosts first, then one. Sentry is the first submitted job, on B when both hosts participate and on A otherwise. Its mounted local checkout is writable, on local disk at the canonical path. The other 24 worktrees use the original tmpfs and Node 26 toolchain. The Sentry cold arm includes a full production build with 19 loader workers configured, SWC, optimization and cryptographic verification of all emitted assets except timestamp metadata. Both retained-worktree phases still contain 24 jobs. The 90 GiB cgroup limits, 20 core quotas and 16 job slots per host remain identical for all measured arms."
+  ],
+  "kernelSha256": "89e37b195b6b72db7d94fb0b1a3c903e422165dbf4814f210438051164e8a9bc",
+  "kernel": "7.0.0-1025-nvidia-64k",
+  "sources": {
+    "rspack": "07c8868736de8abeb1706f99b1ad2f2ce4d893e7",
+    "t3": "8c8e9dfb3650ed2085f17ab4f80a16c2f97d5c73",
+    "tracedecay": "ffc09f2da4055d115e47a0f529c2d75cda7dd016",
+    "sentry": "df0aa54e8f836f1c7829d656160e98c0d9154a8d"
+  },
+  "nodeImage": "sha256:893ea48106e988a5f91e69629d6472600daa9d0494adf7db87eb0b886ce82255",
+  "baseRevision": "512330ba3eeefaa84b693f3a7219cb15f8287223",
+  "traceProof": "c8bf8e9ae33ce8b00894dcf1f7c2807605836fa615d9a26bb244c8b22f9f5213",
+  "primary": {
+    "one": {
+      "cold": {
+        "seconds": 145.909,
+        "peakConcurrentJobs": 16,
+        "allWorkloadKindsOverlapSeconds": 21.852,
+        "sentryAndRustOverlapSeconds": 0.0,
+        "proofSha256": "aa8f543d85aa4e9d205ae9e02f0896717675da6507c30adfaeecc20f1085f7b7",
+        "hosts": {
+          "a": {
+            "cpuSeconds": 2690.937,
+            "meanBusyCores": 18.44,
+            "peakCgroupGiB": 68.61,
+            "peakAnonymousGiB": 24.9,
+            "peakTmpfsGiB": 44.83,
+            "pressureSomeSeconds": {
+              "cpu": 76.988,
+              "memory": 0.002,
+              "io": 0.757
+            },
+            "load1": [3.52, 35.73],
+            "oomKills": 0
+          }
+        },
+        "jobs": {
+          "rust": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 8
+            },
+            "medianSeconds": 139.78
+          },
+          "t3": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 8
+            },
+            "medianSeconds": 7.394
+          },
+          "trace": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 8
+            },
+            "medianSeconds": 15.374
+          }
+        },
+        "timeline": [
+          ["rust-1", "a", 137, 140763],
+          ["t3-1", "a", 137, 8481],
+          ["trace-1", "a", 137, 15244],
+          ["rust-2", "a", 137, 140841],
+          ["t3-2", "a", 137, 7476],
+          ["trace-2", "a", 137, 14887],
+          ["rust-3", "a", 145, 139730],
+          ["t3-3", "a", 144, 7630],
+          ["trace-3", "a", 149, 15980],
+          ["rust-4", "a", 154, 140269],
+          ["t3-4", "a", 151, 7311],
+          ["trace-4", "a", 170, 15833],
+          ["rust-5", "a", 168, 139391],
+          ["t3-5", "a", 175, 7809],
+          ["trace-5", "a", 173, 15267],
+          ["rust-6", "a", 174, 140176],
+          ["t3-6", "a", 7336, 15268],
+          ["trace-6", "a", 7492, 23546],
+          ["rust-7", "a", 7656, 143084],
+          ["t3-7", "a", 7831, 15092],
+          ["trace-7", "a", 8498, 24588],
+          ["rust-8", "a", 14900, 145885],
+          ["t3-8", "a", 15110, 21989],
+          ["trace-8", "a", 15270, 29906]
+        ]
+      },
+      "warm": {
+        "seconds": 9.474,
+        "peakConcurrentJobs": 16,
+        "allWorkloadKindsOverlapSeconds": 1.723,
+        "sentryAndRustOverlapSeconds": 0.0,
+        "proofSha256": "a2bfbda741a00fafdf5fc6b3d8b64ab4be10d2c72fa8cbe007aec347f9e5c124",
+        "hosts": {
+          "a": {
+            "cpuSeconds": 49.845,
+            "meanBusyCores": 5.26,
+            "peakCgroupGiB": 46.58,
+            "peakAnonymousGiB": 0.82,
+            "peakTmpfsGiB": 44.93,
+            "pressureSomeSeconds": {
+              "cpu": 0.348,
+              "memory": 0.001,
+              "io": 0.114
+            },
+            "load1": [35.73, 31.49],
+            "oomKills": 0
+          }
+        },
+        "jobs": {
+          "rust": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 8
+            },
+            "medianSeconds": 1.149
+          },
+          "t3": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 8
+            },
+            "medianSeconds": 0.658
+          },
+          "trace": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 8
+            },
+            "medianSeconds": 8.249
+          }
+        },
+        "timeline": [
+          ["rust-1", "a", 126, 1273],
+          ["t3-1", "a", 126, 762],
+          ["trace-1", "a", 126, 8521],
+          ["rust-2", "a", 126, 1331],
+          ["t3-2", "a", 126, 800],
+          ["trace-2", "a", 130, 8551],
+          ["rust-3", "a", 130, 1309],
+          ["t3-3", "a", 130, 811],
+          ["trace-3", "a", 130, 8354],
+          ["rust-4", "a", 130, 1365],
+          ["t3-4", "a", 130, 748],
+          ["trace-4", "a", 130, 8226],
+          ["rust-5", "a", 131, 1295],
+          ["t3-5", "a", 131, 813],
+          ["trace-5", "a", 131, 8435],
+          ["rust-6", "a", 131, 1294],
+          ["t3-6", "a", 756, 1485],
+          ["trace-6", "a", 773, 9123],
+          ["rust-7", "a", 809, 1654],
+          ["t3-7", "a", 819, 1594],
+          ["trace-7", "a", 827, 9017],
+          ["rust-8", "a", 1285, 2216],
+          ["t3-8", "a", 1306, 1849],
+          ["trace-8", "a", 1312, 9467]
+        ]
+      }
+    },
+    "two": {
+      "cold": {
+        "seconds": 80.428,
+        "peakConcurrentJobs": 24,
+        "allWorkloadKindsOverlapSeconds": 6.445,
+        "sentryAndRustOverlapSeconds": 0.0,
+        "proofSha256": "aa8f543d85aa4e9d205ae9e02f0896717675da6507c30adfaeecc20f1085f7b7",
+        "hosts": {
+          "a": {
+            "cpuSeconds": 1299.636,
+            "meanBusyCores": 16.16,
+            "peakCgroupGiB": 37.57,
+            "peakAnonymousGiB": 13.39,
+            "peakTmpfsGiB": 22.71,
+            "pressureSomeSeconds": {
+              "cpu": 11.138,
+              "memory": 0.065,
+              "io": 0.792
+            },
+            "load1": [31.49, 27.14],
+            "oomKills": 0
+          },
+          "b": {
+            "cpuSeconds": 1382.548,
+            "meanBusyCores": 17.19,
+            "peakCgroupGiB": 35.76,
+            "peakAnonymousGiB": 13.69,
+            "peakTmpfsGiB": 22.71,
+            "pressureSomeSeconds": {
+              "cpu": 7.622,
+              "memory": 0.0,
+              "io": 0.001
+            },
+            "load1": [0.34, 14.97],
+            "oomKills": 0
+          }
+        },
+        "jobs": {
+          "rust": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 4,
+              "b": 4
+            },
+            "medianSeconds": 79.724
+          },
+          "t3": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 4,
+              "b": 4
+            },
+            "medianSeconds": 6.12
+          },
+          "trace": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 4,
+              "b": 4
+            },
+            "medianSeconds": 12.056
+          }
+        },
+        "timeline": [
+          ["rust-1", "a", 93, 80124],
+          ["t3-1", "a", 93, 6317],
+          ["trace-1", "a", 93, 12512],
+          ["rust-2", "b", 91, 79572],
+          ["t3-2", "b", 91, 5773],
+          ["trace-2", "b", 91, 11835],
+          ["rust-3", "a", 93, 80420],
+          ["t3-3", "a", 93, 6536],
+          ["trace-3", "a", 93, 12057],
+          ["rust-4", "b", 91, 79651],
+          ["t3-4", "b", 91, 6104],
+          ["trace-4", "b", 91, 12239],
+          ["rust-5", "a", 93, 79785],
+          ["t3-5", "a", 93, 6394],
+          ["trace-5", "a", 93, 12568],
+          ["rust-6", "b", 91, 79843],
+          ["t3-6", "b", 91, 5844],
+          ["trace-6", "b", 91, 11770],
+          ["rust-7", "a", 93, 80093],
+          ["t3-7", "a", 93, 6391],
+          ["trace-7", "a", 93, 12438],
+          ["rust-8", "b", 91, 79107],
+          ["t3-8", "b", 91, 6094],
+          ["trace-8", "b", 91, 11985]
+        ]
+      },
+      "warm": {
+        "seconds": 8.339,
+        "peakConcurrentJobs": 24,
+        "allWorkloadKindsOverlapSeconds": 0.766,
+        "sentryAndRustOverlapSeconds": 0.0,
+        "proofSha256": "a2bfbda741a00fafdf5fc6b3d8b64ab4be10d2c72fa8cbe007aec347f9e5c124",
+        "hosts": {
+          "a": {
+            "cpuSeconds": 25.438,
+            "meanBusyCores": 3.05,
+            "peakCgroupGiB": 25.41,
+            "peakAnonymousGiB": 0.28,
+            "peakTmpfsGiB": 22.75,
+            "pressureSomeSeconds": {
+              "cpu": 0.129,
+              "memory": 0.0,
+              "io": 0.001
+            },
+            "load1": [27.14, 24.52],
+            "oomKills": 0
+          },
+          "b": {
+            "cpuSeconds": 25.868,
+            "meanBusyCores": 3.1,
+            "peakCgroupGiB": 24.6,
+            "peakAnonymousGiB": 1.46,
+            "peakTmpfsGiB": 22.72,
+            "pressureSomeSeconds": {
+              "cpu": 0.108,
+              "memory": 0.0,
+              "io": 0.005
+            },
+            "load1": [14.97, 13.04],
+            "oomKills": 0
+          }
+        },
+        "jobs": {
+          "rust": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 4,
+              "b": 4
+            },
+            "medianSeconds": 0.846
+          },
+          "t3": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 4,
+              "b": 4
+            },
+            "medianSeconds": 0.656
+          },
+          "trace": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 4,
+              "b": 4
+            },
+            "medianSeconds": 8.066
+          }
+        },
+        "timeline": [
+          ["rust-1", "a", 92, 980],
+          ["t3-1", "a", 92, 736],
+          ["trace-1", "a", 92, 8045],
+          ["rust-2", "b", 103, 957],
+          ["t3-2", "b", 103, 858],
+          ["trace-2", "b", 103, 8131],
+          ["rust-3", "a", 100, 964],
+          ["t3-3", "a", 100, 764],
+          ["trace-3", "a", 100, 8168],
+          ["rust-4", "b", 103, 937],
+          ["t3-4", "b", 103, 833],
+          ["trace-4", "b", 103, 8240],
+          ["rust-5", "a", 100, 930],
+          ["t3-5", "a", 100, 775],
+          ["trace-5", "a", 100, 8332],
+          ["rust-6", "b", 103, 989],
+          ["t3-6", "b", 103, 765],
+          ["trace-6", "b", 103, 8183],
+          ["rust-7", "a", 100, 1012],
+          ["t3-7", "a", 100, 762],
+          ["trace-7", "a", 100, 8122],
+          ["rust-8", "b", 103, 968],
+          ["t3-8", "b", 103, 858],
+          ["trace-8", "b", 104, 8229]
+        ]
+      }
+    },
+    "oneOverTwo": {
+      "cold": 1.814,
+      "warm": 1.136
+    }
+  },
+  "sentryAdditional": {
+    "one": {
+      "cold": {
+        "seconds": 152.843,
+        "peakConcurrentJobs": 16,
+        "allWorkloadKindsOverlapSeconds": 25.015,
+        "sentryAndRustOverlapSeconds": 104.505,
+        "proofSha256": "269498256ff6221b87bf6cf925f839f25b07655e9332b0174f4c714abdf507cd",
+        "hosts": {
+          "a": {
+            "cpuSeconds": 2914.242,
+            "meanBusyCores": 19.07,
+            "peakCgroupGiB": 67.59,
+            "peakAnonymousGiB": 22.86,
+            "peakTmpfsGiB": 45.5,
+            "pressureSomeSeconds": {
+              "cpu": 93.011,
+              "memory": 0.001,
+              "io": 0.405
+            },
+            "load1": [10.12, 37.7],
+            "oomKills": 0
+          }
+        },
+        "jobs": {
+          "rust": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 8
+            },
+            "medianSeconds": 145.839
+          },
+          "sentry": {
+            "count": 1,
+            "jobsPerHost": {
+              "a": 1
+            },
+            "medianSeconds": 104.516,
+            "sha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+            "compilerSeconds": 100.343,
+            "workersConfigured": 19,
+            "cpus": 20,
+            "rspackVersion": "2.3.4"
+          },
+          "t3": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 8
+            },
+            "medianSeconds": 8.114
+          },
+          "trace": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 8
+            },
+            "medianSeconds": 15.828
+          }
+        },
+        "timeline": [
+          ["sentry-1", "a", 100, 104606],
+          ["rust-1", "a", 101, 147907],
+          ["t3-1", "a", 101, 7987],
+          ["trace-1", "a", 101, 15472],
+          ["rust-2", "a", 101, 146271],
+          ["t3-2", "a", 101, 8429],
+          ["trace-2", "a", 101, 15597],
+          ["rust-3", "a", 101, 148672],
+          ["t3-3", "a", 101, 10075],
+          ["trace-3", "a", 101, 15834],
+          ["rust-4", "a", 101, 145612],
+          ["t3-4", "a", 101, 7858],
+          ["trace-4", "a", 101, 15819],
+          ["rust-5", "a", 101, 148100],
+          ["t3-5", "a", 101, 8032],
+          ["trace-5", "a", 101, 16047],
+          ["rust-6", "a", 7897, 150103],
+          ["t3-6", "a", 8002, 15697],
+          ["trace-6", "a", 8051, 24155],
+          ["rust-7", "a", 8451, 152835],
+          ["t3-7", "a", 10103, 20163],
+          ["trace-7", "a", 15494, 32243],
+          ["rust-8", "a", 15641, 152561],
+          ["t3-8", "a", 15713, 25116],
+          ["trace-8", "a", 15849, 32754]
+        ]
+      },
+      "warm": {
+        "seconds": 8.895,
+        "peakConcurrentJobs": 16,
+        "allWorkloadKindsOverlapSeconds": 1.627,
+        "sentryAndRustOverlapSeconds": 0.0,
+        "proofSha256": "a2bfbda741a00fafdf5fc6b3d8b64ab4be10d2c72fa8cbe007aec347f9e5c124",
+        "hosts": {
+          "a": {
+            "cpuSeconds": 49.062,
+            "meanBusyCores": 5.52,
+            "peakCgroupGiB": 48.3,
+            "peakAnonymousGiB": 1.32,
+            "peakTmpfsGiB": 45.53,
+            "pressureSomeSeconds": {
+              "cpu": 0.374,
+              "memory": 0.0,
+              "io": 0.021
+            },
+            "load1": [37.7, 34.55],
+            "oomKills": 0
+          }
+        },
+        "jobs": {
+          "rust": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 8
+            },
+            "medianSeconds": 1.111
+          },
+          "t3": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 8
+            },
+            "medianSeconds": 0.681
+          },
+          "trace": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 8
+            },
+            "medianSeconds": 8.049
+          }
+        },
+        "timeline": [
+          ["rust-1", "a", 98, 1232],
+          ["t3-1", "a", 98, 842],
+          ["trace-1", "a", 98, 8258],
+          ["rust-2", "a", 98, 1237],
+          ["t3-2", "a", 98, 780],
+          ["trace-2", "a", 98, 8291],
+          ["rust-3", "a", 98, 1267],
+          ["t3-3", "a", 98, 818],
+          ["trace-3", "a", 98, 8270],
+          ["rust-4", "a", 98, 1223],
+          ["t3-4", "a", 98, 798],
+          ["trace-4", "a", 98, 8202],
+          ["rust-5", "a", 98, 1212],
+          ["t3-5", "a", 99, 821],
+          ["trace-5", "a", 99, 8108],
+          ["rust-6", "a", 99, 1218],
+          ["t3-6", "a", 787, 1491],
+          ["trace-6", "a", 812, 8652],
+          ["rust-7", "a", 825, 1668],
+          ["t3-7", "a", 828, 1499],
+          ["trace-7", "a", 849, 8598],
+          ["rust-8", "a", 1218, 1968],
+          ["t3-8", "a", 1225, 1725],
+          ["trace-8", "a", 1228, 8889]
+        ]
+      }
+    },
+    "two": {
+      "cold": {
+        "seconds": 88.572,
+        "peakConcurrentJobs": 25,
+        "allWorkloadKindsOverlapSeconds": 7.571,
+        "sentryAndRustOverlapSeconds": 76.784,
+        "proofSha256": "269498256ff6221b87bf6cf925f839f25b07655e9332b0174f4c714abdf507cd",
+        "hosts": {
+          "a": {
+            "cpuSeconds": 1304.238,
+            "meanBusyCores": 14.73,
+            "peakCgroupGiB": 35.23,
+            "peakAnonymousGiB": 13.05,
+            "peakTmpfsGiB": 22.71,
+            "pressureSomeSeconds": {
+              "cpu": 7.518,
+              "memory": 0.0,
+              "io": 0.403
+            },
+            "load1": [2.64, 11.77],
+            "oomKills": 0
+          },
+          "b": {
+            "cpuSeconds": 1583.781,
+            "meanBusyCores": 17.88,
+            "peakCgroupGiB": 42.6,
+            "peakAnonymousGiB": 20.09,
+            "peakTmpfsGiB": 22.79,
+            "pressureSomeSeconds": {
+              "cpu": 18.451,
+              "memory": 0.0,
+              "io": 0.002
+            },
+            "load1": [1.53, 20.08],
+            "oomKills": 0
+          }
+        },
+        "jobs": {
+          "rust": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 4,
+              "b": 4
+            },
+            "medianSeconds": 81.722
+          },
+          "sentry": {
+            "count": 1,
+            "jobsPerHost": {
+              "a": 0,
+              "b": 1
+            },
+            "medianSeconds": 76.772,
+            "sha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+            "compilerSeconds": 74.015,
+            "workersConfigured": 19,
+            "cpus": 20,
+            "rspackVersion": "2.3.4"
+          },
+          "t3": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 4,
+              "b": 4
+            },
+            "medianSeconds": 6.68
+          },
+          "trace": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 4,
+              "b": 4
+            },
+            "medianSeconds": 12.268
+          }
+        },
+        "timeline": [
+          ["sentry-1", "b", 160, 76944],
+          ["rust-1", "a", 135, 75772],
+          ["t3-1", "a", 135, 6108],
+          ["trace-1", "a", 135, 11885],
+          ["rust-2", "b", 159, 88487],
+          ["t3-2", "b", 159, 7350],
+          ["trace-2", "b", 159, 13132],
+          ["rust-3", "a", 135, 75066],
+          ["t3-3", "a", 135, 6289],
+          ["trace-3", "a", 135, 11728],
+          ["rust-4", "b", 159, 88565],
+          ["t3-4", "b", 160, 7413],
+          ["trace-4", "b", 160, 13060],
+          ["rust-5", "a", 136, 75223],
+          ["t3-5", "a", 136, 5861],
+          ["trace-5", "a", 136, 11841],
+          ["rust-6", "b", 160, 87566],
+          ["t3-6", "b", 160, 7513],
+          ["trace-6", "b", 160, 13197],
+          ["rust-7", "a", 136, 76190],
+          ["t3-7", "a", 136, 5867],
+          ["trace-7", "a", 136, 12044],
+          ["rust-8", "b", 160, 88185],
+          ["t3-8", "b", 160, 7731],
+          ["trace-8", "b", 160, 12828]
+        ]
+      },
+      "warm": {
+        "seconds": 8.349,
+        "peakConcurrentJobs": 24,
+        "allWorkloadKindsOverlapSeconds": 0.704,
+        "sentryAndRustOverlapSeconds": 0.0,
+        "proofSha256": "a2bfbda741a00fafdf5fc6b3d8b64ab4be10d2c72fa8cbe007aec347f9e5c124",
+        "hosts": {
+          "a": {
+            "cpuSeconds": 24.304,
+            "meanBusyCores": 2.91,
+            "peakCgroupGiB": 25.23,
+            "peakAnonymousGiB": 2.04,
+            "peakTmpfsGiB": 22.72,
+            "pressureSomeSeconds": {
+              "cpu": 0.114,
+              "memory": 0.0,
+              "io": 0.0
+            },
+            "load1": [11.77, 10.83],
+            "oomKills": 0
+          },
+          "b": {
+            "cpuSeconds": 26.658,
+            "meanBusyCores": 3.19,
+            "peakCgroupGiB": 26.14,
+            "peakAnonymousGiB": 2.21,
+            "peakTmpfsGiB": 22.8,
+            "pressureSomeSeconds": {
+              "cpu": 0.106,
+              "memory": 0.0,
+              "io": 0.0
+            },
+            "load1": [20.08, 17.15],
+            "oomKills": 0
+          }
+        },
+        "jobs": {
+          "rust": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 4,
+              "b": 4
+            },
+            "medianSeconds": 0.842
+          },
+          "t3": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 4,
+              "b": 4
+            },
+            "medianSeconds": 0.659
+          },
+          "trace": {
+            "count": 8,
+            "jobsPerHost": {
+              "a": 4,
+              "b": 4
+            },
+            "medianSeconds": 8.046
+          }
+        },
+        "timeline": [
+          ["rust-1", "a", 98, 875],
+          ["t3-1", "a", 98, 773],
+          ["trace-1", "a", 100, 7975],
+          ["rust-2", "b", 115, 975],
+          ["t3-2", "b", 115, 799],
+          ["trace-2", "b", 115, 8246],
+          ["rust-3", "a", 100, 936],
+          ["t3-3", "a", 100, 709],
+          ["trace-3", "a", 100, 8109],
+          ["rust-4", "b", 115, 1042],
+          ["t3-4", "b", 115, 786],
+          ["trace-4", "b", 115, 8307],
+          ["rust-5", "a", 100, 945],
+          ["t3-5", "a", 100, 746],
+          ["trace-5", "a", 98, 7858],
+          ["rust-6", "b", 115, 984],
+          ["t3-6", "b", 115, 782],
+          ["trace-6", "b", 115, 8343],
+          ["rust-7", "a", 98, 948],
+          ["t3-7", "a", 100, 730],
+          ["trace-7", "a", 101, 7977],
+          ["rust-8", "b", 115, 1048],
+          ["t3-8", "b", 115, 802],
+          ["trace-8", "b", 115, 8225]
+        ]
+      }
+    },
+    "oneOverTwo": {
+      "cold": 1.726,
+      "warm": 1.065
+    }
+  },
+  "sentryAssetSha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+  "sentryValidation": {
+    "workingDirectory": "/bench/sentry",
+    "node": "24.23.0",
+    "referenceAssetSha256": "f908e19b7d3aeadf33a200cd05f28da380c9e7f6cca1ebee096db3a45c66af1b",
+    "matchedHistorical": true,
+    "assets": 8197,
+    "modules": 12592,
+    "rejectedPreliminary": {
+      "reason": "The first two-host attempt used Node 26.13.1 and /work/sentry-checkout. All 8197 expected output files and 12592 input modules were counted, but the aggregate differed from the independent pinned Node 24 build. No timings from this attempt are included. The failed staging attempt to copy the tree into a 6 GiB tmpfs did not start a timed job. Both accepted arms used the same disposable local-disk checkout at /bench/sentry, original public source/lockfile, pinned Node 24 executable and resource limits.",
+      "assetSha256": "3f95ca43242ae632608278b859a9949cb7be46800fdabaf02c6dd6d398b12d4f",
+      "referencePathAndBytesMatching": 7933,
+      "samePathDifferentBytes": 2,
+      "changedChunkNames": 130,
+      "changedSourcemapNames": 132
+    },
+    "perFileRehash": {
+      "identicalPathsAndSha256BetweenPhysicalLayouts": 8197,
+      "excludedTimestampMetadata": ".webpack.meta"
+    }
+  },
+  "verificationTotals": {
+    "coldFullRspackBuilds": 32,
+    "changedRspackRebuilds": 32,
+    "T3CasePasses": 3840,
+    "traceDecayHarnessAndSdkTestPasses": 960,
+    "fullSentryBuilds": 2,
+    "failuresInAcceptedArms": 0
+  },
+  "rspackRlibProofs": {
+    "rust-1/cold": "f7a36bf18c95365285d304abe3d2c2901810f6ba7daf6f48742681dc0a38e4a8",
+    "rust-2/cold": "3aa0e815464125346b3d69a3776162e3217e492150f63b858955662a28df66f0",
+    "rust-3/cold": "debe44678f2a7e93ea1c7b1af1a5666d6ab3abd4ac62b8277b5cd877752c7833",
+    "rust-4/cold": "8713f301e0f7816d37e6bfeccd03f28dd6a215ab03501eb7be1958d647aaea18",
+    "rust-5/cold": "3366c5f1d4af421264d55fcd6afeaf0ac8668061a46988dfec2dfc0bacfb4b5b",
+    "rust-6/cold": "c4d06e385d37dda884d38f938f830c31b7e8b2d2f8d2a5b99e3cc713b0ba8da8",
+    "rust-7/cold": "09c3e24e2d993640c8f9d0c5ee662e9ef3445f514e027758589b80046cf2a7a1",
+    "rust-8/cold": "e023f9225bef461488c7306e0f0d86490d7e8ae751140fd1e93daae55c02829c",
+    "rust-1/warm": "c71b50c210ebff8a36ebb9d984519f175829b3bd24273c4ed63a97f644eefce8",
+    "rust-2/warm": "d54a100f2995edd6f18bf5babbd7291e1b3190c3c72c2a2c1de918cdce25856e",
+    "rust-3/warm": "07d3ca25041ef4b11f746bca819a023f5aa69ea4f1fa1e8c5053ac381f014c8f",
+    "rust-4/warm": "c3e631ac33968508d0438cf9d83dcd0037717fb26e319c94fa93580afd3501d4",
+    "rust-5/warm": "11fcd658571695746b4700e7a13b09643f89c4b39bcaaad3bfe224db549c1ce2",
+    "rust-6/warm": "9429b5ec72f7ecde60051d0779a3f16efd8b8063043dedd8e583a3c5fd08e30f",
+    "rust-7/warm": "d33d0ac74bd02a71e924d380ed2d78de2c6204ee3171576365e5e66f4e3a136e",
+    "rust-8/warm": "39021ca6c51e2fd5f04972c0b6ac9056f8b6de4ada36ce776e57da2fc6829dbd"
+  },
+  "fixtures": {
+    "preparedBeforeTiming": true,
+    "t3StoreAndSourceArchiveSha256": "333cc17f0f84bb2570a0d50ee8c44500067c9b691048fe1a13023048fa5ae313",
+    "rspackSourceAndToolchainArchiveSha256": "87a56a45c7ea0fc9142444f90b139d7e54d6b80349049842483569a3248bf6a7",
+    "traceDecayGitArchiveSha256": "483e3da8bc0022877b948017b97938b7b942e582d1a27ab95ad5e00a7442f35a",
+    "sentryPnpmLockSha256": "1be2ea5e485bef3a9c28ca4ac68672cae7523ebef995470aa2cc40a675784db5",
+    "sentryBuildMeasurementSha256": "f095884bed1c915d4637d3edc27a40d5a2f6101acd7e7339843ea83c8565712a"
+  }
+}

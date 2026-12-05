@@ -11,6 +11,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | A new record in `demos/cluster/results/` states its `scope`, its `method` and the hash of the kernel image it ran on. | `test/results-format.test.mjs`. Earlier records are listed in `demos/cluster/results/.grandfathered`; do not add to that list. |
 | A commit carries a passing suite. | `.githooks/pre-commit` (enable once per clone: `git config core.hooksPath .githooks`). |
 | A test that runs `git` in a temporary repository drops inherited `GIT_*` variables. | `test/rspack-checkout.test.mjs` does; a hook run that mutates the enclosing repository shows up as a failing commit. |
+| The portable workspace filesystem needs only a directory served by Fabric. | `scripts/filesystem-smoke.mjs` mounts a fresh directory in Node and Chromium guests and checks it from a native shell. |
 
 Judgment calls, which nothing enforces:
 

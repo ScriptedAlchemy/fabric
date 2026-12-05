@@ -1,0 +1,1020 @@
+{
+  "scope": "Verified Rspack and T3 Code worktree queues launched through the actual workspace shell, comparing one physical Spark with two Sparks running separate Linux kernels. Each Spark exposes 20 cores. The sixteen-worktree first pair contains a slow initial package install on A; both arms are reported. The eight-worktree arms had an untimed T3 preflight on each participating provider. One observation per arm.",
+  "method": [
+    "Start providers from the same pinned ARM64 Node OCI image. Use four simultaneous reservations of five cores per member, the full 0\u201319 host cpuset, 64 GiB cgroup RAM and private /work tmpfs. Mount immutable toolchain, Cargo registry, Rspack bare repo, and T3 fixture locally on both members.",
+    "Use node demos/fabric/workspace-build-queue.mjs SHELL.json JOBS_PER_KIND cold, then warm, then clean. Order: two Sparks sixteen jobs, one Spark sixteen jobs, one Spark eight jobs, two Sparks eight jobs. Sixteen-job modes assign worktree indices 1\u20134 to A and 5\u20138 to B; eight-job pair assigns odd indices to A and even to B. The one-Spark arm owns every worktree.",
+    "Start the clock before the shell imports the workspace session and stop after the last verified completion and shell exit. The cold phase includes clone, checkout, full cargo build or pnpm install and test. The warm phase edits each Rust library and rebuilds, and reruns the two T3 suites. Do not flush OS caches. Exclude build image preparation, fixture staging, provider startup, preflight, and explicit cleanup.",
+    "Verify each Cargo artifact and identical sorted ID-to-proof outputs across layouts. Every T3 job checks the same 60 named cases. Capture per-container cgroup CPU deltas around the cold phase, and compute average busy cores by dividing the sum by the coordinator's wall time. Per-job start and completion times are receipt arrival times on the coordinator."
+  ],
+  "kernelSha256": "89e37b195b6b72db7d94fb0b1a3c903e422165dbf4814f210438051164e8a9bc",
+  "kernelRelease": "7.0.0-1025-nvidia-64k",
+  "software": {
+    "implementation": "1bcdc62",
+    "rspack": "07c8868736de8abeb1706f99b1ad2f2ce4d893e7",
+    "t3": "8c8e9dfb3650ed2085f17ab4f80a16c2f97d5c73",
+    "t3FixtureSha256": "cee175f97cd82b9ce1205528a2a51fc3c377a7d780ae6b77737ca5b2035f3fe3",
+    "nodeImage": "sha256:893ea48106e988a5f91e69629d6472600daa9d0494adf7db87eb0b886ce82255",
+    "rustc": "1.102.0-nightly (8eb778d04 2026-11-12)",
+    "t3TestProof": "T3_OK 8c8e9dfb3650ed2085f17ab4f80a16c2f97d5c73 60/60 7a6e0d1d597c0983a7da011c3c93e32afb22c2ebbe959c66537780c605688023"
+  },
+  "queues": {
+    "8": {
+      "summary": {
+        "coldSpeedup": 1.378,
+        "warmSpeedup": 1.902
+      },
+      "one": {
+        "cold": {
+          "wallMs": 82903,
+          "proofSha256": "cd66665d9afd7452ac35ffcfd3254641fb926658ab3529f518058a25a4da3def",
+          "jobs": [
+            {
+              "id": "rust-1",
+              "member": "a",
+              "startMs": 53,
+              "endMs": 75359,
+              "wallMs": 75287,
+              "sha256": "f7a36bf18c95365285d304abe3d2c2901810f6ba7daf6f48742681dc0a38e4a8",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-1",
+              "member": "a",
+              "startMs": 53,
+              "endMs": 4435,
+              "wallMs": 4366,
+              "installMs": 374,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-2",
+              "member": "a",
+              "startMs": 54,
+              "endMs": 74721,
+              "wallMs": 74644,
+              "sha256": "3aa0e815464125346b3d69a3776162e3217e492150f63b858955662a28df66f0",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-2",
+              "member": "a",
+              "startMs": 53,
+              "endMs": 4446,
+              "wallMs": 4372,
+              "installMs": 418,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-3",
+              "member": "a",
+              "startMs": 4443,
+              "endMs": 78997,
+              "wallMs": 74538,
+              "sha256": "debe44678f2a7e93ea1c7b1af1a5666d6ab3abd4ac62b8277b5cd877752c7833",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-3",
+              "member": "a",
+              "startMs": 4453,
+              "endMs": 9042,
+              "wallMs": 4564,
+              "installMs": 390,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-4",
+              "member": "a",
+              "startMs": 9054,
+              "endMs": 82896,
+              "wallMs": 73814,
+              "sha256": "8713f301e0f7816d37e6bfeccd03f28dd6a215ab03501eb7be1958d647aaea18",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-4",
+              "member": "a",
+              "startMs": 74731,
+              "endMs": 78965,
+              "wallMs": 4208,
+              "installMs": 321,
+              "testsPassed": 60
+            }
+          ]
+        },
+        "warm": {
+          "wallMs": 1556,
+          "proofSha256": "c6f6f85fe978a691509cb18188c7d99a1f13fdc4392319efee537ed11e463f40",
+          "jobs": [
+            {
+              "id": "rust-1",
+              "member": "a",
+              "startMs": 76,
+              "endMs": 862,
+              "wallMs": 772,
+              "sha256": "c71b50c210ebff8a36ebb9d984519f175829b3bd24273c4ed63a97f644eefce8",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-1",
+              "member": "a",
+              "startMs": 78,
+              "endMs": 673,
+              "wallMs": 553,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-2",
+              "member": "a",
+              "startMs": 76,
+              "endMs": 871,
+              "wallMs": 780,
+              "sha256": "d54a100f2995edd6f18bf5babbd7291e1b3190c3c72c2a2c1de918cdce25856e",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-2",
+              "member": "a",
+              "startMs": 76,
+              "endMs": 656,
+              "wallMs": 568,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-3",
+              "member": "a",
+              "startMs": 662,
+              "endMs": 1407,
+              "wallMs": 720,
+              "sha256": "07d3ca25041ef4b11f746bca819a023f5aa69ea4f1fa1e8c5053ac381f014c8f",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-3",
+              "member": "a",
+              "startMs": 679,
+              "endMs": 1221,
+              "wallMs": 516,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-4",
+              "member": "a",
+              "startMs": 867,
+              "endMs": 1549,
+              "wallMs": 666,
+              "sha256": "c3e631ac33968508d0438cf9d83dcd0037717fb26e319c94fa93580afd3501d4",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-4",
+              "member": "a",
+              "startMs": 877,
+              "endMs": 1393,
+              "wallMs": 502,
+              "installMs": 0,
+              "testsPassed": 60
+            }
+          ]
+        },
+        "coldCpuSeconds": [
+          1274.244
+        ],
+        "coldAverageBusyCores": 15.37
+      },
+      "pair": {
+        "cold": {
+          "wallMs": 60165,
+          "proofSha256": "cd66665d9afd7452ac35ffcfd3254641fb926658ab3529f518058a25a4da3def",
+          "jobs": [
+            {
+              "id": "rust-1",
+              "member": "a",
+              "startMs": 76,
+              "endMs": 60157,
+              "wallMs": 60070,
+              "sha256": "f7a36bf18c95365285d304abe3d2c2901810f6ba7daf6f48742681dc0a38e4a8",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-1",
+              "member": "a",
+              "startMs": 76,
+              "endMs": 4394,
+              "wallMs": 4307,
+              "installMs": 363,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-2",
+              "member": "b",
+              "startMs": 76,
+              "endMs": 58987,
+              "wallMs": 58888,
+              "sha256": "3aa0e815464125346b3d69a3776162e3217e492150f63b858955662a28df66f0",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-2",
+              "member": "b",
+              "startMs": 76,
+              "endMs": 4412,
+              "wallMs": 4321,
+              "installMs": 395,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-3",
+              "member": "a",
+              "startMs": 76,
+              "endMs": 60007,
+              "wallMs": 59908,
+              "sha256": "debe44678f2a7e93ea1c7b1af1a5666d6ab3abd4ac62b8277b5cd877752c7833",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-3",
+              "member": "a",
+              "startMs": 76,
+              "endMs": 4448,
+              "wallMs": 4359,
+              "installMs": 313,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-4",
+              "member": "b",
+              "startMs": 77,
+              "endMs": 59652,
+              "wallMs": 59563,
+              "sha256": "8713f301e0f7816d37e6bfeccd03f28dd6a215ab03501eb7be1958d647aaea18",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-4",
+              "member": "b",
+              "startMs": 77,
+              "endMs": 4348,
+              "wallMs": 4257,
+              "installMs": 372,
+              "testsPassed": 60
+            }
+          ]
+        },
+        "warm": {
+          "wallMs": 818,
+          "proofSha256": "c6f6f85fe978a691509cb18188c7d99a1f13fdc4392319efee537ed11e463f40",
+          "jobs": [
+            {
+              "id": "rust-1",
+              "member": "a",
+              "startMs": 63,
+              "endMs": 783,
+              "wallMs": 705,
+              "sha256": "c71b50c210ebff8a36ebb9d984519f175829b3bd24273c4ed63a97f644eefce8",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-1",
+              "member": "a",
+              "startMs": 63,
+              "endMs": 614,
+              "wallMs": 529,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-2",
+              "member": "b",
+              "startMs": 63,
+              "endMs": 688,
+              "wallMs": 614,
+              "sha256": "d54a100f2995edd6f18bf5babbd7291e1b3190c3c72c2a2c1de918cdce25856e",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-2",
+              "member": "b",
+              "startMs": 64,
+              "endMs": 607,
+              "wallMs": 517,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-3",
+              "member": "a",
+              "startMs": 63,
+              "endMs": 796,
+              "wallMs": 722,
+              "sha256": "07d3ca25041ef4b11f746bca819a023f5aa69ea4f1fa1e8c5053ac381f014c8f",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-3",
+              "member": "a",
+              "startMs": 63,
+              "endMs": 632,
+              "wallMs": 545,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-4",
+              "member": "b",
+              "startMs": 63,
+              "endMs": 811,
+              "wallMs": 725,
+              "sha256": "c3e631ac33968508d0438cf9d83dcd0037717fb26e319c94fa93580afd3501d4",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-4",
+              "member": "b",
+              "startMs": 63,
+              "endMs": 535,
+              "wallMs": 462,
+              "installMs": 0,
+              "testsPassed": 60
+            }
+          ]
+        },
+        "coldCpuSeconds": [
+          549.816,
+          544.332
+        ],
+        "coldAverageBusyCores": 18.186
+      }
+    },
+    "16": {
+      "summary": {
+        "coldSpeedup": 1.505,
+        "warmSpeedup": 1.92
+      },
+      "one": {
+        "cold": {
+          "wallMs": 191331,
+          "proofSha256": "e80bf959b692e2aea3454e300d94d646dbd87c0a040a20323813987477378c75",
+          "jobs": [
+            {
+              "id": "rust-1",
+              "member": "a",
+              "startMs": 414,
+              "endMs": 80496,
+              "wallMs": 80067,
+              "sha256": "f7a36bf18c95365285d304abe3d2c2901810f6ba7daf6f48742681dc0a38e4a8",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-1",
+              "member": "a",
+              "startMs": 413,
+              "endMs": 38541,
+              "wallMs": 38109,
+              "installMs": 33279,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-2",
+              "member": "a",
+              "startMs": 414,
+              "endMs": 80249,
+              "wallMs": 79824,
+              "sha256": "3aa0e815464125346b3d69a3776162e3217e492150f63b858955662a28df66f0",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-2",
+              "member": "a",
+              "startMs": 414,
+              "endMs": 38584,
+              "wallMs": 38160,
+              "installMs": 33326,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-3",
+              "member": "a",
+              "startMs": 38554,
+              "endMs": 114371,
+              "wallMs": 75802,
+              "sha256": "debe44678f2a7e93ea1c7b1af1a5666d6ab3abd4ac62b8277b5cd877752c7833",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-3",
+              "member": "a",
+              "startMs": 38591,
+              "endMs": 42944,
+              "wallMs": 4332,
+              "installMs": 372,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-4",
+              "member": "a",
+              "startMs": 42950,
+              "endMs": 114528,
+              "wallMs": 71545,
+              "sha256": "8713f301e0f7816d37e6bfeccd03f28dd6a215ab03501eb7be1958d647aaea18",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-4",
+              "member": "a",
+              "startMs": 80259,
+              "endMs": 85010,
+              "wallMs": 4735,
+              "installMs": 375,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-5",
+              "member": "a",
+              "startMs": 80510,
+              "endMs": 154763,
+              "wallMs": 74236,
+              "sha256": "3366c5f1d4af421264d55fcd6afeaf0ac8668061a46988dfec2dfc0bacfb4b5b",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-5",
+              "member": "a",
+              "startMs": 85023,
+              "endMs": 89408,
+              "wallMs": 4371,
+              "installMs": 336,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-6",
+              "member": "a",
+              "startMs": 89416,
+              "endMs": 162859,
+              "wallMs": 73426,
+              "sha256": "c4d06e385d37dda884d38f938f830c31b7e8b2d2f8d2a5b99e3cc713b0ba8da8",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-6",
+              "member": "a",
+              "startMs": 114380,
+              "endMs": 120720,
+              "wallMs": 6312,
+              "installMs": 427,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-7",
+              "member": "a",
+              "startMs": 114535,
+              "endMs": 182278,
+              "wallMs": 67718,
+              "sha256": "09c3e24e2d993640c8f9d0c5ee662e9ef3445f514e027758589b80046cf2a7a1",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-7",
+              "member": "a",
+              "startMs": 120731,
+              "endMs": 125304,
+              "wallMs": 4547,
+              "installMs": 390,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-8",
+              "member": "a",
+              "startMs": 125315,
+              "endMs": 191313,
+              "wallMs": 65973,
+              "sha256": "e023f9225bef461488c7306e0f0d86490d7e8ae751140fd1e93daae55c02829c",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-8",
+              "member": "a",
+              "startMs": 154773,
+              "endMs": 159358,
+              "wallMs": 4557,
+              "installMs": 390,
+              "testsPassed": 60
+            }
+          ]
+        },
+        "warm": {
+          "wallMs": 2803,
+          "proofSha256": "eeeb2a3d52237a691b9cae2c270b95ab13cbbf154c4699a3ca7b3119971236fb",
+          "jobs": [
+            {
+              "id": "rust-1",
+              "member": "a",
+              "startMs": 147,
+              "endMs": 857,
+              "wallMs": 691,
+              "sha256": "c71b50c210ebff8a36ebb9d984519f175829b3bd24273c4ed63a97f644eefce8",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-1",
+              "member": "a",
+              "startMs": 147,
+              "endMs": 692,
+              "wallMs": 529,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-2",
+              "member": "a",
+              "startMs": 147,
+              "endMs": 857,
+              "wallMs": 697,
+              "sha256": "d54a100f2995edd6f18bf5babbd7291e1b3190c3c72c2a2c1de918cdce25856e",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-2",
+              "member": "a",
+              "startMs": 147,
+              "endMs": 718,
+              "wallMs": 557,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-3",
+              "member": "a",
+              "startMs": 697,
+              "endMs": 1420,
+              "wallMs": 708,
+              "sha256": "07d3ca25041ef4b11f746bca819a023f5aa69ea4f1fa1e8c5053ac381f014c8f",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-3",
+              "member": "a",
+              "startMs": 723,
+              "endMs": 1234,
+              "wallMs": 487,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-4",
+              "member": "a",
+              "startMs": 864,
+              "endMs": 1604,
+              "wallMs": 725,
+              "sha256": "c3e631ac33968508d0438cf9d83dcd0037717fb26e319c94fa93580afd3501d4",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-4",
+              "member": "a",
+              "startMs": 865,
+              "endMs": 1348,
+              "wallMs": 461,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-5",
+              "member": "a",
+              "startMs": 1240,
+              "endMs": 1929,
+              "wallMs": 675,
+              "sha256": "11fcd658571695746b4700e7a13b09643f89c4b39bcaaad3bfe224db549c1ce2",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-5",
+              "member": "a",
+              "startMs": 1354,
+              "endMs": 1890,
+              "wallMs": 517,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-6",
+              "member": "a",
+              "startMs": 1425,
+              "endMs": 2095,
+              "wallMs": 647,
+              "sha256": "9429b5ec72f7ecde60051d0779a3f16efd8b8063043dedd8e583a3c5fd08e30f",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-6",
+              "member": "a",
+              "startMs": 1609,
+              "endMs": 2120,
+              "wallMs": 496,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-7",
+              "member": "a",
+              "startMs": 1896,
+              "endMs": 2607,
+              "wallMs": 698,
+              "sha256": "d33d0ac74bd02a71e924d380ed2d78de2c6204ee3171576365e5e66f4e3a136e",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-7",
+              "member": "a",
+              "startMs": 1935,
+              "endMs": 2439,
+              "wallMs": 490,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-8",
+              "member": "a",
+              "startMs": 2100,
+              "endMs": 2798,
+              "wallMs": 672,
+              "sha256": "39021ca6c51e2fd5f04972c0b6ac9056f8b6de4ada36ce776e57da2fc6829dbd",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-8",
+              "member": "a",
+              "startMs": 2126,
+              "endMs": 2608,
+              "wallMs": 459,
+              "installMs": 0,
+              "testsPassed": 60
+            }
+          ]
+        },
+        "coldCpuSeconds": [
+          2421.166
+        ],
+        "coldAverageBusyCores": 12.654
+      },
+      "pair": {
+        "cold": {
+          "wallMs": 127094,
+          "proofSha256": "e80bf959b692e2aea3454e300d94d646dbd87c0a040a20323813987477378c75",
+          "jobs": [
+            {
+              "id": "rust-1",
+              "member": "a",
+              "startMs": 421,
+              "endMs": 66617,
+              "wallMs": 66175,
+              "sha256": "f7a36bf18c95365285d304abe3d2c2901810f6ba7daf6f48742681dc0a38e4a8",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-1",
+              "member": "a",
+              "startMs": 421,
+              "endMs": 65549,
+              "wallMs": 65115,
+              "installMs": 58801,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-2",
+              "member": "a",
+              "startMs": 421,
+              "endMs": 66637,
+              "wallMs": 66198,
+              "sha256": "3aa0e815464125346b3d69a3776162e3217e492150f63b858955662a28df66f0",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-2",
+              "member": "a",
+              "startMs": 421,
+              "endMs": 65556,
+              "wallMs": 65119,
+              "installMs": 58816,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-3",
+              "member": "a",
+              "startMs": 65562,
+              "endMs": 126408,
+              "wallMs": 60819,
+              "sha256": "debe44678f2a7e93ea1c7b1af1a5666d6ab3abd4ac62b8277b5cd877752c7833",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-3",
+              "member": "a",
+              "startMs": 65563,
+              "endMs": 69944,
+              "wallMs": 4358,
+              "installMs": 388,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-4",
+              "member": "a",
+              "startMs": 66624,
+              "endMs": 127086,
+              "wallMs": 60448,
+              "sha256": "8713f301e0f7816d37e6bfeccd03f28dd6a215ab03501eb7be1958d647aaea18",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-4",
+              "member": "a",
+              "startMs": 66644,
+              "endMs": 71038,
+              "wallMs": 4367,
+              "installMs": 384,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-5",
+              "member": "b",
+              "startMs": 419,
+              "endMs": 73999,
+              "wallMs": 73567,
+              "sha256": "3366c5f1d4af421264d55fcd6afeaf0ac8668061a46988dfec2dfc0bacfb4b5b",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-5",
+              "member": "b",
+              "startMs": 419,
+              "endMs": 4786,
+              "wallMs": 4354,
+              "installMs": 366,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-6",
+              "member": "b",
+              "startMs": 419,
+              "endMs": 74628,
+              "wallMs": 74196,
+              "sha256": "c4d06e385d37dda884d38f938f830c31b7e8b2d2f8d2a5b99e3cc713b0ba8da8",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-6",
+              "member": "b",
+              "startMs": 420,
+              "endMs": 4783,
+              "wallMs": 4350,
+              "installMs": 389,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-7",
+              "member": "b",
+              "startMs": 4793,
+              "endMs": 78322,
+              "wallMs": 73515,
+              "sha256": "09c3e24e2d993640c8f9d0c5ee662e9ef3445f514e027758589b80046cf2a7a1",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-7",
+              "member": "b",
+              "startMs": 4794,
+              "endMs": 9325,
+              "wallMs": 4507,
+              "installMs": 341,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-8",
+              "member": "b",
+              "startMs": 9335,
+              "endMs": 82180,
+              "wallMs": 72820,
+              "sha256": "e023f9225bef461488c7306e0f0d86490d7e8ae751140fd1e93daae55c02829c",
+              "built": 565,
+              "fresh": 0
+            },
+            {
+              "id": "t3-8",
+              "member": "b",
+              "startMs": 74009,
+              "endMs": 78243,
+              "wallMs": 4214,
+              "installMs": 312,
+              "testsPassed": 60
+            }
+          ]
+        },
+        "warm": {
+          "wallMs": 1460,
+          "proofSha256": "eeeb2a3d52237a691b9cae2c270b95ab13cbbf154c4699a3ca7b3119971236fb",
+          "jobs": [
+            {
+              "id": "rust-1",
+              "member": "a",
+              "startMs": 57,
+              "endMs": 802,
+              "wallMs": 720,
+              "sha256": "c71b50c210ebff8a36ebb9d984519f175829b3bd24273c4ed63a97f644eefce8",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-1",
+              "member": "a",
+              "startMs": 59,
+              "endMs": 543,
+              "wallMs": 467,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-2",
+              "member": "a",
+              "startMs": 59,
+              "endMs": 748,
+              "wallMs": 670,
+              "sha256": "d54a100f2995edd6f18bf5babbd7291e1b3190c3c72c2a2c1de918cdce25856e",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-2",
+              "member": "a",
+              "startMs": 60,
+              "endMs": 589,
+              "wallMs": 507,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-3",
+              "member": "a",
+              "startMs": 550,
+              "endMs": 1288,
+              "wallMs": 716,
+              "sha256": "07d3ca25041ef4b11f746bca819a023f5aa69ea4f1fa1e8c5053ac381f014c8f",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-3",
+              "member": "a",
+              "startMs": 594,
+              "endMs": 1140,
+              "wallMs": 531,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-4",
+              "member": "a",
+              "startMs": 755,
+              "endMs": 1452,
+              "wallMs": 670,
+              "sha256": "c3e631ac33968508d0438cf9d83dcd0037717fb26e319c94fa93580afd3501d4",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-4",
+              "member": "a",
+              "startMs": 809,
+              "endMs": 1346,
+              "wallMs": 523,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-5",
+              "member": "b",
+              "startMs": 58,
+              "endMs": 772,
+              "wallMs": 691,
+              "sha256": "11fcd658571695746b4700e7a13b09643f89c4b39bcaaad3bfe224db549c1ce2",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-5",
+              "member": "b",
+              "startMs": 57,
+              "endMs": 626,
+              "wallMs": 546,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-6",
+              "member": "b",
+              "startMs": 57,
+              "endMs": 708,
+              "wallMs": 636,
+              "sha256": "9429b5ec72f7ecde60051d0779a3f16efd8b8063043dedd8e583a3c5fd08e30f",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-6",
+              "member": "b",
+              "startMs": 58,
+              "endMs": 584,
+              "wallMs": 501,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-7",
+              "member": "b",
+              "startMs": 590,
+              "endMs": 1311,
+              "wallMs": 707,
+              "sha256": "d33d0ac74bd02a71e924d380ed2d78de2c6204ee3171576365e5e66f4e3a136e",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-7",
+              "member": "b",
+              "startMs": 633,
+              "endMs": 1099,
+              "wallMs": 451,
+              "installMs": 0,
+              "testsPassed": 60
+            },
+            {
+              "id": "rust-8",
+              "member": "b",
+              "startMs": 713,
+              "endMs": 1414,
+              "wallMs": 687,
+              "sha256": "39021ca6c51e2fd5f04972c0b6ac9056f8b6de4ada36ce776e57da2fc6829dbd",
+              "built": 1,
+              "fresh": 564
+            },
+            {
+              "id": "t3-8",
+              "member": "b",
+              "startMs": 777,
+              "endMs": 1278,
+              "wallMs": 478,
+              "installMs": 0,
+              "testsPassed": 60
+            }
+          ]
+        },
+        "coldCpuSeconds": [
+          1103.024,
+          1283.488
+        ],
+        "coldAverageBusyCores": 18.778
+      }
+    }
+  }
+}
