@@ -3,9 +3,10 @@
 // kernel console only ever carries diagnostics.
 //
 // A frame is one type byte, a big-endian uint32 length and that many bytes.
-//   guest to host: H hello (JSON), S started (JSON), 1 stdout, 2 stderr,
-//                  X exit (JSON), F failure before the command ran (JSON)
-//   host to guest: J job (JSON), I stdin bytes, E end of stdin
+//
+//	guest to host: H hello (JSON), S started (JSON), 1 stdout, 2 stderr,
+//	               X exit (JSON), F failure before the command ran (JSON)
+//	host to guest: J job (JSON), I stdin bytes, E end of stdin
 package main
 
 import (
@@ -190,32 +191,6 @@ func loopbackUp() {
 	_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), syscall.SIOCSIFFLAGS, uintptr(unsafe.Pointer(&request)))
 }
 
-// loadModules inserts the modules /lib/modules/<group>.list names, in order.
-// An image whose kernel has the drivers built in ships no list.
-func loadModules(group string) error {
-	list, err := os.ReadFile("/lib/modules/" + group + ".list")
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	finitModule := map[string]uintptr{"arm64": 273, "amd64": 313}[runtime.GOARCH]
-	empty := []byte{0}
-	for _, name := range strings.Fields(string(list)) {
-		file, err := os.Open("/lib/modules/" + name)
-		if err != nil {
-			return err
-		}
-		_, _, errno := syscall.Syscall(finitModule, file.Fd(), uintptr(unsafe.Pointer(&empty[0])), 0)
-		file.Close()
-		if errno != 0 && errno != syscall.EEXIST {
-			return fmt.Errorf("load module %s: %w", name, errno)
-		}
-	}
-	return nil
-}
-
 func uptimeMs() float64 {
 	text, _ := os.ReadFile("/proc/uptime")
 	fields := strings.Fields(string(text))
@@ -259,35 +234,35 @@ func errorCode(err error) string {
 	return ""
 }
 
-func attach(mounts []mount) error {
-	for _, entry := range mounts {
+func attach(mounts []mount) (int, error) {
+	for index, entry := range mounts {
 		data := ""
 		switch entry.Type {
 		case "virtiofs":
 		case "9p":
 			data = "trans=virtio,version=9p2000.L,msize=1048576"
 		default:
-			return fmt.Errorf("unknown mount type %q", entry.Type)
-		}
-		if err := loadModules(entry.Type); err != nil {
-			return err
+			return index, fmt.Errorf("unknown mount type %q", entry.Type)
 		}
 		if err := os.MkdirAll(entry.Path, 0755); err != nil {
-			return err
+			return index, err
 		}
 		var flags uintptr
 		if entry.ReadOnly {
 			flags = syscall.MS_RDONLY
 		}
 		if err := syscall.Mount(entry.Tag, entry.Path, entry.Type, flags, data); err != nil {
-			return fmt.Errorf("mount %s at %s: %w", entry.Type, entry.Path, err)
+			return index, fmt.Errorf("mount %s at %s: %w", entry.Type, entry.Path, err)
 		}
 	}
-	return nil
+	return len(mounts), nil
 }
 
 // detach flushes the job's writes to the host before the exit is reported.
 func detach(mounts []mount) {
+	if len(mounts) == 0 {
+		return
+	}
 	syscall.Sync()
 	for i := len(mounts) - 1; i >= 0; i-- {
 		var err error
@@ -305,7 +280,7 @@ func detach(mounts []mount) {
 	}
 }
 
-func lookPath(file string, env []string) (string, error) {
+func lookPath(file, cwd string, env []string) (string, error) {
 	if strings.Contains(file, "/") {
 		return file, nil
 	}
@@ -315,9 +290,9 @@ func lookPath(file string, env []string) (string, error) {
 			path = value
 		}
 	}
-	for _, directory := range filepath.SplitList(path) {
-		if directory == "" {
-			directory = "."
+	for _, directory := range strings.Split(path, ":") {
+		if !filepath.IsAbs(directory) {
+			directory = filepath.Join(cwd, directory)
 		}
 		candidate := filepath.Join(directory, file)
 		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0 {
@@ -376,9 +351,11 @@ func run(control *port, work job) {
 		fail("job", errors.New("the job names no command"))
 		return
 	}
-	release := sync.OnceFunc(func() { detach(work.Mounts) })
+	attached, err := attach(work.Mounts)
+	release := sync.OnceFunc(func() { detach(work.Mounts[:attached]) })
 	defer release()
-	if err := attach(work.Mounts); err != nil {
+	if err != nil {
+		release()
 		fail("mount", err)
 		return
 	}
@@ -390,7 +367,7 @@ func run(control *port, work job) {
 	for i, entry := range work.Env {
 		env[i] = string(entry)
 	}
-	path, err := lookPath(args[0], env)
+	path, err := lookPath(args[0], string(work.Cwd), env)
 	if err != nil {
 		fail("exec", fmt.Errorf("%s: command not found", args[0]))
 		return
@@ -504,9 +481,6 @@ func main() {
 		}
 	}()
 	setupSystem()
-	if err := loadModules("rng"); err != nil {
-		logf("%v", err)
-	}
 	control, err := openControl()
 	if err != nil {
 		logf("control channel: %v", err)

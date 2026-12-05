@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readdir } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { frame, frames, jobPayload, probeNativeJob, qemuJobArguments, runNativeJob, validateMounts } from "../federation/fabric/native-job.mjs";
@@ -108,7 +109,34 @@ vm("native VM bounds command and readiness waits", async () => {
     /timed out waiting for readiness/.test(error.message) && typeof error.consoleTail === "string");
 });
 
+vm("native VM reports a guest kernel panic with its console tail", async () => {
+  await assert.rejects(runNativeJob("sh", ["-c", "printf c > /proc/sysrq-trigger"]), error =>
+    /kernel panicked/.test(error.message) && error.consoleTail.includes("Kernel panic - not syncing:"));
+});
+
 vm("four native jobs run concurrently with separate streams", async () => {
   const jobs = Array.from({ length: 4 }, (_, i) => runNativeJob("printf", ["%s", String(i)], { memoryMiB: 256 }));
   assert.deepEqual((await Promise.all(jobs)).map(result => result.stdout.toString()), ["0", "1", "2", "3"]);
+});
+
+vm("native VM shares a host directory in both directions with calling-user ownership", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "native-job-share-"));
+  try {
+    const data = Buffer.of(0, 9, 10, 255);
+    await writeFile(join(directory, "in"), data);
+    await writeFile(join(directory, "copy"), "#!/bin/sh\ncp in out; sha256sum out\n", { mode: 0o755 });
+    const result = await runNativeJob("copy", [],
+      { cwd: "/work", env: { PATH: ".:/bin" }, mounts: [{ host: directory, guest: "/work" }] });
+    assert.equal(result.exitCode, 0, result.stderr.toString());
+    assert.equal(result.stdout.toString().split(" ")[0], digest(data));
+    assert.deepEqual(await readFile(join(directory, "out")), data);
+    assert.equal((await stat(join(directory, "out"))).uid, process.getuid());
+    const readonly = await runNativeJob("sh", ["-ec", "cat in; touch denied"],
+      { cwd: "/work", mounts: [{ host: directory, guest: "/work", readOnly: true }] });
+    assert.notEqual(readonly.exitCode, 0);
+    assert.deepEqual(readonly.stdout, data);
+    await assert.rejects(stat(join(directory, "denied")), { code: "ENOENT" });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
