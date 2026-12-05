@@ -37,6 +37,18 @@ test("QEMU uses an independent control port, KVM and explicit read-only shares",
   assert.ok(args.includes("local,id=fabric0,path=/one,,two,security_model=none,readonly=on"));
 });
 
+vm("native VM probe explains how to build a missing image", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "native-job-missing-"));
+  try {
+    const result = await probeNativeJob({ imageDir: directory });
+    assert.equal(result.available, false);
+    assert.match(result.reason, /manifest\.json/);
+    assert.match(result.reason, /scripts\/build-native-vm-image\.sh/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 vm("native VM separates stdout, stderr and console and returns the exact status", async () => {
   const diagnostics = [];
   const result = await runNativeJob("sh", ["-c", "printf out; printf err >&2; exit 7"], { onConsole: b => diagnostics.push(b) });

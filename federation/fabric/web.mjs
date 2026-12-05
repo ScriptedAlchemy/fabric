@@ -10,6 +10,14 @@ export async function runLinuxImage() {
   throw new FabricUnavailableError("native-linux-image", "a browser cannot launch a local hardware hypervisor");
 }
 
+export async function probeNativeJob() {
+  return { available: false, reason: "Use a Node host with Apple Virtualization or Linux KVM" };
+}
+
+export async function runNativeJob() {
+  throw new FabricUnavailableError("native-vm", (await probeNativeJob()).reason);
+}
+
 export async function boot(kernel, { cpus, ...options } = {}) {
   if (options.onlineCpus !== undefined) throw new FabricUnavailableError("late-cpu-online", "this slice adds CPUs on Node hosts only");
   if (options.restore === undefined) {

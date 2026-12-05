@@ -84,6 +84,28 @@ The same ARM64 LinuxKit 6.12.76 kernel booted through this API on an M1 Ultra (V
 
 A live guest has one kernel execution model. Unkernel's portable kernel is compiled to Wasm and executes ARM64 user programs through its instruction translator. A hardware VM boots an architecture-specific Linux kernel and lets its vCPUs execute guest instructions directly. The two backends can share application binaries and read-only filesystems when the guest ABI and drivers match. Their CPU registers, page tables and snapshot formats differ.
 
+### Run a command in a native Linux VM
+
+Build the reference image from the repository root with Docker:
+
+```sh
+scripts/build-native-vm-image.sh arm64
+# On Apple Silicon with macOS 13 or later, after building the Node remote:
+npm run build:native
+```
+
+`machine.probeNativeJob()` reports whether the importing host has a usable hypervisor and verified image. The Node API also works directly from a checkout via `federation/fabric/native-job.mjs`.
+
+```js
+const availability = await machine.probeNativeJob();
+if (!availability.available) throw new Error(availability.reason);
+
+const result = await machine.runNativeJob("sh", ["-c", "printf out; printf err >&2; exit 7"]);
+console.log(result.exitCode, result.stdout.toString(), result.stderr.toString());
+```
+
+Each job boots a fresh VM with BusyBox, with networking disabled. Use `input` for stdin bytes, `onStdout` and `onStderr` for live buffers, and `onConsole` for kernel diagnostics. The result keeps up to 8 MiB per stream by default, configurable with `maxOutputBytes`, and reports truncation per stream. The receipt gives the hypervisor, image digest, boot and command times, and Linux process accounting. Mount host directories with `mounts: [{ host: "/host/work", guest: "/work", readOnly: true }]`. Apple Virtualization uses virtiofs and QEMU uses 9p. Linux/KVM and the parameterized x86_64 image await runtime validation. Remote placement and automatic backend selection are outside this API.
+
 ### Import and compute
 
 Three decisions stay separate:
