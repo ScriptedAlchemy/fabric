@@ -1,0 +1,17 @@
+{
+  "scope": "Filesystem experiment for arbitrary newly created Git worktrees. Two native Spark kernels accessed one shared filesystem through a single Fabric workspace shell with explicit per-member aliases.",
+  "method": [
+    "Mount the same private directory at /workspace/shared on both providers. The directory is local ext4 on A and is reached through the existing wired NFSv4 mount on B. The same absolute in-process path preserves Git worktree metadata.",
+    "In A's creator alias, initialize and commit a seed repository, then run ordinary git worktree add to create the feature worktree.",
+    "In B's reader alias, change into the new worktree, verify the branch and the source file, and run Node to write a result file. Return to the creator alias and verify the new file contents and its ordinary git status."
+  ],
+  "kernelRelease": "7.0.0-1025-nvidia-64k",
+  "kernelSha256": "89e37b195b6b72db7d94fb0b1a3c903e422165dbf4814f210438051164e8a9bc",
+  "createdOn": "430f7bbb-4083-491f-921e-8af96de2e3ae",
+  "editedOn": "df42af98-266b-49f8-ba95-dba4a5a80f20",
+  "verifiedOn": "430f7bbb-4083-491f-921e-8af96de2e3ae",
+  "checks": {
+    "sameGitWorktreeVisibleAcrossKernels": true,
+    "writeFromBVisibleOnA": true
+  }
+}
