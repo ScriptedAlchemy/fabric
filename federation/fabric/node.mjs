@@ -32,7 +32,7 @@ async function kernelBytes(kernel, base, memoryMiB) {
 
 // Probe, check every feature the requested shape uses, then resolve the
 // pager addon this remote ships for the host.
-async function prepare({ transport, policy: requested, directRdmaDefaults, assetBase: base, attach }) {
+async function prepare({ transport, policy: requested, directRdmaDefaults, assetBase: base, attach, modelPath }) {
   const policy = normalizePolicy(requested);
   const capabilities = await probeCapabilities({ base, rdma: transport?.kind === "rdma" ? transport : undefined });
   // A caller-supplied attach owns its pager, so it skips the userfaultfd probe.
@@ -42,7 +42,7 @@ async function prepare({ transport, policy: requested, directRdmaDefaults, asset
   if (pager && !pager.exports) throw new FabricUnavailableError("pager", pager.reason);
   return { capabilities, onRoute(peer) {
     const effective = negotiatedPagePolicy(policy, directRdmaDefaults, peer);
-    return { policy: effective, attach: attach ?? pagerAttach(pager.exports, effective) };
+    return { policy: effective, attach: attach ?? pagerAttach(pager.exports, effective, modelPath !== undefined) };
   } };
 }
 
@@ -90,7 +90,8 @@ export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fab
     memoryMiB = savedMiB;
   }
   memoryMiB ??= 256;
-  const { transport, assetBase: base, primaryCpus, numa, residencyAffinity, bootArgs, placement, disks, modelPath, modelTransferFrom, jit, bootTimeoutMs, log, onOutput, onProgress, validateCpuGrant } = fabric;
+  const { transport, assetBase: base, primaryCpus, numa, residencyAffinity, bootArgs, disks, modelPath, modelTransferFrom, jit, bootTimeoutMs, log, onOutput, onProgress, validateCpuGrant } = fabric;
+  if (fabric.placement !== undefined) throw new TypeError("Select fixed residency with policy.placement or residencyAffinity");
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
   const { capabilities, onRoute } = await prepare(fabric);
   const [bytes, workerSource] = await Promise.all([kernelBytes(kernel, base, memoryMiB), readTextAsset("worker/cluster-cpu-worker.js", base)]);
@@ -103,7 +104,6 @@ export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fab
     vm = await bootClusterKernel(bytes, {
       cpus, primaryCpus, memoryMiB, restore, signal, numa: policy.placement !== undefined || numa,
       residencyAffinity: policy.placement === undefined ? residencyAffinity : policy.placement !== "numa",
-      placement: policy.placement === undefined ? placement : ["learned", "shadow"].includes(policy.placement) ? policy.placement : undefined,
       ...(bootArgs && { bootArgs }),
       disks, modelPath, modelTransferFrom, jit, bootTimeoutMs, log, onOutput, onProgress, validateCpuGrant,
       bundledCpuLimit: kernel === undefined && base === undefined ? (memoryMiB > 4096 && __UNKERNEL_BANKED_IMAGE__ ? __UNKERNEL_BANKED_IMAGE__.cpus : __UNKERNEL_BUNDLED_CPU_LIMIT__) : undefined,
@@ -136,7 +136,6 @@ export async function bootFabric(kernel, { cpus, memoryMiB, restore, signal, fab
     }),
     stats: vm.cluster.stats,
     ownership: fabricOwnership(vm.cluster.pager, policy, vm.cluster.model),
-    ...(vm.cluster.placement && { placement: vm.cluster.placement }),
     get receipts() { return receipts; },
   };
   return vm;

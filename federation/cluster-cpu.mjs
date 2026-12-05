@@ -1,4 +1,4 @@
-import { fabricMemoryShape, hasPlacementGlobals, minimumFabricMemoryMiB, residencyAbi } from "./fabric/kernel-info.mjs";
+import { fabricMemoryShape, legacyPolicyStride, minimumFabricMemoryMiB, residencyAbi } from "./fabric/kernel-info.mjs";
 import irqWorkerSource from "./fabric/irq-worker.cjs?workerSource";
 import { distributedSnapshotError } from "./fabric/errors.mjs";
 import { createHash } from "node:crypto";
@@ -16,7 +16,7 @@ import { ConsoleRing, ConsoleRingReader } from "../third_party/unkernel/js/core/
 import { reservedCpuSlots } from "./fabric/cpu-slots.mjs";
 import { checkCpuRequest, negotiateCpus } from "./fabric/cpus.mjs";
 import { decodePageModel, openPageModel } from "./page-model.mjs";
-import { legacyPolicyStride, memberIdentities, placementLayout, placementLoop, spillCost } from "./fabric/placement.mjs";
+import { spillCost } from "./fabric/placement.mjs";
 import { combineOwners, ownerSampler, regionPublisher, residencyViews } from "./fabric/region-owners.mjs";
 
 const platform = nodePlatform(bundledKernelUrl);
@@ -114,14 +114,13 @@ function startWorker(source, init, onMessage, onError) {
 }
 
 export async function bootClusterKernel(kernel, {
-  cpus, primaryCpus, memoryMiB, restore, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, placement, bootArgs: extraBootArgs = [], disks, modelPath, modelTransferFrom, jit: requestedJit,
+  cpus, primaryCpus, memoryMiB, restore, bundledCpuLimit, peer, attach, workerSource, signal, numa = false, residencyAffinity = false, bootArgs: extraBootArgs = [], disks, modelPath, modelTransferFrom, jit: requestedJit,
   policy, capabilities, log = console.error, onOutput, onProgress, validateCpuGrant, bootTimeoutMs = 120_000,
 }) {
   checkCpuRequest(cpus, primaryCpus, memoryMiB);
   if (modelTransferFrom !== undefined && modelPath === undefined) throw new Error("modelTransferFrom needs an existing modelPath");
   if (typeof residencyAffinity !== "boolean") throw new TypeError("Expected a boolean residency affinity option");
   if (!Array.isArray(extraBootArgs) || !extraBootArgs.every(arg => typeof arg === "string" && /^\S+$/.test(arg))) throw new TypeError("Expected bootArgs as an array of kernel arguments");
-  if (placement !== undefined && (!["learned", "shadow"].includes(placement) || !residencyAffinity)) throw new TypeError('Expected placement "learned" or "shadow" together with residencyAffinity');
   if (requestedJit !== undefined && typeof requestedJit !== "boolean") throw new TypeError("Expected a boolean guest JIT option");
   if (typeof workerSource !== "string" || !workerSource) throw new TypeError("Missing cluster CPU worker source");
   if (primaryCpus > availableParallelism()) throw new RangeError("Primary host lacks the requested available cores");
@@ -132,7 +131,7 @@ export async function bootClusterKernel(kernel, {
   const runningCpus = new Set();
   let vm, pager, stopWaking, closed, bootError;
   let stopping = false;
-  let store, modelTimer, residencyTimer, spillTimer, residencyFailure, learner, owners, publisher, receiver, modelPending = false, bootReady = false;
+  let store, modelTimer, residencyTimer, spillTimer, residencyFailure, owners, publisher, receiver, modelPending = false, bootReady = false;
   const modelStatus = { restored: false, checkpoints: 0 };
   const statsWaiters = new Map();
   let statsId = 0;
@@ -155,7 +154,7 @@ export async function bootClusterKernel(kernel, {
   }
 
   function saveModel(secondary) {
-    store.save(pager.exportModel(), secondary, learner?.bytes());
+    store.save(pager.exportModel(), secondary);
     modelStatus.checkpoints++;
   }
 
@@ -185,7 +184,7 @@ export async function bootClusterKernel(kernel, {
   try {
     const hello = await channel.receive();
     expect(hello, "ready");
-    const observe = policy?.ownership === "logistic" && policy.speculativeOwnership === false;
+    const observe = modelPath !== undefined;
     if (observe && hello.observeOwnership !== 1) throw new Error("A fabric member lacks observation-only ownership");
     if (restore && hello.resumeControl !== 1) throw new Error("A fabric member lacks vCPU restore support");
     const jit = requestedJit ?? (hello.jitControl === 1);
@@ -211,13 +210,10 @@ export async function bootClusterKernel(kernel, {
       throw new RangeError(`The bundled kernel supports ${bundledCpuLimit} CPUs; this guest needs ${cpus}. Build the remote with a larger SMP kernel.`);
     }
     if (memoryMiB > hello.maxMemoryMiB) throw new RangeError("Guest exceeds secondary memory budget");
-    if ((modelPath !== undefined || policy?.latencyAware) && hello.modelFormat !== 3) {
-      throw new Error("A fabric member lacks the current online resource model format");
-    }
     if (modelPath !== undefined) {
-      if (policy && policy.ownership !== "logistic") throw new Error("modelPath requires logistic ownership on both hosts");
+      if (hello.modelFormat !== 3) throw new Error("A fabric member lacks the current online resource model format");
       if (hello.pageModel !== 1) throw new Error("Secondary lacks page model checkpoint support");
-      store = openPageModel(modelPath, { kernel: digest, cpus, primaryCpus, memoryMiB, numa, members: layoutMembers }, { resumePlacement: placement === "learned", modelTransferFrom });
+      store = openPageModel(modelPath, { kernel: digest, cpus, primaryCpus, memoryMiB, numa, members: layoutMembers }, { modelTransferFrom });
       modelStatus.restored = Boolean(store.seed && !store.transfer);
       if (store.transfer) modelStatus.transfer = store.transfer;
       log(`[fabric] Page model ${store.transfer ? "transferred portable ownership coefficients" : store.seed ? "restored" : "cold"}: ${modelPath}`);
@@ -244,13 +240,9 @@ export async function bootClusterKernel(kernel, {
     const memory64 = moduleIsMemory64(module);
     const abi = residencyAbi(globals, memory64);
     if (residencyAffinity && (!numa || !abi)) throw new Error("Residency affinity requires a matching NUMA residency kernel");
-    if (residencyAffinity && memory64 && (hello.members || placement))
+    if (residencyAffinity && memory64 && hello.members)
       throw new Error("Memory64 residency requires a direct two-host guest with fixed placement");
     if (residencyAffinity && hello.members && !nway) throw new Error("Residency affinity across a member group needs a kernel that exports kw_fabric_members");
-    if (placement === "shadow" && (!globals.has("kw_fabric_shadow_abi") || !globals.has("kw_fabric_layout"))) throw new Error("The guest kernel lacks shadow placement support");
-    if (placement && !hasPlacementGlobals(globals)) {
-      throw new Error("Learned placement needs a residency kernel that exports kw_fabric_policy, kw_fabric_decisions and kw_fabric_members");
-    }
     if (!memory64 && memoryMiB > 4096) throw new RangeError("More than 4 GiB requires a memory64 SMP kernel");
 
     async function receiveCpuEvents() {
@@ -345,28 +337,17 @@ export async function bootClusterKernel(kernel, {
               const buffers = init.memoryBanks?.length > 1 ? init.memoryBanks.map(bank => bank.buffer) : init.memory.buffer;
               const { table, epoch } = residencyViews(buffers, vm.kernel.exports, memoryMiB * 16, abi);
               publisher = regionPublisher(table);
-              const layout = abi === "members32" ? placementLayout(init.memory, vm.kernel.exports, members, placement === "shadow") : undefined;
               if (restore) {
-                // The snapshot can contain owner hints and an enabled price model from its previous hosts.
+                // The snapshot can contain owner hints and a saved policy word from its previous hosts.
                 Atomics.store(epoch, 0, 0);
-                if (layout && !placement) Atomics.store(new Uint32Array(init.memory.buffer, layout.policy, 1), 0, 0);
+                const policy = abi === "members32" && vm.kernel.exports.kw_fabric_policy;
+                if (policy) Atomics.store(new Uint32Array(init.memory.buffer, Number(policy.value), 1), 0, 0);
               }
               if (nway && hello.members) owners = ownerSampler({ regionOwners: peer.regionOwners, leaves: layoutMembers.length, layout: JSON.stringify(layoutMembers) });
-              if (placement) {
-                learner = placementLoop({ memory: init.memory, ...layout, seed: store?.placement, shadowOnly: placement === "shadow",
-                  identities: memberIdentities([hostname(), ...(layoutMembers?.map(m => m.reserved ? "slot:" + m.slot : m.host) ?? [hello.host])]) });
-                if (placement === "shadow") learner.tick();
-              }
-              const askLearnerWaits = remoteWaits((member, stats) => learner.wait(member, stats));
               residencyTimer = setInterval(() => {
                 try {
                   const native = pager.residency();
                   publisher.publish(abi === "pair32" ? native : owners ? owners.tick(native) : combineOwners(native));
-                  if (learner && !stopping) {
-                    learner.wait(0, pager.stats());
-                    learner.tick();
-                    askLearnerWaits();
-                  }
                   Atomics.add(epoch, 0, 1);
                 } catch (error) {
                   clearInterval(residencyTimer);
@@ -474,7 +455,6 @@ export async function bootClusterKernel(kernel, {
     }
     const active = hello.members?.map(m => ({ ...m, first: m.first + primaryCpus }));
     const slots = reserved.length ? reservedCpuSlots({ vm, peer, reserved, active, primaryCpus, bootTimeoutMs,
-      bindMember: (member, host, slot) => learner?.bind(member, host ? JSON.stringify([slot, host]) : "slot:" + slot),
       workersRunning: async ids => {
         if (ids.some(cpu => !runningCpus.has(cpu))) await stats();
         return ids.every(cpu => runningCpus.has(cpu));
@@ -491,7 +471,7 @@ export async function bootClusterKernel(kernel, {
       return slots ? slots.withStableCpus(capture) : capture();
     };
     vm.cluster = { ...(slots && { addLeaf: slots.addLeaf, onlineLeaf: slots.onlineLeaf }),
-      ...(store && { model: modelStatus }), ...(learner && { placement: { stats: () => ({ ...learner.stats(), publication: publisher.stats(), ...(owners && { owners: owners.stats() }) }), strata: learner.strata } }), primaryHost: hostname(), get remoteHost() { return active ? active.map(m => m.host).join(", ") : hello.host; }, primaryCpus,
+      ...(store && { model: modelStatus }), primaryHost: hostname(), get remoteHost() { return active ? active.map(m => m.host).join(", ") : hello.host; }, primaryCpus,
       get remoteCpus() { return active ? active.reduce((sum, m) => sum + m.count, 0) : cpus - primaryCpus; },
       remoteCapabilities: hello.capabilities, members: active, policy, pager, stats, closed };
     const stop = vm.stop.bind(vm);
@@ -572,13 +552,11 @@ export async function runClusterSecondary(kernel, {
         memory64 = moduleIsMemory64(module);
         memoryBanks = Kernel.newMemoryBanks({ memoryMiB: allocatedMiB, memory64, shared: true });
         memory = memoryBanks[0];
-        if (policy?.ownership === "logistic" && policy.speculativeOwnership === false && start.observeOwnership !== 1) {
-          throw new Error("The primary lacks observation-only ownership");
-        }
         modelEnabled = start.pageModel === 1;
+        if (modelEnabled && start.observeOwnership !== 1) throw new Error("The primary lacks observation-only ownership");
         const seed = modelEnabled && start.modelSeed !== undefined ? decodePageModel(start.modelSeed) : undefined;
         const backing = memoryBanks.length > 1 ? memoryBanks : memory;
-        pager = seed ? attach(backing, channel.fd, false, seed) : attach(backing, channel.fd, false);
+        pager = attach(backing, channel.fd, false, seed, modelEnabled);
         if (modelEnabled && typeof pager.exportModel !== "function") throw new Error("Secondary pager lacks model export");
         log(`[fabric] ${hostname()} attached ${start.memoryMiB} MiB`);
       }

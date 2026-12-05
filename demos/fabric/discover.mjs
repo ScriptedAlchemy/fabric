@@ -42,9 +42,6 @@ async function run(names, hosts = names.length, independentSpark = false) {
   const [primary, ...peers] = clients;
   if (peers.length && typeof primary.advert !== "function") throw new Error("Rebuild the primary remote with explicit peer selection support");
   const requested = { ...cpuRequest };
-  if (process.env.FABRIC_TRIAL_LATENCY_AWARE === "1") requested.policy = { ownership: "logistic", latencyAware: true };
-  if (process.env.FABRIC_TRIAL_OBSERVE_ONLY === "1") requested.policy = { ownership: "logistic", speculativeOwnership: false };
-  if (process.env.FABRIC_TRIAL_PLACEMENT) requested.policy = { ...requested.policy, placement: process.env.FABRIC_TRIAL_PLACEMENT };
   if (process.env.FABRIC_TRIAL_PHASES === "1") requested.policy = { ...requested.policy, measurePhases: true };
   const layout = pool && await pool.plan({ ...requested, hosts });
   const sparkPair = isSparkPair(layout ? layout.map(({ advert, name }) => ({ ...advert, name })) : names.map(name => identities.get(name)));

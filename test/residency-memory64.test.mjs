@@ -90,10 +90,8 @@ test("admit large fixed-residency guests only for a matching two-host kernel", (
   assert.equal(placementCapacity(kernel, 16384, "residency"), 2);
   assert.equal(placementCapacity({ ...kernel, memory64Residency: false }, 8192, "residency"), 0);
   assert.equal(placementCapacity(kernel, 513 * 1024, "residency"), 2);
-  for (const mode of ["learned", "numa"]) {
-    assert.equal(placementCapacity({ ...kernel, learnedPlacement: true }, 8192, mode), 0);
-    assert.throws(() => needsNumaPlacement({ placement: mode }, { hosts: 2, memoryMiB: 8192 }), /two hosts/);
-  }
+  assert.equal(placementCapacity(kernel, 8192, "numa"), 0);
+  assert.throws(() => needsNumaPlacement({ placement: "numa" }, { hosts: 2, memoryMiB: 8192 }), /two hosts/);
   assert.equal(needsNumaPlacement({ placement: "residency" }, { hosts: 2, memoryMiB: 16384 }), true);
   assert.throws(() => needsNumaPlacement({ placement: "residency" }, { hosts: 3, memoryMiB: 8192 }), /two hosts/);
 });

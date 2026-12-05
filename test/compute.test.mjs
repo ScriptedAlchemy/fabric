@@ -480,7 +480,7 @@ test("a signed direct pair offers measured defaults within the admitted geometry
   assert.equal((await request(origins[0], {}, olderUrl)).defaults, "residency");
   const model = await request(origins[1]);
   assert.equal(model.defaults, "hold-raw");
-  assert.equal(model.policy.ownership, "logistic");
+  assert.equal(model.policy.ownership, undefined);
   assert.equal(model.policy.compression, "lz4");
   assert.equal((await request(origins[0], { memoryMiB: 64 })).defaults, "hold-raw");
   // Above 4 GiB only a memory64 residency kernel has an owner table to steer by.
@@ -512,26 +512,9 @@ test("provider admission rejects an unsupported wake-up policy before executing"
   const peer = "http://peer.test";
   const request = { hosts: 2, cpus: 2, peers: [{ provider: peer }] };
   await assertError(await postRun(root.url, { ...request, policy: { placement: "missing" } }), 400, "BadRequest");
-  await assertError(await postRun(root.url, { ...request, policy: { placement: "learned" } }), 503, "FabricUnavailableError");
   const unsupported = await postRun(root.url, { ...request, policy: { placement: "residency" } });
   assert.equal(unsupported.status, 503);
   assert.equal((await unsupported.json()).error.capability, "residencyPlacement");
-  await assert.rejects(connect(root.url, { token }).run("true", [], {
-    hosts: 2, cpus: 2, peers: [peer], policy: { placement: "learned" },
-  }), { capability: "learnedPlacement" });
-});
-
-test("run returns wake-up counters, measured waits and pair calibration before stopping the guest", async () => {
-  const fabric = { hosts: { primary: "a", secondary: "b" }, cpus: { primary: [0, 0], secondary: [1, 1] },
-    policy: { placement: "learned" }, transport: { kind: "tls" }, stats: async () => ({}),
-    placement: { stats: () => ({ members: ["a", "b"], waitUs: [23, 34] }), strata: () => [{ from: "b", to: "a" }] } };
-  const { boot, calls } = fakeBoot({ fabric, exec: (_signal, cmd, args) => ({ exitCode: 0,
-    stdout: cmd === "cat" && args[0] === "/proc/kwmove" ? "policy_decisions 7 policy_redirects 1\nmoved_to_0 1 moved_to_1 0\n" : "hello" }) });
-  const result = await runCommand(boot, "a", "echo", ["hello"], { cpus: 2, fabric: {} });
-  assert.equal(result.stdout, "hello");
-  assert.deepEqual(result.fabric.placement, { members: ["a", "b"], waitUs: [23, 34], strata: [{ from: "b", to: "a" }],
-    kwmove: { policy_decisions: 7, policy_redirects: 1, moved_to_0: 1, moved_to_1: 0 } });
-  assert.deepEqual(calls.slice(-2), [["exec", "cat", "/proc/kwmove"], ["stop"]]);
 });
 
 test("fixed placement returns kernel wake-up counters without a calibration model", async () => {
@@ -543,58 +526,33 @@ test("fixed placement returns kernel wake-up counters without a calibration mode
   assert.deepEqual(result.fabric.placement, { kwmove: { residency_samples: 12, residency_redirects: 3 } });
 });
 
-test("shadow placement requires an explicit capability at both providers", async t => {
-  const port = await portForProvider(), primary = `http://127.0.0.1:${port}`;
-  const image = { ...kernel, learnedPlacement: true, shadowPlacement: true, maxPlacementMembers: 2 };
-  const leaf = { ...image };
-  const host = { cores: 2, kernel: image, capabilities: { coherentPaging: { available: true } } };
-  const peer = await provider({ peerKey, trustedPeers: [primary], host: { ...host, kernel: leaf },
-    coordination: () => ({ host: "127.0.0.1", port: 7000 }) });
-  t.after(peer.close);
-  let launches = 0;
-  const root = await provider({ port, peerKey, host, trustedPeers: [peer.url], startJob: job => {
-    launches++;
-    return { exitCode: 0, placement: {}, mode: job.policy.placement };
-  } });
-  t.after(root.close);
-  const api = connect(primary, { token }), options = { cpus: 2, peers: [peer.url], policy: { placement: "shadow" } };
-  assert.equal((await api.run("true", [], options)).mode, "shadow");
-  delete leaf.shadowPlacement;
-  await assert.rejects(api.run("true", [], options), { capability: "shadowPlacement" });
-  leaf.shadowPlacement = true;
-  delete image.shadowPlacement;
-  await assert.rejects(api.run("true", [], options), { capability: "shadowPlacement" });
-  assert.equal(launches, 1);
-  for (const url of [root.url, peer.url]) assert.equal((await advert(url)).active, 0);
-});
-
 test("a legacy kernel refuses nine-member placement before contacting peers", async t => {
   const peers = Array.from({ length: 8 }, (_, i) => ({ provider: "http://peer" + i + ".invalid" }));
-  const host = { name: "legacy", cores: 2, kernel: { ...kernel, cpuLimit: 128, learnedPlacement: true },
+  const host = { name: "legacy", cores: 2, kernel: { ...kernel, cpuLimit: 128, maxResidencyMembers: 8 },
     capabilities: { coherentPaging: { available: true } } };
   const root = await provider({ host, peerKey, trustedPeers: peers.map(p => p.provider), limits: { maxCpus: 128 },
     startJob: () => assert.fail("unsupported width reached execution") });
   t.after(root.close);
-  const response = await postRun(root.url, { hosts: 9, cpus: 9, memoryMiB: 192, peers, policy: { placement: "learned" } });
+  const response = await postRun(root.url, { hosts: 9, cpus: 9, memoryMiB: 192, peers, policy: { placement: "numa" } });
   const failure = (await response.json()).error;
   assert.equal(response.status, 503);
-  assert.equal(failure.capability, "learnedPlacement");
+  assert.equal(failure.capability, "residencyPlacement");
   assert.match(failure.reason, /supports 8 placement members/);
   assert.equal((await advert(root.url)).active, 0);
 });
 
 test("explicit CPU grants that exceed usable guest RAM fail before contacting the peer", async t => {
   const peer = "http://peer.invalid";
-  const host = { name: "primary", cores: 4, kernel: { ...kernel, cpuLimit: 8, learnedPlacement: true,
+  const host = { name: "primary", cores: 4, kernel: { ...kernel, cpuLimit: 8, maxResidencyMembers: 2,
     memoryShape: { sectionBytes: 16 * 2**20, lowReservedBytes: 69 * 2**20, initrdReservedBytes: 8 * 2**20, secondaryCpuBytes: 9 * 2**20 } },
     capabilities: { coherentPaging: { available: true } } };
   const root = await provider({ host, peerKey, trustedPeers: [peer], limits: { maxCpus: 8 },
     startJob: () => assert.fail("infeasible RAM grant reached execution") });
   t.after(root.close);
-  const response = await postRun(root.url, { hosts: 2, cpus: 8, memoryMiB: 167, peers: [{ provider: peer, cpus: 4 }], policy: { placement: "learned" } });
+  const response = await postRun(root.url, { hosts: 2, cpus: 8, memoryMiB: 167, peers: [{ provider: peer, cpus: 4 }], policy: { placement: "numa" } });
   assert.equal(response.status, 503);
   const { error } = await response.json();
-  assert.equal(error.capability, "learnedPlacement");
+  assert.equal(error.capability, "residencyPlacement");
   assert.match(error.message, /at least 168 MiB/);
   assert.equal((await advert(root.url)).active, 0);
 });

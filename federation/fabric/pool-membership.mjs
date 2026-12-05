@@ -44,7 +44,7 @@ export function followReservedSlots({ layout, reserve, memoryMiB, policy, signal
           const refused = (error.status === 409 && error.name === "Busy") ||
             (error.status === 422 && ["InsufficientMemory", "InsufficientCores"].includes(error.name)) ||
             (error.status === 412 && error.name === "KernelMismatch") || (error.status === 403 && error.name === "PeerNotTrusted") ||
-            (error.status === 503 && error.name === "FabricUnavailableError" && ["cpuHotplug", "lz4", "learnedPlacement", "residencyPlacement"].includes(error.capability));
+            (error.status === 503 && error.name === "FabricUnavailableError" && ["cpuHotplug", "lz4", "residencyPlacement"].includes(error.capability));
           if (error.memberActive || !refused) {
             slots.delete(slot);
             used.add(offer.origin);

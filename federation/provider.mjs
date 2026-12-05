@@ -13,10 +13,9 @@ import { readAsset } from "./fabric/assets.mjs";
 import { rdma } from "./fabric/capabilities.mjs";
 import { FabricUnavailableError } from "./fabric/errors.mjs";
 import { discoverLinks } from "./fabric/links.mjs";
-import { legacyPolicyStride } from "./fabric/placement.mjs";
 import { directDefaults } from "./fabric/policy.mjs";
 import { moduleIsMemory64 } from "#unkernel-core";
-import { fabricMemoryShape, hasPlacementGlobals, kernelCpuLimit, kernelSupportsCpuOnline, residencyAbi } from "./fabric/kernel-info.mjs";
+import { fabricMemoryShape, hasPlacementGlobals, kernelCpuLimit, kernelSupportsCpuOnline, legacyPolicyStride, residencyAbi } from "./fabric/kernel-info.mjs";
 import { createComputeServer, serialize } from "./fabric/provider-http.mjs";
 import * as machine from "./machine.mjs";
 
@@ -228,7 +227,7 @@ async function session() {
           };
         };
         options.fabric = { primaryCpus: job.primaryCpus, directRdmaDefaults: job.directRdmaDefaults, bootTimeoutMs: config.bootTimeoutMs,
-          modelPath: job.policy?.ownership === "logistic" ? config.modelPath : undefined, policy: job.policy ?? {}, log,
+          modelPath: config.modelPath, policy: job.policy ?? {}, log,
           ...(job.reserve ? { reserve: job.reserve, members } : members.length === 1 ? { transport: { ...members[0].transport, directory } } : { members }) };
       }
       const result = await machine.run(job.command, job.args, options);
@@ -317,9 +316,7 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
     ...(memoryShape && { memoryShape }),
     ...(wasm32 && newLayout && memoryShape && kernelSupportsCpuOnline(module) && { cpuHotplug: true }),
     ...(cpuLimit >= 2 && abi === "pair64" && { maxResidencyMembers: 2, memory64Residency: true }),
-    ...(wasm32 && cpuLimit >= 2 && (abi === "pair32" || groupPlacement) && { maxResidencyMembers: Math.min(groupPlacement ? width : 2, cpuLimit) }),
-    ...(width >= 2 && cpuLimit >= 2 && groupPlacement && wasm32 &&
-      { learnedPlacement: true, ...(newLayout && globals.has("kw_fabric_shadow_abi") && { shadowPlacement: true }), maxPlacementMembers: Math.min(width, cpuLimit) }) };
+    ...(wasm32 && cpuLimit >= 2 && (abi === "pair32" || groupPlacement) && { maxResidencyMembers: Math.min(groupPlacement ? width : 2, cpuLimit) }) };
   const maxCpus = Math.min(limits.maxCpus ?? cpuLimit, cpuLimit);
   const canBank = local.sharedMemory64LimitMiB >= 16384 && (!wasm32 || __UNKERNEL_BANKED_IMAGE__ !== null);
   const maxMemoryMiB = Math.min(limits.maxMemoryMiB ?? 2048, local.memoryMiB, canBank ? Infinity : local.sharedMemory64LimitMiB);

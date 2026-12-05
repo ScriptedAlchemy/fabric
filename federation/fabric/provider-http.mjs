@@ -138,7 +138,7 @@ export function planPlacement(job, limits) {
   }
   if (job.hosts === 2 || (job.hosts === "auto" && job.policy?.placement)) {
     return { requested: job.hosts, hosts: 2, reason: job.hosts === "auto"
-      ? "Learned wake-up placement requires a coherent guest across members." : "Two hosts were requested, so one coherent guest spans both.",
+      ? "Fixed residency placement requires a coherent guest across members." : "Two hosts were requested, so one coherent guest spans both.",
       ...(fits && job.cpus !== undefined && { advisory: `${size} would fit on ${hostName} alone. ${crossHostCost}` }) };
   }
   return { requested: "auto", hosts: 2, reason: `${cannotFit}, so one coherent guest spans two hosts.`,
@@ -262,7 +262,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const placement = { lease, expiresAt, grant, host: hostName, links: availableLinks, coordination: endpoint,
       ...(job.poolDefaults && { poolDefaults: true, rawDirectDefaults: true, memory64Residency: kernel.memory64Residency,
         maxResidencyMembers: placementCapacity(kernel, job.memoryMiB, "residency") }),
-      ...(job.lateAdmission && { lateAdmission: true }), ...(job.policy.placement === "residency" ? { maxResidencyMembers: width, memory64Residency: kernel.memory64Residency } : job.policy.placement && { learnedPlacement: true, ...(job.policy.placement === "shadow" && { shadowPlacement: true }), maxPlacementMembers: width }), ...(localCapabilities.lz4?.available && { lz4: true }) };
+      ...(job.lateAdmission && { lateAdmission: true }), ...(job.policy.placement && { maxResidencyMembers: width, memory64Residency: kernel.memory64Residency }), ...(localCapabilities.lz4?.available && { lz4: true }) };
     active.set(lease, { cpus, placement, policy: job.policy, lease: createLease({ expiresAt, onRelease: () => active.delete(lease) }) });
     reply(response, 201, placement);
   }
@@ -316,7 +316,6 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       throw unavailable(placementCapability(job.policy.placement), `this provider supports ${placementCapacity(kernel, job.memoryMiB, job.policy?.placement)} placement members at ${job.memoryMiB} MiB`);
     }
     const plan = planPlacement(job, { ...config, oneHostCpus: usableCores, hostName, trustedPeers });
-    if (learn && plan.hosts > 1) job.policy = { ownership: "logistic", ...job.policy };
     const provider = ownOrigin();
     const secondaries = plan.hosts > 1 ? job.peers.map(p => p.provider) : [];
     if (secondaries.includes(provider)) throw notTrusted(provider);
@@ -387,8 +386,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       if (isLeaseId(body?.lease)) leaseList.push({ provider: secondary, lease: body.lease });
       const remote = leaseResponse(body, wanted, job.memoryMiB);
       if (late && body.lateAdmission !== true) throw unavailable("cpuHotplug", "the peer does not support late membership");
-      if (job.policy?.placement && memberCount > placementCapacity({ ...kernel, learnedPlacement: body.learnedPlacement, shadowPlacement: body.shadowPlacement,
-        maxPlacementMembers: body.maxPlacementMembers ?? 8, maxResidencyMembers: body.maxResidencyMembers,
+      if (job.policy?.placement && memberCount > placementCapacity({ ...kernel, maxResidencyMembers: body.maxResidencyMembers,
         memory64Residency: body.memory64Residency }, job.memoryMiB, job.policy.placement)) {
         throw unavailable(placementCapability(job.policy.placement), `peer ${secondary} did not confirm the requested placement`);
       }

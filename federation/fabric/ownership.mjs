@@ -17,7 +17,7 @@ export function fabricOwnership(pager, policy, model) {
   };
   return {
     policy: ownership,
-    learning: ownership === "logistic",
+    learning: model !== undefined,
     model,
     weights,
     open: (options = {}) => createOwnershipModel({ ...options, weights: weights() }),

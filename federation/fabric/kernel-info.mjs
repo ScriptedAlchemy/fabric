@@ -1,6 +1,7 @@
 // What a kernel bundle and a booted guest report about their CPUs and memory.
 
 const stockSmpCpus = 16;
+export const legacyPolicyStride = 8;
 
 function customSection(bytes, wanted) {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);

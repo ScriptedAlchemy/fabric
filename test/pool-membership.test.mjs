@@ -7,7 +7,7 @@ function fixture({ addMember, discover, policy } = {}) {
   const primary = "https://primary.test";
   const links = address => [{ kind: "tcp", address, prefix: 24 }];
   const offers = ["1", "2"].map(n => ({ origin: "https://leaf" + n + ".test", advert: { api: 1,
-    kernel: { digest: "kernel", cpuHotplug: true, learnedPlacement: true, cpuLimit: 4, maxPlacementMembers: 4 },
+    kernel: { digest: "kernel", cpuHotplug: true, cpuLimit: 4, maxResidencyMembers: 4 },
     roles: ["secondary"], freeCores: 1, maxGuestMemoryMiB: 256,
     trustedPeers: [primary], links: links("10.0.0." + n), lz4: true } }));
   const lifetime = new AbortController(), listeners = new Set(), events = [], attempts = [];
@@ -95,8 +95,8 @@ test("a reserved residency slot requires the full guest width on the joining pro
 
 test("an incompatible advert is skipped before issuing a lease request", async () => {
   for (const change of [a => delete a.maxGuestMemoryMiB, a => a.lz4 = false,
-    a => a.kernel.maxPlacementMembers = 2, a => a.trustedPeers = "https://primary.test"]) {
-    const state = fixture({ policy: { placement: "learned" } });
+    a => a.kernel.maxResidencyMembers = 2, a => a.trustedPeers = "https://primary.test"]) {
+    const state = fixture({ policy: { placement: "residency" } });
     try {
       change(state.offers[0].advert);
       state.boot(); await drain();

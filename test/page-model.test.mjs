@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { crc32 } from "node:zlib";
-import { createPlacement, encodePlacement } from "../federation/fabric/placement.mjs";
 import { packMemberModels, unpackMemberModels } from "../federation/member-model.mjs";
 import { openPageModel } from "../federation/page-model.mjs";
 
@@ -118,33 +117,6 @@ test("a group restores all native learners from one row in physical member order
   assert.throws(() => openPageModel(path, { ...group, members: [...group.members].reverse() }), /different kernel or machine shape/);
 });
 
-test("learned placement can reuse named outcomes after a layout change without applying old page addresses", async t => {
-  const dir = await mkdtemp(join(tmpdir(), "group-placement-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const path = join(dir, "weights");
-  const placement = encodePlacement(createPlacement({ identities: ["spark-a", "mac"] }).state());
-  const two = openPageModel(path, shape);
-  try { two.save(weights(6), weights(7), placement); } finally { two.close(); }
-
-  const group = { ...shape, cpus: 6, members: [{ host: "mac", first: 0, count: 2 }, { host: "spark-b", first: 2, count: 2 }] };
-  const options = { resumePlacement: true };
-  const three = openPageModel(path, group, options);
-  try {
-    assert.equal(three.seed, undefined);
-    assert.deepEqual(three.placement, placement);
-    assert.throws(() => three.save(weights(6), weights(7)), /member/i);
-  } finally { three.close(); }
-  const original = openPageModel(path, shape);
-  try { assert.deepEqual(original.seed.primary, weights(6)); } finally { original.close(); }
-  assert.throws(() => openPageModel(path, { ...group, kernel: "b".repeat(64) }, options), /different kernel/);
-
-  const fresh = openPageModel(path, group, options);
-  try { fresh.save(weights(8), packMemberModels([weights(9), weights(10)]), placement); } finally { fresh.close(); }
-  const reopened = openPageModel(path, group);
-  try { assert.deepEqual(reopened.seed.primary, weights(8)); } finally { reopened.close(); }
-  assert.deepEqual(await readdir(dir), ["weights"]);
-});
-
 test("reserved leaf models keep their slot, survive absence and update after joining", async t => {
   const dir = await mkdtemp(join(tmpdir(), "reserved-model-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -168,7 +140,6 @@ test("reserved leaf models keep their slot, survive absence and update after joi
   const eastSession = openPageModel(path, { ...group, members: members.map(m => ({ ...m, member: "new endpoint" })) });
   try {
     assert.deepEqual(unpackMemberModels(eastSession.seed.secondary, members), [weights(6, 2), west, null]);
-    assert.throws(() => eastSession.save(weights(7, 2), pack([weights(8, 2), weights(99, 2), null]), {}));
     eastSession.save(weights(9, 3, true), pack([weights(10, 3, true), null, east]));
     const corrupt = Buffer.from(east);
     corrupt[31] ^= 1;
@@ -221,16 +192,14 @@ for (const version of [2, 3]) {
       bytes.writeUInt32LE(crc32(bytes.subarray(0, -4)), bytes.length - 4);
       return bytes;
     });
-    const placement = encodePlacement(createPlacement({ identities: ["a", "b"] }).state());
     const source = openPageModel(path, shape);
-    try { source.save(...donors, placement); } finally { source.close(); }
+    try { source.save(...donors); } finally { source.close(); }
     assert.throws(() => openPageModel(path, destination), /different kernel or machine shape/);
     assert.throws(() => openPageModel(path, destination, { modelTransferFrom: { ...shape, cpus: 8 } }), /requested transfer source/);
     assert.throws(() => openPageModel(path, { ...destination, members: [] }, options), /two-host destination/);
     const transfer = openPageModel(path, destination, options);
     const seeds = [transfer.seed.primary, transfer.seed.secondary];
     try {
-      assert.equal(transfer.placement, undefined);
       assert.deepEqual(transfer.transfer, { source: shape, primaryObservations: String(observations[0]), secondaryObservations: String(observations[1]) });
       for (const [role, seed] of seeds.entries()) {
         assert.equal(seed.readUInt32LE(4), 3);
@@ -250,14 +219,12 @@ for (const version of [2, 3]) {
     const preserved = openPageModel(path, shape);
     try {
       assert.deepEqual([preserved.seed.primary, preserved.seed.secondary], donors);
-      assert.deepEqual(preserved.placement, placement);
     } finally { preserved.close(); }
     const ready = openPageModel(path, destination, options);
     try { ready.save(...seeds); } finally { ready.close(); }
     const exact = openPageModel(path, destination, options);
     try {
       assert.equal(exact.transfer, undefined);
-      assert.equal(exact.placement, undefined);
       assert.deepEqual([exact.seed.primary, exact.seed.secondary], seeds);
     } finally { exact.close(); }
     assert.throws(() => openPageModel(path, shape), /different kernel or machine shape/);

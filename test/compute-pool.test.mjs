@@ -421,51 +421,36 @@ test("withdrawal during group preflight replans before POST and withdrawal after
   assert.deepEqual(posts, [["https://b"]]);
 });
 
-test("NUMA, fixed residency and learned placement select N-way providers and send the chosen policy", async () => {
+test("NUMA and fixed residency select N-way providers and send the chosen policy", async () => {
   const { pool, add } = setup();
   const posts = [];
-  let supported = true, fixed = true;
+  let fixed = true;
   wireGroup(add, ["leader", "old", "b", "c"], async (name, member, url, init) => {
     if (url.pathname === "/v1/advert") {
       const advert = await member.advert();
       advert.freeCores = 4;
-      if (supported) {
-        advert.kernel.learnedPlacement = name !== "old";
-        advert.kernel.shadowPlacement = name === "leader" || name === "b";
-        if (fixed && name !== "old") advert.kernel.maxResidencyMembers = 4;
-      }
+      if (fixed && name !== "old") advert.kernel.maxResidencyMembers = 4;
       return Response.json(advert);
     }
     posts.push(JSON.parse(init.body));
     return new Response('{"type":"result","result":{"exitCode":0}}\n');
   });
-  const policy = { placement: "learned" };
+  const numa = { placement: "numa", measure: false };
   assert.equal((await pool.plan({ cpus: 3 })).length, 1);
-  assert.equal((await pool.plan({ cpus: 3, policy })).length, 2);
-  assert.equal((await pool.run("true", [], { hosts: 3, cpus: 3, policy })).exitCode, 0);
-  assert.deepEqual(posts[0].policy, policy);
+  assert.equal((await pool.plan({ cpus: 3, policy: numa })).length, 2);
+  assert.equal((await pool.run("true", [], { hosts: 3, cpus: 3, policy: numa })).exitCode, 0);
+  assert.deepEqual(posts[0].policy, numa);
   assert.deepEqual(posts[0].peers.map(p => p.provider), ["https://b", "https://c"]);
   for (const options of [{ hosts: 1 }, { cpus: 1 }, { hosts: 257 }, { hosts: 9, memoryMiB: 128 }, { memoryMiB: 4097 }]) {
-    await assert.rejects(pool.run("true", [], { ...options, policy }), RangeError);
+    await assert.rejects(pool.run("true", [], { ...options, policy: numa }), RangeError);
   }
-  const numa = { placement: "numa", measure: false };
-  assert.equal((await pool.run("true", [], { hosts: 3, cpus: 3, policy: numa })).exitCode, 0);
-  assert.deepEqual(posts[1].policy, numa);
-  assert.deepEqual(posts[1].peers, posts[0].peers);
   const residency = { placement: "residency", measure: false };
   assert.equal((await pool.run("true", [], { hosts: 3, cpus: 3, policy: residency })).exitCode, 0);
-  assert.deepEqual(posts[2].policy, residency);
-  assert.deepEqual(posts[2].peers, posts[0].peers);
+  assert.deepEqual(posts[1].policy, residency);
+  assert.deepEqual(posts[1].peers, posts[0].peers);
   fixed = false;
   await assert.rejects(pool.run("true", [], { cpus: 3, policy: residency }), { capability: "residencyPlacement" });
-  const shadow = { placement: "shadow" };
-  assert.equal((await pool.run("true", [], { hosts: 2, cpus: 3, policy: shadow })).exitCode, 0);
-  assert.deepEqual(posts.at(-1).policy, shadow);
-  assert.equal(posts.at(-1).peers.length, 1);
-  await assert.rejects(pool.run("true", [], { hosts: 3, cpus: 3, policy: shadow }), { capability: "shadowPlacement" });
-  supported = false;
-  await assert.rejects(pool.run("true", [], { cpus: 3, policy }), { capability: "learnedPlacement" });
-  assert.equal(posts.length, 4);
+  assert.equal(posts.length, 2);
 });
 
 test("reserved pool slots admit a newly registered remote after Linux boots", async () => {
@@ -478,7 +463,7 @@ test("reserved pool slots admit a newly registered remote after Linux boots", as
     const member = add(name, 1);
     member.url = "https://" + name;
     const advert = { api: 1, memberGroups: true, peerCpuGrants: true, freeCores: 1, maxGuestMemoryMiB: 256,
-      kernel: { cpuLimit: 3, digest: "same", cpuHotplug: true, learnedPlacement: true },
+      kernel: { cpuLimit: 3, digest: "same", cpuHotplug: true, maxResidencyMembers: 3 },
       roles: index === 0 ? ["primary", "secondary"] : ["secondary"],
       trustedPeers: names.filter(n => n !== name).map(n => "https://" + n),
       links: [{ kind: "tcp", address: "10.0.1." + (index + 1), prefix: 24 }] };

@@ -14,24 +14,22 @@ import { negotiatedPagePolicy, normalizePolicy, pagerArguments, pagerAttach } fr
 import { openPeer } from "../federation/fabric/transport.mjs";
 
 test("page policies map to the native pager's arguments", () => {
-  assert.throws(() => pagerArguments({ latencyAware: true }), /requires online learning/);
-  assert.throws(() => pagerArguments({ latencyAware: 1 }), /boolean/);
-  assert.deepEqual(pagerArguments({ ownership: "logistic", latencyAware: true }).slice(9), [null, 0, false, true]);
   assert.deepEqual(pagerArguments(), [true, true, false, false, 2, false]);
   assert.deepEqual(pagerArguments({ predictor: "off", measure: false }),
     [false, false, false, false, 2, false]);
   const seed = Buffer.from("UKPM");
-  assert.throws(() => pagerArguments({ speculativeOwnership: 0 }), /boolean/);
-  assert.deepEqual(pagerArguments({ ownership: "logistic", speculativeOwnership: false }, seed).slice(6), [true, seed, "observe"]);
-  assert.throws(() => pagerArguments({ ownership: "off" }, seed), /Restoring weights requires logistic ownership/);
-  const attach = pagerAttach({ attach: (...args) => args }, { window: 32, compression: "lz4", ownership: "logistic" });
+  assert.deepEqual(pagerArguments({}, seed).slice(6), [true, seed, "observe"]);
+  assert.deepEqual(pagerArguments({}, undefined, true).slice(6), [true, null, "observe"]);
+  const attach = pagerAttach({ attach: (...args) => args }, { window: 32, compression: "lz4" }, true);
   const memory = new WebAssembly.Memory({ initial: 1 });
-  assert.deepEqual(attach(memory, 4, true, seed), [memory, 4, true, true, true, true, false, 32, false, true, seed, "logistic"]);
-  assert.deepEqual(pagerArguments({ predictor: "off", ownership: "logistic" }),
-    [false, true, false, false, 2, false, true, null, "logistic"]);
+  assert.deepEqual(attach(memory, 4, true, seed), [memory, 4, true, true, true, true, false, 32, false, true, seed, "observe"]);
+  const secondaryAttach = pagerAttach({ attach: (...args) => args }, {});
+  assert.deepEqual(secondaryAttach(memory, 4, false, undefined, true), [memory, 4, false, true, true, false, false, 2, false, true, null, "observe"]);
+  assert.deepEqual(pagerArguments({ predictor: "off" }),
+    [false, true, false, false, 2, false]);
   assert.throws(() => normalizePolicy({ predictor: "off", window: 8 }), /Only the window predictor/);
   assert.throws(() => normalizePolicy({ window: 64 }), /2\.\.32/);
-  assert.throws(() => normalizePolicy({ compression: "cuda" }), /Unknown page codec/);
+  assert.throws(() => normalizePolicy({ compression: "xz" }), /Unknown page codec/);
 });
 
 test("unknown page and ownership policies are rejected", () => {
@@ -331,7 +329,8 @@ test("a fabric pager's ownership weights open in the exported ownership model", 
   const learned = new Float32Array(1307);
   learned[0] = 0.4; learned[1] = 1.5; learned[85] = -0.25;
   const pager = { ownershipWeights: () => learned.slice() };
-  const ownership = fabricOwnership(pager, normalizePolicy({ ownership: "logistic" }), { restored: true, checkpoints: 2 });
+  const ownership = fabricOwnership(pager, normalizePolicy(), { restored: true, checkpoints: 2 });
+  assert.equal(ownership.policy, "off");
   assert.equal(ownership.learning, true);
   assert.equal(fabricOwnership(pager, { ownership: "off" }).learning, false);
   assert.deepEqual(ownership.model, { restored: true, checkpoints: 2 });

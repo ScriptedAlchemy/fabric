@@ -1,4 +1,3 @@
-import { decodePlacement } from "./fabric/placement.mjs";
 import { ownershipParameterCount } from "./ownership-model.mjs";
 import { packMemberModels, unpackMemberModels } from "./member-model.mjs";
 import { statSync } from "node:fs";
@@ -86,7 +85,7 @@ function sourceIdentity(shape) {
   return JSON.stringify({ kernel, cpus, primaryCpus, memoryMiB, numa });
 }
 
-export function openPageModel(path, { kernel, cpus, primaryCpus, memoryMiB, numa, members: ranges }, { resumePlacement = false, modelTransferFrom } = {}) {
+export function openPageModel(path, { kernel, cpus, primaryCpus, memoryMiB, numa, members: ranges }, { modelTransferFrom } = {}) {
   if (typeof path !== "string" || !path || path === ":memory:") throw new Error("Expected a persistent model file path");
   const { DatabaseSync } = require("node:sqlite");
   const emptyFile = !statSync(path, { throwIfNoEntry: false })?.size;
@@ -108,15 +107,9 @@ export function openPageModel(path, { kernel, cpus, primaryCpus, memoryMiB, numa
     } else if (id !== applicationId) {
       throw new Error("Unrecognized page model file");
     }
-    // Files written before placement learning gain the column here. Earlier
-    // readers name their columns, so they still open the result.
-    if (!db.prepare("SELECT 1 FROM pragma_table_info('model') WHERE name='placement'").get()) {
-      db.exec("ALTER TABLE model ADD COLUMN placement BLOB");
-    }
-    const row = db.prepare("SELECT identity, p, s, digest, placement FROM model WHERE id=1").get();
+    const row = db.prepare("SELECT identity, p, s, digest FROM model WHERE id=1").get();
     if (source && !row) throw new Error("Missing source page model for ownership transfer");
     let seed, transfer, retained = new Map();
-    let placement = row?.placement ? Buffer.from(row.placement) : undefined;
     if (row) {
       const primary = Buffer.from(row.p), secondary = Buffer.from(row.s);
       if (checksum(row.identity, primary, secondary) !== row.digest) throw new Error("Page model checksum mismatch");
@@ -130,23 +123,16 @@ export function openPageModel(path, { kernel, cpus, primaryCpus, memoryMiB, numa
         seed = { primary: portableSeed(primary, memoryMiB), secondary: portableSeed(secondary, memoryMiB) };
         transfer = { source: previous, primaryObservations: seed.primary.readBigUInt64LE(32).toString(),
           secondaryObservations: seed.secondary.readBigUInt64LE(32).toString() };
-        placement = undefined;
-      } else if (!resumePlacement || previous.kernel !== kernel || !placement || !decodePlacement(placement).pairs) {
+      } else {
         throw new Error("Page model belongs to a different kernel or machine shape");
       }
-      // Only named placement pairs survive a topology change. Native page
-      // scores and member blobs belong to the old address space and slot order.
     }
     db.exec("COMMIT");
-    // A session without a placement learner keeps the stored placement state.
-    const put = db.prepare(`INSERT INTO model(id,identity,p,s,digest,placement) VALUES (1,?,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET identity=excluded.identity, p=excluded.p, s=excluded.s, digest=excluded.digest,
-        placement=CASE WHEN ? AND model.identity<>excluded.identity THEN excluded.placement ELSE COALESCE(excluded.placement, model.placement) END`);
+    const put = db.prepare(`INSERT INTO model(id,identity,p,s,digest) VALUES (1,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET identity=excluded.identity, p=excluded.p, s=excluded.s, digest=excluded.digest`);
     return {
       seed, transfer,
-      // Opaque bytes of federation/fabric/placement.mjs, which carry their own version and checksum.
-      placement,
-      save(primary, secondary, placement) {
+      save(primary, secondary) {
         const models = validate(primary, secondary, memoryMiB, members);
         const updated = new Map(retained);
         let merge = false;
@@ -167,7 +153,7 @@ export function openPageModel(path, { kernel, cpus, primaryCpus, memoryMiB, numa
             }
           }
         }
-        put.run(identity, primary, secondary, checksum(identity, primary, secondary), placement ?? null, transfer ? 1 : 0);
+        put.run(identity, primary, secondary, checksum(identity, primary, secondary));
         retained = updated;
       },
       close() { db.close(); },

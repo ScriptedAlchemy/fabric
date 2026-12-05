@@ -1,7 +1,7 @@
 // Boot a two-provider guest, start a third provider after exec, and online its
 // reserved CPU through the public HTTP API. Requires Docker, a native pager,
 // and a Federation dist built with the marked group CPU-online kernel.
-//   node demos/fabric/provider-hot-add.mjs [dist] [learned|residency]
+//   node demos/fabric/provider-hot-add.mjs [dist]
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -20,8 +20,7 @@ import { unpackMemberModels } from "../../federation/member-model.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const bundle = resolve(process.argv[2] ?? "dist");
-const placement = process.argv[3] ?? "learned";
-assert.ok(["learned", "residency"].includes(placement));
+const placement = "residency";
 const kernel = await readFile(join(bundle, "node/unkernel.wasm"));
 const digest = createHash("sha256").update(kernel).digest("hex");
 const counterBuild = spawnSync("docker", [
@@ -127,7 +126,7 @@ try {
     peers: [{ url: origins[1], cpus: 1 }],
     reserve: [{ slot: "spare", cpus: 1 }],
     memoryMiB: 256,
-    policy: { placement, ownership: "logistic", speculativeOwnership: false },
+    policy: { placement },
     input: counterBuild.stdout,
     signal,
     onEvent: (event) => {
