@@ -1,4 +1,6 @@
 import {
+  exportNameAt,
+  jobIdAt,
   providerIdAt,
   publisherIdAt,
   releaseNameAt,
@@ -31,6 +33,7 @@ import type {
   CapabilityVerb,
   JsonSchema,
   JsonValue,
+  MountGrant,
   Offer,
   ParseResult,
   ProviderCapabilities,
@@ -296,6 +299,54 @@ export function parseOffer(value: unknown): ParseResult<Offer> {
     freeSlots: values.freeSlots!,
     freeMemoryMiB: values.freeMemoryMiB!,
     at: at.value,
+  });
+}
+
+export function parseMountGrant(value: unknown): ParseResult<MountGrant> {
+  const path = "$";
+  const data = checkJsonData(value);
+  if (!data.ok) return data;
+  const record = recordAt(data.value, path);
+  if (!record.ok) return record;
+  const unexpected = onlyFields(record.value, ["export", "mode", "job", "exporter", "url", "token", "expiresAt"], path);
+  if (unexpected) return unexpected;
+
+  const exportField = fieldAt(record.value, "export", path);
+  if (!exportField.ok) return exportField;
+  const exportName = exportNameAt(exportField.value, child(path, "export"));
+  if (!exportName.ok) return exportName;
+  const modeField = fieldAt(record.value, "mode", path);
+  if (!modeField.ok) return modeField;
+  const mode = literalAt(modeField.value, ["ro", "rw"] as const, child(path, "mode"));
+  if (!mode.ok) return mode;
+  const jobField = fieldAt(record.value, "job", path);
+  if (!jobField.ok) return jobField;
+  const job = jobIdAt(jobField.value, child(path, "job"));
+  if (!job.ok) return job;
+  const exporterField = fieldAt(record.value, "exporter", path);
+  if (!exporterField.ok) return exporterField;
+  const exporter = providerIdAt(exporterField.value, child(path, "exporter"));
+  if (!exporter.ok) return exporter;
+  const urlField = fieldAt(record.value, "url", path);
+  if (!urlField.ok) return urlField;
+  const url = textWithoutNulAt(urlField.value, child(path, "url"), true);
+  if (!url.ok) return url;
+  const tokenField = fieldAt(record.value, "token", path);
+  if (!tokenField.ok) return tokenField;
+  const token = textWithoutNulAt(tokenField.value, child(path, "token"), true);
+  if (!token.ok) return token;
+  const expiresField = fieldAt(record.value, "expiresAt", path);
+  if (!expiresField.ok) return expiresField;
+  const expiresAt = numberAt(expiresField.value, child(path, "expiresAt"), { minimum: 0 });
+  if (!expiresAt.ok) return expiresAt;
+  return ok({
+    export: exportName.value,
+    mode: mode.value,
+    job: job.value,
+    exporter: exporter.value,
+    url: url.value,
+    token: token.value,
+    expiresAt: expiresAt.value,
   });
 }
 
@@ -664,3 +715,4 @@ export const parseProviderCapabilitiesJson = jsonParser(parseProviderCapabilitie
 export const parseOfferJson = jsonParser(parseOffer);
 export const parseCapabilityDescriptorJson = jsonParser(parseCapabilityDescriptor);
 export const parseArtifactManifestJson = jsonParser(parseArtifactManifest);
+export const parseMountGrantJson = jsonParser(parseMountGrant);

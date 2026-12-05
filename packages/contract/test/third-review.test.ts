@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as contract from "../src/index.ts";
-import type { ProviderView } from "../src/index.ts";
+import type { ParseResult, ProviderView } from "../src/index.ts";
 import { artifactManifest, capabilityDescriptor, doneOutcome, guestJob, guestReceipt, offer, processJob, providerCapabilities } from "./fixtures.ts";
 
 function parsed<T>(result: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }): T {
@@ -182,4 +182,67 @@ test("value parsers reject ill-formed Unicode before any path or field uses it",
     ...artifactManifest,
     files: [{ ...artifactManifest.files[0]!, path: "\uD800" }],
   }).ok, false);
+});
+
+test("third review 3: mount grants and job events have closed value and JSON parsers", () => {
+  const grant = {
+    export: "fixtures",
+    mode: "ro",
+    job: "job-123",
+    exporter: provider,
+    url: "https://provider.example/v1/mounts/grant-1",
+    token: "opaque",
+    expiresAt: 1_800_000_001_000,
+  };
+  for (const name of ["parseMountGrant", "parseMountGrantJson", "parseJobEvent", "parseJobEventJson"]) {
+    assert.equal(typeof Reflect.get(contract, name), "function", `${name} is exported`);
+  }
+  const parseGrant = Reflect.get(contract, "parseMountGrant") as (value: unknown) => ParseResult<unknown>;
+  const parseGrantJson = Reflect.get(contract, "parseMountGrantJson") as (text: string) => ParseResult<unknown>;
+  const grantResult = parseGrant(grant);
+  assert.equal(grantResult.ok, true);
+  assert.equal(parseGrantJson(JSON.stringify(grant)).ok, true);
+  assert.equal(parseGrant({ ...grant, extra: true }).ok, false);
+
+  const parseEvent = Reflect.get(contract, "parseJobEvent") as (value: unknown) => ParseResult<unknown>;
+  const parseEventJson = Reflect.get(contract, "parseJobEventJson") as (text: string) => ParseResult<unknown>;
+  const events = [
+    { type: "accepted", job: "job-123", provider },
+    { type: "booted", backend: providerCapabilities.backends[0] },
+    { type: "output", stream: "stdout", chunk: { base64: "AP8=" } },
+    { type: "stopped" },
+  ];
+  for (const event of events) {
+    assert.equal(parseEvent(event).ok, true);
+    assert.equal(parseEventJson(JSON.stringify(event)).ok, true);
+  }
+  assert.equal(parseEvent({ type: "accepted", provider }).ok, false);
+  assert.equal(parseEvent({ type: "output", stream: "stdout", chunk: new Uint8Array([0]) }).ok, false);
+  assert.equal(parseEvent({ type: "output", stream: "stdout", chunk: { base64: "not base64" } }).ok, false);
+});
+
+test("wire parser class: every exported boundary document has a parser pair", () => {
+  const parserPairs: readonly [typeName: string, valueParser: string, jsonParser: string][] = [
+    ["ProviderId", "parseProviderId", "parseProviderIdJson"],
+    ["PublisherId", "parsePublisherId", "parsePublisherIdJson"],
+    ["Sha256", "parseSha256", "parseSha256Json"],
+    ["JobId", "parseJobId", "parseJobIdJson"],
+    ["WorkspaceName", "parseWorkspaceName", "parseWorkspaceNameJson"],
+    ["WorkspacePath", "parseWorkspacePath", "parseWorkspacePathJson"],
+    ["ExportName", "parseExportName", "parseExportNameJson"],
+    ["ReleaseName", "parseReleaseName", "parseReleaseNameJson"],
+    ["Job (GuestJob | ProcessJob)", "parseJob", "parseJobJson"],
+    ["Receipt (GuestReceipt | ProcessReceipt)", "parseReceipt", "parseReceiptJson"],
+    ["JobOutcome", "parseJobOutcome", "parseJobOutcomeJson"],
+    ["Offer", "parseOffer", "parseOfferJson"],
+    ["ProviderCapabilities", "parseProviderCapabilities", "parseProviderCapabilitiesJson"],
+    ["CapabilityDescriptor", "parseCapabilityDescriptor", "parseCapabilityDescriptorJson"],
+    ["ArtifactManifest", "parseArtifactManifest", "parseArtifactManifestJson"],
+    ["MountGrant", "parseMountGrant", "parseMountGrantJson"],
+    ["JobEvent", "parseJobEvent", "parseJobEventJson"],
+  ];
+  for (const [, valueParser, jsonParser] of parserPairs) {
+    assert.equal(typeof Reflect.get(contract, valueParser), "function");
+    assert.equal(typeof Reflect.get(contract, jsonParser), "function");
+  }
 });

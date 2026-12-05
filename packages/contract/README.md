@@ -56,7 +56,9 @@ parseReleaseName(`fabric_${digest}`);
 
 ## Boundary parsers
 
-The examples pass plain data. Each parser rejects unknown fields and invalid nested values.
+The examples pass plain data. Each parser rejects unknown fields and invalid nested values. `MountGrant` and `JobEvent` have the same value and JSON parser pairs as the other top-level wire documents. A `JobEvent` output chunk is `{ "base64": "..." }`, never an in-process `Uint8Array`.
+
+To add a wire type, define its closed shape in `types.ts`, implement `parseXxx` and `parseXxxJson`, export both from `src/index.ts`, and add the parser pair and representative documents to the wire registry in `test/third-review.test.ts`. Nested-only shapes use their containing document's parser and do not need a separate public pair.
 
 ```ts
 import {
@@ -134,7 +136,7 @@ const outcome = { status: "done", exitCode: 0, receipt, ...captured.finish() };
 
 `CapabilityResponse.body` is an `AsyncIterable<Uint8Array>`. A client can read a response before it ends. The response's `lines()` method yields decoded lines. Use the exported `readLines(response.body)` helper to implement that method.
 
-A job client must distinguish three stream endings. A received `done` outcome is `done`. A disconnect after `accepted` is `lost`. A disconnect before `accepted` is `unknown`.
+A job client must distinguish three stream endings. A received `done` outcome is `done`. A disconnect after a valid `accepted` event for the expected job and provider is `lost`. A disconnect before that acceptance is `unknown`. A malformed frame or acceptance for another job or provider is a protocol error, not `lost`.
 
 ### What the types enforce
 

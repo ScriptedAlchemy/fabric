@@ -25,6 +25,7 @@ import type {
   GuestJobInit,
   GuestReceipt,
   Job,
+  JobEvent,
   JobOutcome,
   Mount,
   OutputCapture,
@@ -162,6 +163,21 @@ function parseMount(value: unknown, path: string): ParseResult<Mount> {
   return ok({ export: exportName.value, at: normalized as `/${string}`, mode: mode.value });
 }
 
+function binaryInputAt(value: unknown, path: string): ParseResult<BinaryInput> {
+  const binary = recordAt(value, path);
+  if (!binary.ok) return binary;
+  const unexpected = onlyFields(binary.value, ["base64"], path);
+  if (unexpected) return unexpected;
+  const base64Field = fieldAt(binary.value, "base64", path);
+  if (!base64Field.ok) return base64Field;
+  const base64 = stringAt(base64Field.value, child(path, "base64"));
+  if (!base64.ok) return base64;
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64.value)) {
+    return fail(child(path, "base64"), "invalid-value", "Expected padded base64 text.");
+  }
+  return ok({ base64: base64.value });
+}
+
 function parseJobCommon(record: Record<string, unknown>, path: string): ParseResult<Mutable<JobCommon>> {
   const commandField = fieldAt(record, "command", path);
   if (!commandField.ok) return commandField;
@@ -196,18 +212,9 @@ function parseJobCommon(record: Record<string, unknown>, path: string): ParseRes
       job.input = parsed.value;
     } else {
       const inputPath = child(path, "input");
-      const binary = recordAt(input, inputPath);
-      if (!binary.ok) return fail(inputPath, "invalid-type", "Expected a string or a base64 object.");
-      const unexpected = onlyFields(binary.value, ["base64"], inputPath);
-      if (unexpected) return unexpected;
-      const base64Field = fieldAt(binary.value, "base64", inputPath);
-      if (!base64Field.ok) return base64Field;
-      const base64 = stringAt(base64Field.value, child(inputPath, "base64"));
-      if (!base64.ok) return base64;
-      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64.value)) {
-        return fail(child(inputPath, "base64"), "invalid-value", "Expected padded base64 text.");
-      }
-      job.input = { base64: base64.value };
+      const binary = binaryInputAt(input, inputPath);
+      if (!binary.ok) return binary;
+      job.input = binary.value;
     }
   }
   if (Object.hasOwn(record, "cpus")) {
@@ -640,6 +647,60 @@ function parseRefusal(value: unknown, path: string): ParseResult<Refusal> {
   return ok({ kind: kind.value, export: exportName.value, why: why.value });
 }
 
+export function parseJobEvent(value: unknown): ParseResult<JobEvent> {
+  const path = "$";
+  const data = checkJsonData(value);
+  if (!data.ok) return data;
+  const record = recordAt(data.value, path);
+  if (!record.ok) return record;
+  const typeField = fieldAt(record.value, "type", path);
+  if (!typeField.ok) return typeField;
+  const type = literalAt(typeField.value, ["accepted", "booted", "output", "stopped"] as const, child(path, "type"));
+  if (!type.ok) return type;
+
+  if (type.value === "accepted") {
+    const unexpected = onlyFields(record.value, ["type", "job", "provider"], path);
+    if (unexpected) return unexpected;
+    const jobField = fieldAt(record.value, "job", path);
+    if (!jobField.ok) return jobField;
+    const job = jobIdAt(jobField.value, child(path, "job"));
+    if (!job.ok) return job;
+    const providerField = fieldAt(record.value, "provider", path);
+    if (!providerField.ok) return providerField;
+    const provider = providerIdAt(providerField.value, child(path, "provider"));
+    if (!provider.ok) return provider;
+    return ok({ type: type.value, job: job.value, provider: provider.value });
+  }
+
+  if (type.value === "booted") {
+    const unexpected = onlyFields(record.value, ["type", "backend"], path);
+    if (unexpected) return unexpected;
+    const backendField = fieldAt(record.value, "backend", path);
+    if (!backendField.ok) return backendField;
+    const backend = parseBackendAt(backendField.value, child(path, "backend"));
+    if (!backend.ok) return backend;
+    return ok({ type: type.value, backend: backend.value });
+  }
+
+  if (type.value === "output") {
+    const unexpected = onlyFields(record.value, ["type", "stream", "chunk"], path);
+    if (unexpected) return unexpected;
+    const streamField = fieldAt(record.value, "stream", path);
+    if (!streamField.ok) return streamField;
+    const stream = literalAt(streamField.value, ["stdout", "stderr"] as const, child(path, "stream"));
+    if (!stream.ok) return stream;
+    const chunkField = fieldAt(record.value, "chunk", path);
+    if (!chunkField.ok) return chunkField;
+    const chunk = binaryInputAt(chunkField.value, child(path, "chunk"));
+    if (!chunk.ok) return chunk;
+    return ok({ type: type.value, stream: stream.value, chunk: chunk.value });
+  }
+
+  const unexpected = onlyFields(record.value, ["type"], path);
+  if (unexpected) return unexpected;
+  return ok({ type: type.value });
+}
+
 export const MAX_CAPTURED_OUTPUT_UNITS = 1_048_576;
 
 export function captureOutput(): OutputCapture {
@@ -789,3 +850,4 @@ export function parseJobOutcome(value: unknown): ParseResult<JobOutcome> {
 export const parseJobJson = jsonParser(parseJob);
 export const parseReceiptJson = jsonParser(parseReceipt);
 export const parseJobOutcomeJson = jsonParser(parseJobOutcome);
+export const parseJobEventJson = jsonParser(parseJobEvent);

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  parseJobEventJson,
   parseJobId,
   parseJobOutcome,
+  parseJobOutcomeJson,
   parseProviderId,
   readLines,
 } from "../src/index.ts";
@@ -41,15 +43,25 @@ async function client(stream: CapabilityResponse): Promise<JobOutcome> {
   let acceptedProvider: ProviderId | undefined;
   try {
     for await (const line of stream.lines()) {
-      const frame: unknown = JSON.parse(line);
-      if (typeof frame !== "object" || frame === null) continue;
-      if (Reflect.get(frame, "status") === "done") return parsed(parseJobOutcome(frame));
-      if (Reflect.get(frame, "type") === "accepted") {
-        acceptedProvider = parsed(parseProviderId(Reflect.get(frame, "provider")));
+      const event = parseJobEventJson(line);
+      if (event.ok) {
+        const frame = event.value;
+        if (frame.type === "accepted") {
+          if (frame.job !== accepted.job || frame.provider !== accepted.provider) {
+            throw new Error("Acceptance names a different job or provider.");
+          }
+          acceptedProvider = frame.provider;
+        }
+        continue;
       }
+      const outcome = parseJobOutcomeJson(line);
+      if (outcome.ok && outcome.value.status === "done") return outcome.value;
+      throw new Error("Malformed or unexpected response frame.");
     }
-  } catch {
-    return returnLostIfDisconnected();
+  } catch (error) {
+    if (!(error instanceof Error) || !/disconnect/i.test(error.message)) {
+      return { status: "unknown", reason: `Protocol error: ${String(error)}` };
+    }
   }
   return returnLostIfDisconnected();
 
@@ -60,7 +72,7 @@ async function client(stream: CapabilityResponse): Promise<JobOutcome> {
   }
 }
 
-const accepted: JobEvent = {
+const accepted: Extract<JobEvent, { type: "accepted" }> = {
   type: "accepted",
   job: parsed(parseJobId(jobId)),
   provider: parsed(parseProviderId(providerId)),
@@ -77,6 +89,20 @@ test("an in-process provider and client distinguish done, lost, and unknown", as
   const unknown = await client(response([], true));
   assert.equal(unknown.status, "unknown");
   if (unknown.status === "unknown") assert.equal(unknown.provider, undefined);
+});
+
+test("a malformed or mismatched acceptance is a protocol error, not a confirmed loss", async () => {
+  const body = (async function* () {
+    yield new TextEncoder().encode(`${JSON.stringify({ type: "accepted", provider: providerId })}\n`);
+  })();
+  const malformed = { ...response([]), body, lines: () => readLines(body) };
+  const malformedResult = await client(malformed);
+  assert.equal(malformedResult.status, "unknown");
+  assert.match(malformedResult.reason, /protocol error/i);
+
+  const mismatch = await client(response([{ ...accepted, job: parsed(parseJobId("job-other")) }], true));
+  assert.equal(mismatch.status, "unknown");
+  assert.match(mismatch.reason, /protocol error/i);
 });
 
 test("readLines joins UTF-8 chunks, handles CRLF, and emits a final unterminated line", async () => {

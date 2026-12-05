@@ -239,7 +239,7 @@ export type JobOutcome =
 export type JobEvent =
   | { readonly type: "accepted"; readonly job: JobId; readonly provider: ProviderId }
   | { readonly type: "booted"; readonly backend: Backend }
-  | { readonly type: "output"; readonly stream: "stdout" | "stderr"; readonly chunk: Uint8Array }
+  | { readonly type: "output"; readonly stream: "stdout" | "stderr"; readonly chunk: BinaryInput }
   | { readonly type: "stopped" };
 
 export interface ProviderCapabilities {
