@@ -58,7 +58,7 @@ test("session discovery rejects duplicate writable workspace ownership", async (
   ]), /frontend/i);
 });
 
-test("commands without a CPU grant reserve the member while other members run independently", { timeout: 5000 }, async () => {
+test("a one-slot member queues commands while other members run independently", { timeout: 5000 }, async () => {
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
   const calls = [];
@@ -69,7 +69,7 @@ test("commands without a CPU grant reserve the member while other members run in
       await release.promise;
     }
     return { exitCode: 0 };
-  }, { concurrency: 4 });
+  });
   const api = member("b", ["api"], async command => {
     calls.push(command);
     return { exitCode: 0 };
@@ -88,7 +88,8 @@ test("commands without a CPU grant reserve the member while other members run in
   assert.deepEqual(calls, ["first", "parallel", "second"]);
 });
 
-for (const { name, limits, slots } of [
+for (const { name, limits, slots, useDefault } of [
+  { name: "omitted CPU grants fill the member's offered slots", limits: { concurrency: 4 }, slots: 4, useDefault: true },
   { name: "four five-core jobs occupy all twenty cores", limits: { concurrency: 4 }, slots: 4 },
   { name: "other sessions' CPU use reduces local admission", limits: { concurrency: 8, active: 1, freeCores: 15 }, slots: 3 },
   { name: "other sessions' occupied slots reduce local admission", limits: { concurrency: 4, active: 2, freeCores: 18 }, slots: 2 },
@@ -107,7 +108,7 @@ for (const { name, limits, slots } of [
       return { exitCode: index };
     }, limits);
     const session = await openWorkspace([provider]);
-    const run = command => session.run(command, [], { cwd: "/workspace/project", cpus: 5 });
+    const run = command => session.run(command, [], { cwd: "/workspace/project", cpus: useDefault ? undefined : 5 });
     const jobs = commands.slice(0, slots).map(run);
     try {
       await Promise.all(started.slice(0, slots).map(event => event.promise));

@@ -9,10 +9,11 @@ function workspaceQueue(provider, signal) {
     try {
       const { limits, active, freeCores } = await provider.capabilities({ signal });
       const capacity = freeCores ?? limits.oneHostCpus ?? limits.maxCpus;
-      const slots = limits.concurrency - active;
+      const availableSlots = limits.concurrency - active;
+      const slots = active && freeCores === undefined ? Math.min(1, availableSlots) : availableSlots;
       budget = {
-        capacity, cores: capacity, memoryMiB: limits.maxMemoryMiB,
-        slots: active && freeCores === undefined ? Math.min(1, slots) : slots,
+        cores: capacity, memoryMiB: limits.maxMemoryMiB, slots,
+        defaultCpus: Math.max(1, Math.floor(capacity / Math.max(1, slots))),
       };
     } catch (error) {
       for (const work of queue.splice(0)) work.reject(error);
@@ -29,7 +30,7 @@ function workspaceQueue(provider, signal) {
     try {
       const result = await Promise.resolve().then(() => {
         work.options.signal?.throwIfAborted();
-        return provider.run(work.command, work.args, work.options);
+        return provider.run(work.command, work.args, { ...work.options, cpus });
       });
       work.resolve(result);
     } catch (error) {
@@ -54,7 +55,7 @@ function workspaceQueue(provider, signal) {
     }
     while (queue.length) {
       const work = queue[0];
-      const cpus = work.options.cpus ?? budget.capacity;
+      const cpus = work.options.cpus ?? budget.defaultCpus;
       const fits = cpus > 0 && cpus <= budget.cores && budget.slots > 0;
       if ((work.options.memoryMiB ?? 0) > budget.memoryMiB || (!running && !fits)) {
         queue.shift().reject(new Error("No available provider fits this command"));
