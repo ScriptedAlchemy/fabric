@@ -92,7 +92,7 @@ export default defineConfig({
       resolve: { alias: { ...nodeAliases, "#unkernel-fabric": resolve("packages/guest/src/node.mjs") } },
       plugins: [remote("node", "node", {
         "./sharedMemory": "./packages/guest/src/shared-memory.mjs",
-        "./provider": "./packages/provider/src/provider.mjs",
+        "./provider": "./packages/provider/src/provider.ts",
         "./workspace": "./packages/client/src/workspace-session.ts",
       })],
       output: { target: "node", module: false, copy: [...kernelAssets, {

@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { fork } from "node:child_process";
 import { once } from "node:events";
+import type { Server as HttpServer } from "node:http";
+import type { ServerOptions as TlsOptions } from "node:https";
 import { readFile, stat } from "node:fs/promises";
 import { availableParallelism, hostname, totalmem } from "node:os";
 import { pathToFileURL } from "node:url";
@@ -11,77 +13,113 @@ import { sharedMemory64LimitMiB } from "@fabric/guest/capabilities";
 import { hardwareModel } from "@fabric/guest/hardware-model";
 import { kernelCpuLimit } from "@fabric/guest/kernel-info";
 import { hostKey } from "@fabric/guest/native";
-import { createComputeServer, serialize } from "./provider-http.mjs";
+import { createComputeServer, serialize, validateJob } from "./provider-http.ts";
 import * as machine from "@fabric/guest/machine";
 
-export { validateJob } from "./provider-http.mjs";
+import type { Job, JobContext, JobError, JobEvent, JobOutcome, ProviderLimits } from "./contract-pending.ts";
+import { field, isRecord } from "./wire.ts";
 
-/**
- * @typedef {object} ProviderOptions
- * @property {string | URL} remote Manifest loaded by the host
- * @property {{ host: string, port: number }} [listen]
- * @property {string} [token] Bearer token required for serve()
- * @property {string[]} [allowOrigins]
- * @property {{ maxCpus?: number, maxMemoryMiB?: number, concurrency?: number, maxSeconds?: number }} [limits]
- * @property {{ key: string | Buffer, cert: string | Buffer }} [tls] PEM data
- * @property {string} [origin] Public HTTP(S) origin when it differs from the listen address
- */
+export { validateJob };
 
-const log = message => process.stderr.write(`[fabric-serve ${process.pid}] ${message}\n`);
+interface ListenAddress {
+  host: string;
+  port: number;
+}
 
-async function secret(path, what) {
+export interface ProviderOptions {
+  remote: string | URL;
+  listen?: ListenAddress;
+  token: string;
+  allowOrigins?: readonly string[] | undefined;
+  limits?: Partial<Pick<ProviderLimits, "maxCpus" | "maxMemoryMiB" | "concurrency" | "maxSeconds">>;
+  tls?: TlsOptions | undefined;
+  origin?: string | undefined;
+}
+
+type JobMessage =
+  | { type: "event"; event: JobEvent }
+  | { type: "result"; result: JobOutcome }
+  | { type: "error"; error: JobError };
+
+const log = (message: string) => process.stderr.write(`[fabric-serve ${process.pid}] ${message}\n`);
+
+async function secret(path: string, what: string) {
   const info = await stat(path);
   if (info.mode & 0o077) throw new Error(`${what} ${path} must be owner-only (chmod 600)`);
   return (await readFile(path, "utf8")).trim();
 }
 
-function revive(detail) {
+function revive(detail: JobError) {
   return Object.assign(new Error(detail.message), detail);
 }
 
-function hostPort(value, what) {
-  const at = value?.lastIndexOf(":");
-  const port = Number(value?.slice(at + 1));
+function hostPort(value: string, what: string): ListenAddress {
+  const at = value.lastIndexOf(":");
+  const port = Number(value.slice(at + 1));
   if (!value || at < 1 || !/^\d+$/.test(value.slice(at + 1)) || port > 65535) throw new Error(`${what} must be host:port`);
   return { host: value.slice(0, at).replace(/^\[(.*)\]$/, "$1"), port };
 }
 
 async function session() {
+  const send = process.send?.bind(process);
+  if (!send) throw new Error("A job session requires an IPC channel");
   const controller = new AbortController();
-  const job = await new Promise(resolve => process.on("message", message => {
-    if (message.type === "start") resolve(message.job);
-    else if (message.type === "cancel") controller.abort(new DOMException(message.reason, "AbortError"));
+  const job = await new Promise<Job>((resolve, reject) => process.on("message", (message: unknown) => {
+    if (!isRecord(message)) return;
+    if (message.type === "start") {
+      try {
+        resolve(validateJob(message.job, { maxCpus: Number.MAX_SAFE_INTEGER, maxMemoryMiB: Number.MAX_SAFE_INTEGER }));
+      } catch (error) { reject(error); }
+    } else if (message.type === "cancel" && typeof message.reason === "string") {
+      controller.abort(new DOMException(message.reason, "AbortError"));
+    }
   }));
 
-  let outcome;
+  let outcome: JobMessage;
   try {
-    const input = job.input?.base64 !== undefined ? Buffer.from(job.input.base64, "base64") : job.input;
+    const input = typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input;
     const result = await machine.run(job.command, job.args, {
       cpus: job.cpus, memoryMiB: job.memoryMiB, input, env: job.env, cwd: job.cwd, user: job.user,
-      signal: controller.signal, onEvent: event => process.send({ type: "event", event }),
+      signal: controller.signal, onEvent: event => send({ type: "event", event }),
     });
     outcome = { type: "result", result };
   } catch (error) {
     outcome = { type: "error", error: serialize(error) };
   }
-  process.send(outcome, error => process.exit(error ? 1 : 0));
+  send(outcome, error => process.exit(error ? 1 : 0));
 }
 
-async function spawnSession(entry, remote, job, { signal, onEvent }) {
+function isEvent(value: unknown): value is JobEvent {
+  return isRecord(value) && typeof value.type === "string";
+}
+
+function isOutcome(value: unknown): value is JobOutcome {
+  return isRecord(value) && typeof value.exitCode === "number" &&
+    (value.placement === undefined || isRecord(value.placement) && typeof value.placement.mode === "string");
+}
+
+function isJobError(value: unknown): value is JobError {
+  return isRecord(value) && typeof value.name === "string" && typeof value.message === "string";
+}
+
+async function spawnSession(entry: string | undefined, remote: string | URL, job: Job, { signal, onEvent }: JobContext) {
   signal.throwIfAborted();
+  if (entry === undefined) throw new Error("The provider needs a job session entry point");
   const child = fork(entry, ["session"], {
     stdio: ["ignore", "inherit", "inherit", "ipc"], serialization: "advanced",
     env: { ...process.env, UNKERNEL_PROVIDER_REMOTE: String(remote) },
   });
-  let outcome, killTimer;
-  child.on("message", message => {
-    if (message.type === "event") onEvent(message.event);
-    else if (message.type === "result") outcome = { result: message.result };
-    else if (message.type === "error") outcome = { error: revive(message.error) };
+  const completion: { result?: JobOutcome; error?: Error } = {};
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  child.on("message", (message: unknown) => {
+    if (!isRecord(message)) return;
+    if (message.type === "event" && isEvent(message.event)) onEvent(message.event);
+    else if (message.type === "result" && isOutcome(message.result)) completion.result = message.result;
+    else if (message.type === "error" && isJobError(message.error)) completion.error = revive(message.error);
   });
   const cancel = () => {
     if (child.exitCode !== null || child.signalCode || !child.connected) return;
-    child.send({ type: "cancel", reason: String(signal.reason?.message ?? signal.reason ?? "Cancelled") }, () => {});
+    child.send({ type: "cancel", reason: String(field(signal.reason, "message") ?? signal.reason ?? "Cancelled") }, () => {});
     killTimer = setTimeout(() => child.kill("SIGKILL"), 15_000);
   };
   signal?.addEventListener("abort", cancel, { once: true });
@@ -89,10 +127,10 @@ async function spawnSession(entry, remote, job, { signal, onEvent }) {
     const exited = once(child, "exit");
     child.send({ type: "start", job });
     if (signal.aborted) cancel();
-    const [code, killed] = await exited;
+    const [code, killed]: unknown[] = await exited;
     signal.throwIfAborted();
-    if (outcome?.result) return outcome.result;
-    if (outcome?.error) throw outcome.error;
+    if (completion.result) return completion.result;
+    if (completion.error) throw completion.error;
     throw Object.assign(new Error(`The job process ended (${killed ?? `exit ${code}`}) without a result`), { name: "SessionCrashed", code });
   } finally {
     clearTimeout(killTimer);
@@ -100,20 +138,21 @@ async function spawnSession(entry, remote, job, { signal, onEvent }) {
   }
 }
 
-async function startListening(server, { host, port }) {
+async function startListening<T extends HttpServer>(server: T, { host, port }: ListenAddress) {
   server.listen(port, host);
   await once(server, "listening");
-  return { server, address: server.address(), close: () => server[Symbol.asyncDispose]() };
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("The provider needs a TCP listening address");
+  return { server, address, close: () => server[Symbol.asyncDispose]() };
 }
 
-/** @param {ProviderOptions} options */
-export function serve(options) {
+export function serve(options: ProviderOptions) {
   return startProvider(options, process.argv[1]);
 }
 
 async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 }, token, allowOrigins,
-  limits = {}, tls, origin }, entry) {
-  const base = URL.canParse(remote) ? remote : pathToFileURL(remote);
+  limits = {}, tls, origin }: ProviderOptions, entry: string | undefined) {
+  const base = typeof remote === "string" && !URL.canParse(remote) ? pathToFileURL(remote) : remote;
   const [model, bytes] = await Promise.all([hardwareModel(), readAsset("unkernel.wasm", base)]);
   const host = hostname();
   const platform = hostKey();
@@ -122,13 +161,13 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
   const memoryLimit = sharedMemory64LimitMiB();
   const cpuLimit = kernelCpuLimit(bytes);
   const kernel = { digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`, cpuLimit };
-  const maxCpus = Math.min(limits.maxCpus ?? cpuLimit, cpuLimit);
+  const maxCpus = Math.min(limits.maxCpus ?? cpuLimit ?? NaN, cpuLimit ?? NaN);
   const canBank = memoryLimit >= 16384 && (moduleIsMemory64(await WebAssembly.compile(bytes)) || __UNKERNEL_BANKED_IMAGE__ !== null);
   const maxMemoryMiB = Math.min(limits.maxMemoryMiB ?? 2048, memoryMiB, canBank ? Infinity : memoryLimit);
   const server = createComputeServer({
     token, log, allowOrigins, tls, origin,
     host: { name: host, platform, cores, kernel, hardwareModel: model },
-    limits: { oneHostCpus: Math.min(cores, maxCpus), hostCores: cores, kernelCpuLimit: cpuLimit, hostName: host,
+    limits: { oneHostCpus: Math.min(cores, maxCpus), hostCores: cores, ...(cpuLimit !== undefined && { kernelCpuLimit: cpuLimit }), hostName: host,
       maxCpus, maxMemoryMiB, concurrency: limits.concurrency ?? 1, maxSeconds: limits.maxSeconds ?? 3600 },
     capabilities: () => ({ provider: { name: "unkernel-fabric", remote }, host, platform,
       capabilities: { host: platform, hardwareModel: model, cores, memoryMiB, sharedArrayBuffer: typeof SharedArrayBuffer === "function",
@@ -147,7 +186,7 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
   } };
 }
 
-export async function main(argv, { remote, entry }) {
+export async function main(argv: string[], { remote, entry }: { remote: string | URL; entry: string }) {
   const [mode = "serve", ...rest] = argv;
   if (mode === "session") return session();
 
@@ -156,19 +195,26 @@ export async function main(argv, { remote, entry }) {
     "allow-origin": { type: "string", multiple: true }, "max-cpus": { type: "string" }, "max-memory-mib": { type: "string" },
     concurrency: { type: "string" }, "max-seconds": { type: "string" }, "tls-key": { type: "string" }, "tls-cert": { type: "string" },
     origin: { type: "string" } } });
-  const numeric = name => values[name] === undefined ? undefined : Number(values[name]);
-  const limits = { maxCpus: numeric("max-cpus"), maxMemoryMiB: numeric("max-memory-mib"),
-    concurrency: numeric("concurrency"), maxSeconds: numeric("max-seconds") };
+  const numeric = (name: "max-cpus" | "max-memory-mib" | "concurrency" | "max-seconds") =>
+    values[name] === undefined ? undefined : Number(values[name]);
+  const maxCpus = numeric("max-cpus"), maxMemoryMiB = numeric("max-memory-mib");
+  const concurrency = numeric("concurrency"), maxSeconds = numeric("max-seconds");
+  const limits = { ...(maxCpus !== undefined && { maxCpus }), ...(maxMemoryMiB !== undefined && { maxMemoryMiB }),
+    ...(concurrency !== undefined && { concurrency }), ...(maxSeconds !== undefined && { maxSeconds }) };
   if (mode !== "serve") throw new Error(`Unknown mode ${mode}; expected serve`);
   const token = await secret(values["token-file"] ?? "", "Token file");
-  const tls = values["tls-key"] && { key: await readFile(values["tls-key"]), cert: await readFile(values["tls-cert"]) };
+  let tls: TlsOptions | undefined;
+  if (values["tls-key"]) {
+    if (!values["tls-cert"]) throw new TypeError("--tls-key requires --tls-cert");
+    tls = { key: await readFile(values["tls-key"]), cert: await readFile(values["tls-cert"]) };
+  }
   const listen = hostPort(values.listen ?? "127.0.0.1:7700", "--listen");
   const { address, close } = await startProvider({ remote, listen, token, allowOrigins: values["allow-origin"], tls, limits,
     origin: values.origin }, entry);
   const shutdown = () => {
     process.off("SIGTERM", shutdown);
     process.off("SIGINT", shutdown);
-    close().catch(error => { log(error.message); process.exitCode = 1; });
+    close().catch(error => { log(String(field(error, "message"))); process.exitCode = 1; });
   };
   process.once("SIGTERM", shutdown);
   process.once("SIGINT", shutdown);

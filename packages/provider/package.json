@@ -5,12 +5,26 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    "./*": "./src/*.mjs"
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./src/index.ts"
+    },
+    "./*": {
+      "types": "./dist/src/*.d.ts",
+      "import": "./src/*.ts"
+    }
   },
   "engines": {
     "node": ">=24"
   },
   "dependencies": {
     "@fabric/guest": "0.0.0"
+  },
+  "files": [
+    "dist/src",
+    "src"
+  ],
+  "scripts": {
+    "typecheck": "tsc -b"
   }
 }

@@ -3,18 +3,23 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
 
-const contentTypes = {
+const contentTypes: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript",
-  ".mjs": "text/javascript",
+  ".ts": "text/javascript",
   ".json": "application/json",
   ".wasm": "application/wasm",
 };
 
-export async function serve(directory, { port = 0, onAsset = () => {} } = {}) {
+interface ServeOptions {
+  port?: number;
+  onAsset?: (pathname: string) => void;
+}
+
+export async function serve(directory: string, { port = 0, onAsset = () => {} }: ServeOptions = {}) {
   const root = resolve(directory);
   const server = createServer(async (request, response) => {
-    const pathname = new URL(request.url, "http://localhost").pathname;
+    const pathname = new URL(String(request.url), "http://localhost").pathname;
     if (pathname === "/favicon.ico") {
       response.writeHead(204).end();
       return;
@@ -45,8 +50,10 @@ export async function serve(directory, { port = 0, onAsset = () => {} } = {}) {
   });
   server.listen(port, "127.0.0.1");
   await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("The asset server needs a TCP address");
   return {
-    origin: `http://127.0.0.1:${server.address().port}`,
-    close: () => new Promise((done, fail) => server.close(error => error ? fail(error) : done())),
+    origin: `http://127.0.0.1:${address.port}`,
+    close: () => new Promise<void>((done, fail) => server.close(error => error ? fail(error) : done())),
   };
 }
