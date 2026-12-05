@@ -56,7 +56,7 @@ function isPlacement(value: unknown): value is Placement {
 export function isOutcome(value: unknown): value is JobOutcome {
   if (!isRecord(value)) return false;
   const { exitCode, command, args, stdout, stderr, signal, placement, timing } = value;
-  return typeof exitCode === "number" && optionalString(command) && optionalString(stdout) && optionalString(stderr) &&
+  return (exitCode === null || typeof exitCode === "number") && optionalString(command) && optionalString(stdout) && optionalString(stderr) &&
     (args === undefined || isStringArray(args)) && (signal === null || optionalString(signal) || typeof signal === "number") &&
     (placement === undefined || isPlacement(placement)) &&
     (timing === undefined || isRecord(timing) && typeof timing.execMs === "number" && typeof timing.totalMs === "number" &&

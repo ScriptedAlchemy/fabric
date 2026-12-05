@@ -153,6 +153,16 @@ test("an execution provider authenticates and streams one job with its execution
   await assert.rejects(connect("http://127.0.0.1:9", { token }).run("x"), { name: "ProviderUnreachable" });
 });
 
+test("the compute client preserves an outcome that ended by guest signal", async t => {
+  const { url, close } = await provider({
+    startJob: () => ({ exitCode: null, signal: 9, stdout: "", stderr: "" }),
+  });
+  t.after(close);
+  const result = await connect(url, { token }).run("signal");
+  assert.equal(result.exitCode, null);
+  assert.equal(result.signal, 9);
+});
+
 test("an execution provider answers CORS preflight only for allowed origins", async t => {
   const { url, close } = await provider({ allowOrigins: ["http://app.test"] });
   t.after(close);

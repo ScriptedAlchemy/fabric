@@ -94,7 +94,7 @@ function isEvent(value: unknown): value is JobEvent {
 }
 
 function isOutcome(value: unknown): value is JobOutcome {
-  return isRecord(value) && typeof value.exitCode === "number" &&
+  return isRecord(value) && (value.exitCode === null || typeof value.exitCode === "number") &&
     (value.placement === undefined || isRecord(value.placement) && typeof value.placement.mode === "string");
 }
 

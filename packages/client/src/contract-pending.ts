@@ -33,7 +33,7 @@ export interface Placement {
 }
 
 export interface JobOutcome {
-  exitCode: number;
+  exitCode: number | null;
   command?: string;
   args?: string[];
   stdout?: string;

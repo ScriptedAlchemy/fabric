@@ -17,7 +17,7 @@ export interface PlacementDecision {
 }
 
 export interface JobOutcome {
-  exitCode: number;
+  exitCode: number | null;
   command?: string;
   args?: readonly string[];
   stdout?: string;
