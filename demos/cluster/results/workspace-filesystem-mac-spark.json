@@ -1,0 +1,15 @@
+{
+  "scope": "Functional read and write between a native Mac storage host and an Unkernel guest in Node on a physical DGX Spark. This exchange checks live file contents over Ethernet and provides no throughput measurement.",
+  "method": [
+    "On the Mac, run node scripts/fabric-workspace.mjs serve-files storage.json against a fresh local directory with HTTPS and bearer authentication.",
+    "On the Spark, start Node v26.13.1 with the test certificate as a trust root. Load machine and filesystem from the Node Federation container, boot the bundled Unkernel image and mount the Fabric endpoint at /work.",
+    "In the Spark guest, check /proc/mounts and run sha256sum /work/payload and cp /work/payload /work/from-spark. On the Mac, compare the copy and the source with native cmp. Stop the guest and the listener and remove temporary roots on both hosts."
+  ],
+  "kernelSha256": "fab85faf9d6d49ea619fba6b5a35b609763fdb1ca2079a7507ce6b1d1036c54c",
+  "transport": "HTTPS over wired Ethernet",
+  "interfaces": { "mac": "en0", "spark": "enP7s7" },
+  "guest": { "architecture": "aarch64", "cpus": 1, "memoryMiB": 128, "mount": "rw 9p" },
+  "payloadBytes": 65536,
+  "payloadSha256": "b42ed83645dcd1ac2d9954fda6e9f636b061335fc4533f5e2abd03949ee9d8c4",
+  "copyMatched": true
+}
