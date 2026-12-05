@@ -1,15 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { createServer } from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createOwnershipModel } from "../federation/ownership-model.mjs";
 
-const moduleUrl = new URL("../federation/ownership-model.mjs", import.meta.url);
 function samples(seed, n, drift) {
   const next = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return seed >>> 0; };
   return Array.from({ length: n }, () => {
@@ -22,15 +19,8 @@ const corpus = {
   stable: samples(80131, 513, false), drift: samples(2301, 513, true),
 };
 
-async function exercise({ url, hardware, corpus }) {
-  const { createOwnershipModel } = await import(url);
-  const adapter = hardware && await navigator.gpu?.requestAdapter();
-  if (hardware && (!adapter || adapter.info.isFallbackAdapter !== false))
-    throw new Error("No confirmed non-fallback WebGPU adapter");
-  const device = adapter ? await adapter.requestDevice() : null;
-  const gpuErrors = [];
-  device?.addEventListener("uncapturederror", event => gpuErrors.push(event.error.message));
-  const model = await createOwnershipModel({ device });
+async function exercise() {
+  const model = await createOwnershipModel();
   let restored;
   try {
     const pending = [
@@ -38,17 +28,16 @@ async function exercise({ url, hardware, corpus }) {
       model.train(corpus.second), model.predict(corpus.drift), model.exportWeights(),
     ];
     const [a, stable, beforeDrift, b, afterDrift, weights] = await Promise.all(pending);
-    restored = await createOwnershipModel({ device, weights });
+    restored = await createOwnershipModel({ weights });
     const again = await restored.predict(corpus.drift);
     const stored = await restored.exportWeights();
     weights[0] += 10;
     const independent = (await model.exportWeights())[0] === stored[0] && (await restored.exportWeights())[0] === stored[0];
     return {
-      backend: model.backend, adapter: adapter ? { vendor: adapter.info.vendor, architecture: adapter.info.architecture } : null,
-      training: [...a, ...b], stable: [...stable], beforeDrift: [...beforeDrift], afterDrift: [...afterDrift],
-      again: [...again], weights: [...stored], independent, gpuErrors,
+      backend: model.backend, training: [...a, ...b], stable: [...stable], beforeDrift: [...beforeDrift], afterDrift: [...afterDrift],
+      again: [...again], weights: [...stored], independent,
     };
-  } finally { await restored?.dispose(); await model.dispose(); device?.destroy(); }
+  } finally { await restored?.dispose(); await model.dispose(); }
 }
 
 async function nativeReference(t) {
@@ -82,30 +71,29 @@ function maximumError(actual, expected) {
   return actual.reduce((max, v, i) => Math.max(max, Math.abs(v - expected[i])), 0);
 }
 
-function verify(result, reference, backend) {
+function verify(result, reference) {
   const brier = (prediction, set) => prediction.reduce((sum, value, i) => sum + (value - Number(set[i].wrote)) ** 2, 0) / set.length;
   const stable = brier(result.stable, corpus.stable), driftBefore = brier(result.beforeDrift, corpus.drift);
   const driftAfter = brier(result.afterDrift, corpus.drift);
-  assert.equal(result.backend, backend);
+  assert.equal(result.backend, "cpu");
   assert.equal(result.training[0], 0.5);
   assert.ok(stable < 0.025 && driftBefore > 0.75 && driftAfter < 0.025);
   assert.deepEqual(result.again, result.afterDrift);
   assert.equal(result.independent, true);
-  assert.deepEqual(result.gpuErrors, []);
   const predictionError = maximumError(result.training, reference.predictions);
   const weightError = maximumError(result.weights, reference.weights);
   assert.ok(predictionError < 2e-5 && weightError < 2e-5, JSON.stringify({ predictionError, weightError }));
-  return { ...result.adapter, labels: result.training.length, predictionError, weightError, stable, driftBefore, driftAfter };
+  return { labels: result.training.length, predictionError, weightError, stable, driftBefore, driftAfter };
 }
 
 test("chronological CPU updates match native weights and adapt to held-out drift", async t => {
   const native = await nativeReference(t);
-  const result = await exercise({ url: moduleUrl.href, hardware: false, corpus });
-  t.diagnostic(JSON.stringify(verify(result, native, "cpu")));
+  const result = await exercise();
+  t.diagnostic(JSON.stringify(verify(result, native)));
 });
 
 test("ownership model validates the whole batch before updating", async () => {
-  const model = await createOwnershipModel({ device: null });
+  const model = await createOwnershipModel();
   await assert.rejects(model.train([corpus.first[0], { page: 0x100000000, score: 0, wrote: false }]), /uint32/);
   await assert.rejects(model.train([{ page: 0, score: 3 }]), /outcome/);
   await assert.rejects(model.predict([{ page: 0, score: -4 }]), /score/);
@@ -120,7 +108,7 @@ test("ownership model validates the whole batch before updating", async () => {
 test("a migrated learner separates opposite write outcomes for the same page by context", async () => {
   const legacy = new Float32Array(91);
   legacy[0] = 0.125;
-  const model = await createOwnershipModel({ device: null, weights: legacy });
+  const model = await createOwnershipModel({ weights: legacy });
   try {
     const initial = await model.exportWeights();
     assert.deepEqual(initial.slice(0, 91), legacy);
@@ -130,24 +118,4 @@ test("a migrated learner separates opposite write outcomes for the same page by 
     const [cold, hot] = await model.predict(observations);
     assert.ok(cold < 0.05 && hot > 0.95);
   } finally { await model.dispose(); }
-});
-
-test("hardware WebGPU batches match native ownership SGD", { skip: process.env.OWNERSHIP_WEBGPU !== "1" }, async t => {
-  const { chromium } = await import("playwright");
-  const source = await readFile(moduleUrl);
-  const server = createServer((req, res) => {
-    if (req.url === "/ownership-model.mjs") { res.writeHead(200, { "content-type": "text/javascript" }); res.end(source); }
-    else res.end("<!doctype html><title>Ownership model test</title>");
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => new Promise(resolve => server.close(resolve)));
-  const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || "chrome",
-    args: ["--enable-unsafe-webgpu", ...(process.platform === "darwin" ? ["--use-angle=metal"] : [])] });
-  try {
-    const page = await browser.newPage();
-    await page.goto("http://127.0.0.1:" + server.address().port);
-    const result = await page.evaluate(exercise, { url: "/ownership-model.mjs", hardware: true, corpus });
-    t.diagnostic(JSON.stringify(verify(result, await nativeReference(t), "webgpu")));
-  } finally { await browser.close(); }
 });

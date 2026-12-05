@@ -173,7 +173,7 @@ try {
         await checkProvider(federation, machine, manifest);
         console.log(`Node ${transport} providers: adverts, 2 CPUs on one host, explicit peer admission, cancelled job released its slot`);
         const { createOwnershipModel } = await loadNodeRemote(manifest, "ownershipModel");
-        const model = await createOwnershipModel({ device: null });
+        const model = await createOwnershipModel();
         try {
           const observation = { page: 17, score: 3, wrote: true };
           assert.equal((await model.train([observation]))[0], 0.5);

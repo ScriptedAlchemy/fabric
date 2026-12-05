@@ -37,8 +37,7 @@ export async function readAsset(name) {
 export async function capabilities() {
   const no = { available: false, reason };
   return { host: "browser", sharedArrayBuffer: typeof SharedArrayBuffer === "function" && globalThis.crossOriginIsolated === true,
-    coherentPaging: no, userfaultfd: no, pager: no, lz4: no, cuda: no, rdma: no,
-    webgpu: typeof navigator === "object" && "gpu" in navigator ? { available: true } : { available: false, reason: "no navigator.gpu" } };
+    coherentPaging: no, userfaultfd: no, pager: no, lz4: no, rdma: no };
 }
 
 export async function bootFabric() { throw new FabricUnavailableError("coherentPaging", reason); }

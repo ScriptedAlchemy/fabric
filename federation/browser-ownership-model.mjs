@@ -27,7 +27,7 @@ function storedWeights(db, name, weights) {
   });
 }
 
-export async function openBrowserOwnershipModel(name, { device, weights, signal } = {}) {
+export async function openBrowserOwnershipModel(name, { weights, signal } = {}) {
   if (typeof name !== "string" || !name.trim()) throw new TypeError("Expected a non-empty model name");
   if (!globalThis.indexedDB || !globalThis.navigator?.locks)
     throw new Error("Browser model persistence requires IndexedDB and Web Locks on a secure origin");
@@ -40,7 +40,7 @@ export async function openBrowserOwnershipModel(name, { device, weights, signal 
     async function load() {
       const stored = await storedWeights(db, name);
       if (stored !== undefined && !(stored instanceof Float32Array)) throw new TypeError("Invalid stored ownership weights");
-      const loaded = await createOwnershipModel({ device, weights: stored ?? weights });
+      const loaded = await createOwnershipModel({ weights: stored ?? weights });
       try {
         if (stored === undefined) await storedWeights(db, name, await loaded.exportWeights());
       } catch (error) {

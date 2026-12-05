@@ -90,8 +90,6 @@ export async function probeCapabilities({ rdma: rdmaPort, base } = {}) {
     userfaultfd: !native ? no(pager.reason ?? "pager addon missing")
       : native.userfaultfd ? yes({ threadIds: native.threadIds }) : no(native.userfaultfdReason),
     lz4: !native ? no(pager.reason ?? "pager addon missing") : native.lz4 ? yes() : no(native.lz4Reason),
-    // GPU codecs were slower than CPU LZ4 per 64 KiB fault, so paging never selects them.
-    cuda: native?.cudaDriver ? yes({ paging: false }) : no(native ? "libcuda.so.1 not found" : "needs the Linux pager probe"),
     metal: metal.path ? yes({ path: metal.path, paging: "lent regions" }) : no(metal.reason),
     rdma: await rdma(rdmaPort, base),
     // Reported for planning; negotiation offers RDMA, TLS or authenticated TCP.

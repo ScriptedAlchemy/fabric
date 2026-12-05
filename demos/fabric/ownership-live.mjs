@@ -68,14 +68,14 @@ async function boot(run) {
     let settled, opening;
     for (let attempt = 0; attempt < 100 && !settled; attempt++) {
       const before = Float32Array.from(ownership.weights());
-      const candidate = ownership.open({ device: null });
+      const candidate = ownership.open();
       const after = Float32Array.from(ownership.weights());
       if (before.every((v, i) => v === after[i])) [settled, opening] = [before, candidate];
       else await (await candidate).dispose();
     }
     assert.ok(settled, "ownership weights changed across every open()");
     const fromFabric = await opening;
-    const reference = await createOwnershipModel({ device: null, weights: settled });
+    const reference = await createOwnershipModel({ weights: settled });
     try {
       assert.deepEqual(await fromFabric.exportWeights(), settled);
       assert.deepEqual(await fromFabric.predict(pages), await reference.predict(pages));

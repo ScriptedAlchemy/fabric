@@ -6,8 +6,7 @@ import { normalizePolicy } from "./policy.mjs";
  * model that ./ownershipModel exports. `weights()` snapshots the primary
  * pager's coefficients and learned grant costs; `weights({ atBoot: true })` returns those it
  * started from (restored from modelPath, else zero). `open()` runs them on the
- * CPU or a WebGPU device. `model` reports SQLite restore and checkpoint counts
- * when modelPath is set.
+ * CPU. `model` reports SQLite restore and checkpoint counts when modelPath is set.
  */
 export function fabricOwnership(pager, policy, model) {
   const { ownership } = normalizePolicy(policy);
@@ -20,6 +19,6 @@ export function fabricOwnership(pager, policy, model) {
     learning: model !== undefined,
     model,
     weights,
-    open: (options = {}) => createOwnershipModel({ ...options, weights: weights() }),
+    open: () => createOwnershipModel({ weights: weights() }),
   };
 }

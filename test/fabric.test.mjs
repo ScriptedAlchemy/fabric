@@ -334,8 +334,8 @@ test("a fabric pager's ownership weights open in the exported ownership model", 
   assert.equal(ownership.learning, true);
   assert.equal(fabricOwnership(pager, { ownership: "off" }).learning, false);
   assert.deepEqual(ownership.model, { restored: true, checkpoints: 2 });
-  const fromFabric = await ownership.open({ device: null });
-  const reference = await createOwnershipModel({ device: null, weights: learned });
+  const fromFabric = await ownership.open();
+  const reference = await createOwnershipModel({ weights: learned });
   const pages = [{ page: 17, score: 3 }, { page: 4096, score: -2 }];
   try {
     assert.deepEqual(await fromFabric.predict(pages), await reference.predict(pages));
