@@ -1,12 +1,10 @@
-// Compile the native artifacts this host supports into the Node remote and
-// record their digests in native/manifest.json. Run after build:federation on
-// every host platform the remote should serve.
+// Build native artifacts after Rsbuild and record their digests for this platform.
+// The local macOS backend uses unkernel-vz. The pager, RDMA link and Metal codec
+// serve the quarantined experiments.
 //   node scripts/build-native.mjs [dist directory]
-// Linux: pager.node (userfaultfd), rdma-link (libibverbs, when its header exists).
-// macOS: pager.node (Mach VM), metal-codec.node and unkernel-vz (Apple Silicon).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 const root = resolve(dirname(new URL(import.meta.url).pathname), "..");
@@ -54,11 +52,8 @@ for (const target of targets) {
     continue;
   }
   const path = join(out, target.file);
-  if (target.source) copyFileSync(target.source, path);
-  else {
-    const [compiler, ...args] = target.command;
-    execFileSync(compiler, [...args, "-o", path], { stdio: "inherit" });
-  }
+  const [compiler, ...args] = target.command;
+  execFileSync(compiler, [...args, "-o", path], { stdio: "inherit" });
   if (target.entitlements) {
     execFileSync("codesign", ["--force", "--sign", "-", "--entitlements", target.entitlements, path], { stdio: "inherit" });
     execFileSync("codesign", ["--verify", "--strict", path], { stdio: "inherit" });

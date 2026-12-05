@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -8,7 +9,6 @@ import test from "node:test";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const { entries, exceptions } = JSON.parse(readFileSync(new URL("./removed-names.json", import.meta.url), "utf8"));
 const retired = entries.map(entry => ({ ...entry, matcher: new RegExp(entry.pattern) }));
-const source = /\.(?:[cm]?[jt]sx?|[ch]|cc|cpp|hpp|css|html|json|py|rs|sh|swift|wat|ya?ml|zig)$/;
 
 function publicFiles() {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
@@ -17,14 +17,14 @@ function publicFiles() {
     { cwd: root, env, encoding: "utf8" }).split("\0"))].filter(path =>
     !path.startsWith("lab/") && !path.startsWith("demos/cluster/results/") &&
     (/\.md$/i.test(path) || path === "package.json" || path === "rsbuild.config.mjs" ||
-      (/^(?:federation|scripts|demos|packages)\//.test(path) && source.test(path))) &&
+      /^(?:federation|scripts|demos|packages)\//.test(path)) &&
     existsSync(resolve(root, path)));
 }
 
 test("removed public names stay removed", () => {
   const hits = [];
   const accepted = new Map(exceptions.map(({ path, name, line }) => [
-    `${path}\0${name}`, line ? new RegExp(line) : /./,
+    `${path}\0${name}`, new RegExp(line),
   ]));
   for (const path of publicFiles()) {
     const report = (text, number) => {
@@ -35,8 +35,10 @@ test("removed public names stay removed", () => {
       }
     };
     report(path, 1);
+    const bytes = readFileSync(resolve(root, path));
+    if (bytes.includes(0) || !isUtf8(bytes)) continue;
     let historicalDepth = 0, fence;
-    const lines = readFileSync(resolve(root, path), "utf8").split(/\r?\n/);
+    const lines = bytes.toString().split(/\r?\n/);
     for (const [index, line] of lines.entries()) {
       if (path === "demos/cluster/BENCHMARKS.md") {
         const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
@@ -49,7 +51,7 @@ test("removed public names stay removed", () => {
           if (heading) {
             const [, hashes, title] = heading;
             if (hashes.length <= historicalDepth) historicalDepth = 0;
-            if (title.startsWith("Historical: ")) historicalDepth = hashes.length;
+            if (!historicalDepth && title.startsWith("Historical: ")) historicalDepth = hashes.length;
           }
         }
         if (historicalDepth) continue;

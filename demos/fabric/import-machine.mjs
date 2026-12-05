@@ -1,5 +1,5 @@
 // Import a federated Unkernel machine with the standard Module Federation
-// runtime, report what this host can contribute, then boot a local guest.
+// runtime, print local capabilities, then boot a local guest.
 //   node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
 //   node demos/fabric/import-machine.mjs http://127.0.0.1:4173/node/mf-manifest.json
 import { resolve } from "node:path";
