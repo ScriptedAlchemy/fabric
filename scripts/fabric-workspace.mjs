@@ -137,7 +137,10 @@ async function shell(session, cwd, cpus) {
   try {
     prompt();
     for await (const input of rl) {
-      if (input.trim() === "exit") break;
+      if (input.trim() === "exit") {
+        process.exitCode = status;
+        return;
+      }
       status = await line(input);
       foreground = undefined;
       prompt();

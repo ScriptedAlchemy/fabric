@@ -49,4 +49,6 @@ wait
 
 Each command line runs under `/bin/sh` on the selected member. A foreground command streams output and Ctrl-C requests cancellation. Use `kill %1` to cancel a background job and `wait %1` to get its exit status. The launcher accepts a whole command line, including pipelines and redirection. Its session keeps the current directory and job state. The provider API also accepts finite stdin data. Commands that require a terminal or persistent shell variables across lines need a terminal session on a member.
 
+A background service listens on its member's network interfaces. Provision a reachable address or a port forward for clients. `exit` stops the shell's background jobs, including services.
+
 The workspaces form one namespace for the coordinator. A program runs against the filesystem of its member, using the tools and mounts there. Place common read-only files at the same path in the base image. Configure shared storage separately if programs on different members need to access the same mutable file. By default the shell divides the member's available cores across its available job slots. A free 20-core member with four slots offers five cores per command. Set `jobCpus` to request a specific reservation. Use the member's normal container or OS resource controls for hard CPU and memory limits.
