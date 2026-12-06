@@ -64,6 +64,7 @@ export const offer = {
   freeCores: 12,
   freeSlots: 2,
   freeMemoryMiB: 4096,
+  freeGuestBudgetMiB: 4096,
   at: 1_800_000_000_000,
 };
 

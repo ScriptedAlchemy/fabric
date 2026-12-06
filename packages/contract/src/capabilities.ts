@@ -295,16 +295,16 @@ export function parseOffer(value: unknown): ParseResult<Offer> {
   if (!atField.ok) return atField;
   const at = numberAt(atField.value, child(path, "at"), { minimum: 0 });
   if (!at.ok) return at;
-  const budgetPath = child(path, "freeGuestBudgetMiB");
-  const budget = Object.hasOwn(record.value, "freeGuestBudgetMiB")
-    ? numberAt(record.value.freeGuestBudgetMiB, budgetPath, { integer: true, minimum: values.freeMemoryMiB! }) : undefined;
-  if (budget && !budget.ok) return budget;
+  const budgetField = fieldAt(record.value, "freeGuestBudgetMiB", path);
+  if (!budgetField.ok) return budgetField;
+  const budget = numberAt(budgetField.value, child(path, "freeGuestBudgetMiB"), { integer: true, minimum: values.freeMemoryMiB! });
+  if (!budget.ok) return budget;
   return ok({
     provider: provider.value,
     freeCores: values.freeCores!,
     freeSlots: values.freeSlots!,
     freeMemoryMiB: values.freeMemoryMiB!,
-    ...(budget && { freeGuestBudgetMiB: budget.value }),
+    freeGuestBudgetMiB: budget.value,
     at: at.value,
   });
 }

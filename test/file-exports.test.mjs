@@ -43,7 +43,7 @@ async function openFabric(t) {
       contracts: { "fabric.run": [1] }, backends: [{ kind: "wasm", cost: "emulated", wasmKernel: hash, jit: false }],
       unavailable: [], limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 64, maxSeconds: 10 },
     }),
-    offer: () => ({ provider: seedKey.id, freeCores: 1, freeSlots: 1, freeMemoryMiB: 64, at: Date.now() }),
+    offer: () => ({ provider: seedKey.id, freeCores: 1, freeSlots: 1, freeMemoryMiB: 64, freeGuestBudgetMiB: 64, at: Date.now() }),
   });
   const server = await createWorkspaceServer({
     membership, files, providerId: seedKey.id, name: "seed", workspaces: { work: dir }, cpus: 1,

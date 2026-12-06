@@ -43,7 +43,7 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
         maxGuestMemoryMiB: Math.min(config.maxMemoryMiB, budget), maxSeconds: config.maxSeconds },
     }),
     offer: () => ({ provider: key.id, freeCores: server.freeCores(), freeSlots: server.freeSlots(),
-      freeMemoryMiB: server.freeMemoryMiB(), at: Date.now() }),
+      freeMemoryMiB: server.freeMemoryMiB(), freeGuestBudgetMiB: server.freeGuestBudgetMiB(), at: Date.now() }),
   });
   const adapter = startGuest === null ? {} : { startGuest: async (job, context) => guestResult(job, await startGuest(job, context)) };
   const common = { membership, providerId: key.id, tls: { key: key.key, cert: key.cert,

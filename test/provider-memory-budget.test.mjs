@@ -209,13 +209,16 @@ test("typed membership offers carry finite guest RAM and fleet placement honors 
   const provider = await providerFixture(t, { limits: { maxMemoryMiB: 2048, memoryBudgetMiB: 4096 } });
   const { capabilities, offer } = await provider.view();
   assert.equal(parseOffer(offer).ok, true);
-  const ready = { state: "ready", capabilities, offer: { ...offer, freeMemoryMiB: 512 } };
+  assert.equal(offer.freeGuestBudgetMiB, 4096);
+  // Live headroom bounds each guest's working set; the declared budget bounds its requested RAM.
+  const ready = { state: "ready", capabilities, offer: { ...offer, freeMemoryMiB: 256, freeGuestBudgetMiB: 1024 } };
   const job = { isolation: "guest", where: { kind: "any" }, command: "true", cpus: 1 };
-  assert.equal(placeFleetJob(job, [ready]), undefined);
-  assert.equal(placeFleetJob({ ...job, memoryMiB: 512 }, [ready]).memoryMiB, 512);
-  assert.equal(placeFleetJob({ ...job, memoryMiB: 512 }, [ready], [
+  assert.equal(placeFleetJob({ ...job, memoryMiB: 1024 }, [ready]).memoryMiB, 1024);
+  assert.equal(placeFleetJob({ ...job, memoryMiB: 2048 }, [ready]), undefined);
+  assert.equal(placeFleetJob({ ...job, memoryMiB: 1024 }, [ready], [
     { provider: capabilities.id, cpus: 1, memoryMiB: 1 },
   ]), undefined);
+  assert.equal(placeFleetJob({ ...job, memoryMiB: 512 }, [{ ...ready, offer: { ...ready.offer, freeMemoryMiB: 255 } }]), undefined);
   for (const freeMemoryMiB of [null, "2048", NaN, Infinity, -1, 2048.5]) {
     assert.equal(parseOffer({ ...offer, freeMemoryMiB }).ok, false);
   }

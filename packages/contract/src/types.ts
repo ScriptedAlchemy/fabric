@@ -293,8 +293,8 @@ export interface Offer {
   readonly freeSlots: number;
   /** The lower of the remaining guest budget and live host headroom. */
   readonly freeMemoryMiB: number;
-  /** Remaining declared guest RAM budget, when the provider reports live headroom separately. */
-  readonly freeGuestBudgetMiB?: number;
+  /** Remaining declared guest RAM budget, never below `freeMemoryMiB`. */
+  readonly freeGuestBudgetMiB: number;
   readonly at: number;
 }
 

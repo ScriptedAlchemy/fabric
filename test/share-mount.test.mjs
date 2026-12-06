@@ -71,7 +71,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
         contracts: { "fabric.run": [1] }, backends: [guestBackend], unavailable: [],
         limits: { cores: 1, capacitySlots: slots, maxGuestMemoryMiB: 128, maxSeconds: 10 },
       }),
-      offer: () => ({ provider: key.id, freeCores: slots, freeSlots, freeMemoryMiB: 128 * slots, at: Date.now() }),
+      offer: () => ({ provider: key.id, freeCores: slots, freeSlots, freeMemoryMiB: 128 * slots, freeGuestBudgetMiB: 128 * slots, at: Date.now() }),
     });
     const server = await createWorkspaceServer({
       membership, providerId: key.id, name, workspaces: { work: dir }, cpus: slots, guestBackends: [guestBackend],
@@ -98,7 +98,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
       limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 128, maxSeconds: 10 },
     }),
     // The exporter has a grant but no room, so the jobs below run on the runner.
-    offer: () => ({ provider: seedKey.id, freeCores: 1, freeSlots: 0, freeMemoryMiB: 128, at: Date.now() }),
+    offer: () => ({ provider: seedKey.id, freeCores: 1, freeSlots: 0, freeMemoryMiB: 128, freeGuestBudgetMiB: 128, at: Date.now() }),
   });
   const seed = await createWorkspaceServer({
     membership: seedMembership, files, providerId: seedKey.id, name: "seed", workspaces: { work: dir }, cpus: 1, guestBackends: [guestBackend],

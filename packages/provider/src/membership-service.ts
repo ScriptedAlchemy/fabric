@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { TLSSocket } from "node:tls";
-import { guestMemoryOfferHeader, membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
+import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { GrantScope, ProviderAddress } from "@fabric/contract/membership";
 import { tlsPeerId, readMembershipBody } from "@fabric/contract/membership-tls";
 import type { Offer, ProviderCapabilities, ProviderId } from "@fabric/contract";
@@ -65,9 +65,7 @@ export function computeMembership({ id, address, capabilities, offer, hostSample
       let result: unknown;
       if (method === "GET" && path === "/v1/membership/view") {
         await verify(bearer(request), "discovery");
-        const capacity = offer();
-        const { freeGuestBudgetMiB, ...legacy } = capacity;
-        result = { capabilities: capabilities(), offer: request.headers[guestMemoryOfferHeader] === "1" ? capacity : legacy };
+        result = { capabilities: capabilities(), offer: offer() };
       } else if (method === "GET" && path === "/v1/membership/host" && hostSample) {
         await verify(bearer(request), "discovery");
         result = await hostSample();

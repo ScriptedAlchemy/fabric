@@ -62,10 +62,9 @@ function fit(job: GuestJob, view: ReadyProviderView, offer: Offer) {
   }
   if (memoryMiB > capabilities.limits.maxGuestMemoryMiB) return { why: `Admits up to ${capabilities.limits.maxGuestMemoryMiB} MiB per guest` };
   if (cpus > capabilities.limits.cores) return { why: `Admits up to ${capabilities.limits.cores} vCPUs per guest` };
-  const declaredBudget = offer.freeGuestBudgetMiB;
-  const workingSet = declaredBudget === undefined ? memoryMiB : guestWorkingSetMiB(memoryMiB);
-  if (declaredBudget !== undefined && memoryMiB > declaredBudget) {
-    return { why: `${Math.max(0, declaredBudget)} MiB unreserved in the declared guest RAM budget` };
+  const workingSet = guestWorkingSetMiB(memoryMiB);
+  if (memoryMiB > offer.freeGuestBudgetMiB) {
+    return { why: `${Math.max(0, offer.freeGuestBudgetMiB)} MiB unreserved in the declared guest RAM budget` };
   }
   if (offer.freeSlots < 1 || cpus > offer.freeCores || workingSet > offer.freeMemoryMiB) {
     return { why: `${Math.max(0, offer.freeSlots)} free slots, ${Math.max(0, offer.freeCores)} free cores, ${Math.max(0, offer.freeMemoryMiB)} MiB free` };
@@ -79,12 +78,10 @@ export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderVi
     const { id } = view.capabilities;
     if (excluded.has(id) || (job.where.kind === "provider" && job.where.id !== id) || job.where.kind === "here") return [];
     const offer = reserved.filter(reservation => reservation.provider === id).reduce((offer, job) => {
-      const budget = offer.freeGuestBudgetMiB;
-      const freeGuestBudgetMiB = budget === undefined ? undefined : budget - job.memoryMiB;
-      const workingSet = budget === undefined ? job.memoryMiB : guestWorkingSetMiB(job.memoryMiB);
+      const freeGuestBudgetMiB = offer.freeGuestBudgetMiB - job.memoryMiB;
       return { ...offer, freeSlots: offer.freeSlots - 1, freeCores: offer.freeCores - job.cpus,
-        freeMemoryMiB: Math.min(freeGuestBudgetMiB ?? Infinity, offer.freeMemoryMiB - workingSet),
-        ...(freeGuestBudgetMiB !== undefined && { freeGuestBudgetMiB }),
+        freeMemoryMiB: Math.min(freeGuestBudgetMiB, offer.freeMemoryMiB - guestWorkingSetMiB(job.memoryMiB)),
+        freeGuestBudgetMiB,
       };
     }, view.offer);
     const resources = fit(job, view, offer);

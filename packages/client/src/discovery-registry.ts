@@ -1,7 +1,7 @@
 import { EventEmitter, once } from "node:events";
 import { workspaceOwners } from "@fabric/contract";
 import type { ProviderId, ProviderView } from "@fabric/contract";
-import { guestMemoryOfferHeader, membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
+import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
 import type { membershipClient } from "./discovery-enrollment.ts";
@@ -84,7 +84,7 @@ export class ProviderRegistry {
       try {
         const token = await this.#client.grant(id, "discovery");
         const response = await pinnedRequest(address, "/v1/membership/view", {
-          headers: { authorization: `Bearer ${token}`, [guestMemoryOfferHeader]: "1" },
+          headers: { authorization: `Bearer ${token}` },
         });
         const { capabilities, offer } = await membershipReply(response, membershipWire.view, membershipBodyLimit);
         if (capabilities.id !== id) throw new Error("Provider capability identity mismatch");
