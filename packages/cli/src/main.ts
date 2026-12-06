@@ -29,6 +29,7 @@ const usage = `Usage
   fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--ttl DURATION]
   fabric unshare NAME
   fabric bench local|portable|browser|mount|fleet|workspace [--rounds N] [--out DIR] [--json]
+  fabric bench mount [--across [--local-providers 2]] [--rounds N] [--out DIR] [--json]
   fabric bench fleet [--local-providers N] [--rounds N] [--out DIR] [--json]
   ${workspaceBenchUsage}
 ${shellUsage}
@@ -39,7 +40,8 @@ local prefers a native VM and reports when it falls back to Wasm.
 portable always uses Wasm.
 fleet picks a ready enrolled provider with room for one guest.
 Batch files accept guest shell commands or JSON objects, one job per line.
-The batch queue deadline defaults to 60s. --json emits job records and a summary as JSON Lines.
+The batch queue deadline defaults to 60s. Job output goes to stdout and stderr in input order,
+and per-job status lines and the summary go to stderr. --json emits job records and a summary as JSON Lines.
 Run reports go to stderr by default. Use --report-fd with an open writable descriptor
 of 3 or higher to get separate workload stdout, workload stderr, and reports.
 fabric open serves the browser guest on loopback.
@@ -51,12 +53,30 @@ fleet places a job with --mount only on a provider that receives grants for ever
 --mode is rw unless set to ro. --ttl limits each job grant. The default is 10m, and the maximum is 24h.
 fabric bench local runs the native and Wasm arms on this host.
 fabric bench portable runs the Wasm arm only.
-fabric bench browser and fabric bench mount writes a schema-2 record. fabric bench mount --across compares guest-here with guest-elsewhere.
+fabric bench browser and fabric bench mount each write a schema-2 record. fabric bench mount --across compares guest-here with guest-elsewhere.
 --local-providers 2 runs that comparison on two providers on this machine and labels the record local-socket.
 fabric bench fleet compares one provider with all enrolled providers on 24 digest-checked jobs.
 fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage error,
 and 3 when an arm was skipped. The report says why an arm was skipped.
 `;
+
+// A note paragraph starts at a line naming its topic and runs until the next topic starts.
+// A note line also concerns any other command it names.
+const noteTopics: [prefix: string, command: string][] = [
+  ["local prefers ", "run"], ["Batch files ", "batch"], ["Run reports ", "run"],
+  ["fabric open ", "open"], ["fabric share ", "share"], ["fabric bench ", "bench"],
+];
+
+function commandUsage(command: string) {
+  const [synopsis = "", notes = ""] = usage.split("\n\n");
+  const lines = synopsis.split("\n").filter(line => line === `  fabric ${command}` || line.startsWith(`  fabric ${command} `));
+  let topic: string | undefined;
+  const notesFor = notes.split("\n").filter(line => {
+    topic = noteTopics.find(([prefix]) => line.startsWith(prefix))?.[1] ?? topic;
+    return line && (topic === command || new RegExp(`\\bfabric ${command}\\b`).test(line));
+  });
+  return `Usage\n${lines.join("\n")}\n${notesFor.length ? `\n${notesFor.join("\n")}\n` : ""}`;
+}
 
 function parseRunArgs(args: string[]) {
   const delimiter = args.indexOf("--");
@@ -121,7 +141,7 @@ async function withJobSignals(execute: (signal: AbortSignal) => Promise<number>)
 async function run(args: string[], signal: AbortSignal) {
   const options = parseRunArgs(args);
   if (options.help) {
-    process.stdout.write(usage);
+    process.stdout.write(commandUsage("run"));
     return 0;
   }
   const { command, preset, reportFd, mounts } = options;
@@ -213,37 +233,12 @@ function usageFromArguments(error: unknown): never {
   throw error;
 }
 
-async function open(args: string[]) {
-  if (helpRequested(args)) {
-    process.stdout.write(usage);
-    return 0;
-  }
-  await openCommand(args);
-  return 0;
-}
-
-async function share(args: string[]) {
-  if (helpRequested(args)) {
-    process.stdout.write(usage);
-    return 0;
-  }
-  return shareCommand(args);
-}
-
-async function unshare(args: string[]) {
-  if (helpRequested(args)) {
-    process.stdout.write(usage);
-    return 0;
-  }
-  return unshareCommand(args);
-}
-
 async function bench(args: string[]) {
-  if (args.length === 0 || helpRequested(args)) {
-    process.stdout.write(usage);
+  const [mode, ...rest] = args;
+  if (mode === undefined || helpRequested(rest)) {
+    process.stdout.write(commandUsage("bench"));
     return 0;
   }
-  const [mode, ...rest] = args;
   try {
     if (mode === "local" || mode === "portable") return await runBenchCommand(mode, rest);
     if (mode === "browser") return await browserBenchmarkCommand(rest, startBrowserUi);
@@ -262,25 +257,23 @@ async function main([command, ...args]: string[]) {
     process.stdout.write(usage);
     return 0;
   }
-  if (command === "run") return withJobSignals(signal => run(args, signal));
-  if (command === "batch") {
-    if (helpRequested(args)) {
-      process.stdout.write(usage);
-      return 0;
-    }
-    return withJobSignals(signal => batchCommand(args, signal).catch(usageFromArguments));
+  const commands = ["run", "batch", "doctor", "open", "share", "unshare", "shell", "bench", ...membershipCommands];
+  if (commands.includes(command) && helpRequested(args)) {
+    process.stdout.write(commandUsage(command));
+    return 0;
   }
+  if (command === "run") return withJobSignals(signal => run(args, signal));
+  if (command === "batch") return withJobSignals(signal => batchCommand(args, signal).catch(usageFromArguments));
   if (command === "doctor") {
-    if (helpRequested(args)) {
-      process.stdout.write(usage);
-      return 0;
-    }
     if (args.length) throw new UsageError("fabric doctor takes no arguments.");
     return doctor();
   }
-  if (command === "open") return open(args);
-  if (command === "share") return share(args);
-  if (command === "unshare") return unshare(args);
+  if (command === "open") {
+    await openCommand(args);
+    return 0;
+  }
+  if (command === "share") return shareCommand(args);
+  if (command === "unshare") return unshareCommand(args);
   if (command === "shell") return shellCommand(args);
   if (command === "bench") return bench(args);
   if (membershipCommands.some(entry => entry === command)) return membershipCommand(command, args);

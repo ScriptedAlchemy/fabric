@@ -429,22 +429,54 @@ test("fleet queue deadline identifies only unplaced work and includes refusal an
   assert.deepEqual(seed.runs, ["fixture"]);
 });
 
-test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { timeout: 10_000 }, async t => {
-  const { dir, seed, authority } = await enrollment(t);
+// A stand-in for a running provider's control socket at home/control.sock, and the installed CLI pointed at it.
+async function installedFabric(t, home, origin, access, onRequest = () => {}) {
   const socket = createServer((request, response) => {
-    assert.equal(request.url, "/");
-    response.end(JSON.stringify({ origin: seed.address.url, enrollment: { schema: 1, fabricName: "fixture", seed: seed.address, access: authority.self } }));
+    if (request.method === "GET" && request.url === "/") {
+      response.end(JSON.stringify({ origin, enrollment: { schema: 1, fabricName: "fixture", seed: access.seed, access: access.self } }));
+    } else onRequest(request, response);
   });
-  socket.listen(join(dir, "control.sock"));
+  socket.listen(join(home, "control.sock"));
   await once(socket, "listening");
   t.after(() => socket[Symbol.asyncDispose]());
   const fabric = fileURLToPath(new URL("../node_modules/.bin/fabric", import.meta.url));
   const execute = promisify(execFile);
-  const call = (...args) => execute(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: dir } })
+  return (...args) => execute(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home } })
     .then(result => ({ code: 0, ...result }), error => {
       if (typeof error.code !== "number") throw error;
       return { code: error.code, stdout: error.stdout, stderr: error.stderr };
     });
+}
+
+test("fabric approve treats the seed's own identity as approved and still approves a joined provider's own identity", { timeout: 10_000 }, async t => {
+  const { dir, seed, authority, member } = await enrollment(t);
+  const changes = [];
+  const record = (request, response) => {
+    changes.push(`${request.method} ${request.url}`);
+    response.end(JSON.stringify({ changed: true }));
+  };
+  const atSeed = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, record);
+  const own = await atSeed("approve", seed.address.id, "--workspace-commands");
+  assert.equal(own.code, 0, own.stderr);
+  assert.equal(own.stdout, `${seed.address.id} is this provider. It owns the fabric and runs its own workspace commands without approval.\n`);
+  assert.deepEqual(changes, []);
+
+  const beta = await member("beta", ["guest-jobs"]);
+  const other = await atSeed("approve", beta.key.id, "--workspace-commands");
+  assert.equal(other.code, 0, other.stderr);
+  assert.deepEqual(changes, [`PUT /workspace-access/${beta.key.id}`]);
+
+  const betaHome = await directory(t);
+  const atBeta = await installedFabric(t, betaHome, beta.peer.address.url, { seed: beta.access.seed, self: beta.access.access }, record);
+  const joined = await atBeta("approve", beta.key.id, "--workspace-commands");
+  assert.equal(joined.code, 0, joined.stderr);
+  assert.match(joined.stdout, /^Approved .* for workspace commands on this provider\n$/);
+  assert.deepEqual(changes.at(-1), `PUT /workspace-access/${beta.key.id}`);
+});
+
+test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { timeout: 10_000 }, async t => {
+  const { dir, seed, authority } = await enrollment(t);
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("batch only reads the enrollment"));
   const path = join(dir, "jobs");
   await writeFile(path, '# both formats\necho fixture\n{"command":"fixture","args":["fail"],"cwd":"/","env":{"CHECK":"1"},"cpus":1,"memoryMiB":64}\n{"command":"fixture","cpus":99}\n');
   const batch = await call("batch", path, "--deadline", "500ms", "--json");
@@ -462,8 +494,12 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
   await writeFile(path, 'echo fixture\n{"command":"fixture"}\n');
   const successful = await call("batch", path);
   assert.equal(successful.code, 0, successful.stderr);
-  assert.match(successful.stdout, /#1 exit 0 · seed · wasm.*receipt/);
-  assert.match(successful.stdout, /2 done, 0 failed, 0 queued/);
+  assert.equal(successful.stdout, "guest fixtureguest fixture");
+  const reports = successful.stderr.trimEnd().split("\n");
+  assert.equal(reports.length, 3, successful.stderr);
+  assert.match(reports[0], /^#1 exit 0 · seed · wasm · receipt \{/);
+  assert.match(reports[1], /^#2 exit 0 · seed · wasm · receipt \{/);
+  assert.match(reports[2], /^2 done, 0 failed, 0 queued · /);
 
   const run = await call("run", "--preset", "fleet", "--", "fixture", "fail");
   assert.equal(run.code, 7, run.stderr);

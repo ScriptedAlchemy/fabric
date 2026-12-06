@@ -294,10 +294,6 @@ export async function discoverMembership(home = fabricHome()) {
 }
 
 export async function membershipCommand(command: string, args: string[]) {
-  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    process.stdout.write(`Usage\n${membershipUsage}\n`);
-    return 0;
-  }
   const home = fabricHome();
   if (command === "up" || command === "join") return launch({ command, args, home });
   function local<T>(method: string, path: string, decode: (bytes: Uint8Array) => T, body?: unknown) {
@@ -318,6 +314,14 @@ export async function membershipCommand(command: string, args: string[]) {
       throw new Error(command === "approve" ? "fabric approve requires PROVIDER_ID --workspace-commands" : "fabric revoke requires PROVIDER_ID");
     }
     const id = membershipProviderId(positionals[0]);
+    if (command === "approve") {
+      // The seed admits its own workspace commands unconditionally; a joined provider still needs its own approval.
+      const { enrollment } = await local("GET", "/", membershipWire.local);
+      if (id === enrollment.access.id && id === enrollment.seed.id) {
+        process.stdout.write(`${id} is this provider. It owns the fabric and runs its own workspace commands without approval.\n`);
+        return 0;
+      }
+    }
     if (!await local(command === "approve" ? "PUT" : "DELETE", workspace ? `/workspace-access/${id}` : `/members/${id}`,
       workspace ? membershipWire.workspaceAccessChanged : membershipWire.revoked)) {
       throw new Error(`No ${workspace ? "matching workspace member" : "enrolled member"} ${id}`);
