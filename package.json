@@ -33,6 +33,8 @@
     "@module-federation/rsbuild-plugin": "2.9.5",
     "@rsbuild/core": "2.3.7",
     "@types/node": "24.19.2",
+    "github-slugger": "2.0.0",
+    "markdown-it": "15.0.3",
     "obuild": "0.4.45",
     "playwright": "1.65.2",
     "typescript": "7.0.2"

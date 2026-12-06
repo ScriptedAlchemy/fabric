@@ -192,6 +192,7 @@ export async function shareCommand(args: readonly string[], log = console.log) {
   log(`Exporting ${published.directory} as ${JSON.stringify(published.name)} from ${published.exporter}, ${published.mode === "rw" ? "read-write" : "read-only"}.`);
   log(`Mount grants are issued to ${audienceText(published.allow)}. Each job gets its own grant, valid for that job only.`);
   await new Promise<void>(resolve => {
+    if (response.destroyed) { resolve(); return; }
     const stop = () => { response.destroy(); };
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
@@ -200,6 +201,7 @@ export async function shareCommand(args: readonly string[], log = console.log) {
       process.removeListener("SIGTERM", stop);
       resolve();
     });
+    response.resume();
   });
   return 0;
 }

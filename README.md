@@ -64,6 +64,16 @@ The tarballs carry the Wasm kernels, not the native VM helper or its image. [Wha
 
 The examples below run two providers on one machine over loopback, each with its own `FABRIC_HOME`. On separate machines, drop `--listen 127.0.0.1:…` and `--no-announce` so that providers announce themselves on the local network, and leave `FABRIC_HOME` at its default, `~/.fabric`. To use the `fabric` bin from the checkout, run `export PATH="$PWD/node_modules/.bin:$PATH"`.
 
+Run the examples from an empty directory. Create the workspaces, guest input and batch file:
+
+```sh
+mkdir alpha beta fixtures
+printf '%s\n' 'echo built alpha' >alpha/build.sh
+printf '%s\n' 'echo built beta' >beta/build.sh
+printf '%s\n' 'echo first' 'echo second' 'echo third' >jobs.txt
+printf 'fabric example\n' >fixtures/input.bin
+```
+
 ### More machines
 
 Start a fabric on the first provider and keep it running. `alpha` and `beta` are existing directories that each provider claims as a workspace for the shell below. Create a one-use invite, which expires after ten minutes. Move it privately to the second machine and join there.
@@ -129,7 +139,7 @@ wait
 cd /tmp
 ```
 
-The shell prints the following. `jobs` lists the two background builds, one on each provider. The last line is a refusal on stderr, after a `fabric:` prefix, because no provider owns `/tmp`.
+The shell prints the following. `jobs` lists the two background builds, one on each provider, with their exit codes if they already finished. The last line is a refusal on stderr, after a `fabric:` prefix, because no provider owns `/tmp`.
 
 ```text
 alpha
