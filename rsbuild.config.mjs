@@ -97,28 +97,7 @@ export default defineConfig({
         "./provider": "./packages/provider/src/provider.ts",
         "./workspace": "./packages/client/src/workspace-session.ts",
       })],
-      output: { target: "node", module: false, copy: [...kernelAssets, {
-        from: "native/metal-codec.metal", to: "metal-page-codec.metal",
-      }], distPath: { root: join(dist, "node") } },
-    },
-    lab: {
-      resolve: { alias: { ...nodeAliases, "#unkernel-fabric": resolve("lab/federation/fabric/node.mjs") } },
-      plugins: [remote("lab", "node", {
-        "./machine": "./lab/federation/machine.mjs",
-        "./memory": "./lab/federation/memory.mjs",
-      })],
-      output: { target: "node", module: false, copy: [...kernelAssets, {
-        from: "native/metal-codec.metal", to: "metal-page-codec.metal",
-      }], distPath: { root: join(dist, "lab") } },
-    },
-    labWorker: {
-      source: { entry: { "cluster-cpu-worker": "./third_party/unkernel/js/node/cpu-entry.ts", "group-worker": "./lab/federation/fabric/group-worker.mjs" } },
-      output: {
-        target: "node", module: false,
-        filename: { js: "[name].js" },
-        distPath: { root: join(dist, "lab/worker"), js: "" },
-      },
-      performance: { chunkSplit: { strategy: "all-in-one" } },
+      output: { target: "node", module: false, copy: kernelAssets, distPath: { root: join(dist, "node") } },
     },
     web: {
       resolve: { alias: { ...inlineAlias, ...stateAlias, "#unkernel-banked": join(sdkDist, "web.mjs"), "#unkernel-fabric": resolve("packages/guest/src/web.ts") } },
@@ -141,7 +120,7 @@ export default defineConfig({
   },
   tools: {
     rspack(config, { environment }) {
-      if (["node", "web", "lab"].includes(environment.name)) config.entry = {};
+      if (["node", "web"].includes(environment.name)) config.entry = {};
       config.module.rules.push({ resourceQuery: /^\?workerSource$/, type: "asset/source" });
       if (environment.name === "web") {
         // URL-keyed chunks allow the same page to switch remote origins.

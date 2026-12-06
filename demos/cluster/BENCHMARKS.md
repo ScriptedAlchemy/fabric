@@ -25,7 +25,7 @@ The historical matrix used four vCPUs (two per host) and 320 MiB of guest RAM. W
 
 The scan reads a word every 64 KiB of guest virtual address space. The counter tests perform 100,000 checked increments. They cover one shared address, two adjacent counters and two counters 64 KiB apart in **guest virtual memory**. `cpu=1` places both writers on the first host, `cpu=3` splits them, and `cpu=-1` lets the guest choose. The program checks pinned affinity and records each writer’s finishing CPU. The guest timer includes scheduling and joining the threads. Host command time also includes starting the program.
 
-The same NUMA-capable kernel image was used for this four-vCPU matrix. Each row covers one boot and all 33 checked application invocations (three per workload/placement combination). Application totals exclude boot, setup and the optional learned-placement trials. Boot timing includes topology verification when two nodes are requested. The runs took place sequentially on live systems. [Locality workload](../../lab/demos/workloads/locality.mjs)
+The same NUMA-capable kernel image was used for this four-vCPU matrix. Each row covers one boot and all 33 checked application invocations (three per workload/placement combination). Application totals exclude boot, setup and the optional learned-placement trials. Boot timing includes topology verification when two nodes are requested. The runs took place sequentially on live systems. [Locality workload](https://github.com/ScriptedAlchemy/unkernel-runner-lab/blob/86029fbf1c0e42989cf67fddafb49ea1bde99ca3/lab/demos/workloads/locality.mjs)
 
 | Linux NUMA nodes | Page policy | Boot seconds | Boot payload GiB | Application seconds | Application payload GiB |
 | ---: | --- | ---: | ---: | ---: | ---: |
@@ -106,7 +106,7 @@ The two-Spark guest specs used `cpus: 40` and `primaryCpus: 20`. They also named
 
 The link itself answers quickly. `ib_send_lat` between the two Sparks measured 1.5 µs for a 64-byte message and 8.6 µs for 64 KiB one way when polling, and 6.3 µs and 14.0 µs with a 100–140 µs tail when waiting for interrupts. A page through the pager and the `rdma-link` bridge took hundreds of microseconds: each page crossed six thread wake-ups, a UNIX socket and a second process on each host.
 
-`native/wire.h` puts the paging queue pair inside the pager thread, which polls it after activity. [`lab/demos/fabric/wire-latency.mjs`](../../lab/demos/fabric/wire-latency.mjs) times each access from a worker thread on the secondary: 2,048 distinct 64 KiB pages of random data read cold, then written (an ownership upgrade with no payload), then read back on the primary (a recall). Every path ran on one build, three runs each in rotation, while another agent's 40-vCPU compile loaded both Sparks. Values are the median run. [All runs](results/direct-rdma-page-latency.csv)
+`native/wire.h` puts the paging queue pair inside the pager thread, which polls it after activity. [`lab/demos/fabric/wire-latency.mjs`](https://github.com/ScriptedAlchemy/unkernel-runner-lab/blob/86029fbf1c0e42989cf67fddafb49ea1bde99ca3/lab/demos/fabric/wire-latency.mjs) times each access from a worker thread on the secondary: 2,048 distinct 64 KiB pages of random data read cold, then written (an ownership upgrade with no payload), then read back on the primary (a recall). Every path ran on one build, three runs each in rotation, while another agent's 40-vCPU compile loaded both Sparks. Values are the median run. [All runs](results/direct-rdma-page-latency.csv)
 
 | Paging path | Read p50 (µs) | Read p99 (µs) | Read mean (µs) | Upgrade p50 (µs) | Recall p50 (µs) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -136,7 +136,7 @@ Peer loss: with the primary killed by `SIGKILL`, the secondary's pager ended its
 
 ## Historical: LZ4 encoding under guest page churn
 
-On two DGX Sparks, reusing already compressed pages made a two-vCPU Linux guest slower even though the encoder hit its cache on 96% of command-phase page grants. The trial gave each host one guest CPU, with 256 MiB of coherent RAM and direct RDMA for paging. Eight unpinned guest pipelines each compressed and decompressed the first 65,536 bytes of BusyBox. Every pipeline reproduced SHA-256 `7e5a09d62794bf035ec4b3d03bd1d39c563e984b3f249e330a0b528cf914a221`. Kernel SHA-256 was `fab85faf9d6d49ea619fba6b5a35b609763fdb1ca2079a7507ce6b1d1036c54c`. [Guest workload](../../lab/demos/fabric/gzip-page-traffic.mjs) · [All guest timings and paging receipts](results/page-encoding-guest.csv)
+On two DGX Sparks, reusing already compressed pages made a two-vCPU Linux guest slower even though the encoder hit its cache on 96% of command-phase page grants. The trial gave each host one guest CPU, with 256 MiB of coherent RAM and direct RDMA for paging. Eight unpinned guest pipelines each compressed and decompressed the first 65,536 bytes of BusyBox. Every pipeline reproduced SHA-256 `7e5a09d62794bf035ec4b3d03bd1d39c563e984b3f249e330a0b528cf914a221`. Kernel SHA-256 was `fab85faf9d6d49ea619fba6b5a35b609763fdb1ca2079a7507ce6b1d1036c54c`. [Guest workload](https://github.com/ScriptedAlchemy/unkernel-runner-lab/blob/86029fbf1c0e42989cf67fddafb49ea1bde99ca3/lab/demos/fabric/gzip-page-traffic.mjs) · [All guest timings and paging receipts](results/page-encoding-guest.csv)
 
 | Spark trial, in order | Boot (s) | Gzip (s) | Launch through exit (s) | Command page sends | Command page payload (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -205,7 +205,7 @@ With the lab kernel (CPU limit 256) and no CPU count, the same provider gave a o
 
 ## Historical: Non-RDMA transports
 
-The former pager tried conventional streams when RDMA was unavailable. These loopback measurements on the M1 Ultra (Node 26.12.1) isolate each stack's CPU cost; they exclude the physical network. A requester sent 2,000 eight-byte page requests, each answered by one 64 KiB page, then streamed 512 MiB in 64 KiB writes. The responder ran in a worker thread. Ranges cover three runs. [All runs](results/transport-loopback.csv) · [Benchmark](../../lab/demos/fabric/transport-bench.mjs)
+The former pager tried conventional streams when RDMA was unavailable. These loopback measurements on the M1 Ultra (Node 26.12.1) isolate each stack's CPU cost; they exclude the physical network. A requester sent 2,000 eight-byte page requests, each answered by one 64 KiB page, then streamed 512 MiB in 64 KiB writes. The responder ran in a worker thread. Ranges cover three runs. [All runs](results/transport-loopback.csv) · [Benchmark](https://github.com/ScriptedAlchemy/unkernel-runner-lab/blob/86029fbf1c0e42989cf67fddafb49ea1bde99ca3/lab/demos/fabric/transport-bench.mjs)
 
 | Transport | Page round trip median (µs) | p99 (µs) | Request-response (MiB/s) | Bulk (MiB/s) |
 | --- | ---: | ---: | ---: | ---: |
@@ -231,7 +231,7 @@ V8 in Node 26.13.1 on both Sparks rejects any memory64 maximum above 262,144 pag
 
 On an M1 Ultra, the former NUMA image booted two vCPUs with 8,192 MiB (MemTotal 8,216,300 kB) and 16,384 MiB (MemTotal 16,461,528 kB). These were boot checks.
 
-One 16 GiB Linux guest spanned two ASUS GX10 Spark-class systems over RoCE v2, with one vCPU on each host. Linux reported 16,486,100 kB of usable RAM. CPU 1 wrote a 64-bit value on each of sixteen 4 KiB pages. CPU 0 checked and inverted the values, and CPU 1 read them back. On all three passes, guest `/proc/self/pagemap` identified the same physical frames between `0x3f74a7000` and `0x3f74b6000` (about 15.86 GiB). The test touched 128 distinct application bytes in a 64 KiB mapping. A sweep of all usable RAM remains unmeasured. [Probe](../../lab/demos/fabric/high-physical.c) · [Spark and Mac results](results/memory64-high-physical.json)
+One 16 GiB Linux guest spanned two ASUS GX10 Spark-class systems over RoCE v2, with one vCPU on each host. Linux reported 16,486,100 kB of usable RAM. CPU 1 wrote a 64-bit value on each of sixteen 4 KiB pages. CPU 0 checked and inverted the values, and CPU 1 read them back. On all three passes, guest `/proc/self/pagemap` identified the same physical frames between `0x3f74a7000` and `0x3f74b6000` (about 15.86 GiB). The test touched 128 distinct application bytes in a 64 KiB mapping. A sweep of all usable RAM remains unmeasured. [Probe](https://github.com/ScriptedAlchemy/unkernel-runner-lab/blob/86029fbf1c0e42989cf67fddafb49ea1bde99ca3/lab/demos/fabric/high-physical.c) · [Spark and Mac results](results/memory64-high-physical.json)
 
 Guest root read the frame numbers. The probe alternated between CPU 0 and the highest CPU in its affinity mask.
 
@@ -249,7 +249,7 @@ On the tested Node build, ordinary typed arrays and worker atomics can address a
 
 ## Historical: TinyCC inside the distributed guest
 
-Seven fresh boots ran the same AArch64 TinyCC 0.9.27 executable in a 768 MiB guest, with two vCPUs on each Spark. Its SHA-256 was `febe3accc82fdb3ba19100e923bea4159d13d2c30b5cede669aafcecf37079f1`. Both the control stream and the LZ4-compressed paging stream used RDMA. Each build launched four unpinned compiler processes concurrently, each compiling a different 256-function C translation unit. The guest verified the four object hashes against separate native AArch64 compilations with the same executable and sources. All 168 objects matched over six builds per boot. Build time includes the guest shell, compilation, waiting for the four jobs and hashing their outputs. The cluster harness was removed. The trial record preserves its timings, hashes and counters. [TinyCC workload](../../lab/demos/workloads/tinycc.mjs) · [Trial record](results/compiler-learning.csv)
+Seven fresh boots ran the same AArch64 TinyCC 0.9.27 executable in a 768 MiB guest, with two vCPUs on each Spark. Its SHA-256 was `febe3accc82fdb3ba19100e923bea4159d13d2c30b5cede669aafcecf37079f1`. Both the control stream and the LZ4-compressed paging stream used RDMA. Each build launched four unpinned compiler processes concurrently, each compiling a different 256-function C translation unit. The guest verified the four object hashes against separate native AArch64 compilations with the same executable and sources. All 168 objects matched over six builds per boot. Build time includes the guest shell, compilation, waiting for the four jobs and hashing their outputs. The cluster harness was removed. The trial record preserves its timings, hashes and counters. [TinyCC workload](https://github.com/ScriptedAlchemy/unkernel-runner-lab/blob/86029fbf1c0e42989cf67fddafb49ea1bde99ca3/lab/demos/workloads/tinycc.mjs) · [Trial record](results/compiler-learning.csv)
 
 | Run, in execution order | Boot (s) | Setup (s) | Six builds (s) | Build-phase payload, both ways (GiB) | Audited next-page correct / evaluated | Audited ownership correct / evaluated |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -552,7 +552,7 @@ Allowing read-only replicas reduced observed boot time from 290.2 s to 116.2 s. 
 
 ## Historical: Gzip across physical hosts
 
-Eight unpinned guest pipelines compressed and decompressed the 1,116,408-byte BusyBox executable and verified all eight SHA-256 digests. One 2,048 MiB guest used 20 vCPUs per selected host. The mixed setup connected the two Sparks through an RDMA paging bridge and the Mac over wired 2.5 GbE. On the two-Spark setup the pager used direct RDMA. The hosts shared load with other jobs. All providers reported zero active leases after each recorded run. [Workload](../../lab/demos/fabric/gzip-trial.sh) · [Measurements, kernel hashes and transport receipts](results/fabric-critical-path.json)
+Eight unpinned guest pipelines compressed and decompressed the 1,116,408-byte BusyBox executable and verified all eight SHA-256 digests. One 2,048 MiB guest used 20 vCPUs per selected host. The mixed setup connected the two Sparks through an RDMA paging bridge and the Mac over wired 2.5 GbE. On the two-Spark setup the pager used direct RDMA. The hosts shared load with other jobs. All providers reported zero active leases after each recorded run. [Workload](https://github.com/ScriptedAlchemy/unkernel-runner-lab/blob/86029fbf1c0e42989cf67fddafb49ea1bde99ca3/lab/demos/fabric/gzip-trial.sh) · [Measurements, kernel hashes and transport receipts](results/fabric-critical-path.json)
 
 | Placement and ownership policy | Boot (s) | Gzip (s) | Gzip pager payload (MiB) |
 | --- | ---: | ---: | ---: |
