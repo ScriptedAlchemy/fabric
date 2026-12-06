@@ -1,4 +1,7 @@
 export { nodeRemotes, loadNodeRemote, bootNodeMachine } from "./node.ts";
+export { fabricRemotes } from "./release/remotes.ts";
+export { ReleaseRefused } from "./release/refusal.ts";
+export type { AdoptOptions, CapabilityResult, FabricRemoteGate, FabricRemotesOptions, ReleaseJob } from "./release/remotes.ts";
 export { connect, ComputeError } from "./connect.ts";
 export { FabricUnavailableError } from "./errors.ts";
 export { createComputePool } from "./compute-pool.ts";

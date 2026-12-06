@@ -1,0 +1,328 @@
+import { createRequire } from "node:module";
+import { sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { negotiateContract, parseCapabilityDescriptor, parseSha256, validateAgainstSchema } from "@fabric/contract";
+import type { JsonValue } from "@fabric/contract";
+import type { ModuleFederation, ModuleFederationRuntimePlugin } from "@module-federation/enhanced/runtime";
+import { artifactPlugin } from "../artifact-plugin.ts";
+import type { ArtifactPluginOptions } from "../artifact-plugin.ts";
+import { field } from "../wire.ts";
+import {
+  cacheRelease,
+  manifestPathFor,
+  parsePins,
+  readReleaseFile,
+  recheckExecutables,
+  releaseRoot,
+} from "./cache.ts";
+import type { CachedRelease } from "./cache.ts";
+import { ReleaseRefused } from "./refusal.ts";
+
+type EntryExports = NonNullable<Parameters<NonNullable<ArtifactPluginOptions["loadEntry"]>>[0]["remoteEntryExports"]>;
+
+const require = createRequire(import.meta.url);
+
+export interface ReleaseJob {
+  readonly capability: string;
+  readonly verb: string;
+  readonly input: unknown;
+  readonly release?: string;
+  readonly providerContracts?: readonly number[];
+}
+
+export interface AdoptOptions {
+  readonly capability?: string;
+  readonly providerContracts?: readonly number[];
+}
+
+export interface CapabilityResult {
+  readonly release: string;
+  readonly value: JsonValue;
+}
+
+export interface FabricRemotesOptions {
+  readonly cache: string;
+  readonly pins: readonly { readonly publisher: string; readonly artifactManifest: string }[];
+  readonly contracts?: Readonly<Record<string, readonly number[]>>;
+  readonly unknownContracts?: readonly number[];
+}
+
+export interface FabricRemoteGate extends ModuleFederationRuntimePlugin {
+  adopt(directory: string, options?: AdoptOptions): Promise<CachedRelease>;
+  submit(job: ReleaseJob): Promise<CapabilityResult>;
+  readAsset(digest: string, path: string): Promise<Uint8Array>;
+}
+
+interface Waiter {
+  readonly job: ReleaseJob;
+  readonly resolve: (result: CapabilityResult) => void;
+  readonly reject: (error: unknown) => void;
+}
+
+type Decision = { readonly waiting: Promise<CapabilityResult> } | { readonly release: CachedRelease };
+
+function contractVersions(value: readonly number[], label: string): readonly number[] {
+  if (value.length === 0 || value.length > 64) throw new TypeError(`${label} needs between 1 and 64 contract versions`);
+  for (const version of value) {
+    if (!Number.isInteger(version) || version < 1) throw new TypeError(`${label} has an invalid contract version`);
+  }
+  return value;
+}
+
+// The container API is fixed by the runtime. get and init are the two methods it calls.
+function isEntry(value: unknown): value is EntryExports {
+  return typeof field(value, "get") === "function" && typeof field(value, "init") === "function";
+}
+
+export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
+  const pins = parsePins(options.pins);
+  const contracts = new Map<string, readonly number[]>();
+  for (const [capability, versions] of Object.entries(options.contracts ?? {})) {
+    contracts.set(capability, contractVersions(versions, capability));
+  }
+  const unknownContracts = contractVersions(options.unknownContracts ?? [1], "unknown capabilities");
+  const byDigest = new Map<string, CachedRelease>();
+  const byName = new Map<string, CachedRelease>();
+  const registered = new Set<string>();
+  let waiting: Waiter[] = [];
+  let chain: Promise<void> = Promise.resolve();
+  let host: ModuleFederation | undefined;
+
+  function critical<T>(run: () => Promise<T>): Promise<T> {
+    const result = chain.then(run, run);
+    chain = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  function ours(capability: string): readonly number[] {
+    return contracts.get(capability) ?? unknownContracts;
+  }
+
+  function agree(capability: string, lists: readonly (readonly number[])[]): number {
+    const first = lists[0];
+    if (first === undefined) {
+      throw new ReleaseRefused("unsupported-contract", { capability, message: `${capability} has no contract versions` });
+    }
+    let agreed: readonly number[] = first;
+    for (const next of lists.slice(1)) {
+      const result = negotiateContract(agreed, next);
+      if (!result.ok) {
+        throw new ReleaseRefused("unsupported-contract", { capability, message: `${capability} has no common contract version` });
+      }
+      agreed = [result.version];
+    }
+    const version = agreed[0];
+    if (version === undefined) {
+      throw new ReleaseRefused("unsupported-contract", { capability, message: `${capability} has no common contract version` });
+    }
+    return version;
+  }
+
+  function accepts(release: CachedRelease, job: ReleaseJob): boolean {
+    if (job.release !== undefined && job.release !== release.digest) return false;
+    return release.manifest.capabilities[job.capability] !== undefined;
+  }
+
+  function match(job: ReleaseJob): CachedRelease | undefined {
+    if (job.release !== undefined) {
+      const digest = parseSha256(job.release);
+      if (!digest.ok) throw new ReleaseRefused("invalid-manifest", { message: digest.error.message });
+      const release = byDigest.get(digest.value);
+      if (release === undefined) return undefined;
+      if (release.manifest.capabilities[job.capability] === undefined) {
+        throw new ReleaseRefused("unknown-capability", {
+          capability: job.capability,
+          message: `${job.capability} is not in release ${release.name}`,
+        });
+      }
+      return release;
+    }
+    let found: CachedRelease | undefined;
+    for (const release of byDigest.values()) found = accepts(release, job) ? release : found;
+    return found;
+  }
+
+  function located(path: string): { readonly release: CachedRelease; readonly relative: string } | undefined {
+    for (const release of byDigest.values()) {
+      const root = releaseRoot(release);
+      if (!path.startsWith(root)) continue;
+      return { release, relative: path.slice(root.length).split(sep).join("/") };
+    }
+    return undefined;
+  }
+
+  async function loadEntry(args: Parameters<NonNullable<ArtifactPluginOptions["loadEntry"]>>[0]): Promise<EntryExports | undefined> {
+    const release = byName.get(args.remoteInfo.name);
+    if (release === undefined) return;
+    await recheckExecutables(release);
+    const remote = args.origin.options.remotes.find((item) => item.name === args.remoteInfo.name);
+    const registeredEntry = remote && "entry" in remote ? remote.entry : undefined;
+    if (registeredEntry === undefined || !registeredEntry.startsWith("file:")) return;
+    const entryPath = fileURLToPath(new URL(args.remoteInfo.entry.split("/").pop() ?? "", registeredEntry));
+    if (!entryPath.startsWith(releaseRoot(release))) {
+      throw new ReleaseRefused("digest-mismatch", { path: entryPath, message: "The container is outside the verified cache" });
+    }
+    const entry: unknown = require(entryPath);
+    if (!isEntry(entry)) throw new TypeError("The federation entry has no get() or init() method");
+    return entry;
+  }
+
+  const base = artifactPlugin({
+    async read(url) {
+      const hit = url.protocol === "file:" ? located(fileURLToPath(url)) : undefined;
+      if (hit === undefined) {
+        throw new ReleaseRefused("digest-mismatch", { message: "The manifest is outside the verified cache" });
+      }
+      const bytes = await readReleaseFile(hit.release, manifestPathFor(hit.release, hit.relative));
+      return new Response(Buffer.from(bytes));
+    },
+    loadEntry,
+  });
+
+  async function dispatch(release: CachedRelease, job: ReleaseJob): Promise<CapabilityResult> {
+    const listed = release.manifest.capabilities[job.capability];
+    if (listed === undefined) {
+      throw new ReleaseRefused("unknown-capability", { capability: job.capability, message: `${job.capability} is not in this release` });
+    }
+    const lists = [ours(job.capability), listed.contracts];
+    if (job.providerContracts !== undefined) lists.push(job.providerContracts);
+    const version = agree(job.capability, lists);
+    if (host === undefined) throw new TypeError("Pass fabricRemotes() to createInstance before loading a release");
+    const expose = listed.expose.slice(2);
+    const loaded: unknown = await host.loadRemote(`${release.name}/${expose}`);
+    const descriptor = parseCapabilityDescriptor(field(loaded, "descriptor"));
+    if (!descriptor.ok || descriptor.value.id !== job.capability) {
+      throw new ReleaseRefused("descriptor-mismatch", { capability: job.capability, message: `${job.capability} descriptor does not match the loaded module` });
+    }
+    if (!descriptor.value.contracts.includes(version)) {
+      throw new ReleaseRefused("unsupported-contract", { capability: job.capability, message: `${job.capability} descriptor does not offer the negotiated contract` });
+    }
+    const verb = descriptor.value.verbs.find((item) => item.name === job.verb);
+    if (verb === undefined) {
+      throw new ReleaseRefused("descriptor-mismatch", { capability: job.capability, message: `${job.capability} has no ${job.verb} verb` });
+    }
+    const input = validateAgainstSchema(verb.input, job.input);
+    if (!input.ok) {
+      throw new ReleaseRefused("invalid-input", { capability: job.capability, path: input.error.path, message: input.error.message });
+    }
+    const open = field(loaded, "open");
+    if (typeof open !== "function") {
+      throw new ReleaseRefused("descriptor-mismatch", { capability: job.capability, message: `${job.capability} has no open() method` });
+    }
+    const opened: unknown = await open({ contractVersion: version, signal: new AbortController().signal });
+    const invoke = field(opened, "invoke");
+    if (typeof invoke !== "function") {
+      throw new ReleaseRefused("descriptor-mismatch", { capability: job.capability, message: `${job.capability} has no invoke() method` });
+    }
+    const output: unknown = await invoke(job.verb, input.value);
+    const checked = validateAgainstSchema(verb.output, output);
+    if (!checked.ok) {
+      throw new ReleaseRefused("descriptor-mismatch", { capability: job.capability, path: checked.error.path, message: checked.error.message });
+    }
+    return { release: release.digest, value: checked.value };
+  }
+
+  function snapshotExposes(snapshot: unknown): readonly string[] {
+    const modules = field(snapshot, "modules");
+    if (!Array.isArray(modules)) return [];
+    const paths: string[] = [];
+    for (const module of modules) {
+      const modulePath = field(module, "modulePath");
+      if (typeof modulePath === "string") paths.push(modulePath);
+    }
+    return paths;
+  }
+
+  const gate: FabricRemoteGate = {
+    name: "fabric_remotes",
+    apply(instance) {
+      host = instance;
+    },
+    fetch(url, init) {
+      const parsed = new URL(url);
+      if (parsed.protocol === "file:" && !parsed.pathname.endsWith(".json")) {
+        const hit = located(fileURLToPath(parsed));
+        if (hit === undefined) return;
+        return readReleaseFile(hit.release, manifestPathFor(hit.release, hit.relative)).then((bytes) => new Response(Buffer.from(bytes)));
+      }
+      return base.fetch?.(url, init);
+    },
+    loadEntry,
+    beforeInitContainer(args) {
+      return base.beforeInitContainer ? base.beforeInitContainer(args) : args;
+    },
+    afterLoadSnapshot(args) {
+      const release = byName.get(args.moduleInfo.name);
+      if (release === undefined) return args;
+      const exposes = snapshotExposes(args.remoteSnapshot);
+      for (const capability of Object.values(release.manifest.capabilities)) {
+        if (capability !== undefined && !exposes.includes(capability.expose)) {
+          throw new ReleaseRefused("missing-expose", {
+            path: capability.expose,
+            message: `${capability.expose} is missing from the loaded federation snapshot`,
+          });
+        }
+      }
+      return args;
+    },
+    async adopt(directory, adoptOptions) {
+      if (host === undefined) throw new TypeError("Pass fabricRemotes() to createInstance before adopting a release");
+      const { release, ready } = await critical(async () => {
+        const admitted = await cacheRelease(directory, {
+          cache: options.cache,
+          pins,
+          prepare(manifest) {
+            const capability = adoptOptions?.capability;
+            if (capability === undefined) return;
+            const listed = manifest.capabilities[capability];
+            if (listed === undefined) {
+              throw new ReleaseRefused("unknown-capability", { capability, message: `${capability} is not in this release` });
+            }
+            const lists = [ours(capability), listed.contracts];
+            if (adoptOptions?.providerContracts !== undefined) lists.push(adoptOptions.providerContracts);
+            agree(capability, lists);
+          },
+        });
+        byDigest.set(admitted.digest, admitted);
+        byName.set(admitted.name, admitted);
+        if (host === undefined) throw new TypeError("Pass fabricRemotes() to createInstance before adopting a release");
+        if (!registered.has(admitted.name)) {
+          host.registerRemotes([{ name: admitted.name, entry: admitted.manifestUrl, type: "script" }]);
+          registered.add(admitted.name);
+        }
+        const ready = waiting.filter((item) => accepts(admitted, item.job));
+        waiting = waiting.filter((item) => !ready.includes(item));
+        return { release: admitted, ready };
+      });
+      await Promise.all(ready.map(async (item) => {
+        try {
+          item.resolve(await dispatch(release, item.job));
+        } catch (error) {
+          item.reject(error);
+        }
+      }));
+      return release;
+    },
+    async submit(job) {
+      const decision: Decision = await critical(async () => {
+        const release = match(job);
+        if (release === undefined) {
+          return { waiting: new Promise<CapabilityResult>((resolve, reject) => { waiting.push({ job, resolve, reject }); }) };
+        }
+        return { release };
+      });
+      if ("waiting" in decision) return decision.waiting;
+      return dispatch(decision.release, job);
+    },
+    async readAsset(digest, path) {
+      const parsed = parseSha256(digest);
+      if (!parsed.ok) throw new ReleaseRefused("invalid-manifest", { path, message: parsed.error.message });
+      const release = byDigest.get(parsed.value);
+      if (release === undefined) {
+        throw new ReleaseRefused("digest-mismatch", { path, message: "This digest is not an admitted release" });
+      }
+      return readReleaseFile(release, path);
+    },
+  };
+  return gate;
+}
