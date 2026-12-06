@@ -52,6 +52,7 @@ interface ProbeOptions {
   imageDir?: string;
   assetBase?: URL | string;
   signal?: AbortSignal;
+  checkoutHints?: boolean;
 }
 
 interface PayloadOptions {
@@ -146,8 +147,11 @@ function resultFrame(data: Buffer): AgentResult {
   return { wallMs, userMs, systemMs, maxRssKiB, exitCode, signal, signalNumber };
 }
 
-export async function probeNativeJob({ imageDir = resolve("build/native-vm", imageArch), assetBase, signal }: ProbeOptions = {}): Promise<NativeProbe> {
-  let executable: string, hypervisor: Hypervisor, action: string | undefined;
+export async function probeNativeJob({
+  imageDir = resolve("build/native-vm", imageArch), assetBase, signal, checkoutHints = true,
+}: ProbeOptions = {}): Promise<NativeProbe> {
+  let executable: string, hypervisor: Hypervisor, action: string | undefined = "Check local virtualization support";
+  const unavailable = (reason: string): NativeProbe => ({ available: false, reason: action ? `${reason}. ${action}` : reason });
   const abortOptions = signal ? { signal } : {};
   try {
     signal?.throwIfAborted();
@@ -156,9 +160,9 @@ export async function probeNativeJob({ imageDir = resolve("build/native-vm", ima
       if (Number((await execute("sw_vers", ["-productVersion"], abortOptions)).stdout.split(".")[0]) < 13) {
         return { available: false, reason: "Native command VMs require macOS 13 or later" };
       }
-      action = "Run node scripts/build-native.mjs to build and sign the helper";
+      action = checkoutHints ? "Run node scripts/build-native.mjs to build and sign the helper" : undefined;
       const helper = await resolveNative("unkernel-vz", { base: helperBase(assetBase), signal });
-      if (helper.path === undefined) return { available: false, reason: helper.reason + ". " + action };
+      if (helper.path === undefined) return unavailable(helper.reason);
       executable = helper.path;
       await execute("codesign", ["--verify", executable], { ...abortOptions, timeout: 5000 });
       const support: unknown = JSON.parse((await execute(executable, ["probe"], { ...abortOptions, timeout: 5000 })).stdout);
@@ -180,7 +184,7 @@ export async function probeNativeJob({ imageDir = resolve("build/native-vm", ima
       check.child.stdin?.end('{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n');
       await check;
     } else return { available: false, reason: `Unsupported native job host ${process.platform}-${process.arch}` };
-    action = `Run scripts/build-native-vm-image.sh ${imageArch}`;
+    action = checkoutHints ? `Run scripts/build-native-vm-image.sh ${imageArch}` : undefined;
     imageDir = resolve(imageDir);
     const bytes = await readFile(join(imageDir, "manifest.json"), { signal });
     const manifest = json(bytes);
@@ -197,7 +201,7 @@ export async function probeNativeJob({ imageDir = resolve("build/native-vm", ima
     return { available: true, hypervisor, executable, imageDir, kernel, imageDigest: sha256(bytes) };
   } catch (error) {
     signal?.throwIfAborted();
-    return { available: false, reason: `${field(error, "message")}. ${action ?? "Check local virtualization support"}` };
+    return unavailable(String(field(error, "message")));
   }
 }
 

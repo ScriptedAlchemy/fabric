@@ -204,6 +204,9 @@ test("doctor names missing build inputs and portable refuses to run without them
   assert.equal(doctor.stderr, "");
   assert.match(doctor.stdout, /wasm \(emulated\) unavailable.*mf-manifest\.json.*npm run build/);
   assert.match(doctor.stdout, /native-vm \(native\) unavailable\./);
+  if (doctor.stdout.includes("ships no unkernel-vz")) {
+    assert.match(doctor.stdout, /Run node scripts\/build-native\.mjs to build and sign the helper/);
+  }
 
   const run = call("run", "--preset", "portable", "--", "uname", "-a");
   assert.equal(run.status, 1);

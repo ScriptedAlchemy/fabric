@@ -76,6 +76,7 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.match(doctor.stdout, /from the installed package at .*node_modules\/@fabric\/cli\n/);
   assert.match(doctor.stdout, /wasm \(emulated\) ready\. Kernel SHA-256 [0-9a-f]{64}\n/);
   assert.match(doctor.stdout, /native-vm needs .*a Linux image, which this package does not ship\./);
+  assert.doesNotMatch(doctor.stdout, /^native-vm \(native\) unavailable\..*scripts\/build-(?:native\.mjs|native-vm-image\.sh)/m);
 
   const readme = readFileSync(join(root, "README.md"), "utf8");
   const sample = /^### The library\n[\s\S]*?^```js\n([\s\S]*?)^```/m.exec(readme)?.[1];

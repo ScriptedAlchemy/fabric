@@ -11,7 +11,7 @@ import { installed, manifestUrl, nativeImageDir as imageDir, nodeBuildDir } from
 
 const assetBase = pathToFileURL(nodeBuildDir + sep);
 const resources = { cpus: availableParallelism(), memoryMiB: 2048 };
-const nativeOptions = { assetBase, imageDir };
+const nativeOptions = { assetBase, imageDir, checkoutHints: !installed };
 const [shell, [, probeScript]] = guestProbe;
 const execCommand = 'exec -- "$@"';
 
