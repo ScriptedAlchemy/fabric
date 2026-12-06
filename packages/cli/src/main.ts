@@ -21,6 +21,22 @@ import { shellCommand, shellUsage } from "./shell.ts";
 import { UsageError } from "./usage.ts";
 import { workspaceBenchmarkCommand, workspaceBenchUsage } from "./workspace-bench.ts";
 
+const benchFlags = "[--rounds N] [--out DIR] [--json]";
+const benchUsage = `  fabric bench local|portable ${benchFlags}
+  fabric bench browser [--build-dir DIR] ${benchFlags}
+  fabric bench mount [--dist DIR] ${benchFlags}
+  fabric bench mount --across [--local-providers N] ${benchFlags}
+  fabric bench fleet [--local-providers N] ${benchFlags}
+  ${workspaceBenchUsage}`;
+const benchHelp = `fabric bench local runs the native and Wasm arms on this host.
+fabric bench portable runs the Wasm arm only.
+fabric bench browser and fabric bench mount write a schema-2 record.
+fabric bench mount --across compares guest-here with guest-elsewhere.
+--local-providers 2 runs that comparison on two providers on this machine and labels the record local-socket.
+fabric bench fleet compares one provider with all enrolled providers on 24 digest-checked jobs.
+fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage error,
+and 3 when an arm was skipped. The report says why an arm was skipped.`;
+
 const usage = `Usage
   fabric run [--preset local|portable|fleet] [--mount NAME:/guest/path[:ro|rw]] [--report-fd FD] -- COMMAND [ARG ...]
   fabric batch FILE [--deadline DURATION] [--json]
@@ -28,9 +44,7 @@ const usage = `Usage
   fabric open [--build-dir DIR] [--no-browser]
   fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--ttl DURATION]
   fabric unshare NAME
-  fabric bench local|portable|browser|mount|fleet|workspace [--rounds N] [--out DIR] [--json]
-  fabric bench fleet [--local-providers N] [--rounds N] [--out DIR] [--json]
-  ${workspaceBenchUsage}
+${benchUsage}
 ${shellUsage}
 ${membershipUsage}
   fabric --help
@@ -48,13 +62,7 @@ fabric share exports DIR from the running provider on this machine until interru
 --allow names a recipient provider. Repeat it to name several. --allow-all-members issues grants to any member, including members that join later.
 With neither flag, only this provider receives grants. Membership does not grant file access.
 --mode is rw unless set to ro. --ttl limits each job grant. The default is 10m, and the maximum is 24h.
-fabric bench local runs the native and Wasm arms on this host.
-fabric bench portable runs the Wasm arm only.
-fabric bench browser and fabric bench mount writes a schema-2 record. fabric bench mount --across compares guest-here with guest-elsewhere.
---local-providers 2 runs that comparison on two providers on this machine and labels the record local-socket.
-fabric bench fleet compares one provider with all enrolled providers on 24 digest-checked jobs.
-fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage error,
-and 3 when an arm was skipped. The report says why an arm was skipped.
+${benchHelp}
 `;
 
 function parseRunArgs(args: string[]) {
@@ -239,7 +247,7 @@ async function unshare(args: string[]) {
 
 async function bench(args: string[]) {
   if (args.length === 0 || helpRequested(args)) {
-    process.stdout.write(usage);
+    process.stdout.write(`Usage\n${benchUsage}\n\n${benchHelp}\n`);
     return 0;
   }
   const [mode, ...rest] = args;
@@ -253,7 +261,7 @@ async function bench(args: string[]) {
   } catch (error) {
     usageFromArguments(error);
   }
-  throw new UsageError("Usage: fabric bench local|portable|browser|mount|fleet|workspace [--rounds N] [--out DIR] [--json]");
+  throw new UsageError(`Usage\n${benchUsage}`);
 }
 
 async function main([command, ...args]: string[]) {

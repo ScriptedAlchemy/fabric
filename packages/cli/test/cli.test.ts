@@ -21,7 +21,7 @@ function call(...args: string[]) {
 }
 
 test("help works without build artifacts", () => {
-  for (const args of [[], ["--help"], ["run", "--help"], ["doctor", "-h"], ["open", "-h"], ["share", "--help"], ["bench"]]) {
+  for (const args of [[], ["--help"], ["run", "--help"], ["doctor", "-h"], ["open", "-h"], ["share", "--help"]]) {
     const result = call(...args);
     assert.equal(result.status, 0);
     assert.equal(result.stderr, "");
@@ -29,7 +29,30 @@ test("help works without build artifacts", () => {
     assert.match(result.stdout, /fabric doctor/);
     assert.match(result.stdout, /fabric open/);
     assert.match(result.stdout, /fabric share DIR/);
-    assert.match(result.stdout, /fabric bench local\|portable\|browser\|mount/);
+    assert.match(result.stdout, /fabric bench local\|portable/);
+  }
+});
+
+test("bench help and invalid-mode usage cover all benchmark modes and flags", () => {
+  const help = call("bench", "--help");
+  const usage = call("bench", "invalid");
+  assert.equal(help.status, 0);
+  assert.equal(usage.status, 2);
+  const flags = " [--rounds N] [--out DIR] [--json]";
+  for (const form of [
+    "local|portable", "browser [--build-dir DIR]", "mount [--dist DIR]",
+    "mount --across [--local-providers N]", "fleet [--local-providers N]",
+    "workspace (--workspace NAME ... | --local-providers N)",
+  ]) {
+    const line = `fabric bench ${form}${flags}`;
+    assert.ok(help.stdout.includes(line), line);
+    assert.ok(usage.stderr.includes(line), line);
+  }
+  assert.match(help.stdout, /fabric bench browser and fabric bench mount write a schema-2 record/);
+  for (const args of [["local"], ["portable"], ["browser"], ["mount"], ["mount", "--across"], ["fleet"], ["workspace"]]) {
+    const result = call("bench", ...args, "--rounds", "0");
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /--rounds must be a positive integer/, args.join(" "));
   }
 });
 
