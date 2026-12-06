@@ -8,7 +8,7 @@ interface WorkerFetchEvent extends WorkerLifetimeEvent {
   respondWith(response: Promise<Response>): void;
 }
 
-// This script is copied and registered as a service worker, where self is not a Window.
+// This entry runs as a service worker, so self has the worker APIs.
 declare const self: {
   location: Location;
   skipWaiting(): Promise<void>;

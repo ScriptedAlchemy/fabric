@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { packPackages, root } from "../scripts/pack.mjs";
 
 // Packing needs the compiled packages and the Node remote from npm run build.
@@ -31,9 +32,10 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
     assert.ok(paths.has(file), file);
   }
   assert.ok(![...paths].some(path => path.startsWith("remote/node/native/")), "the native helper is not shipped");
-  for (const file of ["remote/client/index.html", "remote/web/mf-manifest.json", "remote/web/remoteEntry.js"]) {
+  for (const file of ["remote/client/index.html", "remote/client/disk-worker.js", "remote/web/mf-manifest.json", "remote/web/remoteEntry.js"]) {
     assert.ok(paths.has(file), file);
   }
+  assert.ok(!paths.has("remote/client/disk-worker.html"));
   assert.deepEqual([...paths].filter(path => /^remote\/web\/.*\.wasm/.test(path)), [], "the web remote shares the Node remote's kernels");
 
   // Only the guest needs the unkernel SDK, and it carries the SDK's JavaScript without the stock kernel.
@@ -85,6 +87,12 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   const [line] = await once(open.stdout.setEncoding("utf8"), "data");
   const page = new URL(line.trim());
   assert.match(await (await fetch(page)).text(), /Fabric browser guest/);
+  const worker = await fetch(new URL("/disk-worker.js", page));
+  assert.equal(worker.status, 200);
+  assert.match(worker.headers.get("content-type"), /javascript/);
+  const events = [];
+  runInNewContext(await worker.text(), { self: { addEventListener: event => events.push(event) } });
+  assert.deepEqual(events, ["install", "activate", "fetch"]);
   assert.equal((await fetch(new URL("/web/mf-manifest.json", page))).status, 200);
   const kernel = new Uint8Array(await (await fetch(new URL("/web/unkernel.wasm", page))).arrayBuffer());
   const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");

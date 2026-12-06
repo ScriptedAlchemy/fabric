@@ -3,7 +3,7 @@ import { buildSdk } from "./scripts/build-sdk.mjs";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
-import { createRequire, stripTypeScriptTypes } from "node:module";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
 import { defineConfig } from "@rsbuild/core";
@@ -108,12 +108,13 @@ export default defineConfig({
       output: { target: "web", module: true, minify: false, assetPrefix: "auto", copy: kernelAssets, distPath: { root: join(dist, "web") } },
     },
     client: {
-      source: { entry: { index: "./packages/client/src/app.ts" } },
+      source: { entry: {
+        index: "./packages/client/src/app.ts",
+        "disk-worker": { import: "./packages/client/src/disk-worker.ts", filename: "disk-worker.js", html: false },
+      } },
       output: {
         target: "web",
         distPath: { root: join(dist, "client") },
-        copy: [{ from: "packages/client/src/disk-worker.ts", to: "disk-worker.js",
-          transform: bytes => stripTypeScriptTypes(bytes.toString("utf8")) }],
       },
       html: { template: "./packages/client/src/browser.html" },
     },
