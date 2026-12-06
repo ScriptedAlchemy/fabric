@@ -18,9 +18,9 @@ export function armOrder<Arm extends string>(arms: NonEmpty<Arm>, round: number)
   return [...arms.slice(offset), ...arms.slice(0, offset)];
 }
 
-export function networkFor(providers: NonEmpty<Provider>): Network {
+export function networkFor(providers: NonEmpty<Provider>, sameHostNetwork: "none" | "local-socket" = "local-socket"): Network {
   if (providers.length === 1) return "none";
-  return new Set(providers.map(provider => provider.identity.id)).size === providers.length ? "hardware" : "local-socket";
+  return new Set(providers.map(provider => provider.identity.id)).size === providers.length ? "hardware" : sameHostNetwork;
 }
 
 export function kernelsFor(runs: readonly Run[]): string[] {

@@ -1,12 +1,15 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { arch, cpus, loadavg, platform } from "node:os";
+import { arch, loadavg } from "node:os";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { loadNodeRemote } from "@fabric/client/node";
 import { hash, isText } from "./derive.ts";
-import type { Fabric, HostLoad, Job, MachineIdentity } from "./types.ts";
+import { readLocalMachineIdentity } from "./machine-identity.ts";
+import type { Fabric, HostLoad, Job } from "./types.ts";
+
+export { readLocalMachineIdentity } from "./machine-identity.ts";
 
 const execute = promisify(execFile);
 const nodeDist = new URL("../../../dist/node/", import.meta.url);
@@ -31,28 +34,6 @@ interface MachineRuntime {
   run(command: string, args: readonly string[], options: RuntimeOptions & { kernel: Buffer; signal: AbortSignal }): Promise<RuntimeResult>;
   runNativeJob(command: string, args: readonly string[], options: RuntimeOptions & { assetBase: URL; imageDir: string }):
     Promise<RuntimeResult & { backend: string; imageDigest: string; stdoutTruncated: boolean }>;
-}
-
-async function sysctl(name: string): Promise<string> {
-  return (await execute("sysctl", ["-n", name], { timeout: 2000 })).stdout.trim();
-}
-
-export async function readLocalMachineIdentity(): Promise<MachineIdentity> {
-  const host = { architecture: arch(), platform: platform(), cores: cpus().length };
-  if (host.platform === "darwin") {
-    const [bootId, model, cpu] = await Promise.all([sysctl("kern.bootsessionuuid"), sysctl("hw.model"), sysctl("machdep.cpu.brand_string")]);
-    if (!bootId) throw new Error("Could not read the host boot identifier");
-    return { ...host, hardwareModel: `${model} (${cpu})`, id: hash(bootId.toLowerCase()) };
-  }
-  if (host.platform === "linux") {
-    const [bootId, model] = await Promise.all([
-      readFile("/proc/sys/kernel/random/boot_id", "utf8"),
-      readFile("/sys/devices/virtual/dmi/id/product_name", "utf8").catch(() => readFile("/proc/device-tree/model", "utf8")).catch(() => ""),
-    ]);
-    if (!bootId.trim()) throw new Error("Could not read the host boot identifier");
-    return { ...host, hardwareModel: model.replaceAll("\0", "").trim() || cpus()[0]?.model || "unknown", id: hash(bootId.trim().toLowerCase()) };
-  }
-  throw new Error(`Cannot read hardware identity for ${host.platform}`);
 }
 
 export function localLoadAverage() {
