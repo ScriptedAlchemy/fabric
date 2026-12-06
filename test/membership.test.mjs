@@ -10,6 +10,7 @@ import { membershipWire } from "@fabric/contract/membership";
 import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
+import { discoveredWorkspace } from "@fabric/client/discovered-workspace";
 import { computeMembership } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { providerIdentity } from "@fabric/provider/provider-identity";
@@ -255,6 +256,36 @@ test("registry adds late peers and retains unreachable owners and conflicts", as
   assert.equal(registry.owners().get("beta")?.error.kind, "ambiguous-owner");
   assert.equal(registry.target(gamma.key.id)?.id, gamma.key.id, JSON.stringify(registry.list()));
   assert.equal(await authority.revoke(gamma.key.id), true);
+});
+
+test("discovered workspace routes to one owner, refuses missing approval and never chooses between claimants", async t => {
+  const { dir, seed, seedKey, reader, member } = await enrollment(t);
+  const beta = await member("beta", ["guest-jobs"], { build: dir });
+  const registry = new ProviderRegistry({ client: reader });
+  const session = discoveredWorkspace({ registry, client: reader, identity: seedKey, caller: seed.address.id });
+  await registry.refresh();
+  await assert.rejects(session.run("/tmp", "pwd", []), /belongs to no workspace/);
+  await assert.rejects(session.run("/workspace/build", "pwd", []), error => {
+    assert.match(error.message, /beta \(SHA256:/);
+    assert.ok(error.message.includes(`fabric approve ${seed.address.id} --workspace-commands`));
+    return true;
+  });
+  await beta.localScopes.setWorkspaceAccess(seed.address.id, true);
+  const events = [];
+  const result = await session.run("/workspace/build", "/bin/sh", ["-c", "printf 'build output'; exit 17"], {
+    onEvent: event => events.push(event),
+  });
+  assert.equal(result.status, "done");
+  assert.equal(result.exitCode, 17);
+  assert.equal(result.receipt.provider.id, beta.key.id);
+  assert.equal(result.receipt.cwd, "/workspace/build");
+  assert.equal(result.receipt.backend.kind, "process");
+  assert.deepEqual(events.map(event => event.type), ["accepted", "output", "stopped"]);
+  assert.equal(Buffer.from(events[1].chunk.base64, "base64").toString(), "build output");
+
+  await member("gamma", ["guest-jobs"], { build: dir });
+  await registry.refresh();
+  await assert.rejects(session.run("/workspace/build", "pwd", []), /claimed by beta .*gamma .*without --workspace build=DIR/);
 });
 
 test("membership documents reject duplicate keys, malformed bytes, unknown fields and unchecked values", () => {
