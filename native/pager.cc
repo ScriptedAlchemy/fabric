@@ -376,12 +376,12 @@ class Pager {
       // Any escaped method keeps the shared External alive. Only after close
       // may GC free the remaining profile/model state without stopping a guest.
       p->callbackData.SetWeak(p, [](const WeakCallbackInfo<Pager>& info) {
-        info.GetParameter()->callbackData.Reset();
-        info.SetSecondPassCallback([](const WeakCallbackInfo<Pager>& info) {
-          auto* p = info.GetParameter();
-          node::RemoveEnvironmentCleanupHook(info.GetIsolate(), cleanup, p);
-          delete p;
-        });
+        auto* p = info.GetParameter();
+        p->callbackData.Reset();
+        // Match ObjectWrap's immediate native cleanup. A deferred second pass
+        // could race environment cleanup for ownership of this pointer.
+        node::RemoveEnvironmentCleanupHook(info.GetIsolate(), cleanup, p);
+        delete p;
       }, WeakCallbackType::kParameter);
       w->resolver.Get(w->isolate)->Resolve(c, Undefined(w->isolate)).Check();
       w->close();
@@ -1224,12 +1224,10 @@ void openWire(const FunctionCallbackInfo<Value>& args) {
     });
     node::AddEnvironmentCleanupHook(isolate, WireHolder::cleanup, held.get());
     held->callbackData.SetWeak(held.get(), [](const WeakCallbackInfo<WireHolder>& info) {
-      info.GetParameter()->callbackData.Reset();
-      info.SetSecondPassCallback([](const WeakCallbackInfo<WireHolder>& info) {
-        auto* held = info.GetParameter();
-        node::RemoveEnvironmentCleanupHook(info.GetIsolate(), WireHolder::cleanup, held);
-        delete held;
-      });
+      auto* held = info.GetParameter();
+      held->callbackData.Reset();
+      node::RemoveEnvironmentCleanupHook(info.GetIsolate(), WireHolder::cleanup, held);
+      delete held;
     }, WeakCallbackType::kParameter);
     held.release();
     args.GetReturnValue().Set(object);
