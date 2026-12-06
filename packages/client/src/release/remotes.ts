@@ -2,6 +2,7 @@ import { sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { negotiateContract, parseCapabilityDescriptor, parseSha256, validateAgainstSchema } from "@fabric/contract";
 import type { JsonValue } from "@fabric/contract";
+import { getInstance } from "@module-federation/runtime";
 import type { ModuleFederation, ModuleFederationRuntimePlugin } from "@module-federation/runtime";
 import { artifactPlugin } from "../artifact-plugin.ts";
 import type { ArtifactPluginOptions } from "../artifact-plugin.ts";
@@ -166,20 +167,15 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
   }
 
   function gateContainerRuntime(release: CachedRelease, { required = true } = {}) {
-    const federation: unknown = Reflect.get(globalThis, "__FEDERATION__");
-    const instances: unknown = typeof federation === "object" && federation !== null ? Reflect.get(federation, "__INSTANCES__") : undefined;
-    const runtime = Array.isArray(instances)
-      ? instances.find((instance: unknown) => typeof instance === "object" && instance !== null &&
-          Reflect.get(instance, "name") === release.name && typeof Reflect.get(instance, "registerPlugins") === "function")
-      : undefined;
-    if (runtime === undefined) {
+    const runtime = getInstance(instance => instance.name === release.name);
+    if (runtime === null) {
       if (!required) return;
       throw new ReleaseRefused("unverified-load", {
         path: release.name,
         message: `${release.name} started without a runtime the gate can reach, so its chunks would not be verified`,
       });
     }
-    Reflect.apply(Reflect.get(runtime, "registerPlugins"), runtime, [[containerGate(release.digest)]]);
+    runtime.registerPlugins([containerGate(release.digest)]);
   }
 
   // A release's container gets its own share scope, so the shared modules it
