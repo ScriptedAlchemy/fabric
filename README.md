@@ -92,16 +92,19 @@ FABRIC_HOME=$PWD/.a fabric run --preset fleet -- uname -sm
 FABRIC_HOME=$PWD/.a fabric batch jobs.txt --deadline 30s
 ```
 
-A fleet run prints `Linux aarch64` and a receipt naming the provider that ran it. Each line of `jobs.txt` is one guest shell command or one JSON job. The batch prints one line per job in input order, then a summary:
+A fleet run on an ARM64 guest prints `Linux aarch64` and a receipt naming the provider that ran it. Each line of `jobs.txt` is one guest shell command or one JSON job. The batch prints receipts and job output in input order, then a summary. This example uses Wasm providers and jobs that print `first`, `second` and `third`:
 
 ```text
 #1 exit 0 · beta · wasm · receipt {…}
+#1 beta stdout | first
 #2 exit 0 · alpha · wasm · receipt {…}
+#2 alpha stdout | second
 #3 exit 0 · beta · wasm · receipt {…}
+#3 beta stdout | third
 3 done, 0 failed, 0 queued · 0.41 s
 ```
 
-The human-readable lines show receipts, not job output. `--json` writes each job's outcome, stdout included. Exit zero means every job finished successfully. A lost or unknown job is never replayed. The [fleet demo](demos/fleet/README.md) covers the file format and a provider joining mid-batch.
+`--json` writes each job's outcome, including stdout and stderr. Exit zero means every job finished successfully. A lost or unknown job is never replayed. The [fleet demo](demos/fleet/README.md) covers the file format and a provider joining mid-batch.
 
 ### One shell across worktrees
 

@@ -78,6 +78,14 @@ export async function batchCommand(args: string[], signal: AbortSignal) {
       const proof = digest && /^[a-f0-9]{64}$/.test(digest) ? ` · sha256 ${digest}` : "";
       const ranOn = provider ? ` · ${provider.name}${receipt ? ` · ${receipt.backend.kind}` : ""}` : "";
       process.stdout.write(`#${job.index + 1} ${describe(job)}${ranOn}${proof}${receipt ? ` · receipt ${JSON.stringify(receipt)}` : ""}\n`);
+      if (finished) {
+        for (const stream of ["stdout", "stderr"] as const) {
+          const output = finished[stream];
+          if (!output) continue;
+          const prefix = `#${job.index + 1} ${finished.receipt.provider.name} ${stream} | `;
+          for (const line of output.replace(/\r?\n$/, "").split(/\r?\n/)) process[stream].write(`${prefix}${line}\n`);
+        }
+      }
       for (const refusal of refusals) process.stdout.write(`  ${refusal.name} (${refusal.state}): ${refusal.why}\n`);
     }
   }
