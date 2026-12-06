@@ -14,6 +14,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | Every package export runs from source, so a fresh clone can run `npm test` before building. | `test/package-exports.test.mjs`. |
 | A packed package runs from `node_modules` as JavaScript: no tarball ships `.ts` that Node would have to strip, and the packed `fabric` bin passes `doctor`. | `test/packed-cli.test.mjs` packs with `scripts/pack.mjs` after a build. |
 | Removed public names stay out of code and docs. Historical benchmark sections and specific guards are allowed. | `test/removed-names.test.mjs` checks the inventory in `test/removed-names.json`. |
+| Shared wire types come from `@fabric/contract`; a shape the contract does not define lives in the module that owns it, not in a stand-in file. | `test/package-direction.test.mjs`. |
 | Contract wire values are parsed, not cast. | packages/contract/test/boundary-call-sites.test.ts checks the contract package and its consumers. |
 | A workspace receipt must match the submitted process and workspace. A process stopped at its deadline is not a successful exit. Workspace output waits for HTTP backpressure. | `test/workspace-stream.test.mjs` checks receipt mismatches, a handled SIGTERM, blocked output, and cancellation. |
 | Fleet scheduling may retry a confirmed admission refusal. It never replays a guest job after an unconfirmed submission or a lost accepted run. | `test/membership.test.mjs` exercises moving membership, refusal, disconnects before and after acceptance, and the queue deadline over pinned TLS. |

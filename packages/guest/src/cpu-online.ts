@@ -1,5 +1,10 @@
 import type { KernelHandle, KernelSnapshot } from "unkernel";
-import type { CpuOnlineResult } from "./contract-pending.ts";
+export interface CpuOnlineResult {
+  cpu: number;
+  online: string;
+  onlineCpus: number;
+}
+
 // Adding vCPUs to a running local guest. A guest boots with `cpus` present
 // and `onlineCpus` online (maxcpus=), and vm.onlineCpu(n) brings a present,
 // offline CPU online through the kernel's /proc/kw_cpu_online

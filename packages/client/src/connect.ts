@@ -6,8 +6,37 @@ import { parseJobEventJson, parseJobOutcomeJson, parseProviderId, readLines } fr
 import type { JobEvent, JobOutcome as ContractOutcome, ProcessJob } from "@fabric/contract";
 import { checkRunOptions } from "./job-options.ts";
 import { FabricUnavailableError } from "./errors.ts";
-import type { JobOptions, JobOutcome, JobReceipt, ProbeOptions, ProviderAdvert, ProviderCapabilities } from "./contract-pending.ts";
 import { field, isAdvert, isCapabilities, isEvent, isOutcome, isRecord, readLegacyEvents } from "./wire.ts";
+import type { LegacyCapabilities, LegacyEvent, LegacyOutcome, ProviderAdvert } from "./wire.ts";
+
+export interface JobOptions {
+  cpus?: number;
+  memoryMiB?: number;
+  input?: string | Uint8Array;
+  env?: Record<string, string>;
+  cwd?: string;
+  user?: string | number;
+  hosts?: 1 | "auto";
+  signal?: AbortSignal | undefined;
+  onEvent?: (event: LegacyEvent) => void;
+  cancelAndWait?: boolean;
+}
+
+export interface ProbeOptions {
+  signal?: AbortSignal | undefined;
+}
+
+/** Where `run()` ran: the provider's URL and the job id it assigned. */
+export interface RunProvider {
+  url: string;
+  id: string | undefined;
+}
+
+export interface WorkspaceProvider<Result = LegacyOutcome> {
+  url: string;
+  capabilities(options?: ProbeOptions): Promise<LegacyCapabilities>;
+  run(command: string, args?: readonly string[], options?: JobOptions): Promise<Result>;
+}
 
 // The provider client and its consuming pool can come from separate federation bundles.
 export const submissionGuard = Symbol.for("unkernel.fabric.submissionGuard");
@@ -25,9 +54,9 @@ export interface ProviderRunOptions extends JobOptions {
 
 export interface ComputeClient {
   url: string;
-  capabilities(options?: ProbeOptions): Promise<ProviderCapabilities>;
+  capabilities(options?: ProbeOptions): Promise<LegacyCapabilities>;
   advert(options?: ProbeOptions): Promise<ProviderAdvert>;
-  run(command: string, args?: readonly string[], options?: ProviderRunOptions): Promise<JobOutcome & { provider: JobReceipt }>;
+  run(command: string, args?: readonly string[], options?: ProviderRunOptions): Promise<LegacyOutcome & { provider: RunProvider }>;
 }
 
 export interface ConnectedComputeClient extends ComputeClient {

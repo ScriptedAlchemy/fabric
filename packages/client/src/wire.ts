@@ -1,4 +1,56 @@
-import type { JobEvent, JobOutcome, Placement, ProviderAdvert, ProviderCapabilities } from "./contract-pending.ts";
+// The pre-contract provider wire: `/capabilities`, `/advert` and the `/jobs`
+// event stream that `connect().run()` reads.
+export interface LegacyEvent {
+  type: string;
+  [field: string]: unknown;
+}
+
+export interface LegacyPlacement {
+  mode: string;
+  memoryMiB?: number;
+  hosts: { name: string; role: string; cpus?: readonly number[] }[];
+  transport?: { kind: string; reason?: string };
+  guest?: Record<string, unknown>;
+  decision?: { hosts: 1; providers: { provider: string; host: string; cpus: number }[]; reason: string };
+}
+
+export interface LegacyOutcome {
+  exitCode: number | null;
+  command?: string;
+  args?: string[];
+  stdout?: string;
+  stderr?: string;
+  signal?: string | number | null;
+  placement?: LegacyPlacement;
+  timing?: { bootMs?: number; execMs: number; stopMs?: number; totalMs: number };
+}
+
+export interface LegacyCapabilities {
+  limits: {
+    maxMemoryMiB: number;
+    maxCpus?: number;
+    oneHostCpus?: number;
+    concurrency: number;
+  };
+  active: number;
+  freeCores?: number;
+  backend?: string;
+  workspaces?: string[];
+  [field: string]: unknown;
+}
+
+export interface ProviderAdvert {
+  api: 1;
+  freeCores: number;
+  maxGuestMemoryMiB: number;
+  maxGuestCpus?: number;
+  kernel?: { cpuLimit?: number; digest?: string | null };
+  active?: number;
+  host?: string;
+  hardwareModel?: string;
+  cores?: number;
+  platform?: string;
+}
 
 export async function* readLegacyEvents(body: AsyncIterable<Uint8Array>): AsyncGenerator<unknown> {
   const decoder = new TextDecoder();
@@ -36,7 +88,7 @@ function optionalString(value: unknown): boolean {
   return value === undefined || typeof value === "string";
 }
 
-export function isCapabilities(value: unknown): value is ProviderCapabilities {
+export function isCapabilities(value: unknown): value is LegacyCapabilities {
   if (!isRecord(value) || !isRecord(value.limits)) return false;
   const { limits, active, freeCores, backend, workspaces } = value;
   return typeof active === "number" && typeof limits.concurrency === "number" &&
@@ -55,7 +107,7 @@ export function isAdvert(value: unknown): value is ProviderAdvert {
       (kernel.digest === null || optionalString(kernel.digest)));
 }
 
-function isPlacement(value: unknown): value is Placement {
+function isPlacement(value: unknown): value is LegacyPlacement {
   if (!isRecord(value)) return false;
   const { mode, memoryMiB, hosts, transport, guest, decision } = value;
   return typeof mode === "string" && optionalNumber(memoryMiB) && Array.isArray(hosts) &&
@@ -68,7 +120,7 @@ function isPlacement(value: unknown): value is Placement {
         isRecord(provider) && typeof provider.provider === "string" && typeof provider.host === "string" && typeof provider.cpus === "number"));
 }
 
-export function isOutcome(value: unknown): value is JobOutcome {
+export function isOutcome(value: unknown): value is LegacyOutcome {
   if (!isRecord(value)) return false;
   const { exitCode, command, args, stdout, stderr, signal, placement, timing } = value;
   return (exitCode === null || typeof exitCode === "number") && optionalString(command) && optionalString(stdout) && optionalString(stderr) &&
@@ -78,6 +130,6 @@ export function isOutcome(value: unknown): value is JobOutcome {
       optionalNumber(timing.bootMs) && optionalNumber(timing.stopMs));
 }
 
-export function isEvent(value: unknown): value is JobEvent {
+export function isEvent(value: unknown): value is LegacyEvent {
   return isRecord(value) && typeof value.type === "string";
 }

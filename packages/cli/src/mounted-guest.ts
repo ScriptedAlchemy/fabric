@@ -2,7 +2,7 @@ import { guestProbe, parseGuestProbe } from "@fabric/guest/kernel-info";
 import { openSharedFilesystem } from "@fabric/client/filesystem-client";
 import { memberFetch } from "@fabric/client/file-grants";
 import { parseMountGrant } from "@fabric/contract";
-import type { Job } from "@fabric/provider/contract-pending";
+import type { ComputeJob } from "@fabric/provider/provider-http";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 
 interface MountableGuest {
@@ -21,7 +21,7 @@ interface Bootable {
   boot(kernel: Uint8Array | WebAssembly.Module, options: { cpus?: number; memoryMiB?: number; signal?: AbortSignal }): Promise<MountableGuest>;
 }
 
-export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | WebAssembly.Module, key: IdentityKey, job: Job & { cpus: number },
+export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | WebAssembly.Module, key: IdentityKey, job: ComputeJob & { cpus: number },
   { signal, onEvent }: { signal: AbortSignal; onEvent(event: { type: string }): void }) {
   const mounts = job.mounts ?? [];
   signal.throwIfAborted();

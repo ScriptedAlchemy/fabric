@@ -1,6 +1,6 @@
 import asset from "#unkernel-saved-state";
 import { boot, decodeSnapshot } from "./machine.ts";
-import type { BootOptions } from "./contract-pending.ts";
+import type { BootOptions } from "./boot-options.ts";
 import { readAsset } from "#unkernel-fabric";
 
 export async function load() {

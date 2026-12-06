@@ -10,12 +10,44 @@ import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import { checkHostCount } from "./job-options.ts";
 import { qemuArguments } from "./linux-image.ts";
-import type { LocalImage } from "./linux-image.ts";
-import type { Hypervisor, JobEvent, NativeJobOutcome, NativeProbe } from "./contract-pending.ts";
+import type { Hypervisor, LocalImage } from "./linux-image.ts";
+import type { GuestEvent, LocalPlacement, RunTiming } from "./run.ts";
 import type { Duplex, Writable } from "node:stream";
 import { field, isRecord } from "./wire.ts";
 
 type JobBytes = string | Uint8Array;
+
+export interface NativeJobReceipt {
+  kernel: string;
+  architecture: string;
+  userMs: number;
+  systemMs: number;
+  maxRssKiB: number | undefined;
+}
+
+export interface NativeJobOutcome {
+  command: string | Uint8Array;
+  args: readonly (string | Uint8Array)[];
+  backend: "native-vm";
+  hypervisor: Hypervisor;
+  imageDigest: string;
+  bootMs: number | undefined;
+  runMs: number;
+  exitCode: number | null;
+  signal: string | null;
+  signalNumber: number | undefined;
+  stdout: Buffer;
+  stderr: Buffer;
+  stdoutTruncated: boolean;
+  stderrTruncated: boolean;
+  placement: LocalPlacement;
+  timing: RunTiming;
+  receipt: NativeJobReceipt;
+}
+
+export type NativeProbe =
+  | { available: false; reason: string }
+  | { available: true; hypervisor: Hypervisor; executable: string; imageDir: string; kernel: string; imageDigest: string };
 
 interface ProbeOptions {
   imageDir?: string;
@@ -59,7 +91,7 @@ export interface NativeJobOptions extends ProbeOptions, PayloadOptions {
   onStdout?: (data: Buffer) => void;
   onStderr?: (data: Buffer) => void;
   onConsole?: (data: Buffer) => void;
-  onEvent?: (event: JobEvent) => void;
+  onEvent?: (event: GuestEvent) => void;
   hosts?: 1 | "auto";
 }
 

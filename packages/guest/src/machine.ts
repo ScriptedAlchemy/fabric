@@ -3,7 +3,9 @@ import * as host from "#unkernel-fabric";
 import { runCommand } from "./run.ts";
 import { isRecord } from "./wire.ts";
 import type { KernelHandle, KernelSource } from "unkernel";
-import type { BootOptions, CpuOnlineResult, JobOptions } from "./contract-pending.ts";
+import type { BootOptions } from "./boot-options.ts";
+import type { CpuOnlineResult } from "./cpu-online.ts";
+import type { GuestRunOptions } from "./run.ts";
 
 export const { FabricUnavailableError, runLinuxImage, probeNativeJob, runNativeJob } = host;
 export { encodeSnapshot, decodeSnapshot } from "unkernel";
@@ -54,7 +56,7 @@ export async function boot(kernelOrOptions?: KernelSource | BootOptions, options
 }
 
 /** Run one command in a local guest that is stopped afterwards. */
-export async function run(command: string, args?: readonly string[], options?: JobOptions) {
+export async function run(command: string, args?: readonly string[], options?: GuestRunOptions) {
   checkLocalOptions(options);
   return runCommand(boot, host.hostName, command, args, options);
 }

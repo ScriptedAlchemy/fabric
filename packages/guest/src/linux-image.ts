@@ -9,7 +9,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import { resolveNative } from "./native.ts";
-import type { Hypervisor } from "./contract-pending.ts";
+import type { NativeVmBackend } from "@fabric/contract";
+
+export type Hypervisor = NativeVmBackend["hypervisor"];
 import { field } from "./wire.ts";
 
 type ImageSource = string | URL | Uint8Array | ArrayBuffer;

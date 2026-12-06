@@ -5,7 +5,8 @@ import { checkRunOptions } from "./job-options.ts";
 import { selectProviders } from "./select-providers.ts";
 import type { ModuleFederation, ModuleFederationRuntimePlugin } from "@module-federation/runtime";
 import type { ComputeClient, ProviderRunOptions } from "./connect.ts";
-import type { ProviderAdvert, JobOptions } from "./contract-pending.ts";
+import type { JobOptions } from "./connect.ts";
+import type { ProviderAdvert } from "./wire.ts";
 import { field } from "./wire.ts";
 
 export interface ComputePoolOptions {

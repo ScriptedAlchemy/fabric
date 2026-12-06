@@ -1,5 +1,6 @@
 import type { CreateKernelOptions, KernelHandle, KernelSource } from "unkernel";
-import type { CpuOnlineResult, PlatformBootOptions } from "./contract-pending.ts";
+import type { PlatformBootOptions } from "./boot-options.ts";
+import type { CpuOnlineResult } from "./cpu-online.ts";
 import { availableParallelism, hostname } from "node:os";
 import { kernelAsset, needsBanks } from "./banked.ts";
 import { createKernel as createSingleMemoryKernel, loadBytes } from "unkernel";

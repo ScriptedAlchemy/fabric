@@ -1,9 +1,15 @@
-import type { Job, ProbeOptions, WorkspaceProvider } from "./contract-pending.ts";
+import type { JobOptions, ProbeOptions, WorkspaceProvider } from "./connect.ts";
+
+export interface BatchJob {
+  command: string;
+  args?: readonly string[];
+  options?: JobOptions;
+}
 import { field } from "./wire.ts";
 import { checkRunOptions } from "./job-options.ts";
 
 /** Schedule independent commands at guest boundaries. A running guest keeps its memory on its provider. */
-export async function runIndependent<Result>(providers: readonly WorkspaceProvider<Result>[], jobs: readonly Job[],
+export async function runIndependent<Result>(providers: readonly WorkspaceProvider<Result>[], jobs: readonly BatchJob[],
   { signal }: ProbeOptions = {}): Promise<PromiseSettledResult<Result>[]> {
   if (!jobs.length) return [];
   const origins = new Set(providers.map(p => new URL(p.url).origin));

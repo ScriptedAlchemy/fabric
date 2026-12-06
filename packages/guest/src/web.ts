@@ -1,5 +1,6 @@
 import type { CreateKernelOptions, KernelHandle, KernelSource } from "unkernel";
-import type { GuestCapabilities, PlatformBootOptions } from "./contract-pending.ts";
+import type { PlatformBootOptions } from "./boot-options.ts";
+import type { GuestCapabilities } from "./capabilities.ts";
 import { kernelAsset, needsBanks } from "./banked.ts";
 import { createKernel as createSingleMemoryKernel } from "unkernel";
 import { FabricUnavailableError } from "./errors.ts";

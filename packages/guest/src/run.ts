@@ -1,8 +1,66 @@
 // One local command lifecycle: boot, observe Linux, execute, report and stop.
 import { guestProbe, kernelCpuLimit, parseGuestProbe } from "./kernel-info.ts";
 
-import type { ExecOptions, ExecResult } from "unkernel";
-import type { BootOptions, JobOptions, JobOutcome, LocalPlacement } from "./contract-pending.ts";
+import type { ExecOptions, ExecResult, KernelSource } from "unkernel";
+import type { BootOptions } from "./boot-options.ts";
+
+export interface GuestRunOptions {
+  cpus?: number | undefined;
+  onlineCpus?: number | undefined;
+  memoryMiB?: number | undefined;
+  kernel?: KernelSource | undefined;
+  input?: string | Uint8Array | undefined;
+  env?: Record<string, string> | string[] | undefined;
+  cwd?: string | undefined;
+  user?: string | number | undefined;
+  signal?: AbortSignal | undefined;
+  onEvent?: (event: GuestEvent) => void;
+}
+
+/** Progress from a local run: `boot`, `exec`, `stop` and the native VM's phases. */
+export interface GuestEvent {
+  type: string;
+  [field: string]: unknown;
+}
+
+export interface LocalPlacement {
+  mode: "local";
+  memoryMiB: number | undefined;
+  transport?: { kind: "none"; reason: "one host" };
+  hosts: { name: string; role: "local"; cpus: [number, number] }[];
+  guest: {
+    requestedCpus: number | "available";
+    requestedOnlineCpus?: number;
+    online?: string | undefined;
+    onlineCpus?: number | undefined;
+    present?: string | undefined;
+    presentCpus?: number;
+    reservedCpus?: number | undefined;
+    kernelCpuLimit?: number | undefined;
+    memoryMiB: number | undefined;
+    linuxMemTotalMiB?: number | undefined;
+    reservedMiB?: number;
+    limitedBy?: string;
+  };
+}
+
+export interface RunTiming {
+  bootMs: number | undefined;
+  execMs: number;
+  stopMs: number;
+  totalMs: number;
+}
+
+export interface GuestRunOutcome {
+  command: string;
+  args: readonly string[];
+  exitCode: number | null;
+  signal: number | null;
+  stdout: string;
+  stderr: string;
+  placement: LocalPlacement;
+  timing: RunTiming;
+}
 
 type TextExecOptions = Omit<ExecOptions, "encoding">;
 
@@ -47,7 +105,7 @@ export function placement(vm: Pick<RunGuest, "memoryMiB" | "stats">, { hostName,
 
 /** Boot one local guest for one command and stop it on every exit path. */
 export async function runCommand(boot: (options: BootOptions) => Promise<RunGuest>, hostName: string, command: string,
-  args: readonly string[] = [], options: JobOptions = {}): Promise<JobOutcome> {
+  args: readonly string[] = [], options: GuestRunOptions = {}): Promise<GuestRunOutcome> {
   if (typeof command !== "string" || !command) throw new TypeError("run() needs a command");
   if (!Array.isArray(args) || !args.every(arg => typeof arg === "string")) throw new TypeError("run() arguments must be strings");
   const { cpus, onlineCpus, memoryMiB, kernel, input, env, cwd, user, signal, onEvent = () => {} } = options;
