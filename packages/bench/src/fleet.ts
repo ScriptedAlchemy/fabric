@@ -39,6 +39,7 @@ export function fleetBenchmark(single: string, where: string, command: string): 
     method: [
       command,
       `one pins every job to ${single}; all queues the same jobs on the benchmark's enrolled providers. Makespan includes placement, admission, boot, execution and teardown.`,
+      "Job event offsets record when the client received booted and stopped, measured from the start of fleet scheduling on one clock.",
       "Jobs 1–24 alternate one and two requested vCPUs and cycle through 1, 8 and 24 MiB of zero bytes with a unique job header. Each guest requests 256 MiB RAM.",
       `/bin/sh -ec (arguments are the job number and MiB):\n${script}`,
       "Each digest is compared to a host-computed expected SHA-256. Job digests are combined in submission order and checked across every arm and round.",
@@ -89,15 +90,22 @@ export async function runFleetBenchmark(pool: EnrolledProviderPool, rounds: numb
         return { isolation: "guest", command, where: pinned ? { kind: "provider", id: pinned } : { kind: "any" }, backend: "wasm",
           ...(args !== undefined && { args }), ...(cpus !== undefined && { cpus }), ...(memoryMiB !== undefined && { memoryMiB }), timeoutMs: 120_000 };
       });
+      const events: { bootedMs?: number; stoppedMs?: number }[] = jobs.map(() => ({}));
       const start = performance.now();
-      const outcomes = await pool.schedule(requests, { providers, deadlineMs: 300_000, signal });
+      const outcomes = await pool.schedule(requests, { providers, deadlineMs: 300_000, signal, onEvent(index, event) {
+        const timing = events[index]!;
+        if (event.type === "booted") timing.bootedMs = performance.now() - start;
+        if (event.type === "stopped") timing.stoppedMs = performance.now() - start;
+      } });
       if (jobs.every(job => !job.provider) && outcomes.every(job => job.outcome.status === "done" && job.outcome.exitCode === 0) &&
           new Set(outcomes.map(job => job.provider?.id)).size !== providers.size) {
         throw new Error("The all arm did not use every enrolled provider.");
       }
       const elapsed = performance.now() - start;
-      return outcomes.map(({ provider, outcome, elapsedMs }) => {
-        const target = { provider: provider?.name ?? null, ms: elapsedMs ?? elapsed };
+      return outcomes.map(({ index, provider, outcome, elapsedMs }) => {
+        const { bootedMs, stoppedMs } = events[index]!;
+        const target = { provider: provider?.name ?? null, ms: elapsedMs ?? elapsed,
+          ...(bootedMs !== undefined && stoppedMs !== undefined && { guestEvents: { bootedMs, stoppedMs } }) };
         if (outcome.status === "queued") return { ...target, error: `Queue deadline: ${outcome.reason.map(item => `${item.name}: ${item.why}`).join(", ")}` };
         if (outcome.status === "lost" || outcome.status === "unknown") return { ...target, error: `${outcome.status}: ${outcome.reason}` };
         if (outcome.status === "refused") return { ...target, error: `Refused: ${outcome.reason.kind}` };

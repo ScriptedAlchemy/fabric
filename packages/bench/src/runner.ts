@@ -15,7 +15,7 @@ function finalDigest(output: string): string {
   return line;
 }
 
-function proveJob(measured: Pick<JobRun, "provider" | "backend" | "ms" | "bootMs" | "execMs">,
+function proveJob(measured: Omit<JobRun, "receipt" | "sha256" | "error">,
   result: JobResult, expected?: string): JobRun {
   const { backend, imageSha256, toolchain, exitCode, stdout, stderr } = result;
   if (!isText(backend) || !validKernelImage(backend, imageSha256) || (exitCode !== null && !Number.isInteger(exitCode)) ||

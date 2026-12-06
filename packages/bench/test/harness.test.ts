@@ -312,7 +312,8 @@ test("fleet measures 24 pinned and unpinned jobs with actual providers and expec
       assert.equal(new Set(jobs.map(job => job.expectedSha256)).size, 24);
       return jobs.map((job, index) => {
         const provider = job.provider ?? (index % 2 ? "two" : "one");
-        return { provider, ms: index, result: result({ ...job, provider }, job.expectedSha256 + "\n") };
+        return { provider, ms: index, guestEvents: { bootedMs: index, stoppedMs: index + 10 },
+          result: result({ ...job, provider }, job.expectedSha256 + "\n") };
       });
     },
   };
@@ -323,9 +324,15 @@ test("fleet measures 24 pinned and unpinned jobs with actual providers and expec
     const [phase] = run.phases;
     assert.ok(phase);
     assert.deepEqual(new Set(phase.jobs.map(job => job.provider)), new Set(run.arm === "one" ? ["one"] : ["one", "two"]));
+    assert.deepEqual(phase.jobs[0]?.guestEvents, { bootedMs: 0, stoppedMs: 10 });
   }
   assert.match(formatFleetReport(record), /LOCAL-SOCKET MEASUREMENT/);
   assert.deepEqual(validateRecord(record), []);
+  const reversed = structuredClone(record);
+  const first = reversed.runs[0];
+  assert.ok(first?.status === "passed" && first.phases[0]?.jobs[0]?.guestEvents);
+  Object.assign(first.phases[0].jobs[0].guestEvents, { bootedMs: 20 });
+  assert.match(validateRecord(reversed).join("\n"), /timing/);
   const wrong = await runBenchmark(benchmark, { ...fleet, async runFleet(jobs) {
     const runs = await fleet.runFleet!(jobs);
     return runs.map((job, index) => index === 2 ? { provider: job.provider, ms: job.ms, result: result({ ...jobs[index]!, provider: "one" }) } : job);

@@ -26,10 +26,14 @@ export function isProvider(value: unknown): value is Provider {
     (busiest === undefined || (array(busiest) && busiest.every(isText)));
 }
 
+function isGuestEvents(value: unknown): value is NonNullable<JobRun["guestEvents"]> {
+  return object(value) && ms(value.bootedMs) && ms(value.stoppedMs) && value.bootedMs <= value.stoppedMs;
+}
+
 function isJobRun(value: unknown): value is JobRun {
   if (!object(value) || !(isText(value.provider) || value.provider === null) || !isText(value.backend) || !ms(value.ms) ||
       !optional(value.bootMs, ms) || !optional(value.execMs, ms) || !optional(value.sha256, isWorkDigest) ||
-      !optional(value.error, isText)) return false;
+      !optional(value.guestEvents, isGuestEvents) || !optional(value.error, isText)) return false;
   const { receipt, error, sha256 } = value;
   if (receipt === undefined) return error !== undefined && sha256 === undefined;
   if (value.provider === null || !object(receipt) || !isText(receipt.backend) || !validKernelImage(receipt.backend, receipt.imageSha256) ||

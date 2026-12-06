@@ -90,6 +90,8 @@ interface JobTiming {
   readonly ms: number;
   readonly bootMs?: number;
   readonly execMs?: number;
+  /** Milliseconds since fleet scheduling began, measured at the client. */
+  readonly guestEvents?: { readonly bootedMs: number; readonly stoppedMs: number };
 }
 
 export interface JobRun extends JobTiming {
