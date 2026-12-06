@@ -22,7 +22,7 @@
     "unkernel": "0.3.0-261130-3ef745b"
   },
   "devDependencies": {
-    "@module-federation/enhanced": "2.9.5",
+    "@module-federation/enhanced": "2.9.7",
     "@module-federation/rsbuild-plugin": "2.9.5",
     "@rsbuild/core": "2.3.7",
     "playwright": "1.65.2"
