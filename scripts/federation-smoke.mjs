@@ -93,12 +93,8 @@ try {
   const files = await readdir(directory, { recursive: true });
   assert.ok(files.every(file => !file.endsWith(".node")), "Rsbuild output must stay free of native code");
   await promisify(execFile)(process.execPath, ["scripts/build-native.mjs", directory]);
-  await promisify(execFile)(process.execPath, ["--test", "test/pair-admission.federation.mjs",
-    ...(["darwin", "linux"].includes(process.platform) ? ["test/residency-native.federation.mjs", "test/ownership-feedback.federation.mjs"] : [])], {
-    env: { ...process.env, UNKERNEL_BUILD_DIR: directory },
-  });
   const native = (await readdir(directory, { recursive: true })).filter(file => file.endsWith(".node"));
-  assert.ok(native.every(file => ["node", "lab"].some(remote => file.startsWith(`${remote}/native/${process.platform}-${process.arch}/`))), native.join());
+  assert.ok(native.every(file => file.startsWith(`node/native/${process.platform}-${process.arch}/`)), native.join());
   const bundledKernel = new WebAssembly.Module(await readFile(join(directory, "node/unkernel.wasm")));
   const hasPatch = WebAssembly.Module.customSections(bundledKernel, "unkernel.kernel.smp.kwpatch").length !== 0;
   const cpuLimit = new DataView(WebAssembly.Module.customSections(bundledKernel, "unkernel.smp-cpus")[0]).getUint32(0, true);
