@@ -1,0 +1,251 @@
+{
+  "schema": 2,
+  "mode": "mount",
+  "startedAt": "2026-12-06T06:13:45.212Z",
+  "scope": "Write then read a 1 MiB file through one mounted export, with the guest digest and the exporting host digest compared, over HTTPS between two providers on 1 host. This is a local-socket measurement, not a hardware result.",
+  "method": [
+    "fabric bench mount --across --local-providers 2 --rounds 3",
+    "guest-here runs the guest on fleet-1, which also serves the export. guest-elsewhere serves the export on fleet-1 and runs the guest on fleet-2.",
+    "Each job receives its own mount grant for that provider. Wall time includes grant issuance, guest boot, the write, the read, and the host digest check.",
+    "/bin/sh -ec:\ndd if=/dev/zero of=/work/payload bs=1024 count=1024 2>/dev/null\nsum=$(sha256sum /work/payload)\nprintf '%s\\n' \"${sum%% *}\"",
+    "The guest prints the SHA-256 of /work/payload. The exporting host hashes the same new file and requires the same digest, 30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58.",
+    "Arm order: guest-here, guest-elsewhere, guest-elsewhere, guest-here, guest-here, guest-elsewhere"
+  ],
+  "doesNotShow": [
+    "Concurrent writers.",
+    "File lock behaviour. Locks stay local to each guest.",
+    "Many small files.",
+    "A 256 MiB transfer. This run copies 1 MiB of zeros."
+  ],
+  "network": "local-socket",
+  "providers": [
+    {
+      "name": "fleet-1",
+      "identity": {
+        "platform": "darwin",
+        "architecture": "arm64",
+        "hardwareModel": "Mac13,2 (Apple M1 Ultra)",
+        "cores": 20,
+        "id": "05b5c96c1afce21e5fc6405e8dd208ee26c5fb61ca474fddd6cdf8526270b457"
+      },
+      "load": {
+        "loadAverage": [
+          10.88330078125,
+          13.14111328125,
+          16.69970703125
+        ]
+      },
+      "backends": [
+        "wasm"
+      ]
+    },
+    {
+      "name": "fleet-2",
+      "identity": {
+        "platform": "darwin",
+        "architecture": "arm64",
+        "hardwareModel": "Mac13,2 (Apple M1 Ultra)",
+        "cores": 20,
+        "id": "05b5c96c1afce21e5fc6405e8dd208ee26c5fb61ca474fddd6cdf8526270b457"
+      },
+      "load": {
+        "loadAverage": [
+          10.88330078125,
+          13.14111328125,
+          16.69970703125
+        ]
+      },
+      "backends": [
+        "wasm"
+      ]
+    }
+  ],
+  "kernels": [
+    "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324"
+  ],
+  "rounds": 3,
+  "arms": [
+    "guest-here",
+    "guest-elsewhere"
+  ],
+  "runs": [
+    {
+      "round": 1,
+      "arm": "guest-here",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "write-then-read-1-mib",
+          "ms": 3240.4967500000002,
+          "jobs": [
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 3239.4681250000003,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+            }
+          ],
+          "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "arm": "guest-elsewhere",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "write-then-read-1-mib",
+          "ms": 3846.8652079999993,
+          "jobs": [
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 3846.8045409999995,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+            }
+          ],
+          "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "guest-elsewhere",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "write-then-read-1-mib",
+          "ms": 3254.4193749999995,
+          "jobs": [
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 3254.398041999999,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+            }
+          ],
+          "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "guest-here",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "write-then-read-1-mib",
+          "ms": 4102.827667000001,
+          "jobs": [
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 4102.779667000001,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+            }
+          ],
+          "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "guest-here",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "write-then-read-1-mib",
+          "ms": 3518.4185829999988,
+          "jobs": [
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 3518.3935420000016,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+            }
+          ],
+          "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "guest-elsewhere",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "write-then-read-1-mib",
+          "ms": 3330.197959000001,
+          "jobs": [
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 3330.1765000000014,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+            }
+          ],
+          "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+        }
+      ]
+    }
+  ],
+  "summary": [
+    {
+      "arm": "guest-here",
+      "work": "write-then-read-1-mib",
+      "ms": {
+        "values": [
+          3240.4967500000002,
+          4102.827667000001,
+          3518.4185829999988
+        ],
+        "count": 3,
+        "medianMs": 3518.4185829999988
+      }
+    },
+    {
+      "arm": "guest-elsewhere",
+      "work": "write-then-read-1-mib",
+      "ms": {
+        "values": [
+          3846.8652079999993,
+          3254.4193749999995,
+          3330.197959000001
+        ],
+        "count": 3,
+        "medianMs": 3330.197959000001
+      }
+    }
+  ]
+}

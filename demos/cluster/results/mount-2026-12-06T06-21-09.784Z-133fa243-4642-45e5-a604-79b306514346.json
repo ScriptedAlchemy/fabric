@@ -1,0 +1,251 @@
+{
+  "schema": 2,
+  "mode": "mount",
+  "startedAt": "2026-12-06T06:21:09.784Z",
+  "scope": "Write then read a 1 MiB file through one mounted export, with the guest digest and the exporting host digest compared, on 2 distinct hosts over HTTPS.",
+  "method": [
+    "fabric bench mount --across --rounds 3",
+    "guest-here runs the guest on spark-a, which also serves the export. guest-elsewhere serves the export on spark-a and runs the guest on spark-b.",
+    "Each job receives its own mount grant for that provider. Wall time includes grant issuance, guest boot, the write, the read, and the host digest check.",
+    "/bin/sh -ec:\ndd if=/dev/zero of=/work/payload bs=1024 count=1024 2>/dev/null\nsum=$(sha256sum /work/payload)\nprintf '%s\\n' \"${sum%% *}\"",
+    "The guest prints the SHA-256 of /work/payload. The exporting host hashes the same new file and requires the same digest, 30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58.",
+    "Arm order: guest-here, guest-elsewhere, guest-elsewhere, guest-here, guest-here, guest-elsewhere"
+  ],
+  "doesNotShow": [
+    "Concurrent writers.",
+    "File lock behaviour. Locks stay local to each guest.",
+    "Many small files.",
+    "A 256 MiB transfer. This run copies 1 MiB of zeros."
+  ],
+  "network": "hardware",
+  "providers": [
+    {
+      "name": "spark-a",
+      "identity": {
+        "platform": "linux",
+        "architecture": "arm64",
+        "hardwareModel": "GX10",
+        "cores": 20,
+        "id": "7fdb5b9d35319ae8fd17ef6112d0bf22e2f6fbd8ed90bda4f9b0637f0fa53634"
+      },
+      "load": {
+        "loadAverage": [
+          1.98,
+          1.79,
+          1.33
+        ]
+      },
+      "backends": [
+        "wasm"
+      ]
+    },
+    {
+      "name": "spark-b",
+      "identity": {
+        "platform": "linux",
+        "architecture": "arm64",
+        "hardwareModel": "GX10",
+        "cores": 20,
+        "id": "310bfd93fa858b2420119c4cd5edd4d4f12b06608e2b6c14ff17cd3c149c6ac4"
+      },
+      "load": {
+        "loadAverage": [
+          0.22,
+          0.24,
+          0.41
+        ]
+      },
+      "backends": [
+        "wasm"
+      ]
+    }
+  ],
+  "kernels": [
+    "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324"
+  ],
+  "rounds": 3,
+  "arms": [
+    "guest-here",
+    "guest-elsewhere"
+  ],
+  "runs": [
+    {
+      "round": 1,
+      "arm": "guest-here",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "write-then-read-1-mib",
+          "ms": 2198.87359,
+          "jobs": [
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 2198.703446,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+            }
+          ],
+          "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "arm": "guest-elsewhere",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "write-then-read-1-mib",
+          "ms": 3677.5710740000004,
+          "jobs": [
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 3677.473042,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+            }
+          ],
+          "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "guest-elsewhere",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "write-then-read-1-mib",
+          "ms": 3458.1164089999993,
+          "jobs": [
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 3458.0290810000006,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+            }
+          ],
+          "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "guest-here",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "write-then-read-1-mib",
+          "ms": 2013.3747930000009,
+          "jobs": [
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 2013.2907769999983,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+            }
+          ],
+          "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "guest-here",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "write-then-read-1-mib",
+          "ms": 1944.274018,
+          "jobs": [
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 1944.243489999999,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+            }
+          ],
+          "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "guest-elsewhere",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "write-then-read-1-mib",
+          "ms": 3735.030149,
+          "jobs": [
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 3735.0013010000002,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+            }
+          ],
+          "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+        }
+      ]
+    }
+  ],
+  "summary": [
+    {
+      "arm": "guest-here",
+      "work": "write-then-read-1-mib",
+      "ms": {
+        "values": [
+          2198.87359,
+          2013.3747930000009,
+          1944.274018
+        ],
+        "count": 3,
+        "medianMs": 2013.3747930000009
+      }
+    },
+    {
+      "arm": "guest-elsewhere",
+      "work": "write-then-read-1-mib",
+      "ms": {
+        "values": [
+          3677.5710740000004,
+          3458.1164089999993,
+          3735.030149
+        ],
+        "count": 3,
+        "medianMs": 3677.5710740000004
+      }
+    }
+  ]
+}

@@ -9,7 +9,9 @@ import { TLSSocket } from "node:tls";
 import type { JobScope } from "@fabric/contract/membership";
 import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
-import { captureOutput, parseJobId, parseJobJson, parseProviderId, parseReceipt } from "@fabric/contract";
+import { captureOutput, parseJobId, parseJobJson, parseMountGrant, parseProviderId, parseReceipt } from "@fabric/contract";
+import type { Mount } from "@fabric/contract";
+import { membershipWire } from "@fabric/contract/membership";
 import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
 import { checkHostCount } from "@fabric/guest/job-options";
 import type { Job, JobContext, JobError, JobEvent, JobOutcome, PlacementDecision, ProviderCapabilities, ProviderLimits } from "./contract-pending.ts";
@@ -44,6 +46,7 @@ export type ComputeServerOptions = ComputeAccess & {
   origin?: string | undefined;
   workspaceStream?: WorkspaceStream;
   guestBackend?: GuestReceipt["backend"];
+  files?: { route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean> };
 }
 
 const jobFields = ["cpus", "memoryMiB", "input", "env", "cwd", "user"];
@@ -100,6 +103,28 @@ function parseJson(body: Buffer): unknown {
 
 const bad = (message: string) => new RequestError(400, { name: "BadRequest", message });
 
+function requestHeader(value: string | string[] | undefined) {
+  if (typeof value === "string") return value;
+  if (value?.length === 1 && value[0]) return value[0];
+  return undefined;
+}
+
+function grantedMounts(header: string | undefined, mounts: readonly Mount[], job: JobId) {
+  if (!header) throw bad("A guest mount needs a grant from the exporting provider");
+  let parsed: unknown;
+  try { parsed = membershipWire.document(new TextEncoder().encode(header)); }
+  catch { throw bad("The mount grant header is not a JSON list"); }
+  if (!Array.isArray(parsed) || parsed.length !== mounts.length) throw bad("Each guest mount needs its own grant");
+  return mounts.map((mount, index) => {
+    const grant = parseMountGrant(parsed[index]);
+    if (!grant.ok) throw bad(`${grant.error.path}: ${grant.error.message}`);
+    if (grant.value.export !== mount.export || grant.value.mode !== mount.mode || grant.value.job !== job) {
+      throw bad("The mount grant does not match this guest job");
+    }
+    return { at: mount.at, mode: mount.mode, grant: grant.value };
+  });
+}
+
 function isEnvironment(value: unknown): value is Job["env"] {
   return value !== null && typeof value === "object" && Object.values(value).every(item => typeof item === "string");
 }
@@ -134,7 +159,7 @@ export function validateJob(body: unknown, limits: Pick<ProviderLimits, "maxMemo
 const failure = (status: number, name: string, message: string) => new RequestError(status, { name, message });
 
 export function createComputeServer({ token, membership, startJob, capabilities, limits, allowOrigins = [], tls, log = () => {},
-  host = {}, origin, workspaceStream, guestBackend }: ComputeServerOptions) {
+  host = {}, origin, workspaceStream, guestBackend, files }: ComputeServerOptions) {
   if (membership ? !tls || token !== undefined : typeof token !== "string" || token.length < 16) {
     throw new TypeError("An enrolled provider needs TLS. A legacy provider needs a bearer token of at least 16 characters");
   }
@@ -187,6 +212,7 @@ export function createComputeServer({ token, membership, startJob, capabilities,
     cors(request, response);
     if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
     const { pathname } = new URL(String(request.url), "http://provider");
+    if (files && await files.route(request, response, pathname)) return;
     if (membership && await membership.route(request, response, pathname)) return;
     const supplied = digest(String(request.headers.authorization ?? ""));
     if (expected && !timingSafeEqual(supplied, expected)) {
@@ -263,12 +289,13 @@ export function createComputeServer({ token, membership, startJob, capabilities,
           throw bad("Guest placement does not match the receiving provider");
         }
         if (job.backend && job.backend !== guest.backend.kind) throw bad(`This provider runs ${guest.backend.kind} guests`);
-        if (job.mounts?.length) throw bad("This provider does not mount exports for guest jobs");
-        const request = validateJob({ command: job.command, args: job.args, cpus: job.cpus, memoryMiB: job.memoryMiB,
+        const grants = request.headers["x-fabric-mount-grants"];
+        const requestJob = validateJob({ command: job.command, args: job.args, cpus: job.cpus, memoryMiB: job.memoryMiB,
           env: job.env, input: job.input, cwd: job.cwd, user: job.user }, { ...config, maxCpus: usableCores });
+        const mounts = job.mounts?.length ? grantedMounts(requestHeader(grants), job.mounts, guest.id) : undefined;
         return async (cpus, context, send) => {
           send({ type: "accepted", job: guest.id, provider: guest.provider });
-          const result = await startJob({ ...request, cpus }, { ...context, onEvent: event => {
+          const result = await startJob({ ...requestJob, cpus, ...(mounts && { mounts }) }, { ...context, onEvent: event => {
             if (event.type === "booted") send({ type: "booted", backend: guest.backend });
           } });
           const observed = result.placement?.guest;

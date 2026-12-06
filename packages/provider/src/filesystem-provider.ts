@@ -139,6 +139,10 @@ function digest(value: string) {
   return createHash("sha256").update(value).digest();
 }
 
+export function filesystemAccessError(status: number, message: string) {
+  return Object.assign(new Error(message), { status, code: "EACCES" });
+}
+
 export async function createFilesystemServer({ root, token, access, allowOrigins = [], tls }: FilesystemServerOptions) {
   if (!access && (typeof token !== "string" || token.length < 16)) throw new TypeError("A filesystem provider needs a bearer token of at least 16 characters");
   if (typeof root !== "string" || !isAbsolute(root)) throw new TypeError("A filesystem provider needs an absolute directory");
@@ -347,9 +351,13 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
     } catch (error) {
       const errno = field(error, "code");
       const code = typeof errno === "string" && /^E[A-Z0-9]+$/.test(errno) ? errno : "EIO";
-      const status = error instanceof RequestError ? error.status : 500;
+      const declared = field(error, "status");
+      const status = error instanceof RequestError ? error.status : typeof declared === "number" ? declared : 500;
       if (status === 413) response.setHeader("connection", "close");
-      json(response, status, { error: { code, message: error instanceof RequestError ? error.message : code } });
+      const message = error instanceof RequestError || typeof declared === "number"
+        ? error instanceof Error ? error.message : code
+        : code;
+      json(response, status, { error: { code, message } });
     }
   }
 
@@ -367,5 +375,9 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
     clearInterval(timer);
     for (const handle of handles.keys()) void closeFile(handle).catch(() => {});
   });
-  return server;
+  return Object.assign(server, {
+    handleRequest(request: IncomingMessage, response: ServerResponse) {
+      return handle(request, response);
+    },
+  });
 }

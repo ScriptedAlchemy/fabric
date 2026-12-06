@@ -1,10 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { parseFleetJobJson } from "@fabric/contract";
-import type { GuestJob } from "@fabric/contract";
+import type { GuestJob, Mount } from "@fabric/contract";
+import { membershipWire } from "@fabric/contract/membership";
 import type { ScheduledJob } from "@fabric/client/provider-pool";
 import { enrolledPool } from "./membership.ts";
 import type { Command } from "./local.ts";
+import { processMountRefusal } from "./share.ts";
 import { UsageError } from "./usage.ts";
 
 const fleetGuest = (command: string, args: readonly string[]): GuestJob => ({ isolation: "guest", where: { kind: "any" }, command, args });
@@ -14,11 +16,17 @@ function jobsFromFile(text: string) {
     const line = source.trim();
     if (!line || line.startsWith("#")) return [];
     if (!line.startsWith("{")) return [fleetGuest("/bin/sh", ["-c", source])];
+    let document: unknown;
+    try { document = membershipWire.document(new TextEncoder().encode(line)); }
+    catch { document = undefined; }
+    if (document !== null && typeof document === "object" && "mounts" in document && Array.isArray(document.mounts) && document.mounts.length > 0 &&
+      ("isolation" in document && document.isolation === "process" ||
+        "where" in document && document.where !== null && typeof document.where === "object" && "kind" in document.where && document.where.kind === "workspace")) {
+      throw new UsageError(`Batch line ${index + 1}: ${processMountRefusal}`);
+    }
     const job = parseFleetJobJson(line);
     if (!job.ok) throw new UsageError(`Batch line ${index + 1} ${job.error.path}. ${job.error.message}`);
-    if (job.value.mounts?.length || (job.value.memoryMiB ?? 64) < 64) {
-      throw new UsageError(`Batch line ${index + 1} needs at least 64 MiB of RAM and no mounts.`);
-    }
+    if ((job.value.memoryMiB ?? 64) < 64) throw new UsageError(`Batch line ${index + 1} needs at least 64 MiB of RAM.`);
     return [job.value];
   });
 }
@@ -40,7 +48,9 @@ function describe({ outcome }: ScheduledJob): string {
     case "queued": return `queued · ${outcome.reason.map(item => `${item.name} (${item.state}): ${item.why}`).join(" · ")}`;
     case "lost":
     case "unknown": return `${outcome.status} · ${outcome.reason}`;
-    case "refused": return `refused · ${outcome.reason.kind}`;
+    case "refused": return outcome.reason.kind === "mount-denied"
+      ? `refused · mount-denied · ${outcome.reason.why}`
+      : `refused · ${outcome.reason.kind}`;
   }
 }
 
@@ -82,9 +92,10 @@ export async function batchCommand(args: string[], signal: AbortSignal) {
 }
 
 export async function runFleet(command: Command, signal: AbortSignal, stdout: (chunk: Uint8Array) => void,
-  stderr: (chunk: Uint8Array) => void, report: (line: string) => void) {
+  stderr: (chunk: Uint8Array) => void, report: (line: string) => void, mounts?: readonly Mount[]) {
   const pool = await enrolledPool();
-  const [job] = await pool.schedule([fleetGuest(command[0], command.slice(1))], { signal });
+  const guest = fleetGuest(command[0], command.slice(1));
+  const [job] = await pool.schedule([mounts?.length ? { ...guest, mounts } : guest], { signal });
   if (!job) throw new Error("The scheduler returned no outcome.");
   const { outcome } = job;
   if (outcome.status === "done" || outcome.status === "killed") {

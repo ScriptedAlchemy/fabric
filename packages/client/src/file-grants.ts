@@ -1,0 +1,68 @@
+import { parseExportName, parseMountGrant } from "@fabric/contract";
+import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
+import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
+import type { ProviderAddress } from "@fabric/contract/membership";
+import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
+import type { IdentityKey } from "@fabric/contract/membership-tls";
+
+const filesystemBody = 256 * 1024;
+
+function headerRecord(headers: HeadersInit | undefined) {
+  if (headers === undefined) return {};
+  if (headers instanceof Headers || Array.isArray(headers)) return Object.fromEntries(new Headers(headers));
+  return headers;
+}
+
+function refusal(document: unknown, status: number | undefined) {
+  const error = document !== null && typeof document === "object" && "error" in document ? document.error : undefined;
+  return new Error(typeof error === "string" ? error : `The exporter answered HTTP ${status ?? 0}`);
+}
+
+export async function listFileExports(target: ProviderAddress, key: IdentityKey) {
+  const response = await pinnedRequest(target, "/v1/files/exports", {}, key);
+  const document = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
+  if (response.statusCode !== 200) throw refusal(document, response.statusCode);
+  if (document === null || typeof document !== "object" || !("exports" in document) || !Array.isArray(document.exports)) {
+    throw new Error("The exporter returned an unreadable export list");
+  }
+  return document.exports.flatMap(item => {
+    if (item === null || typeof item !== "object" || !("name" in item) || !("mode" in item)) return [];
+    const name = parseExportName(item.name);
+    if (!name.ok || (item.mode !== "ro" && item.mode !== "rw")) return [];
+    return [{ name: name.value, mode: item.mode }];
+  });
+}
+
+export async function requestFileGrant(target: ProviderAddress, key: IdentityKey, request: {
+  readonly export: ExportName;
+  readonly audience: ProviderId;
+  readonly job: JobId;
+  readonly mode: "ro" | "rw";
+}) {
+  const response = await pinnedRequest(target, "/v1/files/grants", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),
+  }, key);
+  const document = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
+  if (response.statusCode !== 200) throw refusal(document, response.statusCode);
+  const grant = parseMountGrant(document);
+  if (!grant.ok) throw new Error(grant.error.message);
+  return grant.value;
+}
+
+/** Fetch that presents this provider's TLS key to the exporting provider. */
+export function memberFetch(target: ProviderAddress, key: IdentityKey): typeof fetch {
+  return async (input, init) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    const body = init?.body;
+    if (body !== undefined && typeof body !== "string") throw new TypeError("A mount grant fetch sends a JSON string");
+    const response = await pinnedRequest({ id: target.id, url: url.origin }, `${url.pathname}${url.search}`, {
+      method: init?.method, headers: headerRecord(init?.headers), ...(body !== undefined && { body }),
+      signal: init?.signal ?? undefined, idleMs: 45_000,
+    }, key);
+    const bytes = await readMembershipBody(response, filesystemBody);
+    const type = response.headers["content-type"];
+    return new Response(bytes, { status: response.statusCode ?? 500, ...(typeof type === "string" && { headers: { "content-type": type } }) });
+  };
+}
+
+export type { MountGrant };

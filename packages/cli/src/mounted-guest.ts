@@ -1,0 +1,75 @@
+import { guestProbe, parseGuestProbe } from "@fabric/guest/kernel-info";
+import { openSharedFilesystem } from "@fabric/client/filesystem-client";
+import { memberFetch } from "@fabric/client/file-grants";
+import { parseMountGrant } from "@fabric/contract";
+import type { Job } from "@fabric/provider/contract-pending";
+import type { IdentityKey } from "@fabric/contract/membership-tls";
+
+interface MountableGuest {
+  mount(at: string, filesystem: object, options?: { readOnly?: boolean }): Promise<unknown>;
+  exec(file: string, args: readonly string[], options?: {
+    signal?: AbortSignal;
+    input?: string | Uint8Array;
+    env?: Record<string, string>;
+    cwd?: string;
+    user?: string | number;
+  }): Promise<{ exitCode: number | null; signal?: NodeJS.Signals | number | null; stdout: string; stderr: string }>;
+  stop(): Promise<unknown>;
+}
+
+interface Bootable {
+  boot(kernel: Uint8Array | WebAssembly.Module, options: { cpus?: number; memoryMiB?: number; signal?: AbortSignal }): Promise<MountableGuest>;
+}
+
+export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | WebAssembly.Module, key: IdentityKey, job: Job & { cpus: number },
+  { signal, onEvent }: { signal: AbortSignal; onEvent(event: { type: string }): void }) {
+  const mounts = job.mounts ?? [];
+  signal.throwIfAborted();
+  const started = performance.now();
+  const vm = await machine.boot(kernel, { cpus: job.cpus, memoryMiB: job.memoryMiB, signal });
+  const opened: { close?(): Promise<void> | void }[] = [];
+  let stopping: Promise<number> | undefined;
+  const stop = () => stopping ??= (async () => {
+    const from = performance.now();
+    await vm.stop();
+    return Math.round(performance.now() - from);
+  })();
+  try {
+    for (const mount of mounts) {
+      const grant = parseMountGrant(mount.grant);
+      if (!grant.ok) throw new Error(grant.error.message);
+      const endpoint = new URL(grant.value.url);
+      const filesystem = openSharedFilesystem(grant.value, {
+        export: grant.value.export, mode: grant.value.mode, job: grant.value.job, exporter: grant.value.exporter,
+        url: grant.value.url, fetch: memberFetch({ id: grant.value.exporter, url: endpoint.origin }, key),
+      });
+      opened.push(filesystem);
+      await vm.mount(mount.at, filesystem, { readOnly: mount.mode === "ro" });
+    }
+    const probe = await vm.exec(...guestProbe, { signal });
+    if (probe.exitCode !== 0) throw new Error(`Could not read the guest CPU and memory: ${probe.stderr}`);
+    const observed = parseGuestProbe(probe.stdout);
+    onEvent({ type: "booted" });
+    const execStarted = performance.now();
+    const input = typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input;
+    const env = Array.isArray(job.env) ? Object.fromEntries(job.env.map(entry => {
+      const separator = entry.indexOf("=");
+      return [entry.slice(0, separator), entry.slice(separator + 1)];
+    })) : job.env;
+    const result = await vm.exec(job.command, job.args, {
+      signal, ...(input !== undefined && { input }), ...(env !== undefined && { env }),
+      ...(job.cwd !== undefined && { cwd: job.cwd }), ...(job.user !== undefined && { user: job.user }),
+    });
+    const execMs = Math.round(performance.now() - execStarted);
+    const stopMs = await stop();
+    return {
+      exitCode: result.exitCode, signal: result.signal ?? null, stdout: result.stdout, stderr: result.stderr,
+      placement: { mode: "local" as const, guest: { onlineCpus: observed.onlineCpus, online: observed.online,
+        ...(observed.linuxMemTotalMiB !== undefined && { linuxMemTotalMiB: observed.linuxMemTotalMiB }) } },
+      timing: { bootMs: Math.round(execStarted - started), execMs, stopMs },
+    };
+  } finally {
+    await stop().catch(() => {});
+    await Promise.all(opened.map(async filesystem => { await filesystem.close?.(); }));
+  }
+}
