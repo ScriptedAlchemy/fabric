@@ -21,6 +21,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | A fleet benchmark proves each job's expected digest and identifies physical hosts independently of provider names or keys. | `packages/bench/test/harness.test.ts` checks the `one` and `all` workload, per-job placement and digest failures, and schema-2 network labeling. |
 | A joined provider admits workspace commands only for locally approved TLS identities backed by current membership. | `test/membership.test.mjs` exercises submission, cancellation and identity matching. |
 | An admitted job can be cancelled by its submitting credential during a seed outage. New admissions still fail closed. | `test/membership.test.mjs` stops the seed during guest and workspace jobs. |
+| An exporting provider always receives grants for its own export. Fleet placement sends a mount job only to a provider that receives grants for every export it mounts, and refuses it before submission when none, or not its pinned provider, does. | `test/share-mount.test.mjs` places unpinned and pinned jobs under `--allow OTHER`, through the pool, `fabric batch` and `fabric run --preset fleet`. |
 | `fabric run` resolves the provider identity before starting a guest. | `packages/cli/test/cli.test.ts` puts the state directory at an unwritable path for both presets. |
 
 Judgment calls, which nothing enforces:

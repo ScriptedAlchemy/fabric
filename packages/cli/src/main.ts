@@ -45,8 +45,9 @@ of 3 or higher to get separate workload stdout, workload stderr, and reports.
 fabric open serves the browser guest on loopback.
 Pass --no-browser to print the URL and leave the server running.
 fabric share exports DIR from the running provider on this machine until interrupted or fabric unshare.
---allow names a recipient provider. Repeat it to name several. --allow-all-members issues grants to any member, including members that join later.
-With neither flag, only this provider receives grants. Membership does not grant file access.
+This provider always receives grants for its own exports. --allow adds a recipient provider. Repeat it to add several.
+--allow-all-members issues grants to any member, including members that join later. Membership does not grant file access.
+fleet places a job with --mount only on a provider that receives grants for every export it mounts.
 --mode is rw unless set to ro. --ttl limits each job grant. The default is 10m, and the maximum is 24h.
 fabric bench local runs the native and Wasm arms on this host.
 fabric bench portable runs the Wasm arm only.
