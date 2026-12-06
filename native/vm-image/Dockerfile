@@ -2,7 +2,7 @@
 # BusyBox from a Debian snapshot, and the agent as init. Every network input
 # is named below with its digest; a mismatch fails the build. The final stage
 # holds only the kernel, the initial RAM filesystem and manifest.json.
-ARG GO_IMAGE=docker.io/library/golang:1.25.5-alpine3.22@sha256:3587db7cc96576822c606d119729370dbf581931c5f43ac6d3fa03ab4ed85a10
+ARG GO_IMAGE=docker.io/library/golang:1.26.4-alpine3.22@sha256:727cfc3c40be55cd1bc9a4a059406b28a059857e3be752aa9d09531e12c20c56
 ARG DEBIAN_IMAGE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 FROM ${GO_IMAGE} AS tools
