@@ -3,7 +3,6 @@ export { CpuOnlineError, onlineCpu } from "./cpu-online.ts";
 export { runCommand } from "./run.ts";
 export { encodeSnapshot, decodeSnapshot } from "unkernel";
 export { int32View, sharedMemoryPlugin } from "./shared-memory.ts";
-export { createOwnershipModel } from "./ownership-model.ts";
 export type { BootOptions, GuestMemory, PlatformBootOptions, UserPageGrant } from "./boot-options.ts";
 export type { GuestCapabilities } from "./capabilities.ts";
 export type { CpuOnlineResult } from "./cpu-online.ts";

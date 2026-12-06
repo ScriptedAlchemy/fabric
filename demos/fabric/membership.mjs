@@ -67,9 +67,10 @@ function checkList(output, expected) {
 }
 
 async function guest(target, token) {
-  const response = await pinnedRequest(target, "/v1/runs", { method: "POST",
+  const response = await pinnedRequest(target, `/v1/guest-jobs/${target.id}/${randomUUID()}`, { method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ command: "printf", args: ["fabric-guest"], cpus: 1, memoryMiB: 256 }),
+    body: JSON.stringify({ isolation: "guest", where: { kind: "provider", id: target.id },
+      command: "printf", args: ["fabric-guest"], cpus: 1, memoryMiB: 256 }),
     signal: AbortSignal.timeout(20_000),
   });
   const text = (await readMembershipBody(response, 65536)).toString();

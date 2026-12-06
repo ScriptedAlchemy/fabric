@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import { parseProviderCapabilities, parseSha256 } from "@fabric/contract";
 import { sampleFleetHost } from "@fabric/bench/fleet";
 import { FabricUnavailableError } from "@fabric/guest";
-import type { ComputeContext, ComputeJob, LegacyOutcome } from "@fabric/provider/provider-http";
+import type { GuestExecutionContext, GuestExecutionJob, GuestExecutionResult } from "@fabric/provider/job-server";
 import { membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire } from "@fabric/contract/membership";
 import type { Enrollment, GrantScope, ProviderAddress } from "@fabric/contract/membership";
 import { httpRequest, membershipReply, MembershipHttpError, readMembershipBody } from "@fabric/contract/membership-tls";
@@ -22,7 +22,7 @@ import { createFileExports } from "@fabric/provider/file-exports";
 import { computeMembership, membershipResponse, requestDocument } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
-import { nativeVmUnsupported } from "@fabric/provider/provider-http";
+import { nativeVmUnsupported } from "@fabric/provider/job-server";
 import { providerMemoryLimits } from "@fabric/provider/memory-budget";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { nodeBuildDir } from "./build-dir.ts";
@@ -108,11 +108,8 @@ async function storedEnrollment(path: string) {
 const schema = (enrollment: Enrollment) => ({ schema: 1, ...enrollment });
 
 /** One admitted guest job in this host's native VM. The provider's signal carries its deadline and cancellation. */
-async function nativeJob(job: ComputeJob & { cpus: number }, { signal, onEvent }: ComputeContext, maxSeconds: number): Promise<LegacyOutcome> {
-  const env = Array.isArray(job.env) ? Object.fromEntries(job.env.map(entry => {
-    const separator = entry.indexOf("=");
-    return [entry.slice(0, separator), entry.slice(separator + 1)];
-  })) : job.env;
+async function nativeJob(job: GuestExecutionJob, { signal, onEvent }: GuestExecutionContext, maxSeconds: number): Promise<GuestExecutionResult> {
+  const env = job.env;
   const result = await nativeGuest([job.command, ...job.args], {
     cpus: job.cpus, memoryMiB: job.memoryMiB, signal, timeoutMs: maxSeconds * 1000,
     // Events name the job's command, not the wrapper that reads what the guest observed first.
@@ -127,7 +124,6 @@ async function nativeJob(job: ComputeJob & { cpus: number }, { signal, onEvent }
   if (!image.ok) throw new Error(`Invalid native image digest. ${image.error.message}`);
   const { observed, timings: { bootMs, execMs, stopMs } } = result;
   return {
-    // Text like the Wasm guest's, which the legacy run endpoint returns as is.
     exitCode: result.exitCode, signal: result.signal, stdout: result.stdout.toString(), stderr: result.stderr.toString(),
     backend: { ...result.backend, nativeLinuxImage: image.value },
     placement: { mode: "local", guest: { onlineCpus: observed.onlineCpus, online: observed.online,
@@ -267,7 +263,7 @@ async function launch({ command, args, home }: Launch) {
     if (!wasmBackend) throw new Error("The enrolled provider needs its Wasm backend");
     // The provider rule: native-vm when this host's probe passed and the job needs nothing only Wasm does, else Wasm.
     // Admission already refused a job pinned to a backend this provider lacks or that native-vm cannot run.
-    const startGuest = async (job: ComputeJob & { cpus: number }, context: ComputeContext): Promise<LegacyOutcome> => {
+    const startGuest = async (job: GuestExecutionJob, context: GuestExecutionContext): Promise<GuestExecutionResult> => {
       let why = nativeVmUnsupported(job) ?? (native.available ? undefined : native.reason);
       if (job.backend !== "wasm" && why === undefined) {
         try { return await nativeJob(job, context, maxSeconds); }

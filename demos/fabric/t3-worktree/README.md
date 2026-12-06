@@ -12,4 +12,4 @@ The cold job clones the complete pinned Git tree and installs the filtered `@t3t
 
 The two upstream Vite+ suites exercise the shipped pstack package and its role manifests. Every run verifies all 60 case names, statuses and counts before printing `T3_OK`. The warm job runs those tests again in the existing worktree. `T3_PHASE` reports milliseconds for cloning, installing, testing and total elapsed time. Give each concurrent job a distinct checkout. These results cover the two named suites only.
 
-The [independent native worktree benchmark](../worktree-trial.md) uses this fixture for whole jobs on one provider per job.
+The [workspace worktree benchmark](../worktree-trial.md) uses this fixture for whole jobs on one provider per job.

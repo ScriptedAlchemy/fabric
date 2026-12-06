@@ -10,12 +10,12 @@ Every workspace package is published. The root `unkernel-runner-lab` package sta
 | --- | --- | --- | --- |
 | `@fabric/contract` | yes | Compiled wire types and parsers | 30 KiB / 153 KiB |
 | `@fabric/guest` | yes | Compiled guest runtime: native VM jobs, kernel info, assets, and the bundled unkernel SDK JavaScript | 932 KiB / 3.1 MiB |
-| `@fabric/client` | yes | Compiled provider clients, pools, batches and remote loading | 42 KiB / 165 KiB |
+| `@fabric/client` | yes | Compiled enrolled fleet and workspace clients, filesystem access, verified releases and remote loading | 42 KiB / 165 KiB |
 | `@fabric/provider` | yes | Compiled job admission, workspace, filesystem and membership servers | 26 KiB / 108 KiB |
 | `@fabric/bench` | yes | Compiled benchmark harness | 26 KiB / 94 KiB |
 | `@fabric/cli` | yes | The `fabric` bin, the Node remote with its Wasm kernels in `remote/node`, and the browser page and web remote in `remote/client` and `remote/web` | 15.4 MiB / 45.0 MiB |
 
-The sizes come from one build of this tree; the kernels set the CLI's size. `remote/node` holds `unkernel.wasm` (12.1 MB), `unkernel-memory64.wasm` (21.0 MB) and `unkernel-smp.wasm.gz` (4.2 MB) from `build/` (built by `scripts/build-kernel.sh`), and the federation chunks (4.8 MB). Installing the six tarballs installs 12 packages, 65.6 MiB in `node_modules`: the six, four `@module-federation` runtime packages, `playwright` and `playwright-core`.
+The sizes are historical measurements from [the build before the retired execution APIs were removed](https://github.com/ScriptedAlchemy/unkernel-runner-lab/tree/4ccae684386f3666dcdfd517134bae037c504693); the release script prints fresh sizes for each pack. In that build, `remote/node` held `unkernel.wasm` (12.1 MB), `unkernel-memory64.wasm` (21.0 MB) and `unkernel-smp.wasm.gz` (4.2 MB) from `build/` (built by `scripts/build-kernel.sh`), and the federation chunks (4.8 MB). Installing the six tarballs installed 12 packages, 65.6 MiB in `node_modules`: the six, four `@module-federation` runtime packages, `playwright` and `playwright-core`.
 
 Reasons:
 

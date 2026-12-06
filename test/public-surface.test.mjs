@@ -19,8 +19,44 @@ function sourceFiles(directory, all = false) {
 function checkExpose(expose, origin) {
   assert.notEqual(expose.path, "./cluster", `${origin} exposes the quarantined cluster runtime`);
   assert.notEqual(expose.path, "./memory", `${origin} exposes host-to-host region lending`);
+  for (const retired of ["./compute", "./provider", "./workspace", "./ownershipModel", "./persistentOwnershipModel"]) {
+    assert.notEqual(expose.path, retired, `${origin} exposes retired ${retired}`);
+  }
   if (expose.file) assert.ok(!inLab(resolve(root, expose.file)), `${origin} exposes ${expose.path} from ${expose.file}`);
 }
+
+test("retired execution APIs and their source modules stay removed", async () => {
+  const client = await import("@fabric/client");
+  for (const name of ["connect", "createComputePool", "runIndependent", "selectProviders", "openWorkspace", "ComputeError", "FabricUnavailableError"]) {
+    assert.equal(Object.hasOwn(client, name), false, `The client still exports ${name}`);
+  }
+  const provider = await import("@fabric/provider");
+  assert.equal(Object.hasOwn(provider, "createComputeServer"), false);
+  assert.equal(typeof provider.createJobServer, "function");
+  assert.equal(typeof client.createWorkspaceClient, "function");
+
+  const retired = {
+    client: ["connect", "batch", "compute-pool", "workspace-session", "select-providers", "job-options", "discovery", "errors"],
+    provider: ["provider-http", "provider"],
+    guest: ["ownership-model", "browser-ownership-model"],
+  };
+  for (const [name, modules] of Object.entries(retired)) {
+    for (const module of modules) {
+      assert.equal(existsSync(resolve(root, "packages", name, "src", `${module}.ts`)), false, `${name}/${module} source still exists`);
+      await assert.rejects(import(`@fabric/${name}/${module}`), { code: "ERR_MODULE_NOT_FOUND" });
+    }
+  }
+  for (const file of ["packages/client/src/exposes/compute-remote.ts", "native/ownership-model.h",
+    "scripts/fabric-serve.mjs", "scripts/fabric-workspace.mjs", "scripts/compute-pool-consumer.mjs",
+    "scripts/compute-pool-smoke.mjs", "scripts/bundle-fabric-memory.mjs", "demos/fabric/discover.mjs",
+    "demos/fabric/worktree-trial.mjs"]) {
+    assert.equal(existsSync(resolve(root, file)), false, `${file} is a retired implementation`);
+  }
+  const kernel = await import("@fabric/guest/kernel-info");
+  for (const name of ["legacyPolicyStride", "fabricMemoryShape", "minimumFabricMemoryMiB", "residencyAbi"]) {
+    assert.equal(Object.hasOwn(kernel, name), false, `The guest still exports ${name}`);
+  }
+});
 
 test("public code never imports from the lab", () => {
   const offenders = [];

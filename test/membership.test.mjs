@@ -22,6 +22,8 @@ import { providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 
 const workspaceJob = { isolation: "process", command: "/bin/pwd", args: [], where: { kind: "workspace", cwd: "/workspace/work" } };
+const guestJob = command => ({ isolation: "guest", command, args: [], where: { kind: "any" } });
+const guestPath = (provider, job = randomUUID()) => `/v1/guest-jobs/${provider.id}/${job}`;
 const direct = async address => address;
 const auth = token => ({ authorization: `Bearer ${token}` });
 
@@ -156,36 +158,36 @@ test("real job handlers enforce grant scope, audience and ownership and deny rev
   const peerPath = `/v1/jobs/${gamma.key.id}/${randomUUID()}`;
   // gamma admits its own TLS key, but a grant addressed to the seed does not verify at gamma.
   await outcome(await request(gamma.peer.address, peerPath, workspace, "POST", workspaceJob, gamma.key), 401);
-  await outcome(await request(seed.address, "/v1/runs", workspace, "POST", { command: "fixture" }), 401);
-  await outcome(await request(seed.address, "/v1/runs", peerGuest, "POST", { command: "fixture" }), 401);
-  await outcome(await request(seed.address, "/v1/runs", beta.access.access.credential, "POST", { command: "fixture" }), 401);
-  assert.match(await outcome(await request(gamma.peer.address, "/v1/runs", peerGuest, "POST", { command: "fixture" }), 200), /guest fixture/);
-  const guestPath = `/v1/guest-jobs/${seed.address.id}/${randomUUID()}`;
-  assert.match(await outcome(await request(seed.address, guestPath, workspace, "POST", { isolation: "guest", where: { kind: "any" }, command: "fixture" }), 401), /"status":"refused"/);
-  assert.match(await outcome(await request(seed.address, guestPath, guest, "POST", workspaceJob), 400), /"status":"refused"/);
+  await outcome(await request(seed.address, guestPath(seed.address), workspace, "POST", guestJob("fixture")), 401);
+  await outcome(await request(seed.address, guestPath(seed.address), peerGuest, "POST", guestJob("fixture")), 401);
+  await outcome(await request(seed.address, guestPath(seed.address), beta.access.access.credential, "POST", guestJob("fixture")), 401);
+  assert.match(await outcome(await request(gamma.peer.address, guestPath(gamma.peer.address), peerGuest, "POST", guestJob("fixture")), 200), /guest fixture/);
+  const route = guestPath(seed.address);
+  assert.match(await outcome(await request(seed.address, route, workspace, "POST", guestJob("fixture")), 401), /"status":"refused"/);
+  assert.match(await outcome(await request(seed.address, route, guest, "POST", workspaceJob), 400), /"status":"refused"/);
 
-  const active = await request(seed.address, "/v1/runs", guest, "POST", { command: "wait" });
+  const active = await request(seed.address, guestPath(seed.address), guest, "POST", guestJob("wait"));
   const [jobId] = seed.server.active.keys();
   assert.ok(jobId);
-  const cancel = `/v1/runs/${jobId}`;
+  const cancel = guestPath(seed.address, jobId);
   await outcome(await request(seed.address, cancel, gammaGuest, "DELETE"), 403);
   const stopped = outcome(active, 200);
   await outcome(await request(seed.address, cancel, guest, "DELETE"), 204);
   await stopped;
 
-  const previous = await request(gamma.peer.address, "/v1/runs", peerGuest, "POST", { command: "wait" });
+  const previous = await request(gamma.peer.address, guestPath(gamma.peer.address), peerGuest, "POST", guestJob("wait"));
   const [peerJob] = gamma.peer.server.active.keys();
   const previousDone = outcome(previous, 200);
   assert.equal(await authority.revoke(beta.key.id), true);
-  await outcome(await request(gamma.peer.address, `/v1/runs/${randomUUID()}`, peerGuest, "DELETE"), 401);
-  await outcome(await request(gamma.peer.address, "/v1/runs", peerGuest, "POST", { command: "fixture" }), 401);
-  await outcome(await request(seed.address, "/v1/runs", guest, "POST", { command: "fixture" }), 401);
+  await outcome(await request(gamma.peer.address, guestPath(gamma.peer.address), peerGuest, "DELETE"), 401);
+  await outcome(await request(gamma.peer.address, guestPath(gamma.peer.address), peerGuest, "POST", guestJob("fixture")), 401);
+  await outcome(await request(seed.address, guestPath(seed.address), guest, "POST", guestJob("fixture")), 401);
   await assert.rejects(beta.client.grant(seed.address.id, "guest-jobs"), { status: 401 });
   const otherPeer = await gamma.client.grant(gamma.peer.address.id, "guest-jobs");
-  await outcome(await request(gamma.peer.address, `/v1/runs/${peerJob}`, otherPeer, "DELETE"), 403);
-  await outcome(await request(gamma.peer.address, `/v1/runs/${peerJob}`, peerGuest, "DELETE"), 204);
-  assert.match(await previousDone, /"type":"error","error":\{"name":"AbortError"/);
-  assert.match(await outcome(await request(seed.address, "/v1/runs", gammaGuest, "POST", { command: "fixture" }), 200), /guest fixture/);
+  await outcome(await request(gamma.peer.address, guestPath(gamma.peer.address, peerJob), otherPeer, "DELETE"), 403);
+  await outcome(await request(gamma.peer.address, guestPath(gamma.peer.address, peerJob), peerGuest, "DELETE"), 204);
+  assert.match(await previousDone, /"status":"lost"/);
+  assert.match(await outcome(await request(seed.address, guestPath(seed.address), gammaGuest, "POST", guestJob("fixture")), 200), /guest fixture/);
 });
 
 test("an admitted guest job can be cancelled at a joined provider while the seed is down", async t => {
@@ -193,13 +195,13 @@ test("an admitted guest job can be cancelled at a joined provider while the seed
   const destination = await member("destination", ["guest-jobs"]);
   const caller = await member("caller", ["guest-jobs"]);
   const token = await caller.client.grant(destination.key.id, "guest-jobs");
-  const active = await request(destination.peer.address, "/v1/runs", token, "POST", { command: "wait" });
+  const active = await request(destination.peer.address, guestPath(destination.peer.address), token, "POST", guestJob("wait"));
   const [job] = destination.peer.server.active.keys();
   assert.ok(job);
   await seed.close();
-  await outcome(await request(destination.peer.address, "/v1/runs", token, "POST", { command: "fixture" }), 503);
-  await outcome(await request(destination.peer.address, `/v1/runs/${job}`, token, "DELETE"), 204);
-  assert.match(await outcome(active, 200), /"type":"error","error":\{"name":"AbortError"/);
+  await outcome(await request(destination.peer.address, guestPath(destination.peer.address), token, "POST", guestJob("fixture")), 503);
+  await outcome(await request(destination.peer.address, guestPath(destination.peer.address, job), token, "DELETE"), 204);
+  assert.match(await outcome(active, 200), /"status":"lost"/);
   assert.equal(destination.peer.server.active.size, 0);
 });
 

@@ -19,12 +19,11 @@
     "demo:hello": "fabric run -- uname -a",
     "test:hello": "node --test demos/hello/smoke.test.mjs",
     "demo:shared-memory": "python3 demos/shared-memory/python_owner.py",
-    "fabric:workspace": "node scripts/fabric-workspace.mjs",
+    "fabric:filesystem": "node scripts/fabric-filesystem.mjs",
     "test:services": "node demos/services/smoke.mjs",
     "test:layouts": "node demos/fabric/local-guests.mjs",
     "test:consumer": "node demos/consumer/smoke.mjs && node scripts/release-smoke.mjs",
-    "test:demos": "npm run test:hello && node demos/fleet/smoke.mjs && node demos/workspace/smoke.mjs && node demos/share/smoke.mjs && node demos/browser/smoke.mjs && npm run test:consumer",
-    "fabric:serve": "node scripts/fabric-serve.mjs"
+    "test:demos": "npm run test:hello && node demos/fleet/smoke.mjs && node demos/workspace/smoke.mjs && node demos/share/smoke.mjs && node demos/browser/smoke.mjs && npm run test:consumer"
   },
   "dependencies": {
     "unkernel": "0.3.0-261130-3ef745b"

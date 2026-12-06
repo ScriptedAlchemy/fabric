@@ -3,7 +3,7 @@ import type { JobEvent, ProcessJob, ProviderId, WorkspacePath } from "@fabric/co
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { MembershipHttpError, pinnedRequest } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
-import { ComputeError, connect } from "./connect.ts";
+import { createWorkspaceClient, WorkspaceClientError } from "./workspace-client.ts";
 import type { membershipClient } from "./discovery-enrollment.ts";
 import type { ProviderRegistry } from "./discovery-registry.ts";
 
@@ -92,11 +92,11 @@ export function discoveredWorkspace({ registry, client, identity, caller }: {
       isolation: "process", where: { kind: "workspace", cwd: selected.cwd }, command, args,
       ...(cpus !== undefined && { cpus }), ...(timeoutMs !== undefined && { timeoutMs }),
     };
-    const peer = connect(target.url, { token, providerId: target.id, fetch: workspaceFetch(target, identity) });
+    const peer = createWorkspaceClient(target.url, { token, providerId: target.id, fetch: workspaceFetch(target, identity) });
     try {
       return await peer.runJob(job, { ...(signal && { signal }), ...(onEvent && { onEvent }) });
     } catch (error) {
-      if (error instanceof ComputeError && error.status === 403 &&
+      if (error instanceof WorkspaceClientError && error.status === 403 &&
           error.message === "This provider has not approved the member for workspace commands") throw refused();
       throw error;
     }

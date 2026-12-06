@@ -1,14 +1,24 @@
 # `@fabric/client`
 
-Provider connections, pools, batches, workspace and filesystem clients, and remote loading. The repository [README](../../README.md) covers the package as a whole.
+Enrolled fleet scheduling, workspace and filesystem clients, verified releases, and remote loading. The repository [README](../../README.md) covers the package as a whole.
 
-## Independent batches
+## Run jobs on enrolled providers
 
-`runIndependent(providers, jobs, { signal })` checks supported job options before probing or dispatching. A completed batch returns one settled result per job in input order. It reserves each provider's advertised CPU capacity and slots while a job runs. When the provider advertises `freeMemoryMiB`, it also reserves the job's declared RAM, including the provider's default when `memoryMiB` is omitted. Older providers without this field retain their existing admission behavior.
+`EnrolledProviderPool` takes a `ProviderRegistry`, a membership client, and the caller's identity key when jobs mount file exports. `pool.schedule(jobs, { signal, deadlineMs, onEvent })` validates typed guest jobs before dispatch, reserves advertised CPU, RAM and slots, and returns results in input order. Each job runs on one provider. Its `where` selects any eligible member or pins one provider. The queue deadline limits waiting for admission; a submitted job's own deadline is enforced by its provider.
 
-A provider can run out of capacity between its probe and the submission. The batch retries elsewhere only when `connect().run()` confirms a capacity refusal before acceptance. It retires that stale provider offer, so retries are bounded by the selected providers. A disconnected accepted run, an uncertain submission, or an unmarked error is returned as a failure without replaying the command. Providers discovered while other jobs run remain available for a refused job.
+A provider can lose capacity between discovery and submission. The pool refreshes membership and offers while waiting, and retries a confirmed admission refusal. It never replays a job whose submission is uncertain or whose accepted run disconnects: those outcomes are `unknown` and `lost`. Jobs that cannot be admitted within the queue deadline return `queued` with placement diagnostics. A batch signal requests cancellation of active runs. See the [fleet demo](../../demos/fleet/README.md) for the CLI journey and the [pool implementation](src/provider-pool.ts) for the library contract.
 
-The batch signal cancels discovery and active work. Each job can also supply its own signal; a queued job cancelled this way never starts. Cancellation of a running job still waits for that provider's run call to settle.
+## Workspace processes
+
+`discoveredWorkspace` from `@fabric/client/discovered-workspace` takes the provider registry, membership client, caller identity and provider ID. Its `run(cwd, command, args, { signal, onEvent })` resolves the unique workspace owner, obtains a current workspace grant, and submits through a transport pinned to that provider's TLS identity. The destination must have approved the caller for workspace commands. The installed `fabric shell` uses this adapter.
+
+`createWorkspaceClient(url, { token, providerId, fetch })` is the lower-level typed stream client. Its `runJob(processJob, { signal, onEvent })` verifies acceptance, output frames and the terminal receipt. An enrolled integration supplies the workspace grant and a fetch adapter that pins the provider certificate and presents the caller's TLS identity. Each call submits once; an uncertain or lost run is not retried. [Workspace setup and stream behavior](../../demos/fabric/workspace-shell.md)
+
+## Load local guests and mount files
+
+`loadNodeRemote(manifest, "machine")` loads a local guest runtime through Module Federation from disk or HTTP. The standard runtime plugin `nodeRemotes()` supports the same manifests in an existing host. These guest APIs run on the consumer's own machine. [Consumer example](../../demos/consumer/node.mjs)
+
+`openFilesystem(url, { token })` exposes the filesystem client a guest can mount. Enrolled fleet jobs obtain scoped mount grants through the pool; a dedicated filesystem server also supports a private token for Node and browser guests. [Filesystem setup](../../demos/fabric/workspace-shell.md#share-files-with-browser-and-node-guests)
 
 ## Verified releases
 

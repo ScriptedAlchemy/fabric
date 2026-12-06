@@ -44,18 +44,24 @@ export function publishedManifest(manifest, extraFiles = []) {
   };
 }
 
-// Source maps point at src/, which the tarball does not carry.
-function copyCompiled(from, to) {
-  for (const entry of readdirSync(from, { withFileTypes: true })) {
-    const path = join(from, entry.name);
+// Incremental TypeScript builds retain output for deleted source files. Stage
+// only current source modules, including nested ones, so a wildcard export
+// cannot revive a removed API. Source maps refer to unshipped source files.
+export function copyCompiled(sourceDirectory, from, to) {
+  for (const entry of readdirSync(sourceDirectory, { withFileTypes: true })) {
     if (entry.isDirectory()) {
-      copyCompiled(path, join(to, entry.name));
+      copyCompiled(join(sourceDirectory, entry.name), join(from, entry.name), join(to, entry.name));
       continue;
     }
-    if (entry.name.endsWith(".map")) continue;
-    mkdirSync(to, { recursive: true });
-    const text = readFileSync(path, "utf8").replace(/\n\/\/# sourceMappingURL=\S+\s*$/, "\n");
-    writeFileSync(join(to, entry.name), text);
+    if (!entry.isFile() || !entry.name.endsWith(".ts") || entry.name.endsWith(".d.ts")) continue;
+    for (const extension of [".js", ".d.ts"]) {
+      const name = entry.name.replace(/\.ts$/, extension);
+      const path = join(from, name);
+      requireFile(path, "Run npm run build first.");
+      mkdirSync(to, { recursive: true });
+      const text = readFileSync(path, "utf8").replace(/\n\/\/# sourceMappingURL=\S+\s*$/, "\n");
+      writeFileSync(join(to, name), text);
+    }
   }
 }
 
@@ -89,11 +95,8 @@ export function packPackages(out, { buildDir = join(root, "dist") } = {}) {
     return published.map(name => {
       const directory = join(root, "packages", name);
       const compiledDir = join(directory, "dist/src");
-      for (const file of readdirSync(join(directory, "src")).filter(file => file.endsWith(".ts") && !file.endsWith(".d.ts"))) {
-        requireFile(join(compiledDir, file.replace(/\.ts$/, ".js")), "Run npm run build first.");
-      }
       const stage = join(staging, name);
-      copyCompiled(compiledDir, join(stage, "dist/src"));
+      copyCompiled(join(directory, "src"), compiledDir, join(stage, "dist/src"));
       const extra = [];
       if (name === "cli") {
         // The native helper is built per host and not shipped; see RELEASING.md.

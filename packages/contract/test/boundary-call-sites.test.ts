@@ -37,7 +37,7 @@ test("call-site class: JSON.parse and contract casts stay inside the decoder", (
   const violations: string[] = [];
   for (const file of files(packages)) {
     const source = readFileSync(file, "utf8");
-    // Legacy runtime codecs are not yet consumers of this contract.
+    // Only modules that consume the contract own a contract decoding boundary.
     if (!file.startsWith(path.join(packages, "contract") + path.sep) &&
         !source.includes("@fabric/contract") && !/contract\/(?:src|dist)\//.test(source)) continue;
     const relative = path.relative(root, file);
