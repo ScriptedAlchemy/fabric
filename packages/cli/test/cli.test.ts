@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -21,12 +21,15 @@ function call(...args: string[]) {
 }
 
 test("help works without build artifacts", () => {
-  for (const args of [[], ["--help"], ["run", "--help"], ["doctor", "-h"]]) {
+  for (const args of [[], ["--help"], ["run", "--help"], ["doctor", "-h"], ["open", "-h"], ["share", "--help"], ["bench"]]) {
     const result = call(...args);
     assert.equal(result.status, 0);
     assert.equal(result.stderr, "");
     assert.match(result.stdout, /fabric run .* -- COMMAND/);
     assert.match(result.stdout, /fabric doctor/);
+    assert.match(result.stdout, /fabric open/);
+    assert.match(result.stdout, /fabric share DIR/);
+    assert.match(result.stdout, /fabric bench local\|portable\|browser\|mount/);
   }
 });
 
@@ -37,12 +40,61 @@ test("unsupported invocations fail before running a workload", () => {
     [["run", "--preset", "fleet", "--", "uname"], /Unknown preset/],
     [["run", "--report-fd", "1", "--", "uname"], /descriptor of 3 or higher/],
     [["batch"], /Unknown command/],
+    [["open", "--not-a-flag"], /Unknown option/],
+    [["share"], /Usage: fabric share/],
+    [["share", join(missing, "fixtures")], /membership authorizer/],
+    [["bench", "fleet"], /fabric bench local/],
+    [["bench", "portable", "--rounds", "0"], /positive integer/],
+    [["bench", "portable", "stray"], /Unexpected argument/],
+    [["bench", "local", "--not-a-flag"], /Unknown option/],
   ] as const) {
     const result = call(...args);
     assert.equal(result.status, 2);
     assert.equal(result.stdout, "");
     assert.match(result.stderr, diagnostic);
   }
+});
+
+test("a read-only report descriptor is rejected before a workload", () => {
+  const directory = mkdtempSync(join(tmpdir(), "fabric-cli-report-"));
+  const report = join(directory, "report");
+  writeFileSync(report, "keep\n");
+  const fd = openSync(report, "r");
+  try {
+    const result = spawnSync(process.execPath, [bin, "run", "--report-fd", "3", "--", "true"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe", fd],
+      env: { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /not writable/);
+    assert.doesNotMatch(result.stderr, /mf-manifest|npm run build|native-vm/);
+    assert.equal(readFileSync(report, "utf8"), "keep\n");
+
+    const closed = spawnSync(process.execPath, [bin, "run", "--report-fd", "200", "--", "true"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
+    });
+    assert.ifError(closed.error);
+    assert.equal(closed.status, 2);
+    assert.equal(closed.stdout, "");
+    assert.match(closed.stderr, /not open/);
+    assert.doesNotMatch(closed.stderr, /mf-manifest|npm run build/);
+  } finally {
+    closeSync(fd);
+    rmSync(directory, { recursive: true });
+  }
+});
+
+test("open reports a missing build before serving", () => {
+  const result = call("open", "--no-browser");
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /Missing .*client\/index.html/);
+  assert.doesNotMatch(result.stderr, /127\.0\.0\.1/);
 });
 
 test("doctor names missing build inputs and portable refuses to run without them", () => {

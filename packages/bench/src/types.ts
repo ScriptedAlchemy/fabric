@@ -1,4 +1,9 @@
-export type BenchmarkMode = "local" | "fleet" | "workspace" | "mount" | "browser";
+export const benchmarkModes = ["local", "fleet", "workspace", "mount", "browser", "portable"] as const;
+export type BenchmarkMode = (typeof benchmarkModes)[number];
+
+export function isBenchmarkMode(value: string): value is BenchmarkMode {
+  return (benchmarkModes as readonly string[]).includes(value);
+}
 export type NonEmpty<T> = readonly [T, ...T[]];
 
 export interface MachineIdentity {

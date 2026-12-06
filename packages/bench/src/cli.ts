@@ -1,30 +1,28 @@
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { isCount } from "./derive.ts";
-import { formatReport, runBenchmark, writeRecord } from "./index.ts";
+import { exitStatusFor, formatReport, runBenchmark, writeRecord } from "./index.ts";
 import { localAdapter } from "./local-adapter.ts";
-import { localBenchmark } from "./local.ts";
+import { localBenchmark, portableBenchmark } from "./local.ts";
 
-async function main(): Promise<void> {
-  const { positionals, values } = parseArgs({
-    allowPositionals: true,
+export async function runBenchCommand(mode: "local" | "portable", args: readonly string[]) {
+  const { values } = parseArgs({
+    args: [...args],
     options: {
       rounds: { type: "string", default: "3" },
       out: { type: "string" },
       json: { type: "boolean" },
     },
   });
-  if (positionals.length !== 1 || positionals[0] !== "local") {
-    throw new Error("Usage: node packages/bench/src/cli.ts local [--rounds N] [--out DIR] [--json]");
-  }
   const rounds = Number(values.rounds);
   if (!/^\d+$/.test(values.rounds) || !isCount(rounds)) throw new Error("--rounds must be a positive integer");
   const directory = values.out === undefined
     ? fileURLToPath(new URL("../../../demos/cluster/results/", import.meta.url))
     : resolve(values.out);
   const { adapter, nativeUnavailable } = await localAdapter();
-  const record = await runBenchmark(localBenchmark(nativeUnavailable), adapter, rounds);
+  const benchmark = mode === "local" ? localBenchmark(nativeUnavailable) : portableBenchmark();
+  const record = await runBenchmark(benchmark, adapter, rounds);
   const path = await writeRecord(record, directory);
   if (values.json) {
     console.log(JSON.stringify(record, null, 2));
@@ -33,10 +31,20 @@ async function main(): Promise<void> {
     console.log(formatReport(record));
     console.log(`Record written to ${path}`);
   }
-  if (record.runs.some(run => run.status === "failed")) process.exitCode = 1;
+  return exitStatusFor(record);
 }
 
-main().catch(error => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [mode, ...args] = process.argv.slice(2);
+  if (mode !== "local" && mode !== "portable") {
+    console.error("Usage: node packages/bench/src/cli.ts local|portable [--rounds N] [--out DIR] [--json]");
+    process.exitCode = 1;
+  } else {
+    runBenchCommand(mode, args).then(code => {
+      process.exitCode = code;
+    }, error => {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    });
+  }
+}

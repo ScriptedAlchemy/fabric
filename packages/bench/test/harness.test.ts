@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { formatReport, runBenchmark, validateRecord, writeRecord } from "../src/index.ts";
+import { portableBenchmark } from "../src/local.ts";
 import type { Benchmark, Fabric, Job, JobResult, Measure, Provider } from "../src/index.ts";
 
 const digest = "a".repeat(64);
@@ -250,6 +251,16 @@ test("publishes distinct files for the same timestamp and leaves no staging", as
   }
 });
 
+test("the portable arm records Wasm only", async () => {
+  const record = await runBenchmark(portableBenchmark(), adapter, 1);
+  assert.equal(record.mode, "portable");
+  assert.deepEqual(record.arms, ["wasm"]);
+  assert.deepEqual(record.runs.map(run => run.arm), ["wasm"]);
+  assert.ok(record.runs.every(run => run.status === "passed"));
+  assert.equal(record.network, "none");
+  assert.deepEqual(validateRecord(record), []);
+});
+
 test("benchmark authors must supply a nonempty limitations tuple", () => {
   // @ts-expect-error A benchmark must describe what its measurements omit.
   const noLimitations: Benchmark<string, void> = { ...bench, doesNotShow: [] };
@@ -257,4 +268,15 @@ test("benchmark authors must supply a nonempty limitations tuple", () => {
   // @ts-expect-error A phase has at least one job.
   const noJobs: Parameters<Measure>[0] = { work: "empty", job: [] };
   assert.deepEqual(noJobs.job, []);
+});
+
+test("the command's exit status says whether every arm passed", async () => {
+  const { exitStatusFor } = await import("../src/index.ts");
+  const passed = await runBenchmark(bench, adapter, 1);
+  assert.equal(exitStatusFor(passed), 0);
+  const skipped = await runBenchmark({ ...bench, unavailable: arm => arm === "native-vm" ? "No usable hypervisor" : undefined }, adapter, 1);
+  assert.equal(exitStatusFor(skipped), 3);
+  const failed = await runBenchmark({ ...bench, unavailable: arm => arm === "native-vm" ? "No usable hypervisor" : undefined },
+    { ...adapter, async runJob(job) { return { ...result(job), exitCode: 7, stderr: "broken" }; } }, 1);
+  assert.equal(exitStatusFor(failed), 1);
 });

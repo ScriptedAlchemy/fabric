@@ -6,13 +6,19 @@
   "bin": {
     "fabric": "./src/main.ts"
   },
+  "exports": {
+    "./open": "./src/open.ts",
+    "./share": "./src/share.ts"
+  },
   "engines": {
     "node": ">=24"
   },
   "dependencies": {
+    "@fabric/bench": "0.0.0",
     "@fabric/client": "0.0.0",
     "@fabric/contract": "0.0.0",
     "@fabric/guest": "0.0.0",
-    "@fabric/provider": "0.0.0"
+    "@fabric/provider": "0.0.0",
+    "playwright": "1.65.2"
   }
 }

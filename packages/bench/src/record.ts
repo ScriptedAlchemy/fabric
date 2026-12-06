@@ -3,7 +3,7 @@ import { link, mkdir, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { armOrder, isCount, isSha256, isText, isWorkDigest, kernelsFor, networkFor, phaseDigest, Proofs, summarize } from "./derive.ts";
-import type { BenchmarkRecord, JobRun, NonEmpty, PhaseRun, Provider, Run } from "./types.ts";
+import { isBenchmarkMode, type BenchmarkRecord, type JobRun, type NonEmpty, type PhaseRun, type Provider, type Run } from "./types.ts";
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const array = (value: unknown): value is unknown[] => Array.isArray(value);
@@ -109,7 +109,7 @@ export function validateRecord(record: unknown): string[] {
   const problems: string[] = [];
   const { arms, rounds, network, mode, startedAt } = record;
   if (record.schema !== 2) problems.push("schema must be 2");
-  if (typeof mode !== "string" || !["local", "fleet", "workspace", "mount", "browser"].includes(mode)) problems.push("invalid benchmark mode");
+  if (typeof mode !== "string" || !isBenchmarkMode(mode)) problems.push("invalid benchmark mode");
   if (typeof startedAt !== "string" || !Number.isFinite(Date.parse(startedAt))) problems.push("invalid startedAt timestamp");
   if (!isText(record.scope)) problems.push("scope must describe the measurement");
   if (!words(record.method)) problems.push("method must describe the measurement steps");
