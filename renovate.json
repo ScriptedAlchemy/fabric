@@ -21,6 +21,14 @@
       ],
       "enabled": false,
       "description": "unkernel is updated with the vendored kernel in third_party/unkernel; 0.3.0-261202 caps guests at 16 CPUs (PR #11)"
+    },
+    {
+      "matchPackageNames": [
+        "node",
+        "@types/node"
+      ],
+      "allowedVersions": "<25",
+      "description": "Fabric supports Node.js 24 and later, and the Sparks run Node 24. CI and @types/node stay on the oldest supported major so code cannot use newer APIs unnoticed (PR #16)"
     }
   ]
 }
