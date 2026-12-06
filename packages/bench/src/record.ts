@@ -123,7 +123,9 @@ export function validateRecord(record: unknown): string[] {
   if (!first || !array(record.providers) || providers.length !== record.providers.length ||
       new Set(providers.map(provider => provider.name)).size !== providers.length) {
     problems.push("providers must have unique names, host identity, backends and load at start");
-  } else if (network !== networkFor([first, ...rest])) {
+  } else if (mode === "checkpoint-motion" && providers.length !== 2) {
+    problems.push("checkpoint motion requires two provider roles");
+  } else if (network !== networkFor([first, ...rest], mode === "checkpoint-motion" ? "none" : "local-socket")) {
     problems.push("network does not match the provider identities");
   }
 

@@ -1,17 +1,20 @@
-// Checkpoint motion of a running guest between two processes on this machine.
-// A digest-producing guest is paused partway through, encoded with the
-// existing snapshot API, and restored in a second process. The lab pair is
-// not a pause/move/resume path, so this script does not build one.
+// Pause a running guest partway through a digest workload and restore it in
+// another process. By default both processes run on this host.
+// MOTION_MOVER names an executable called with SNAPSHOT_PATH KERNEL_PATH.
+// It copies the snapshot, runs --restore SNAPSHOT_PATH KERNEL_PATH --report-host
+// at the destination, and prints the resulting JSON with a numeric copyMs.
+// MOTION_SMOKE=1 runs one 256 MiB trial and prints the result to stdout.
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { arch, cpus, loadavg, platform, tmpdir } from "node:os";
+import { loadavg, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createKernel, decodeSnapshot, encodeSnapshot } from "../../third_party/unkernel/js/node.ts";
-import { armOrder, hash, kernelsFor, phaseDigest, summarize } from "../../packages/bench/src/derive.ts";
-import { writeRecord } from "../../packages/bench/src/record.ts";
+import { armOrder, isCount, kernelsFor, networkFor, phaseDigest, summarize } from "../../packages/bench/src/derive.ts";
+import { readLocalMachineIdentity } from "../../packages/bench/src/machine-identity.ts";
+import { isProvider, validateRecord, writeRecord } from "../../packages/bench/src/record.ts";
 
 const execute = promisify(execFile);
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -199,7 +202,7 @@ async function uninterrupted(arm, signal) {
   }
 }
 
-async function pauseAndMove(arm, signal) {
+async function pauseAndMove(arm, signal, mover) {
   const wallStart = performance.now();
   const { vm, bootMs } = await boot(arm, undefined, signal);
   const directory = await mkdtemp(join(tmpdir(), "fabric-motion-"));
@@ -229,7 +232,12 @@ async function pauseAndMove(arm, signal) {
     const writeMs = performance.now() - writeStart;
     const snapshotBytes = encoded.byteLength;
     encoded = undefined;
-    const restored = await restoreInChild(snapPath, arm.kernel);
+    const restored = await restoreInChild(snapPath, arm.kernel, mover, signal);
+    if (mover && (!restored ||
+      ![restored.copyMs, restored.readMs, restored.restoreMs, restored.finishMs].every((ms) => Number.isFinite(ms) && ms >= 0) ||
+      !isCount(restored.memTotalKiB))) {
+      throw new Error("checkpoint mover returned invalid restore timing or memory");
+    }
     const totalMs = performance.now() - pauseStart;
     return {
       kind: "checkpoint",
@@ -245,7 +253,8 @@ async function pauseAndMove(arm, signal) {
       snapshotBytes,
       writeMs,
       readMs: restored.readMs,
-      transferMs: writeMs + restored.readMs,
+      transferMs: writeMs + restored.readMs + (mover ? restored.copyMs : 0),
+      ...(mover && { copyMs: restored.copyMs, destination: restored.host }),
       restoreMs: restored.restoreMs,
       finishMs: restored.finishMs,
       totalMs,
@@ -260,18 +269,19 @@ async function pauseAndMove(arm, signal) {
   }
 }
 
-function restoreInChild(snapPath, kernelPath) {
+function restoreInChild(snapPath, kernelPath, mover, signal) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [scriptPath, "--restore", snapPath, kernelPath], {
+    const child = spawn(mover || process.execPath, mover ? [snapPath, kernelPath] : [scriptPath, "--restore", snapPath, kernelPath], {
       stdio: ["ignore", "pipe", "inherit"],
+      ...(mover && { signal }),
     });
     let out = "";
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => { out += chunk; });
     child.on("error", reject);
-    child.on("exit", (code) => {
+    child.on("close", (code, killedBy) => {
       if (code !== 0) {
-        reject(new Error(`restore process exited ${code}${out ? `: ${out}` : ""}`));
+        reject(new Error(`restore process exited ${code ?? killedBy}${out ? `: ${out}` : ""}`));
         return;
       }
       try { resolve(JSON.parse(out)); }
@@ -280,7 +290,11 @@ function restoreInChild(snapPath, kernelPath) {
   });
 }
 
-async function restoreMain(snapPath, kernelPath) {
+async function restoreMain(snapPath, kernelPath, reportHost) {
+  const host = reportHost ? {
+    identity: await readLocalMachineIdentity(),
+    load: await hostLoad(),
+  } : undefined;
   const readStart = performance.now();
   const bytes = await readFile(snapPath);
   const readMs = performance.now() - readStart;
@@ -307,25 +321,11 @@ async function restoreMain(snapPath, kernelPath) {
       finishMs: performance.now() - finishStart,
       digest,
       memTotalKiB: memory,
+      ...(host && { host }),
     }));
   } finally {
     await release(vm);
   }
-}
-
-async function machineIdentity() {
-  const [bootId, model, cpu] = await Promise.all([
-    execute("sysctl", ["-n", "kern.bootsessionuuid"], { timeout: 2000 }),
-    execute("sysctl", ["-n", "hw.model"], { timeout: 2000 }),
-    execute("sysctl", ["-n", "machdep.cpu.brand_string"], { timeout: 2000 }),
-  ]);
-  return {
-    architecture: arch(),
-    platform: platform(),
-    cores: cpus().length,
-    hardwareModel: `${model.stdout.trim()} (${cpu.stdout.trim()})`,
-    id: hash(bootId.stdout.trim().toLowerCase()),
-  };
 }
 
 async function hostLoad() {
@@ -350,9 +350,9 @@ function fileSha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function passedRun(round, arm, motion, imageSha256) {
+function passedRun(round, arm, motion, imageSha256, provider) {
   const job = {
-    provider: "local",
+    provider,
     backend: arm.backend,
     ms: motion.wallMs,
     bootMs: motion.bootMs,
@@ -371,12 +371,14 @@ function passedRun(round, arm, motion, imageSha256) {
 
 async function measureMain() {
   const smoke = process.env.MOTION_SMOKE === "1";
+  const mover = process.env.MOTION_MOVER;
   const rounds = smoke ? 1 : 5;
   const selected = smoke ? arms.filter((arm) => arm.memoryMiB === 256) : arms;
   const names = selected.map((arm) => arm.name);
   const startedAt = new Date().toISOString();
   const signal = AbortSignal.timeout(smoke ? 600_000 : 3_600_000);
-  const [identity, load] = await Promise.all([machineIdentity(), hostLoad()]);
+  const [identity, load] = await Promise.all([readLocalMachineIdentity(), hostLoad()]);
+  const backends = [...new Set(selected.map((arm) => arm.backend))];
   const imageSha256 = new Map();
   for (const arm of selected) {
     if (!imageSha256.has(arm.kernel)) imageSha256.set(arm.kernel, fileSha256(await readFile(arm.kernel)));
@@ -395,25 +397,36 @@ async function measureMain() {
     }
   }
   const runs = [];
+  let destination;
   for (let round = 1; round <= rounds; round++) {
     for (const name of armOrder(names, round)) {
       const arm = selected.find((item) => item.name === name);
       console.error(`round ${round} ${arm.name}`);
-      const motion = await pauseAndMove(arm, signal);
+      const { destination: host, ...motion } = await pauseAndMove(arm, signal, mover);
       if (motion.digest !== expected) {
         throw new Error(`round ${round} ${arm.name} digest ${motion.digest} differs from uninterrupted ${expected}`);
       }
+      if (mover) {
+        const provider = { name: "destination", identity: host?.identity, load: host?.load, backends };
+        if (!isProvider(provider)) throw new Error("checkpoint mover returned an invalid destination host");
+        if (destination && destination.identity.id !== provider.identity.id) {
+          throw new Error("checkpoint destination changed during the measurement");
+        }
+        destination ??= provider;
+      }
       console.error(`round ${round} ${arm.name} pause ${motion.pauseMs.toFixed(0)}ms snapshot ${motion.snapshotBytes} transfer ${motion.transferMs.toFixed(0)}ms restore ${motion.restoreMs.toFixed(0)}ms total ${motion.totalMs.toFixed(0)}ms`);
-      runs.push(passedRun(round, arm, motion, imageSha256.get(arm.kernel)));
+      runs.push(passedRun(round, arm, motion, imageSha256.get(arm.kernel), destination?.name ?? "local"));
     }
   }
-  if (smoke) {
+  if (smoke && !mover) {
     process.stdout.write(JSON.stringify({ reference, runs }, null, 2) + "\n");
     return;
   }
+  const source = { name: destination ? "source" : "local", identity, backends, load };
+  const providers = destination ? [source, destination] : [source];
   const record = {
     schema: 2,
-    mode: "local",
+    mode: destination ? "checkpoint-motion" : "local",
     startedAt,
     scope: "Checkpoint motion of a running one-vCPU Wasm guest between two Node processes on this Mac. Local processes, not hardware. The guest hashes 24 blocks, is snapshotted while it waits after block 12, and a second process restores that snapshot and finishes. 8192 MiB uses the memory64 kernel (one 64-bit Wasm memory). 256 MiB and 2048 MiB use the same 32-bit kernel.",
     method: [
@@ -431,27 +444,36 @@ async function measureMain() {
       "Live page trading. The lab pair cannot pause a running guest and resume it elsewhere without new work.",
       "Application, compiler, or multi-vCPU behavior. The workload is twenty-four busybox sha256 invocations.",
     ],
-    network: "none",
-    providers: [{
-      name: "local",
-      identity,
-      backends: [...new Set(selected.map((arm) => arm.backend))],
-      load,
-    }],
+    network: networkFor(providers, destination ? "none" : "local-socket"),
+    providers,
     rounds,
     arms: names,
     features,
     reference,
     runs,
   };
+  if (destination) {
+    record.scope = "Checkpoint motion of a running one-vCPU Wasm guest through an executable mover.";
+    record.method = [
+      "Run the digest workload uninterrupted first. Pause after block 12 and create an encoded snapshot. Write the snapshot to a staging file and have the mover copy it and run --restore at the destination. Check the final digest against the uninterrupted run.",
+      "motion.transferMs adds the source file write, mover copy, and destination file read.",
+    ];
+    record.doesNotShow = record.doesNotShow.slice(1);
+  }
   record.kernels = kernelsFor(runs);
   record.summary = summarize(names, runs);
+  if (smoke) {
+    const problems = validateRecord(record);
+    if (problems.length) throw new Error(problems.join("\n"));
+    process.stdout.write(JSON.stringify(record, null, 2) + "\n");
+    return;
+  }
   const path = await writeRecord(record, join(root, "demos/cluster/results"));
   console.error(path);
 }
 
 if (process.argv[2] === "--restore") {
-  await restoreMain(process.argv[3], process.argv[4]);
+  await restoreMain(process.argv[3], process.argv[4], process.argv[5] === "--report-host");
 } else {
   await measureMain();
 }
