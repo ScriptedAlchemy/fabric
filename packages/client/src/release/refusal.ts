@@ -6,7 +6,8 @@ export type ReleaseRefusalKind =
   | "missing-expose"
   | "unknown-capability"
   | "descriptor-mismatch"
-  | "invalid-input";
+  | "invalid-input"
+  | "unverified-load";
 
 export class ReleaseRefused extends Error {
   readonly kind: ReleaseRefusalKind;

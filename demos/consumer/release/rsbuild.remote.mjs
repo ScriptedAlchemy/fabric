@@ -13,7 +13,10 @@ if (!name || !out || !label) throw new Error("FABRIC_REMOTE_NAME, FABRIC_RELEASE
 const exposes = {
   "./run": "./src/run.js",
   ...(process.env.FABRIC_EXPOSE_SNAPSHOTS === "1" ? { "./snapshots": "./src/snapshots.js" } : {}),
+  ...(process.env.FABRIC_EXPOSE_LAZY === "1" ? { "./lazy": "./src/lazy.js" } : {}),
 };
+// A shared module is loaded by the container's own runtime, like a lazy chunk.
+const shared = process.env.FABRIC_EXPOSE_LAZY === "1" ? { "fast-deep-equal": { singleton: false, requiredVersion: false } } : {};
 
 export default defineConfig({
   root: here,
@@ -25,6 +28,7 @@ export default defineConfig({
         name,
         filename: "remoteEntry.js",
         exposes,
+        shared,
         dts: false,
         manifest: true,
       }, { environment: "node", target: "node" })],

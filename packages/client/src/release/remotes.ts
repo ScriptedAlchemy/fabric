@@ -1,4 +1,3 @@
-import { createRequire } from "node:module";
 import { sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { negotiateContract, parseCapabilityDescriptor, parseSha256, validateAgainstSchema } from "@fabric/contract";
@@ -12,15 +11,14 @@ import {
   manifestPathFor,
   parsePins,
   readReleaseFile,
-  recheckExecutables,
   releaseRoot,
 } from "./cache.ts";
 import type { CachedRelease } from "./cache.ts";
+import { containerGate, loadContainer, registerRelease } from "./container.ts";
 import { ReleaseRefused } from "./refusal.ts";
 
+type BeforeInitContainerArgs = Parameters<NonNullable<ModuleFederationRuntimePlugin["beforeInitContainer"]>>[0];
 type EntryExports = NonNullable<Parameters<NonNullable<ArtifactPluginOptions["loadEntry"]>>[0]["remoteEntryExports"]>;
-
-const require = createRequire(import.meta.url);
 
 export interface ReleaseJob {
   readonly capability: string;
@@ -154,17 +152,33 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
   async function loadEntry(args: Parameters<NonNullable<ArtifactPluginOptions["loadEntry"]>>[0]): Promise<EntryExports | undefined> {
     const release = byName.get(args.remoteInfo.name);
     if (release === undefined) return;
-    await recheckExecutables(release);
     const remote = args.origin.options.remotes.find((item) => item.name === args.remoteInfo.name);
     const registeredEntry = remote && "entry" in remote ? remote.entry : undefined;
-    if (registeredEntry === undefined || !registeredEntry.startsWith("file:")) return;
-    const entryPath = fileURLToPath(new URL(args.remoteInfo.entry.split("/").pop() ?? "", registeredEntry));
-    if (!entryPath.startsWith(releaseRoot(release))) {
-      throw new ReleaseRefused("digest-mismatch", { path: entryPath, message: "The container is outside the verified cache" });
+    if (registeredEntry !== release.manifestUrl) {
+      throw new ReleaseRefused("unverified-load", {
+        path: registeredEntry ?? args.remoteInfo.entry,
+        message: `${release.name} is registered with an entry outside the verified cache`,
+      });
     }
-    const entry: unknown = require(entryPath);
+    const entry = await loadContainer(release, args.remoteInfo.entry.split("/").pop() ?? "");
     if (!isEntry(entry)) throw new TypeError("The federation entry has no get() or init() method");
     return entry;
+  }
+
+  // A release's container gets its own share scope, so the shared modules it
+  // uses are the ones in its verified files, never another provider's.
+  function isolate(release: CachedRelease, args: BeforeInitContainerArgs): BeforeInitContainerArgs {
+    // The bundled container accepts plugins in its init options; the SDK declaration omits them.
+    const options = args.remoteEntryInitOptions as typeof args.remoteEntryInitOptions & { plugins?: ModuleFederationRuntimePlugin[] };
+    const keys = typeof options.shareScopeKeys === "string" ? [options.shareScopeKeys] : [...options.shareScopeKeys];
+    const scopes: Record<string, BeforeInitContainerArgs["shareScope"]> = {};
+    for (const key of keys) scopes[key] = {};
+    const isolated = Object.defineProperty(
+      { ...options, plugins: [...(options.plugins ?? []), containerGate(release.digest)] },
+      "shareScopeMap",
+      { value: scopes, enumerable: false },
+    );
+    return { ...args, shareScope: scopes[keys[0] ?? "default"] ?? {}, remoteEntryInitOptions: isolated };
   }
 
   const base = artifactPlugin({
@@ -249,6 +263,8 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
     },
     loadEntry,
     beforeInitContainer(args) {
+      const release = byName.get(args.remoteInfo.name);
+      if (release !== undefined) return isolate(release, args);
       return base.beforeInitContainer ? base.beforeInitContainer(args) : args;
     },
     afterLoadSnapshot(args) {
@@ -284,6 +300,7 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
           },
         });
         byDigest.set(admitted.digest, admitted);
+        registerRelease(admitted);
         byName.set(admitted.name, admitted);
         if (host === undefined) throw new TypeError("Pass fabricRemotes() to createInstance before adopting a release");
         if (!registered.has(admitted.name)) {

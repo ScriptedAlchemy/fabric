@@ -191,6 +191,10 @@ export async function readReleaseFile(release: CachedRelease, manifestPath: stri
     }
     return cached;
   }
+  // Adoption caches every executable, so a missing one was removed afterwards.
+  if (isExecutable(manifestPath)) {
+    throw new ReleaseRefused("unverified-load", { path: manifestPath, message: `${manifestPath} is missing from the verified cache` });
+  }
   const sourceBytes = await readReleaseBytes(release.source, manifestPath);
   if (sha256(sourceBytes) !== entry.sha256 || sourceBytes.byteLength !== entry.bytes) {
     throw new ReleaseRefused("digest-mismatch", { path: manifestPath, message: `${manifestPath} does not match the artifact manifest` });
