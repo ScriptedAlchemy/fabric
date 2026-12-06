@@ -1,3 +1,5 @@
+import { parseMountGrant } from "@fabric/contract";
+import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import type { Fs, FsAttr, FsDirEntry, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
 import type { ConnectOptions } from "./connect.ts";
 import { field, isRecord } from "./wire.ts";
@@ -180,4 +182,30 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
       if (failed) throw failed.reason;
     },
   } satisfies Fs;
+}
+
+export interface SharedFilesystemOptions {
+  readonly export: ExportName;
+  readonly mode: MountGrant["mode"];
+  readonly job: JobId;
+  readonly exporter: ProviderId;
+  readonly url: string;
+  readonly fetch: typeof globalThis.fetch;
+}
+
+export function openSharedFilesystem(value: unknown, expected: SharedFilesystemOptions) {
+  const grant = parseMountGrant(value);
+  if (!grant.ok) throw filesystemError("EINVAL", grant.error.message);
+  const { url, token, expiresAt } = grant.value;
+  if (grant.value.export !== expected.export || grant.value.mode !== expected.mode || grant.value.job !== expected.job ||
+      grant.value.exporter !== expected.exporter || url !== expected.url) {
+    throw filesystemError("EACCES", "Mount grant does not match the approved export and job");
+  }
+  if (expiresAt <= Date.now()) throw filesystemError("EACCES", "Mount grant has expired");
+  const endpoint = new URL(url);
+  if (endpoint.protocol !== "https:" && !(endpoint.protocol === "http:" && endpoint.hostname === "127.0.0.1")) {
+    throw new TypeError("A remote filesystem share requires HTTPS");
+  }
+  if (typeof expected.fetch !== "function") throw new TypeError("A share mount needs an authenticated job adapter");
+  return openFilesystem(endpoint, { token, fetch: expected.fetch });
 }
