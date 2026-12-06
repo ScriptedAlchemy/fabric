@@ -26,6 +26,13 @@ A batch line can carry the same mount:
 
 A workspace command runs as a native process and cannot mount an export. File locks stay inside each guest.
 
+What the checks cover, and what they do not:
+
+- `--allow-all-members` covers members that join after the export is published, not only the members at that moment.
+- Any member can list export names and modes. It cannot read or write an export without a grant.
+- The exporting provider checks each file operation against the export, the recipient's TLS key, the mode, the expiry and current membership. The binding to one job is checked by the receiving provider before the guest starts.
+- While the seed is unreachable, the exporting provider cannot confirm membership, so file operations fail with `EIO` and a running guest loses access to the mount until the seed returns.
+
 ```sh
 fabric bench mount --across --rounds 3
 ```

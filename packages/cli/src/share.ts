@@ -85,7 +85,7 @@ export function grantTtl(value: string) {
 }
 
 function audienceText(allow: ExportAudience) {
-  return allow.kind === "enrolled" ? "every current member" : allow.ids.join(", ");
+  return allow.kind === "enrolled" ? "every member, including members that join later" : allow.ids.join(", ");
 }
 
 function firstLine(response: IncomingMessage) {
