@@ -7,7 +7,7 @@
   "exports": {
     ".": {
       "types": "./dist/src/index.d.ts",
-      "import": "./dist/src/index.js"
+      "import": "./src/index.ts"
     },
     "./browser": {
       "types": "./dist/src/browser-cli.d.ts",
