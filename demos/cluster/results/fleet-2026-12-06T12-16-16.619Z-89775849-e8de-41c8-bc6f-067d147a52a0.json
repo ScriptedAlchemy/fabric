@@ -1,0 +1,2636 @@
+{
+  "schema": 2,
+  "mode": "fleet",
+  "startedAt": "2026-12-06T12:16:16.619Z",
+  "scope": "24 independent digest-checked native-VM jobs per arm on 2 distinct hosts over HTTPS, one guest and one kernel per job.",
+  "method": [
+    "fabric bench fleet --backend native-vm --rounds 3",
+    "one pins every job to spark-a; all queues the same jobs on the benchmark's enrolled providers. Makespan includes placement, admission, boot, execution and teardown.",
+    "Job event offsets record when the client received booted and stopped, measured from the start of fleet scheduling on one clock.",
+    "Jobs 1–24 alternate one and two requested vCPUs and cycle through 1, 8 and 24 MiB of zero bytes with a unique job header. Each guest requests 256 MiB RAM.",
+    "/bin/sh -ec (arguments are the job number and MiB):\nsum=$({ printf 'fabric fleet job %s\\n' \"$1\"; dd if=/dev/zero bs=1M count=\"$2\" 2>/dev/null; } | sha256sum)\nprintf '%s\\n' \"${sum%% *}\"",
+    "Each digest is compared to a host-computed expected SHA-256. Job digests are combined in submission order and checked across every arm and round.",
+    "Arm order: one, all, all, one, one, all"
+  ],
+  "doesNotShow": [
+    "Jobs that share files or memory.",
+    "Long-running jobs.",
+    "Effects of provider loss.",
+    "Wasm performance."
+  ],
+  "network": "hardware",
+  "providers": [
+    {
+      "name": "spark-a",
+      "identity": {
+        "platform": "linux",
+        "architecture": "arm64",
+        "hardwareModel": "GX10",
+        "cores": 20,
+        "id": "7fdb5b9d35319ae8fd17ef6112d0bf22e2f6fbd8ed90bda4f9b0637f0fa53634"
+      },
+      "load": {
+        "loadAverage": [
+          1.11,
+          1.44,
+          1.76
+        ]
+      },
+      "backends": [
+        "wasm",
+        "native-vm"
+      ]
+    },
+    {
+      "name": "spark-b",
+      "identity": {
+        "platform": "linux",
+        "architecture": "arm64",
+        "hardwareModel": "GX10",
+        "cores": 20,
+        "id": "310bfd93fa858b2420119c4cd5edd4d4f12b06608e2b6c14ff17cd3c149c6ac4"
+      },
+      "load": {
+        "loadAverage": [
+          2.36,
+          1.76,
+          1.38
+        ]
+      },
+      "backends": [
+        "wasm",
+        "native-vm"
+      ]
+    }
+  ],
+  "kernels": [
+    "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9"
+  ],
+  "rounds": 3,
+  "arms": [
+    "one",
+    "all"
+  ],
+  "runs": [
+    {
+      "round": 1,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 855.284236,
+          "jobs": [
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 363.318645,
+              "guestEvents": {
+                "bootedMs": 316.175915,
+                "stoppedMs": 374.980804
+              },
+              "bootMs": 183.5823789999995,
+              "execMs": 53.369,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 275.810063,
+              "guestEvents": {
+                "bootedMs": 243.459492,
+                "stoppedMs": 287.09738999999996
+              },
+              "bootMs": 117.40057900000102,
+              "execMs": 32.291,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 513.646756,
+              "guestEvents": {
+                "bootedMs": 433.36247700000007,
+                "stoppedMs": 525.412499
+              },
+              "bootMs": 212.42151100000046,
+              "execMs": 81.175,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 361.33584599999995,
+              "guestEvents": {
+                "bootedMs": 316.229003,
+                "stoppedMs": 373.45722000000006
+              },
+              "bootMs": 161.2673259999974,
+              "execMs": 48.218,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 372.51682099999994,
+              "guestEvents": {
+                "bootedMs": 307.06015600000006,
+                "stoppedMs": 384.601507
+              },
+              "bootMs": 186.13333799999964,
+              "execMs": 67.708,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 557.063295,
+              "guestEvents": {
+                "bootedMs": 464.54714600000005,
+                "stoppedMs": 569.436222
+              },
+              "bootMs": 224.75208600000042,
+              "execMs": 89.795,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 375.56256500000006,
+              "guestEvents": {
+                "bootedMs": 333.63972100000007,
+                "stoppedMs": 387.95569900000004
+              },
+              "bootMs": 185.63037800000166,
+              "execMs": 46.313,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 289.00134299999996,
+              "guestEvents": {
+                "bootedMs": 241.06590799999998,
+                "stoppedMs": 301.633837
+              },
+              "bootMs": 128.05843299999833,
+              "execMs": 44.035,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 525.5226110000001,
+              "guestEvents": {
+                "bootedMs": 449.49895599999996,
+                "stoppedMs": 538.219969
+              },
+              "bootMs": 217.2117990000006,
+              "execMs": 81.09,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 500.00107799999995,
+              "guestEvents": {
+                "bootedMs": 464.24169,
+                "stoppedMs": 512.877956
+              },
+              "bootMs": 250.93843500000003,
+              "execMs": 14.401,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 502.875926,
+              "guestEvents": {
+                "bootedMs": 474.63648900000004,
+                "stoppedMs": 515.947204
+              },
+              "bootMs": 229.18046999999933,
+              "execMs": 29.504,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 549.690688,
+              "guestEvents": {
+                "bootedMs": 464.124522,
+                "stoppedMs": 562.97595
+              },
+              "bootMs": 235.6200850000023,
+              "execMs": 85.579,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 455.44298699999996,
+              "guestEvents": {
+                "bootedMs": 453.45457100000004,
+                "stoppedMs": 468.67503300000004
+              },
+              "bootMs": 236.29761999999755,
+              "execMs": 6.534,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 225.85322099999996,
+              "guestEvents": {
+                "bootedMs": 486.56763900000004,
+                "stoppedMs": 527.79205
+              },
+              "bootMs": 107.91181100000176,
+              "execMs": 28.502,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 543.4220809999999,
+              "guestEvents": {
+                "bootedMs": 468.32343299999997,
+                "stoppedMs": 556.870431
+              },
+              "bootMs": 243.52014699999927,
+              "execMs": 84.852,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 212.63255099999992,
+              "guestEvents": {
+                "bootedMs": 592.0582670000001,
+                "stoppedMs": 622.948791
+              },
+              "bootMs": 104.86488399999871,
+              "execMs": 16.587,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 309.36647600000003,
+              "guestEvents": {
+                "bootedMs": 679.9483690000002,
+                "stoppedMs": 720.16614
+              },
+              "bootMs": 157.69782199999827,
+              "execMs": 37.974,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 265.066049,
+              "guestEvents": {
+                "bootedMs": 575.462301,
+                "stoppedMs": 675.7601610000002
+              },
+              "bootMs": 109.44121900000027,
+              "execMs": 87.614,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 269.57521699999984,
+              "guestEvents": {
+                "bootedMs": 664.5820820000001,
+                "stoppedMs": 680.6379530000002
+              },
+              "bootMs": 144.7974549999999,
+              "execMs": 12.945,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 242.93709200000012,
+              "guestEvents": {
+                "bootedMs": 746.6038330000001,
+                "stoppedMs": 791.57602
+              },
+              "bootMs": 115.05729900000006,
+              "execMs": 35.154,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 334.8395129999999,
+              "guestEvents": {
+                "bootedMs": 655.495236,
+                "stoppedMs": 746.061817
+              },
+              "bootMs": 138.90232000000105,
+              "execMs": 87.656,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 202.93132000000003,
+              "guestEvents": {
+                "bootedMs": 731.720875,
+                "stoppedMs": 752.3814
+              },
+              "bootMs": 128.7035849999993,
+              "execMs": 7.891,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 217.20128699999998,
+              "guestEvents": {
+                "bootedMs": 711.5658530000001,
+                "stoppedMs": 743.6195130000001
+              },
+              "bootMs": 121.47019399999772,
+              "execMs": 29.504,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 304.184348,
+              "guestEvents": {
+                "bootedMs": 746.752921,
+                "stoppedMs": 853.7923480000002
+              },
+              "bootMs": 126.30708899999809,
+              "execMs": 89.713,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 685.453152,
+          "jobs": [
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 529.4188660000002,
+              "guestEvents": {
+                "bootedMs": 526.642771,
+                "stoppedMs": 543.6826410000001
+              },
+              "bootMs": 268.4679849999993,
+              "execMs": 14.539,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 557.6845270000001,
+              "guestEvents": {
+                "bootedMs": 503.9158930000001,
+                "stoppedMs": 572.3667170000001
+              },
+              "bootMs": 147.6955310000012,
+              "execMs": 51.242,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 606.2455940000002,
+              "guestEvents": {
+                "bootedMs": 525.7243550000001,
+                "stoppedMs": 621.2634640000001
+              },
+              "bootMs": 269.85875300000043,
+              "execMs": 89.297,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 490.63925500000005,
+              "guestEvents": {
+                "bootedMs": 469.1186010000001,
+                "stoppedMs": 505.81122099999993
+              },
+              "bootMs": 134.22301700000025,
+              "execMs": 7.265,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 464.6177540000001,
+              "guestEvents": {
+                "bootedMs": 394.55243399999995,
+                "stoppedMs": 480.115
+              },
+              "bootMs": 148.88767799999914,
+              "execMs": 82.296,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 605.7992899999999,
+              "guestEvents": {
+                "bootedMs": 506.7698130000001,
+                "stoppedMs": 621.6648400000001
+              },
+              "bootMs": 160.02700600000026,
+              "execMs": 100.519,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 536.441026,
+              "guestEvents": {
+                "bootedMs": 541.0602410000001,
+                "stoppedMs": 552.4843680000001
+              },
+              "bootMs": 266.5503370000006,
+              "execMs": 8.778,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 613.7354330000001,
+              "guestEvents": {
+                "bootedMs": 573.4475810000001,
+                "stoppedMs": 630.1483270000001
+              },
+              "bootMs": 146.52730800000063,
+              "execMs": 41.513,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 610.5800569999999,
+              "guestEvents": {
+                "bootedMs": 544.3257290000001,
+                "stoppedMs": 627.2745669999999
+              },
+              "bootMs": 266.28294500000266,
+              "execMs": 81.32,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 591.7056109999999,
+              "guestEvents": {
+                "bootedMs": 591.253003,
+                "stoppedMs": 608.670153
+              },
+              "bootMs": 137.08718899999803,
+              "execMs": 5.924,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 603.1832100000001,
+              "guestEvents": {
+                "bootedMs": 583.68766,
+                "stoppedMs": 620.421272
+              },
+              "bootMs": 275.201648000002,
+              "execMs": 31.302,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 586.018188,
+              "guestEvents": {
+                "bootedMs": 503.796965,
+                "stoppedMs": 603.5568740000001
+              },
+              "bootMs": 133.96736900000178,
+              "execMs": 86.727,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 574.4971009999999,
+              "guestEvents": {
+                "bootedMs": 581.408876,
+                "stoppedMs": 592.146411
+              },
+              "bootMs": 281.544127000001,
+              "execMs": 7.84,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 560.117663,
+              "guestEvents": {
+                "bootedMs": 506.43722100000014,
+                "stoppedMs": 578.145853
+              },
+              "bootMs": 144.66702200000145,
+              "execMs": 48.07,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 633.10447,
+              "guestEvents": {
+                "bootedMs": 568.253966,
+                "stoppedMs": 651.4469320000001
+              },
+              "bootMs": 247.76080300000103,
+              "execMs": 80.963,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 518.172932,
+              "guestEvents": {
+                "bootedMs": 503.99170100000015,
+                "stoppedMs": 536.68317
+              },
+              "bootMs": 116.43002599999818,
+              "execMs": 17.915,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 584.1832919999999,
+              "guestEvents": {
+                "bootedMs": 571.9638219999999,
+                "stoppedMs": 603.0769379999999
+              },
+              "bootMs": 267.92225699999835,
+              "execMs": 29.193,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 651.5963399999998,
+              "guestEvents": {
+                "bootedMs": 564.954446,
+                "stoppedMs": 670.7821940000001
+              },
+              "bootMs": 120.56736699999965,
+              "execMs": 88.471,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 580.139324,
+              "guestEvents": {
+                "bootedMs": 589.4951310000001,
+                "stoppedMs": 599.692618
+              },
+              "bootMs": 297.97703700000056,
+              "execMs": 7.696,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 616.138312,
+              "guestEvents": {
+                "bootedMs": 592.818779,
+                "stoppedMs": 636.027654
+              },
+              "bootMs": 122.27366899999834,
+              "execMs": 27.819,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 625.0943589999999,
+              "guestEvents": {
+                "bootedMs": 561.996079,
+                "stoppedMs": 645.187973
+              },
+              "bootMs": 266.5435690000013,
+              "execMs": 80.361,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 550.537744,
+              "guestEvents": {
+                "bootedMs": 554.5303350000002,
+                "stoppedMs": 570.896862
+              },
+              "bootMs": 266.60020799999984,
+              "execMs": 6.216,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 601.4021539999999,
+              "guestEvents": {
+                "bootedMs": 589.3367470000001,
+                "stoppedMs": 622.1142159999999
+              },
+              "bootMs": 255.27961800000048,
+              "execMs": 29.971,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 663.852562,
+              "guestEvents": {
+                "bootedMs": 577.6178850000001,
+                "stoppedMs": 684.784144
+              },
+              "bootMs": 249.3643230000016,
+              "execMs": 92.277,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 705.06843,
+          "jobs": [
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 592.6837869999997,
+              "guestEvents": {
+                "bootedMs": 592.4257709999999,
+                "stoppedMs": 608.146665
+              },
+              "bootMs": 350.65749499999947,
+              "execMs": 12.844,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 546.837824,
+              "guestEvents": {
+                "bootedMs": 512.6390920000001,
+                "stoppedMs": 562.5767349999999
+              },
+              "bootMs": 121.74954100000105,
+              "execMs": 31.926,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 634.094102,
+              "guestEvents": {
+                "bootedMs": 568.4824780000001,
+                "stoppedMs": 650.2412360000001
+              },
+              "bootMs": 321.38202699999965,
+              "execMs": 80.009,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 537.0672979999999,
+              "guestEvents": {
+                "bootedMs": 509.24349300000017,
+                "stoppedMs": 553.5339839999999
+              },
+              "bootMs": 139.57853199999954,
+              "execMs": 6.738,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 595.5524270000001,
+              "guestEvents": {
+                "bootedMs": 579.8155960000001,
+                "stoppedMs": 612.3671769999999
+              },
+              "bootMs": 335.2162959999987,
+              "execMs": 29.776,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 579.1293409999998,
+              "guestEvents": {
+                "bootedMs": 498.0244540000001,
+                "stoppedMs": 595.9967950000002
+              },
+              "bootMs": 150.2603769999987,
+              "execMs": 80.151,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 588.0374189999998,
+              "guestEvents": {
+                "bootedMs": 593.4735790000002,
+                "stoppedMs": 605.3381700000002
+              },
+              "bootMs": 340.86949599999934,
+              "execMs": 9.725,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 579.1380290000002,
+              "guestEvents": {
+                "bootedMs": 535.5148980000001,
+                "stoppedMs": 596.7124110000002
+              },
+              "bootMs": 122.37771599999905,
+              "execMs": 38.014,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 677.4842889999998,
+              "guestEvents": {
+                "bootedMs": 607.6666809999999,
+                "stoppedMs": 695.440527
+              },
+              "bootMs": 357.81259800000043,
+              "execMs": 85.479,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 662.1902749999999,
+              "guestEvents": {
+                "bootedMs": 648.8260680000001,
+                "stoppedMs": 680.484545
+              },
+              "bootMs": 132.85167400000137,
+              "execMs": 7.405,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 625.2206629999998,
+              "guestEvents": {
+                "bootedMs": 608.6529370000001,
+                "stoppedMs": 643.765157
+              },
+              "bootMs": 258.910530000001,
+              "execMs": 33.006,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 602.8327459999998,
+              "guestEvents": {
+                "bootedMs": 510.20330100000024,
+                "stoppedMs": 621.6835920000001
+              },
+              "bootMs": 130.03674899999896,
+              "execMs": 91.569,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 611.057593,
+              "guestEvents": {
+                "bootedMs": 619.6841360000001,
+                "stoppedMs": 630.191943
+              },
+              "bootMs": 308.15495600000213,
+              "execMs": 7.777,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 533.587266,
+              "guestEvents": {
+                "bootedMs": 508.4221170000003,
+                "stoppedMs": 552.8828639999999
+              },
+              "bootMs": 148.91117799999847,
+              "execMs": 30.608,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 684.9123199999999,
+              "guestEvents": {
+                "bootedMs": 619.768808,
+                "stoppedMs": 704.6025900000002
+              },
+              "bootMs": 300.48234899999807,
+              "execMs": 81.66,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 605.6088730000001,
+              "guestEvents": {
+                "bootedMs": 597.297914,
+                "stoppedMs": 625.586071
+              },
+              "bootMs": 127.10120000000097,
+              "execMs": 7.074,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 609.5218810000001,
+              "guestEvents": {
+                "bootedMs": 588.3423319999999,
+                "stoppedMs": 629.7727110000003
+              },
+              "bootMs": 304.55206100000214,
+              "execMs": 39.276,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 664.1300019999999,
+              "guestEvents": {
+                "bootedMs": 584.7447,
+                "stoppedMs": 684.690096
+              },
+              "bootMs": 132.43743499999982,
+              "execMs": 90.345,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 599.3673699999999,
+              "guestEvents": {
+                "bootedMs": 606.2420730000001,
+                "stoppedMs": 620.134648
+              },
+              "bootMs": 276.57601500000237,
+              "execMs": 11.609,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 625.4482790000002,
+              "guestEvents": {
+                "bootedMs": 589.0578189999999,
+                "stoppedMs": 646.4990770000002
+              },
+              "bootMs": 105.44677299999967,
+              "execMs": 42.266,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 671.3549130000001,
+              "guestEvents": {
+                "bootedMs": 600.2011460000001,
+                "stoppedMs": 692.716111
+              },
+              "bootMs": 337.4611920000025,
+              "execMs": 89.979,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 591.191163,
+              "guestEvents": {
+                "bootedMs": 591.9368270000002,
+                "stoppedMs": 613.2227290000003
+              },
+              "bootMs": 336.1552730000003,
+              "execMs": 10.311,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 623.724919,
+              "guestEvents": {
+                "bootedMs": 612.7378329999999,
+                "stoppedMs": 646.0036050000001
+              },
+              "bootMs": 352.93027900000016,
+              "execMs": 31.008,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 649.5390919999998,
+              "guestEvents": {
+                "bootedMs": 578.0032610000001,
+                "stoppedMs": 672.1746580000001
+              },
+              "bootMs": 311.63305200000104,
+              "execMs": 80.77,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 987.790141,
+          "jobs": [
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 440.4761410000001,
+              "guestEvents": {
+                "bootedMs": 418.6505269999998,
+                "stoppedMs": 454.26117899999963
+              },
+              "bootMs": 254.18324999999822,
+              "execMs": 31.168,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 512.0399560000001,
+              "guestEvents": {
+                "bootedMs": 478.0963439999996,
+                "stoppedMs": 526.059522
+              },
+              "bootMs": 311.3061549999984,
+              "execMs": 30.767,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 517.2661319999997,
+              "guestEvents": {
+                "bootedMs": 418.70151899999973,
+                "stoppedMs": 531.6717299999996
+              },
+              "bootMs": 256.87897800000064,
+              "execMs": 104.669,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 455.50852299999997,
+              "guestEvents": {
+                "bootedMs": 438.5549249999999,
+                "stoppedMs": 470.2610169999998
+              },
+              "bootMs": 269.617248999999,
+              "execMs": 17.685,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 502.24704599999995,
+              "guestEvents": {
+                "bootedMs": 478.1244399999996,
+                "stoppedMs": 517.1396999999997
+              },
+              "bootMs": 202.54111199999898,
+              "execMs": 33.443,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 555.8076470000001,
+              "guestEvents": {
+                "bootedMs": 465.4062339999996,
+                "stoppedMs": 571.049133
+              },
+              "bootMs": 277.2487039999978,
+              "execMs": 88.162,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 451.44401100000005,
+              "guestEvents": {
+                "bootedMs": 446.08641199999965,
+                "stoppedMs": 466.9355129999999
+              },
+              "bootMs": 240.98755600000004,
+              "execMs": 18.841,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 509.93867699999964,
+              "guestEvents": {
+                "bootedMs": 463.18562599999996,
+                "stoppedMs": 525.5030269999997
+              },
+              "bootMs": 304.20842900000207,
+              "execMs": 46.946,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 541.4045610000003,
+              "guestEvents": {
+                "bootedMs": 462.07876199999964,
+                "stoppedMs": 557.3351029999999
+              },
+              "bootMs": 269.7231360000005,
+              "execMs": 90.238,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 537.296625,
+              "guestEvents": {
+                "bootedMs": 531.9391379999997,
+                "stoppedMs": 553.4379829999998
+              },
+              "bootMs": 248.87449900000138,
+              "execMs": 7.544,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 522.0955709999998,
+              "guestEvents": {
+                "bootedMs": 497.85547799999995,
+                "stoppedMs": 538.5551209999999
+              },
+              "bootMs": 245.44281899999987,
+              "execMs": 33.529,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 622.8275589999998,
+              "guestEvents": {
+                "bootedMs": 531.63301,
+                "stoppedMs": 639.5265969999996
+              },
+              "bootMs": 267.3097769999986,
+              "execMs": 82.831,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 521.841715,
+              "guestEvents": {
+                "bootedMs": 525.0244669999997,
+                "stoppedMs": 538.8869769999997
+              },
+              "bootMs": 267.84836899999937,
+              "execMs": 7.71,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 241.07958800000006,
+              "guestEvents": {
+                "bootedMs": 668.3338099999996,
+                "stoppedMs": 727.2991629999997
+              },
+              "bootMs": 113.05398699999932,
+              "execMs": 33.798,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 580.7716760000003,
+              "guestEvents": {
+                "bootedMs": 512.2325799999999,
+                "stoppedMs": 597.7818659999998
+              },
+              "bootMs": 243.1148030000004,
+              "execMs": 80.678,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 225.35703000000012,
+              "guestEvents": {
+                "bootedMs": 735.5042659999999,
+                "stoppedMs": 779.0761169999996
+              },
+              "bootMs": 113.4753950000013,
+              "execMs": 27.743,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 211.74023099999977,
+              "guestEvents": {
+                "bootedMs": 647.4099879999999,
+                "stoppedMs": 681.2767679999997
+              },
+              "bootMs": 119.22665799999959,
+              "execMs": 30.717,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 433.0785099999998,
+              "guestEvents": {
+                "bootedMs": 880.8146489999999,
+                "stoppedMs": 987.3401729999996
+              },
+              "bootMs": 217.74398999999903,
+              "execMs": 89.962,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 209.77912800000013,
+              "guestEvents": {
+                "bootedMs": 736.1714819999997,
+                "stoppedMs": 764.1921029999999
+              },
+              "bootMs": 117.81800199999998,
+              "execMs": 25.521,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 348.4426950000002,
+              "guestEvents": {
+                "bootedMs": 856.687692,
+                "stoppedMs": 903.1128219999996
+              },
+              "bootMs": 180.1460589999988,
+              "execMs": 29.166,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 380.38056400000005,
+              "guestEvents": {
+                "bootedMs": 851.5880609999999,
+                "stoppedMs": 935.1773629999998
+              },
+              "bootMs": 182.02380300000004,
+              "execMs": 81.311,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 259.72609699999975,
+              "guestEvents": {
+                "bootedMs": 867.1271309999997,
+                "stoppedMs": 888.0987759999998
+              },
+              "bootMs": 150.16174300000057,
+              "execMs": 7.48,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 341.30216800000017,
+              "guestEvents": {
+                "bootedMs": 862.9177709999999,
+                "stoppedMs": 896.2581989999999
+              },
+              "bootMs": 183.35612200000105,
+              "execMs": 31.444,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 341.5619279999996,
+              "guestEvents": {
+                "bootedMs": 867.0897069999996,
+                "stoppedMs": 970.367679
+              },
+              "bootMs": 145.99966300000233,
+              "execMs": 83.911,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 960.22424,
+          "jobs": [
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 246.52534699999978,
+              "guestEvents": {
+                "bootedMs": 224.94939699999986,
+                "stoppedMs": 260.14737700000023
+              },
+              "bootMs": 116.29091399999743,
+              "execMs": 6.235,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 564.8668779999998,
+              "guestEvents": {
+                "bootedMs": 514.3223240000002,
+                "stoppedMs": 578.7107639999999
+              },
+              "bootMs": 288.4324310000011,
+              "execMs": 47.352,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 368.36718900000005,
+              "guestEvents": {
+                "bootedMs": 260.028241,
+                "stoppedMs": 382.421331
+              },
+              "bootMs": 120.8763059999983,
+              "execMs": 119.292,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 580.7887160000005,
+              "guestEvents": {
+                "bootedMs": 569.8031969999997,
+                "stoppedMs": 595.1564739999999
+              },
+              "bootMs": 346.99421500000244,
+              "execMs": 12.924,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 579.0954039999997,
+              "guestEvents": {
+                "bootedMs": 550.3477909999997,
+                "stoppedMs": 593.7787620000004
+              },
+              "bootMs": 301.58727700000236,
+              "execMs": 40.814,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 635.2323740000002,
+              "guestEvents": {
+                "bootedMs": 545.9595519999998,
+                "stoppedMs": 650.0314599999997
+              },
+              "bootMs": 283.05303899999853,
+              "execMs": 84.096,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 562.3470700000003,
+              "guestEvents": {
+                "bootedMs": 563.7335180000005,
+                "stoppedMs": 577.4116280000003
+              },
+              "bootMs": 307.2633879999994,
+              "execMs": 10.13,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 582.1002359999998,
+              "guestEvents": {
+                "bootedMs": 552.8128149999998,
+                "stoppedMs": 597.6028579999997
+              },
+              "bootMs": 307.67589999999836,
+              "execMs": 37.358,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 644.7508050000001,
+              "guestEvents": {
+                "bootedMs": 563.7769899999998,
+                "stoppedMs": 660.3758430000003
+              },
+              "bootMs": 330.3879620000007,
+              "execMs": 87.731,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 567.4981579999999,
+              "guestEvents": {
+                "bootedMs": 558.4005419999999,
+                "stoppedMs": 583.2965239999999
+              },
+              "bootMs": 326.0843300000015,
+              "execMs": 10.87,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 530.4700659999999,
+              "guestEvents": {
+                "bootedMs": 508.4175399999999,
+                "stoppedMs": 546.5138080000002
+              },
+              "bootMs": 288.87214200000017,
+              "execMs": 34.3,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 656.5108349999996,
+              "guestEvents": {
+                "bootedMs": 568.6052770000001,
+                "stoppedMs": 672.8929130000001
+              },
+              "bootMs": 316.14708299999984,
+              "execMs": 90.22,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 299.93170899999996,
+              "guestEvents": {
+                "bootedMs": 259.98052899999993,
+                "stoppedMs": 316.5071149999999
+              },
+              "bootMs": 134.575968000001,
+              "execMs": 53.384,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 246.4527710000002,
+              "guestEvents": {
+                "bootedMs": 795.2128349999998,
+                "stoppedMs": 844.2059169999998
+              },
+              "bootMs": 122.12792199999967,
+              "execMs": 37.479,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 612.2954159999995,
+              "guestEvents": {
+                "bootedMs": 534.3384810000002,
+                "stoppedMs": 629.1977819999997
+              },
+              "bootMs": 305.5514359999979,
+              "execMs": 81.722,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 226.27976499999932,
+              "guestEvents": {
+                "bootedMs": 802.4221620000003,
+                "stoppedMs": 824.3933430000002
+              },
+              "bootMs": 140.8524639999996,
+              "execMs": 11.81,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 346.6564709999998,
+              "guestEvents": {
+                "bootedMs": 581.0925400000001,
+                "stoppedMs": 627.7373499999999
+              },
+              "bootMs": 219.0559749999993,
+              "execMs": 30.371,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 293.57895800000006,
+              "guestEvents": {
+                "bootedMs": 772.7801340000001,
+                "stoppedMs": 892.0139119999999
+              },
+              "bootMs": 115.12310699999944,
+              "execMs": 94.896,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 256.99022600000035,
+              "guestEvents": {
+                "bootedMs": 579.1480919999999,
+                "stoppedMs": 588.931787
+              },
+              "bootMs": 165.4616440000027,
+              "execMs": 6.812,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 212.4915119999996,
+              "guestEvents": {
+                "bootedMs": 829.9984150000005,
+                "stoppedMs": 873.2150180000003
+              },
+              "bootMs": 116.14485100000093,
+              "execMs": 29.902,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 338.5725529999995,
+              "guestEvents": {
+                "bootedMs": 636.3342770000004,
+                "stoppedMs": 737.0525860000002
+              },
+              "bootMs": 146.52300699999978,
+              "execMs": 83.749,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 229.84808599999997,
+              "guestEvents": {
+                "bootedMs": 864.9727150000003,
+                "stoppedMs": 891.0654
+              },
+              "bootMs": 126.75238499999978,
+              "execMs": 7.885,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 220.14999099999932,
+              "guestEvents": {
+                "bootedMs": 749.4577199999999,
+                "stoppedMs": 786.6394599999999
+              },
+              "bootMs": 119.1311220000025,
+              "execMs": 34.717,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 298.2755339999994,
+              "guestEvents": {
+                "bootedMs": 860.6977870000005,
+                "stoppedMs": 959.8780959999999
+              },
+              "bootMs": 126.37867299999925,
+              "execMs": 88.215,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 829.9941749999998,
+          "jobs": [
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 443.38550099999975,
+              "guestEvents": {
+                "bootedMs": 432.21503699999994,
+                "stoppedMs": 455.2674510000006
+              },
+              "bootMs": 277.7189270000017,
+              "execMs": 20.593,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 704.9850059999999,
+              "guestEvents": {
+                "bootedMs": 640.1232210000007,
+                "stoppedMs": 717.0763480000005
+              },
+              "bootMs": 169.27331799999956,
+              "execMs": 60.531,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 508.70278899999994,
+              "guestEvents": {
+                "bootedMs": 418.61500700000033,
+                "stoppedMs": 520.8182270000007
+              },
+              "bootMs": 266.6406410000018,
+              "execMs": 100.435,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 717.0960930000001,
+              "guestEvents": {
+                "bootedMs": 704.5365410000004,
+                "stoppedMs": 729.5499310000005
+              },
+              "bootMs": 221.8171689999981,
+              "execMs": 7.152,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 406.59940899999947,
+              "guestEvents": {
+                "bootedMs": 336.70042400000057,
+                "stoppedMs": 419.00924699999996
+              },
+              "bootMs": 179.18085900000005,
+              "execMs": 79.71,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 762.4256229999992,
+              "guestEvents": {
+                "bootedMs": 649.3270440000006,
+                "stoppedMs": 775.1005170000008
+              },
+              "bootMs": 195.22437999999966,
+              "execMs": 108.397,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 425.50895800000035,
+              "guestEvents": {
+                "bootedMs": 403.0840330000001,
+                "stoppedMs": 438.1365400000004
+              },
+              "bootMs": 254.01673899999878,
+              "execMs": 32.386,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 747.2223130000002,
+              "guestEvents": {
+                "bootedMs": 716.661932,
+                "stoppedMs": 760.0778950000004
+              },
+              "bootMs": 199.01167200000054,
+              "execMs": 27.693,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 551.2733760000001,
+              "guestEvents": {
+                "bootedMs": 480.89655200000016,
+                "stoppedMs": 563.9239340000004
+              },
+              "bootMs": 269.9731209999991,
+              "execMs": 80.815,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 710.5119969999996,
+              "guestEvents": {
+                "bootedMs": 705.5493890000007,
+                "stoppedMs": 723.5822510000007
+              },
+              "bootMs": 199.6639589999977,
+              "execMs": 5.811,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 475.54677699999957,
+              "guestEvents": {
+                "bootedMs": 455.72065100000054,
+                "stoppedMs": 488.4622470000004
+              },
+              "bootMs": 265.93155299999853,
+              "execMs": 30.62,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 751.0909039999997,
+              "guestEvents": {
+                "bootedMs": 641.3946130000004,
+                "stoppedMs": 764.3877820000007
+              },
+              "bootMs": 153.0686130000031,
+              "execMs": 107.122,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 492.7905350000001,
+              "guestEvents": {
+                "bootedMs": 496.1515100000006,
+                "stoppedMs": 505.92189300000064
+              },
+              "bootMs": 289.54230200000165,
+              "execMs": 7.726,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 797.0145629999997,
+              "guestEvents": {
+                "bootedMs": 750.377528,
+                "stoppedMs": 810.3722889999999
+              },
+              "bootMs": 175.23900800000047,
+              "execMs": 37.76,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 536.4268819999998,
+              "guestEvents": {
+                "bootedMs": 467.4454330000008,
+                "stoppedMs": 549.7326400000002
+              },
+              "bootMs": 266.47507300000143,
+              "execMs": 80.318,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 731.8279630000006,
+              "guestEvents": {
+                "bootedMs": 717.4320600000001,
+                "stoppedMs": 745.3580090000005
+              },
+              "bootMs": 170.44109200000094,
+              "execMs": 7.475,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 494.18750999999975,
+              "guestEvents": {
+                "bootedMs": 475.03868000000057,
+                "stoppedMs": 507.72238800000014
+              },
+              "bootMs": 271.19305600000007,
+              "execMs": 30.499,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 815.874401,
+              "guestEvents": {
+                "bootedMs": 721.6974190000001,
+                "stoppedMs": 829.6622710000001
+              },
+              "bootMs": 226.37841299999855,
+              "execMs": 91.403,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 481.5048079999997,
+              "guestEvents": {
+                "bootedMs": 486.0009990000008,
+                "stoppedMs": 495.34778200000073
+              },
+              "bootMs": 271.43863999999667,
+              "execMs": 7.3,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "native-vm",
+              "ms": 740.9907780000003,
+              "guestEvents": {
+                "bootedMs": 714.0104280000005,
+                "stoppedMs": 755.082472
+              },
+              "bootMs": 180.2004420000012,
+              "execMs": 28.621,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 578.7511329999998,
+              "guestEvents": {
+                "bootedMs": 509.0705800000005,
+                "stoppedMs": 592.6442030000007
+              },
+              "bootMs": 247.86832299999878,
+              "execMs": 81.294,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 496.8536860000004,
+              "guestEvents": {
+                "bootedMs": 486.32650300000023,
+                "stoppedMs": 510.8923240000004
+              },
+              "bootMs": 258.52347400000144,
+              "execMs": 9.12,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 513.675972,
+              "guestEvents": {
+                "bootedMs": 495.79079,
+                "stoppedMs": 527.8695379999999
+              },
+              "bootMs": 227.24418199999855,
+              "execMs": 30.373,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "native-vm",
+              "ms": 588.0094989999998,
+              "guestEvents": {
+                "bootedMs": 503.30784500000027,
+                "stoppedMs": 602.1666810000006
+              },
+              "bootMs": 247.94816300000093,
+              "execMs": 84.962,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    }
+  ],
+  "summary": [
+    {
+      "arm": "one",
+      "work": "24 independent jobs",
+      "ms": {
+        "values": [
+          855.284236,
+          987.790141,
+          960.22424
+        ],
+        "count": 3,
+        "medianMs": 960.22424
+      }
+    },
+    {
+      "arm": "all",
+      "work": "24 independent jobs",
+      "ms": {
+        "values": [
+          685.453152,
+          705.06843,
+          829.9941749999998
+        ],
+        "count": 3,
+        "medianMs": 705.06843
+      }
+    }
+  ]
+}

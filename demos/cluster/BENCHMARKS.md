@@ -161,6 +161,43 @@ Admission counts declared RAM against a budget derived from physical RAM (see [g
 
 What this section does not show: idle hosts or free memory (the GPU job held about 99 GiB on each host), cold caches (one session, after earlier runs), more than one session, guests that touch their declared RAM, jobs that share files or memory, long jobs, provider loss and Wasm. The bench records label a run's admission only through this section and the batch record, since `fabric bench` does not record provider flags.
 
+#### Live-memory guard
+
+Hardware, 2026-12-06, 11:42–12:18 UTC, on the same three hosts, about an hour after the runs above. Each host ran `~/fabric-hw/repo6`: `main` at `f529dd4` plus `dist/`. At that revision admission also checks live available memory against a floor, and it reserves a 256 MiB working-set estimate for each guest until it boots. The image was `f6215b84…`, whose init has `/dev/console` and `/dev/null` ([init fix](results/native-vm-init-console-fix-2026-12-06.json)), so these runs differ from the ones above in both code and image. Before any timing, `fabric doctor` printed `native-vm (native) ready via kvm` with that image on all three hosts. Every receipt names `native-vm`, `kvm` and `f6215b84`, and none carries a fallback. The default floor is the larger of 1 GiB and 5% of physical RAM: 6335 MiB on spark-a and 6228 MiB on spark-b and the Acer. The GPU job still held about 99 GiB on each host, which left 7.1–12.1 GiB available during runs. The Acer's load average was 4–13 from its own work. [Every run, refusal, host sample and offer sample](results/batch-memory-guard-arm-2026-12-06.json)
+
+**Losses.** None. Seven bench records ran 1,008 guests and 52 `fabric batch` runs ran 7,880, including the 5,000 stress guests pinned to the Acer. Every run exited 0 with every job done. The 60 heavier jobs combine to `e5086d20…`, the 120 small ones to `49c71827…` and each bench run to `51154ccf…`, as in the earlier records.
+
+**Against the previous record, and with the floor changed.** Phase A ran three bench records and phase B the eight batch runs of the previous record's orders 107–114, all at the default floor. Phase C then restarted the providers for each arm, alternating the default floor with `--memory-floor-mib 0` and `2048`, three arms of each. Phase E alternated floor 0 with the default for the bench. The table gives wall seconds for batches and bench medians in run order.
+
+| Workload | Previous record | Default floor, phases A and B | Default floor, alternating | Floor 0 | Floor 2048 |
+| --- | --- | --- | --- | --- | --- |
+| 60 heavier, one GX10 | 3.89, 3.89 s | 4.65, 5.03 s | 3.81, 3.89, 3.97 s | 3.97, 3.76, 4.05 s | 3.88, 4.00, 3.99 s |
+| 60 heavier, three hosts | 2.75, 2.91 s | 2.93, 2.61 s | 2.88, 2.86, 2.73 s | 2.79, 2.47, 2.26 s | 2.32, 2.73, 2.84 s |
+| 120 small, one GX10 | 3.84, 3.81 s | 3.86, 4.07 s | 3.93, 3.95, 3.83 s | 3.78, 3.86, 3.92 s | 3.82, 3.89, 3.90 s |
+| 120 small, three hosts | 2.49, 2.34 s | 2.72, 2.30 s | | | |
+| 24 small bench, one GX10 | 0.93, 0.87, 0.97 s | 0.92, 1.01, 0.96 s | 0.88, 0.94 s | 0.96, 0.90 s | |
+| 24 small bench, two GX10 | 0.82, 0.73, 0.80 s | 0.94, 0.97, 0.91 s | 0.69, 0.67 s | 0.71, 0.79 s | |
+
+Phases A and B include the slowest runs: 60 heavier jobs on one GX10 in 4.65 and 5.03 s, and bench medians on two GX10s of 0.91–0.97 s. In the alternating arms, the default floor returned to the previous record's range, and floor 0 and floor 2048 overlap it. So those slow runs came from the session rather than the guard. Peak QEMU per host matched the previous record: 19–20 heavier guests on spark-a and 13–14 small ones. A possible small effect remains in the three-host heavier arm. There, the scheduler's view of spark-b and the Acer showed less than one working set of headroom with free cores in 2–4 of 10–11 samples per run at the default floor, and in none at 0 or 2048. Those arms took 2.73–2.88 s against 2.26–2.79 s and 2.32–2.84 s. The ranges overlap, and three runs per arm cannot separate a 0.1–0.4 s effect from noise.
+
+**Refusals.** Providers refused 1,596 guest starts across the session: 1,473 for free cores, 123 for live headroom and none for the declared budget. One headroom refusal came in phase B: spark-a had 10,212 MiB available, a 6,335 MiB floor and 4,864 MiB reserved for 19 starting guests. The other 122 came on the Acer in the two default-floor four-client arms, with 9,248–10,060 MiB available and 2,816–3,584 MiB reserved for 11–14 starting guests. Every refused guest was retried and finished. A single `fabric batch` client produces few refusals, because its scheduler places jobs only within the offer the provider publishes. When the offer lacks headroom, the job waits on the client and nothing is printed. An offer poller on spark-a recorded those waits as samples with less than 256 MiB of headroom while cores were free. Bench runs had none in 308 provider samples. In batch runs the share per provider ranged from none to 10 of 20 samples, in run 106, the slowest. At its lowest, spark-a had 891 MiB above its floor.
+
+**1,000 guests on the Acer.** Every job was pinned to spark-gn100 and shaped like the bench jobs.
+
+| Order | Clients | Floor | Wall | Lost | Refusals: cores / live headroom | Jobs refused at least once | Peak QEMU |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 201 | 1 | default | 46.8 s | 0 | 0 / 0 | 0 | 9 |
+| 211–214 | 4 × 250 | default | 75.5 s | 0 | 310 / 105 | 333 | 10 |
+| 221–224 | 4 × 250 | 0 | 87.1 s | 0 | 403 / 0 | 382 | 11 |
+| 231–234 | 4 × 250 | default | 69.8 s | 0 | 395 / 17 | 361 | 10 |
+| 241–244 | 4 × 250 | 0 | 57.0 s | 0 | 365 / 0 | 337 | 11 |
+
+Four independent clients took 1.2–1.9× as long as one client for the same 1,000 guests, at either floor. Each client reserves only its own jobs, so all four send jobs the provider has no cores for. A refused job waits 500 ms before its next try. The spread between arms with the same floor (57.0 against 87.1 s) is larger than the difference between floors. The Acer's MemAvailable stayed at or above 9,113 MiB during every stress arm.
+
+**The floor.** These runs give no reason to change the default. The floor took 6.1–6.2 GiB of the 7.1–12.1 GiB available. The 0.9–6.0 GiB left above it covered the 256 MiB estimates of more guests than 20 cores admit at once for these job shapes. The guard was not far from blocking on these hosts. At about 6.4 GiB available, a GX10 or the Acer would admit no new guest at all, and a 20-guest burst of these jobs used about 3 GiB of RSS. These runs never went below 7,226 MiB, so they do not show that case.
+
+What this subsection does not show: free memory, guests that touch their declared RAM, a host held near its floor by other work, cold caches, more than one session, long jobs and provider loss. It also omits refusals inside `fabric bench`, which does not record them. The offer poller took one sample every 250–800 ms, so it can miss short waits. The runs were alternated, but each floor had only two to three per workload. The image also differs from the previous record's.
+
 ## Historical: Cold reads
 
 Each of 64 trials used two fresh processes and a new 16 MiB Wasm memory. The primary seeded 256 pages. The secondary faulted them in and hashed every byte in sequential or seeded shuffled order. Every SHA-256 digest matched. Four paired repetitions rotated the policies through all four positions. The table gives median useful MiB/s as seen by the reader, including SHA-256. [Per-trial results](results/cold-reads.csv)
