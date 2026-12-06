@@ -147,6 +147,7 @@ const localModule = new URL("../src/local.ts", import.meta.url).href;
 const guestFixture = `
   export const checkNative = () => {};
   export const prepareWasm = () => {};
+  export const nativeGuest = () => {};
   export function localNative([, output], _signal, stdout) {
     stdout(Buffer.from(output));
     return { exitCode: 7 };

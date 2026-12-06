@@ -81,7 +81,13 @@ export async function localWasm(command: Command, signal: AbortSignal, stdout: W
   };
 }
 
-export async function localNative(command: Command, signal: AbortSignal, stdout: WriteOutput, stderr: WriteOutput) {
+type NativeGuestOptions = Omit<NonNullable<Parameters<typeof runNativeJob>[2]>, "assetBase" | "imageDir" | "mounts" | "hosts">;
+
+/**
+ * Run one command in a native VM after the guest reports what it observed. The probe's
+ * stderr is stripped from both the streamed and the collected output.
+ */
+export async function nativeGuest(command: Command, { onStderr, ...options }: NativeGuestOptions & { signal: AbortSignal }) {
   const probeChunks: Buffer[] = [];
   let observed: ReturnType<typeof parseGuestProbe> | undefined;
   const result = await runNativeJob(shell, ["-ec", `{ ${probeScript}
@@ -89,13 +95,10 @@ printf '\\000'
 } >&2
 ${execCommand}`, "fabric", ...command], {
     ...nativeOptions,
-    ...resources,
-    signal,
-    maxOutputBytes: 0,
-    onStdout: stdout,
+    ...options,
     onStderr(bytes) {
       if (observed !== undefined) {
-        stderr(bytes);
+        onStderr?.(bytes);
         return;
       }
       const delimiter = bytes.indexOf(0);
@@ -105,16 +108,23 @@ ${execCommand}`, "fabric", ...command], {
       }
       probeChunks.push(bytes.subarray(0, delimiter));
       observed = parseGuestProbe(Buffer.concat(probeChunks).toString("utf8"));
-      stderr(bytes.subarray(delimiter + 1));
+      onStderr?.(bytes.subarray(delimiter + 1));
     },
   });
   if (observed === undefined) throw new Error("The native guest did not report its CPU and memory.");
   const { bootMs, execMs, stopMs } = result.timing;
   return {
     exitCode: result.exitCode,
+    signal: result.signal,
     signalNumber: result.signalNumber,
+    stdout: result.stdout,
+    stderr: result.stderr.subarray(result.stderr.indexOf(0) + 1),
     backend: { kind: result.backend, cost: "native", hypervisor: result.hypervisor, nativeLinuxImage: result.imageDigest },
     timings: { queuedMs: 0, bootMs, execMs, stopMs },
     observed,
-  };
+  } as const;
+}
+
+export function localNative(command: Command, signal: AbortSignal, stdout: WriteOutput, stderr: WriteOutput) {
+  return nativeGuest(command, { ...resources, signal, maxOutputBytes: 0, onStdout: stdout, onStderr: stderr });
 }

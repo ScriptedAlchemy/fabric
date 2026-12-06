@@ -1,3 +1,5 @@
+import type { GuestReceipt } from "@fabric/contract";
+
 // Provider-side job and event shapes until the shared Fabric contract lands.
 export interface Job {
   command: string;
@@ -8,6 +10,8 @@ export interface Job {
   env: Record<string, string> | string[] | undefined;
   cwd: string | undefined;
   user: string | number | undefined;
+  /** A guest job pinned to one backend. Without it the provider rule chooses. */
+  backend?: "native-vm" | "wasm";
   mounts?: readonly {
     at: string;
     mode: "ro" | "rw";
@@ -35,7 +39,10 @@ export interface JobOutcome {
   args?: readonly string[];
   stdout?: string;
   stderr?: string;
-  signal?: NodeJS.Signals | number | null;
+  signal?: string | number | null;
+  /** The guest backend that ran the job, and why the provider rule fell back from native-vm. */
+  backend?: GuestReceipt["backend"];
+  fallback?: GuestReceipt["fallback"];
   placement?: { decision?: PlacementDecision; mode: string; guest?: {
     onlineCpus?: number | undefined;
     online?: string | undefined;

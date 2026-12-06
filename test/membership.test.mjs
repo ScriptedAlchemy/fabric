@@ -49,7 +49,7 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
       unavailable: [], limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 64, maxSeconds: 10 },
     }),
   });
-  const server = await createWorkspaceServer({ membership, providerId: id, name, workspaces, cpus: 1, guestBackend,
+  const server = await createWorkspaceServer({ membership, providerId: id, name, workspaces, cpus: 1, guestBackends: [guestBackend],
     tls: { cert: key.cert, key: key.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
     async startGuest({ command, args }, { signal, onEvent }) {
       assert.ok(["fixture", "wait", "hold", "/bin/sh"].includes(command));

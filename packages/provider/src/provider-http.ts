@@ -45,7 +45,8 @@ export type ComputeServerOptions = ComputeAccess & {
   host?: { name?: string; platform?: string; cores?: number; kernel?: { digest: string | null; cpuLimit: number | undefined }; hardwareModel?: string | undefined };
   origin?: string | undefined;
   workspaceStream?: WorkspaceStream;
-  guestBackend?: GuestReceipt["backend"];
+  /** Guest backends this provider advertises. A job's result names the one that ran it; Wasm is the default. */
+  guestBackends?: readonly GuestReceipt["backend"][];
   files?: { route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean> };
 }
 
@@ -158,8 +159,20 @@ export function validateJob(body: unknown, limits: Pick<ProviderLimits, "maxMemo
 
 const failure = (status: number, name: string, message: string) => new RequestError(status, { name, message });
 
+/** The reference native image does not boot below this. */
+const nativeVmMinimumMiB = 128;
+
+/** Why a guest job needs the Wasm guest even where native-vm is ready, or undefined. Decided before the job starts. */
+export function nativeVmUnsupported(job: { readonly mounts?: readonly unknown[] | undefined; readonly memoryMiB?: number | undefined }) {
+  if (job.mounts?.length) return "A native-vm guest cannot mount a Fabric export yet";
+  if (job.memoryMiB !== undefined && job.memoryMiB < nativeVmMinimumMiB) {
+    return `A native-vm guest needs at least ${nativeVmMinimumMiB} MiB and this job asked for ${job.memoryMiB} MiB`;
+  }
+  return undefined;
+}
+
 export function createComputeServer({ token, membership, startJob, capabilities, limits, allowOrigins = [], tls, log = () => {},
-  host = {}, origin, workspaceStream, guestBackend, files }: ComputeServerOptions) {
+  host = {}, origin, workspaceStream, guestBackends, files }: ComputeServerOptions) {
   if (membership ? !tls || token !== undefined : typeof token !== "string" || token.length < 16) {
     throw new TypeError("An enrolled provider needs TLS. A legacy provider needs a bearer token of at least 16 characters");
   }
@@ -172,6 +185,7 @@ export function createComputeServer({ token, membership, startJob, capabilities,
         url.pathname !== "/" || url.search || url.hash) throw new TypeError("Expected an HTTP(S) provider origin");
     origin = url.origin;
   }
+  const guestBackend = guestBackends?.find(backend => backend.kind === "wasm") ?? guestBackends?.[0];
   const active = new Map<string, { cpus: number; controller: AbortController; member?: ProviderId; cancelProof?: Buffer; scope: JobScope }>();
   const config = { maxCpus: 4, maxMemoryMiB: 2048, concurrency: 1, maxSeconds: 3600, ...limits };
   const hostName = host.name ?? config.hostName ?? "this host";
@@ -233,8 +247,8 @@ export function createComputeServer({ token, membership, startJob, capabilities,
       ? { id: typedId.value, provider: identity.value } : undefined;
     const workspace = target && typedPath?.[1] === "jobs" && workspaceStream
       ? { ...target, prepare: workspaceStream.prepare } : undefined;
-    const guest = target && typedPath?.[1] === "guest-jobs" && membership && guestBackend
-      ? { ...target, backend: guestBackend } : undefined;
+    const guest = target && typedPath?.[1] === "guest-jobs" && membership && guestBackends && guestBackend
+      ? { ...target, backends: guestBackends, backend: guestBackend } : undefined;
     const cancellationId = workspace?.id ?? guest?.id ?? /^\/v1\/runs\/([\da-f-]{36})$/i.exec(pathname)?.[1];
     const scope: JobScope = workspace ? "workspace-commands" : "guest-jobs";
     if (request.method === "DELETE" && cancellationId) {
@@ -288,19 +302,25 @@ export function createComputeServer({ token, membership, startJob, capabilities,
         if (job.where.kind === "here" || (job.where.kind === "provider" && job.where.id !== guest.provider)) {
           throw bad("Guest placement does not match the receiving provider");
         }
-        if (job.backend && job.backend !== guest.backend.kind) throw bad(`This provider runs ${guest.backend.kind} guests`);
+        if (job.backend && !guest.backends.some(backend => backend.kind === job.backend)) {
+          throw bad(`This provider has no ${job.backend} backend`);
+        }
+        const nativeLimit = job.backend === "native-vm" ? nativeVmUnsupported(job) : undefined;
+        if (nativeLimit) throw bad(`${nativeLimit}. Use the wasm backend`);
         const grants = request.headers["x-fabric-mount-grants"];
         const requestJob = validateJob({ command: job.command, args: job.args, cpus: job.cpus, memoryMiB: job.memoryMiB,
           env: job.env, input: job.input, cwd: job.cwd, user: job.user }, { ...config, maxCpus: usableCores });
         const mounts = job.mounts?.length ? grantedMounts(requestHeader(grants), job.mounts, guest.id) : undefined;
         return async (cpus, context, send) => {
           send({ type: "accepted", job: guest.id, provider: guest.provider });
-          const result = await startJob({ ...requestJob, cpus, ...(mounts && { mounts }) }, { ...context, onEvent: event => {
-            if (event.type === "booted") send({ type: "booted", backend: guest.backend });
-          } });
+          const result = await startJob({ ...requestJob, cpus, ...(job.backend && { backend: job.backend }), ...(mounts && { mounts }) },
+            { ...context, onEvent: event => {
+              if (event.type !== "booted") return;
+              send({ type: "booted", backend: guest.backends.find(backend => backend.kind === event.backend) ?? guest.backend });
+            } });
           const observed = result.placement?.guest;
           const receipt = parseReceipt({ kind: "guest", job: guest.id, provider: { id: guest.provider, name: hostName },
-            backend: guest.backend, placement: { onlineCpus: observed?.onlineCpus, cpuList: observed?.online,
+            backend: result.backend ?? guest.backend, ...(result.fallback && { fallback: result.fallback }), placement: { onlineCpus: observed?.onlineCpus, cpuList: observed?.online,
               memoryMiB: observed?.linuxMemTotalMiB }, timings: { queuedMs: 0, bootMs: result.timing?.bootMs,
               execMs: result.timing?.execMs, stopMs: result.timing?.stopMs },
             decided: { provider: job.where.kind === "provider" ? "pinned" : "first-fit", backend: job.backend ? "pinned" : "provider-rule" } });
