@@ -6,20 +6,20 @@ import { runLocalMountBenchmark } from "./mount.ts";
 import { writeRecord } from "./record.ts";
 import { formatReport } from "./report.ts";
 
-export async function runMountCommand(args: readonly string[]) {
+export async function runMountCommand(args: readonly string[], {
+  buildDir = process.env.UNKERNEL_BUILD_DIR ?? "dist",
+  resultsDir = fileURLToPath(new URL("../../../demos/cluster/results/", import.meta.url)),
+} = {}) {
   const { values } = parseArgs({ args, options: {
-    dist: { type: "string", default: process.env.UNKERNEL_BUILD_DIR ?? "dist" },
+    dist: { type: "string", default: buildDir },
     rounds: { type: "string", default: "3" },
-    out: { type: "string" },
+    out: { type: "string", default: resultsDir },
     json: { type: "boolean" },
   } });
   const rounds = Number(values.rounds);
   if (!/^\d+$/.test(values.rounds) || !isCount(rounds)) throw new Error("--rounds must be a positive integer");
-  const directory = values.out === undefined
-    ? fileURLToPath(new URL("../../../demos/cluster/results/", import.meta.url))
-    : resolve(values.out);
   const record = await runLocalMountBenchmark(values.dist, rounds);
-  const path = await writeRecord(record, directory);
+  const path = await writeRecord(record, resolve(values.out));
   console.log(values.json ? JSON.stringify(record, null, 2) : formatReport(record));
   (values.json ? console.error : console.log)(`Record written to ${path}`);
   return record.runs.every(run => run.status === "passed") ? 0 : 1;

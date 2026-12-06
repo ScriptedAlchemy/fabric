@@ -7,19 +7,22 @@ import { formatReport, runBenchmark, writeRecord } from "./index.ts";
 
 type StartBrowserUi = (directory: string) => Promise<{ url: URL; close(): Promise<void> }>;
 
-export async function browserBenchmarkCommand(args: string[], startBrowserUi: StartBrowserUi) {
+export async function browserBenchmarkCommand(args: string[], startBrowserUi: StartBrowserUi, {
+  buildDir = process.env.UNKERNEL_BUILD_DIR ?? "dist",
+  resultsDir = "demos/cluster/results",
+} = {}) {
   const { values } = parseArgs({
     args,
     options: {
       rounds: { type: "string", default: "3" },
-      out: { type: "string", default: "demos/cluster/results" },
+      out: { type: "string", default: resultsDir },
       json: { type: "boolean" },
       "build-dir": { type: "string" },
     },
   });
   const rounds = Number(values.rounds);
   if (!/^\d+$/.test(values.rounds) || !isCount(rounds)) throw new Error("--rounds must be a positive integer");
-  const ui = await startBrowserUi(values["build-dir"] ?? process.env.UNKERNEL_BUILD_DIR ?? "dist");
+  const ui = await startBrowserUi(values["build-dir"] ?? buildDir);
   try {
     const launch = await chromium.launch({
       ...(process.env.CHROMIUM_EXECUTABLE && { executablePath: process.env.CHROMIUM_EXECUTABLE }),

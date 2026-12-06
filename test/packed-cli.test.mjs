@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import { chromium } from "playwright";
 import { packPackages, root } from "../scripts/pack.mjs";
 
 // Packing needs the compiled packages and the Node remote from npm run build.
@@ -80,6 +81,29 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   const bench = call("bench", "portable", "--rounds", "1");
   assert.equal(bench.status, 0, bench.stderr + bench.stdout);
   assert.equal(readdirSync(directory).filter(name => /^portable-.*\.json$/.test(name)).length, 1);
+
+  const checkoutMain = join(root, "packages/cli/src/main.ts");
+  for (const [name, cliMain] of [["checkout", checkoutMain], ["installed", main]]) {
+    for (const mode of ["browser", "mount"]) {
+      await t.test(`${name} bench ${mode} finds its build from an empty directory`, {
+        skip: mode === "browser" && !process.env.CHROMIUM_EXECUTABLE && !existsSync(chromium.executablePath()) && "needs Playwright Chromium",
+      }, () => {
+        const cwd = join(directory, `${name}-${mode}`);
+        mkdirSync(cwd);
+        const result = spawnSync(process.execPath, [
+          cliMain, "bench", mode, "--rounds", "1", ...(name === "checkout" ? ["--out", "."] : []),
+        ], { cwd, encoding: "utf8", timeout: 90_000, env: { ...env, FABRIC_HOME: join(cwd, "home") } });
+        assert.ifError(result.error);
+        assert.equal(result.status, 0, result.stderr + result.stdout);
+        const records = readdirSync(cwd).filter(file => file.startsWith(`${mode}-`) && file.endsWith(".json"));
+        assert.equal(records.length, 1);
+        const record = JSON.parse(readFileSync(join(cwd, records[0]), "utf8"));
+        assert.equal(record.schema, 2);
+        assert.equal(record.mode, mode);
+        assert.equal(record.runs[0].status, "passed");
+      });
+    }
+  }
 
   // fabric open serves the page, the web remote and its kernel from the installed package.
   const open = spawn(process.execPath, [main, "open", "--no-browser"], { cwd: directory, env: { ...env, FABRIC_HOME: join(directory, "home") } });

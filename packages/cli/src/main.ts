@@ -11,7 +11,7 @@ import { FabricUnavailableError } from "@fabric/guest";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { mountAcrossCommand } from "./bench-mount.ts";
 import { fleetBenchCommand } from "./bench-fleet.ts";
-import { benchLocations, installed, location, nativeImageArch } from "./build-dir.ts";
+import { benchLocations, buildDir, installed, location, nativeImageArch, resultsDir } from "./build-dir.ts";
 import { batchCommand, runFleet } from "./fleet.ts";
 import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
 import { membershipCommand, membershipCommands, membershipUsage } from "./membership.ts";
@@ -36,8 +36,8 @@ fabric bench mount --across compares guest-here with guest-elsewhere.
 fabric bench fleet compares one provider with all enrolled providers on 24 digest-checked jobs.
 An installed CLI runs portable, fleet, and the Wasm arm of local. The local native arm needs
 a Linux image and, on macOS, a separately built helper.
-For browser and mount with an installed CLI, pass the package's remote directory to
---build-dir and --dist, respectively. Browser also needs Chromium.
+Browser and local mount find the checkout build or installed remote automatically.
+Browser also needs Chromium. Use --build-dir or --dist to select another build.
 Use the checkout CLI for mount --across. Workspace --local-providers needs checkout fixtures.
 Workspace --workspace works from an installed CLI when each provider serves a checkout
 with the benchmark fixtures and dependencies.
@@ -257,9 +257,9 @@ async function bench(args: string[]) {
   }
   try {
     if (mode === "local" || mode === "portable") return await runBenchCommand(mode, rest, benchLocations);
-    if (mode === "browser") return await browserBenchmarkCommand(rest, startBrowserUi);
+    if (mode === "browser") return await browserBenchmarkCommand(rest, startBrowserUi, { buildDir, resultsDir });
     if (mode === "mount" && rest.includes("--across")) return await withJobSignals(signal => mountAcrossCommand(rest, signal));
-    if (mode === "mount") return await runMountCommand(rest);
+    if (mode === "mount") return await runMountCommand(rest, { buildDir, resultsDir });
     if (mode === "fleet") return await withJobSignals(signal => fleetBenchCommand(rest, signal));
     if (mode === "workspace") return await workspaceBenchmarkCommand(rest);
   } catch (error) {

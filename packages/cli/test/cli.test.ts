@@ -81,7 +81,7 @@ test("bench help and invalid-mode usage cover all benchmark modes and flags", ()
   assert.match(help.stdout, /fabric bench browser and fabric bench mount write a schema-2 record/);
   assert.match(help.stdout, /An installed CLI runs portable, fleet, and the Wasm arm of local/);
   assert.match(help.stdout, /The local native arm needs\s+a Linux image and, on macOS, a separately built helper/);
-  assert.match(help.stdout, /For browser and mount with an installed CLI, pass the package's remote directory to\s+--build-dir and --dist, respectively/);
+  assert.match(help.stdout, /Browser and local mount find the checkout build or installed remote automatically/);
   assert.match(help.stdout, /Use the checkout CLI for mount --across\. Workspace --local-providers needs checkout fixtures/);
   assert.match(help.stdout, /Workspace --workspace works from an installed CLI when each provider serves a checkout\s+with the benchmark fixtures and dependencies/);
   for (const args of [["local"], ["portable"], ["browser"], ["mount"], ["mount", "--across"], ["fleet"], ["workspace"]]) {
