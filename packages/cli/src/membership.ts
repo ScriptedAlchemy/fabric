@@ -7,6 +7,7 @@ import { isIPv4 } from "node:net";
 import { availableParallelism, hostname, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import type { ParseArgsOptionsConfig } from "node:util";
 import { parseProviderCapabilities, parseSha256 } from "@fabric/contract";
 import { sampleFleetHost } from "@fabric/bench/fleet";
 import { FabricUnavailableError } from "@fabric/guest";
@@ -30,6 +31,20 @@ import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 
 export const membershipCommands = ["up", "invite", "join", "ls", "approve", "revoke"] as const;
+
+/** Flags shared by `fabric up` and `fabric join`. `fabric service install` records the same set. */
+export const providerFlagOptions = {
+  "fabric-name": { type: "string" },
+  name: { type: "string" },
+  listen: { type: "string" },
+  workspace: { type: "string", multiple: true },
+  "no-announce": { type: "boolean" },
+  "invite-file": { type: "string" },
+  "memory-budget-mib": { type: "string" },
+  "memory-floor-mib": { type: "string" },
+  "max-jobs": { type: "string" },
+} satisfies ParseArgsOptionsConfig;
+
 export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--max-jobs N] [--no-announce]
   fabric invite --out FILE [--workspace-commands]
   fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--max-jobs N] [--no-announce]
@@ -133,11 +148,7 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent }: GuestExecu
 }
 
 async function launch({ command, args, home }: Launch) {
-  const { values } = parseArgs({ args, options: {
-    "fabric-name": { type: "string" }, name: { type: "string" }, listen: { type: "string" },
-    workspace: { type: "string", multiple: true }, "no-announce": { type: "boolean" }, "invite-file": { type: "string" },
-    "memory-budget-mib": { type: "string" }, "memory-floor-mib": { type: "string" }, "max-jobs": { type: "string" },
-  } });
+  const { values } = parseArgs({ args, options: providerFlagOptions });
   const cpus = availableParallelism();
   const cap = values["max-jobs"];
   const maxJobs = cap === undefined ? cpus : Number(cap);

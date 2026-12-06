@@ -36,6 +36,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | `fabric run` resolves the provider identity before starting a guest. | `packages/cli/test/cli.test.ts` puts the state directory at an unwritable path for both presets. |
 | A bundled consumer can run a Linux command through an adopted Fabric release. Refused releases execute no code. | `npm run test:consumer` runs `scripts/release-smoke.mjs` with two sealed Node remotes, mid-run adoption, and invalid releases. |
 | The demo gate runs every demo smoke that needs only a built checkout. The services smoke takes guest runtime archives separately. | `test/demo-smokes.test.mjs` checks `npm run test:demos` against the smoke files. |
+| `fabric service` installs a per-user service that restarts the recorded `up` or `join`. After a join has saved membership, the restart omits the invite and reuses that `FABRIC_HOME`. | `packages/cli/test/service.test.ts` checks the unit, the plist, and install and uninstall with stand-in commands. `test/service-restart.test.mjs` runs the recorded join twice against one `FABRIC_HOME`, the second time with no invite. |
 
 Judgment calls, which nothing enforces:
 

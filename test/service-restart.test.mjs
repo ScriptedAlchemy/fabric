@@ -1,0 +1,110 @@
+// Runs the recorded join twice in one FABRIC_HOME. The second start has no invite.
+import assert from "node:assert/strict";
+import { spawn, execFile } from "node:child_process";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
+import { installService, providerArgs, readServiceRecord, serviceLayout } from "../packages/cli/src/service.ts";
+
+const manifest = fileURLToPath(new URL("../dist/node/mf-manifest.json", import.meta.url));
+const run = promisify(execFile);
+
+function start(args, env) {
+  const child = spawn(process.execPath, [bin, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+  child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+  const exited = once(child, "close");
+  let stopped = false;
+  const ready = (async () => {
+    const deadline = AbortSignal.timeout(45_000);
+    try {
+      for (;;) {
+        const match = /^Fabric \S+ provider (\S+) (SHA256:[a-f0-9]{64}) at (https:\/\/\S+)/m.exec(stdout);
+        if (match?.[1] && match[2] && match[3]) return { name: match[1], id: match[2], url: match[3] };
+        if (child.exitCode !== null || child.signalCode !== null) break;
+        await delay(50, undefined, { signal: deadline });
+      }
+    } catch (error) {
+      if (deadline.aborted) throw new Error(`provider was not ready\n${stderr}\n${stdout}`, { cause: error });
+      throw error;
+    }
+    throw new Error(`provider exited ${child.exitCode ?? child.signalCode}\n${stderr}\n${stdout}`);
+  })();
+  return {
+    ready,
+    async stop() {
+      if (stopped) return;
+      stopped = true;
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+      const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
+      try { await exited; }
+      finally { clearTimeout(timer); }
+    },
+  };
+}
+
+test("a restarted join without the invite rejoins the same fabric", {
+  skip: !existsSync(manifest) && "the checkout is not built. Run npm run build.",
+  timeout: 120_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "fabric-service-restart-"));
+  const running = [];
+  t.after(async () => {
+    for (const provider of running.reverse()) await provider.stop();
+    await rm(root, { recursive: true, force: true });
+  });
+  const seedHome = join(root, "seed");
+  const memberHome = join(root, "member");
+  const ignoredHome = join(root, "ignored");
+  const seedEnv = { ...process.env, FABRIC_HOME: seedHome };
+  const seed = start(["up", "--fabric-name", "service", "--name", "seed", "--listen", "127.0.0.1:0", "--no-announce"], seedEnv);
+  running.push(seed);
+  await seed.ready;
+
+  const invite = join(root, "member.invite");
+  await run(process.execPath, [bin, "invite", "--out", invite], { env: seedEnv, timeout: 15_000 });
+  const paths = serviceLayout({ platform: "linux", homeDirectory: join(root, "user"), uid: 1000 });
+  const joinArgs = ["join", "--invite-file", invite, "--name", "member", "--listen", "127.0.0.1:0", "--no-announce", "--max-jobs", "2", "--memory-floor-mib", "0"];
+  await installService(joinArgs, {
+    paths,
+    fabricHome: memberHome,
+    cwd: root,
+    run: async () => ({ code: 0, stdout: "Linger=yes\n", stderr: "" }),
+  });
+  const recorded = await readServiceRecord(paths.recordPath);
+  assert.equal(recorded.home, memberHome);
+  assert.ok(recorded.args.includes("--invite-file"));
+  assert.equal(providerArgs(recorded, true).includes("--invite-file"), false);
+  assert.equal(providerArgs(recorded, true).includes(invite), false);
+
+  const serviceArgs = ["service", "run", "--record", paths.recordPath];
+  const memberEnv = { ...process.env, FABRIC_HOME: ignoredHome };
+  const first = start(serviceArgs, memberEnv);
+  running.push(first);
+  const joined = await first.ready;
+  assert.equal(joined.name, "member");
+  assert.equal(existsSync(join(memberHome, "membership.json")), true);
+  assert.equal(existsSync(join(ignoredHome, "membership.json")), false);
+  const listed = await run(process.execPath, [bin, "ls"], { env: seedEnv, encoding: "utf8", timeout: 15_000 });
+  assert.match(listed.stdout, /^member {2}ready {2}/m);
+
+  await first.stop();
+  await rm(invite);
+  const second = start(serviceArgs, memberEnv);
+  running.push(second);
+  const rejoined = await second.ready;
+  assert.equal(rejoined.id, joined.id);
+  assert.equal(rejoined.name, "member");
+  const again = await run(process.execPath, [bin, "ls"], { env: seedEnv, encoding: "utf8", timeout: 15_000 });
+  assert.match(again.stdout, /^member {2}ready {2}/m);
+  assert.match(again.stdout, new RegExp(joined.id));
+});

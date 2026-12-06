@@ -73,7 +73,7 @@ printf 'uname -sm\necho hello from the fleet\nprintf fabric | sha256sum\n' > job
 
 ### More machines
 
-Start a fabric on the first provider. Each provider claims a directory as a workspace for the shell below. Create a one-use invite, which expires after ten minutes. Move it privately to the second machine and join there. `fabric up` and `fabric join` stay in the foreground, so run each in its own terminal.
+Start a fabric on the first provider. Each provider claims a directory as a workspace for the shell below. Create a one-use invite, which expires after ten minutes. Move it privately to the second machine and join there. `fabric up` and `fabric join` stay in the foreground, so run each in its own terminal. A per-user service can keep that command running; see [Stay joined](#stay-joined).
 
 ```sh
 FABRIC_HOME=$PWD/.a fabric up --fabric-name lab --name alpha --listen 127.0.0.1:47401 --no-announce --workspace "alpha=$PWD/alpha"
@@ -254,6 +254,22 @@ Remote jobs use enrolled providers. Start them with `fabric up` and `fabric join
 An enrolled provider runs guests concurrently while their requested CPUs and RAM fit. Use `--max-jobs N` with `fabric up` or `fabric join` to cap concurrent jobs. A cap of 1 runs them serially.
 
 `fabric up` and `fabric join` accept `--memory-budget-mib N` to limit the sum of declared RAM reserved by active guests, and `--memory-floor-mib N` to reserve live headroom for other host work. The default floor is 1 GiB or 5% of physical RAM, whichever is larger. A cancelled guest retains its declared RAM reservation until its worker stops. See [guest memory admission](demos/fabric/MEMBERSHIP.md#guest-memory-admission).
+
+### Stay joined
+
+`fabric up` and `fabric join` run in the foreground. `fabric service install` records that command and the current `FABRIC_HOME`, then installs a per-user service that runs it and restarts it after a failure. The service uses the Node binary and `fabric` entry that ran the install, whether that was a checkout or an installed package.
+
+```sh
+fabric service install up --fabric-name lab --name alpha
+fabric service install join --name beta --invite-file lab.invite
+fabric service status
+fabric service logs
+fabric service uninstall
+```
+
+On Linux the unit is `~/.config/systemd/user/fabric.service`, enabled with `systemctl --user enable --now`. If linger is off, the install output tells you to run `loginctl enable-linger` so the service keeps running after logout. On macOS the agent is `~/Library/LaunchAgents/fabric.plist`, with `RunAtLoad` and `KeepAlive`, loaded with `launchctl bootstrap gui/$UID`.
+
+An invite works once. After the first join saves membership, the service starts again without `--invite-file` and reuses that `FABRIC_HOME`. [Enrollment and restarts](demos/fabric/MEMBERSHIP.md#restart-and-routed-seeds)
 
 ### Native Linux images and jobs
 

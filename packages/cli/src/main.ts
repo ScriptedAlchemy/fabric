@@ -15,6 +15,7 @@ import { benchLocations, buildDir, installed, location, nativeImageArch, results
 import { batchCommand, runFleet } from "./fleet.ts";
 import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
 import { membershipCommand, membershipCommands, membershipUsage } from "./membership.ts";
+import { serviceCommand, serviceNotes, serviceUsage } from "./service.ts";
 import { openCommand, startBrowserUi } from "./open.ts";
 import { parseMountArgument, processMountRefusal, shareCommand, shareUsage, unshareCommand } from "./share.ts";
 import { shellCommand, shellUsage } from "./shell.ts";
@@ -55,6 +56,7 @@ const usage = `Usage
 ${benchUsage}
 ${shellUsage}
 ${membershipUsage}
+${serviceUsage}
   fabric --help
 
 local prefers a native VM and reports when it falls back to Wasm.
@@ -75,6 +77,7 @@ This provider always receives grants for its own exports. --allow adds a recipie
 fleet places a job with --mount only on a provider that receives grants for every export it mounts.
 --mode is rw unless set to ro. --ttl limits each job grant. The default is 10m, and the maximum is 24h.
 ${benchHelp}
+${serviceNotes}
 `;
 
 // A note paragraph starts at a line naming its topic and runs until the next topic starts.
@@ -82,6 +85,7 @@ ${benchHelp}
 const noteTopics: [prefix: string, command: string][] = [
   ["local prefers ", "run"], ["Batch files ", "batch"], ["Run reports ", "run"],
   ["fabric open ", "open"], ["fabric share ", "share"], ["fabric bench ", "bench"],
+  ["fabric service ", "service"],
 ];
 
 function commandUsage(command: string) {
@@ -274,7 +278,7 @@ async function main([command, ...args]: string[]) {
     process.stdout.write(usage);
     return 0;
   }
-  const commands = ["run", "batch", "doctor", "open", "share", "unshare", "shell", "bench", ...membershipCommands];
+  const commands = ["run", "batch", "doctor", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands];
   if (commands.includes(command) && helpRequested(args)) {
     process.stdout.write(commandUsage(command));
     return 0;
@@ -293,6 +297,7 @@ async function main([command, ...args]: string[]) {
   if (command === "unshare") return unshareCommand(args);
   if (command === "shell") return shellCommand(args);
   if (command === "bench") return bench(args);
+  if (command === "service") return serviceCommand(args);
   if (membershipCommands.some(entry => entry === command)) return membershipCommand(command, args);
   throw new UsageError(`Unknown command "${command}". See fabric --help.`);
 }

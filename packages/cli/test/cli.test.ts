@@ -32,6 +32,7 @@ test("help works without build artifacts", () => {
     assert.match(result.stdout, /fabric bench local\|portable/);
     assert.match(result.stdout, /fabric bench mount --across \[--local-providers N\]/);
     assert.match(result.stdout, /fabric up /);
+    assert.match(result.stdout, /fabric service install/);
   }
 });
 
@@ -56,6 +57,7 @@ test("each subcommand's help prints only its own usage and notes", () => {
     [["bench"], [/^fabric bench exits 0/m]],
     [["bench", "--help"], [/^fabric bench fleet compares/m]],
     [["bench", "mount", "--help"], [/fabric bench mount --across compares/]],
+    [["service", "--help"], [/^fabric service install records/m, /systemctl --user enable --now/, /launchctl bootstrap gui\//, /loginctl enable-linger/, /--invite-file/]],
     ...["up", "invite", "join", "ls", "approve", "revoke"].map(command => [[command, "--help"], []] as const),
   ] as const) {
     const command = args[0];

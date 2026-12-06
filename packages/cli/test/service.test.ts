@@ -1,0 +1,233 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  installService, lastLines, launchdPlist, parseServiceInstall, providerArgs, readServiceRecord, serviceLayout,
+  serviceLogText, serviceStatus, systemdUnit, uninstallService,
+} from "../src/service.ts";
+import type { CommandResult, CommandRunner, ServiceRecord } from "../src/service.ts";
+
+const bin = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+const root = mkdtempSync(join(tmpdir(), "fabric-service-"));
+test.after(() => rmSync(root, { recursive: true, force: true }));
+
+const record: ServiceRecord = {
+  schema: 1,
+  command: "join",
+  args: ["--invite-file", "lab.invite", "--name", "beta", "--listen", "127.0.0.1:9", "--max-jobs", "2"],
+  home: "/var/fabric",
+  cwd: "/work",
+  execPath: "/usr/bin/node",
+  cli: "/opt/fabric/main.js",
+  logPath: "/var/log/fabric/service.log",
+};
+
+function callsOf(linger = "Linger=no\n", bootout = 0): { calls: { file: string; args: string[] }[]; run: CommandRunner } {
+  const calls: { file: string; args: string[] }[] = [];
+  const run: CommandRunner = async (file, args) => {
+    calls.push({ file, args: [...args] });
+    if (file === "loginctl") return { code: 0, stdout: linger, stderr: "" };
+    if (file === "launchctl" && args[0] === "bootout" && bootout !== 0) {
+      return { code: bootout, stdout: "", stderr: "Boot-out failed: 3: No such process\n" };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  return { calls, run };
+}
+
+function linux(name: string) {
+  const layout = serviceLayout({ platform: "linux", homeDirectory: join(root, name), uid: 1000 });
+  if (layout.platform !== "linux") throw new Error("expected a Linux layout");
+  return layout;
+}
+
+function darwin(name: string) {
+  const layout = serviceLayout({ platform: "darwin", homeDirectory: join(root, name), uid: 501 });
+  if (layout.platform !== "darwin") throw new Error("expected a macOS layout");
+  return layout;
+}
+
+test("service paths follow the platform", () => {
+  const unit = serviceLayout({ platform: "linux", homeDirectory: "/home/user", uid: 1000 });
+  assert.equal(unit.platform, "linux");
+  assert.equal(unit.unitPath, "/home/user/.config/systemd/user/fabric.service");
+  assert.equal(unit.recordPath, "/home/user/.config/fabric/service.json");
+  const agent = serviceLayout({ platform: "darwin", homeDirectory: "/Users/user", uid: 501 });
+  assert.equal(agent.platform, "darwin");
+  assert.equal(agent.plistPath, "/Users/user/Library/LaunchAgents/fabric.plist");
+  assert.throws(() => serviceLayout({ platform: "win32", homeDirectory: "/home/user", uid: 1 }), /systemd|launch agents/);
+});
+
+test("a systemd user unit runs this node and CLI and restarts on failure", () => {
+  const unit = systemdUnit(record, "/var/fabric-service.json");
+  assert.equal(unit, `[Unit]
+Description=Fabric provider
+
+[Service]
+Type=simple
+Environment="FABRIC_HOME=/var/fabric"
+WorkingDirectory="/work"
+ExecStart="/usr/bin/node" "/opt/fabric/main.js" "service" "run" "--record" "/var/fabric-service.json"
+Restart=on-failure
+RestartSec=5
+StandardOutput=append:/var/log/fabric/service.log
+StandardError=append:/var/log/fabric/service.log
+
+[Install]
+WantedBy=default.target
+`);
+  assert.equal(unit.includes("lab.invite"), false);
+  const spaced = systemdUnit({
+    ...record, execPath: "/opt/My Node/bin/node", home: "/var/fabric home", logPath: "/var/log/fabric service.log",
+  }, "/var/fabric service.json");
+  assert.match(spaced, /ExecStart="\/opt\/My Node\/bin\/node"/);
+  assert.match(spaced, /Environment="FABRIC_HOME=\/var\/fabric home"/);
+  assert.match(spaced, /--record" "\/var\/fabric service.json"/);
+  assert.match(spaced, /StandardOutput=append:\/var\/log\/fabric service.log/);
+});
+
+test("a launchd agent loads at login and stays running", () => {
+  const quoted = launchdPlist({ ...record, execPath: "/opt/node & co/bin/node", logPath: "/var/log/a<b.log" }, "/var/record.json");
+  assert.match(quoted, /<key>RunAtLoad<\/key>\n {2}<true\/>/);
+  assert.match(quoted, /<key>KeepAlive<\/key>\n {2}<true\/>/);
+  assert.match(quoted, /<string>\/opt\/node &amp; co\/bin\/node<\/string>/);
+  assert.match(quoted, /<string>\/var\/log\/a&lt;b.log<\/string>/);
+  assert.equal(quoted.includes("lab.invite"), false);
+  const program = quoted.slice(quoted.indexOf("<key>ProgramArguments</key>"), quoted.indexOf("<key>EnvironmentVariables</key>"));
+  const argv = [...program.matchAll(/<string>([^<]*)<\/string>/g)].map(match => match[1]);
+  assert.deepEqual(argv, [
+    "/opt/node &amp; co/bin/node", "/opt/fabric/main.js", "service", "run", "--record", "/var/record.json",
+  ]);
+  assert.equal(argv.length, 6);
+  assert.match(quoted, /<key>FABRIC_HOME<\/key>\n {4}<string>\/var\/fabric<\/string>/);
+});
+
+test("a saved join drops the invite and keeps the other flags", () => {
+  const args = [
+    "--name", "beta", "--listen", "127.0.0.1:9", "--max-jobs", "2", "--memory-floor-mib", "256",
+    "--memory-budget-mib", "512", "--no-announce", "--workspace", "beta=/work", "--invite-file", "lab.invite",
+  ];
+  assert.deepEqual(providerArgs({ command: "join", args }, false), args);
+  assert.deepEqual(providerArgs({ command: "join", args }, true), args.slice(0, -2));
+  assert.deepEqual(providerArgs({ command: "join", args: ["--invite-file=/tmp/lab.invite", "--name", "beta"] }, true), ["--name", "beta"]);
+  assert.deepEqual(providerArgs({ command: "up", args: ["--fabric-name", "lab", "--invite-file", "nope"] }, true), ["--fabric-name", "lab", "--invite-file", "nope"]);
+  assert.deepEqual(parseServiceInstall(["join", "--name", "beta"]).args, ["--name", "beta"]);
+  assert.throws(() => parseServiceInstall(["up", "--invite-file", "lab.invite"]), /invite/);
+  assert.throws(() => parseServiceInstall(["join", "--fabric-name", "lab"]), /invite/);
+  assert.throws(() => parseServiceInstall(["up", "--not-a-flag"]), /Unknown option|--not-a-flag/);
+  assert.throws(() => parseServiceInstall(["share"]), /needs up or join/);
+});
+
+test("install enables a systemd user service without calling the host service manager", async () => {
+  const paths = linux("install");
+  const { calls, run } = callsOf();
+  const message = await installService(["join", "--invite-file", "lab.invite", "--name", "beta", "--listen", "127.0.0.1:9", "--max-jobs", "2", "--memory-floor-mib", "128"], {
+    run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", cli: "/opt/fabric/main.js",
+  });
+  assert.match(message, /systemctl --user enable --now/);
+  assert.match(message, /loginctl enable-linger/);
+  assert.match(message, /FABRIC_HOME \/var\/fabric/);
+  assert.deepEqual(calls.map(call => [call.file, call.args]), [
+    ["systemctl", ["--user", "daemon-reload"]],
+    ["systemctl", ["--user", "enable", "--now", "fabric.service"]],
+    ["loginctl", ["show-user", "1000", "--property=Linger"]],
+  ]);
+  const unit = readFileSync(paths.unitPath, "utf8");
+  assert.match(unit, /Restart=on-failure/);
+  assert.equal(unit.includes("lab.invite"), false);
+  const saved = JSON.parse(readFileSync(paths.recordPath, "utf8"));
+  assert.equal(saved.home, "/var/fabric");
+  assert.deepEqual(saved.args, ["--invite-file", "lab.invite", "--name", "beta", "--listen", "127.0.0.1:9", "--max-jobs", "2", "--memory-floor-mib", "128"]);
+  assert.equal(statSync(paths.recordPath).mode & 0o777, 0o600);
+  const again = callsOf("Linger=yes\n");
+  const quiet = await installService(["up", "--fabric-name", "lab"], {
+    run: again.run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", cli: "/opt/fabric/main.js",
+  });
+  assert.equal(quiet.includes("loginctl enable-linger"), false);
+  assert.deepEqual(again.calls.filter(call => call.file === "systemctl").map(call => call.args[1]), ["daemon-reload", "enable", "restart"]);
+});
+
+test("install loads a launchd agent without calling the host service manager", async () => {
+  const paths = darwin("agent");
+  const installed = callsOf("Linger=no\n", 3);
+  const message = await installService(["up", "--fabric-name", "lab", "--name", "alpha"], {
+    run: installed.run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", cli: "/opt/fabric/main.js",
+  });
+  assert.match(message, /launchctl bootstrap gui\/501/);
+  assert.equal(message.includes("enable-linger"), false);
+  assert.deepEqual(installed.calls.map(call => [call.file, ...call.args]), [
+    ["launchctl", "bootout", "gui/501", paths.plistPath],
+    ["launchctl", "bootstrap", "gui/501", paths.plistPath],
+  ]);
+  const plist = readFileSync(paths.plistPath, "utf8");
+  assert.match(plist, /<key>KeepAlive<\/key>/);
+  assert.match(plist, /<key>RunAtLoad<\/key>/);
+  const removed = callsOf();
+  assert.equal(await uninstallService({ run: removed.run, paths }), "Removed the Fabric service.");
+  assert.deepEqual(removed.calls, [{ file: "launchctl", args: ["bootout", `gui/501`, paths.plistPath] }]);
+  assert.throws(() => statSync(paths.plistPath));
+  assert.throws(() => statSync(paths.recordPath));
+});
+
+test("uninstall stops the systemd user service and removes its files", async () => {
+  const paths = linux("remove");
+  const { calls, run } = callsOf("Linger=yes\n");
+  await installService(["up", "--name", "alpha"], {
+    run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", cli: "/opt/fabric/main.js",
+  });
+  calls.length = 0;
+  assert.equal(await uninstallService({ run, paths }), "Removed the Fabric service.");
+  assert.deepEqual(calls, [{ file: "systemctl", args: ["--user", "disable", "--now", "fabric.service"] }]);
+  assert.throws(() => statSync(paths.unitPath));
+  assert.throws(() => statSync(paths.recordPath));
+});
+
+test("status and logs read the installed service without a host manager", async () => {
+  const paths = linux("logs");
+  const { calls, run } = callsOf("Linger=yes\n");
+  await assert.rejects(serviceStatus({ run, paths }), /No Fabric service is installed/);
+  assert.equal(calls.length, 0);
+  await installService(["up", "--name", "alpha"], {
+    run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", cli: "/opt/fabric/main.js",
+  });
+  await assert.rejects(serviceLogText({ paths }), /has not written a log yet/);
+  const recorded = await readServiceRecord(paths.recordPath);
+  writeFileSync(recorded.logPath, "one\ntwo\nthree\nfour\n");
+  assert.equal(await serviceLogText({ paths }), "one\ntwo\nthree\nfour\n");
+  assert.equal(await serviceLogText({ paths }, 2), "three\nfour\n");
+  assert.equal(lastLines("only\n", 5), "only\n");
+  calls.length = 0;
+  const status = await serviceStatus({
+    paths,
+    run: async (file, args) => {
+      calls.push({ file, args: [...args] });
+      return { code: 3, stdout: "inactive\n", stderr: "" } satisfies CommandResult;
+    },
+  });
+  assert.equal(status.code, 3);
+  assert.equal(status.stdout, "inactive\n");
+  assert.deepEqual(calls, [{ file: "systemctl", args: ["--user", "--no-pager", "status", "fabric.service"] }]);
+  await assert.rejects(serviceLogText({ paths: linux("empty") }), /has not written a log yet|No Fabric service/);
+});
+
+test("service install rejects an unknown flag before any service manager", () => {
+  const env = { ...process.env, UNKERNEL_BUILD_DIR: root, FABRIC_NATIVE_IMAGE_DIR: root };
+  for (const [args, diagnostic] of [
+    [["service"], /fabric service install/],
+    [["service", "nope"], /Unknown fabric service command/],
+    [["service", "install"], /needs up or join/],
+    [["service", "install", "up", "--not-a-flag"], /Unknown option/],
+    [["service", "status", "extra"], /takes no arguments/],
+    [["service", "logs", "extra"], /takes no arguments/],
+    [["service", "uninstall", "extra"], /takes no arguments/],
+  ] as const) {
+    const result = spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", env });
+    assert.ifError(result.error);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, diagnostic, args.join(" "));
+  }
+});
