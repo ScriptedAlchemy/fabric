@@ -24,6 +24,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | An admitted job can be cancelled by its submitting credential during a seed outage. New admissions still fail closed. | `test/membership.test.mjs` stops the seed during guest and workspace jobs. |
 | An exporting provider always receives grants for its own export. Fleet placement sends a mount job only to a provider that receives grants for every export it mounts, and refuses it before submission when none, or not its pinned provider, does. | `test/share-mount.test.mjs` places unpinned and pinned jobs under `--allow OTHER`, through the pool, `fabric batch` and `fabric run --preset fleet`. |
 | A provider runs an unpinned guest job in its native VM when its own probe passes and the job needs nothing only Wasm does. Otherwise the Wasm receipt says why it fell back. A pinned backend never falls back. | `test/fleet-native.test.mjs` runs loopback providers with and without a usable native image, a mount, a small job, a pinned job and a cancellation. |
+| The `fabric open` API listens on loopback and refuses a request without the session token from the printed URL or with another `Origin`. | `packages/cli/test/open.test.ts`; `demos/browser/smoke.mjs` drives the page against two loopback providers. |
 | `fabric run` resolves the provider identity before starting a guest. | `packages/cli/test/cli.test.ts` puts the state directory at an unwritable path for both presets. |
 
 Judgment calls, which nothing enforces:

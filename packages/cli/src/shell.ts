@@ -28,7 +28,15 @@ function background(line: string) {
   return !quote && !escaped;
 }
 
-type ShellResult = { code: number; receipt?: ProcessReceipt };
+/** Routes workspace commands to their owners with this machine's enrollment and TLS identity, as fabric shell does. */
+export async function enrolledWorkspaces(home?: string) {
+  const { registry, client, enrollment } = await discoverMembership(home);
+  const identity = await providerIdentity(home);
+  if (identity.id !== enrollment.access.id) throw new Error("Local TLS identity does not match enrollment");
+  return { registry, enrollment, session: discoveredWorkspace({ registry, client, identity, caller: identity.id }) };
+}
+
+type ShellResult ={ code: number; receipt?: ProcessReceipt };
 
 type BackgroundJob = {
   id: number;
@@ -63,12 +71,9 @@ export async function shellCommand(args: string[]) {
   }
   if (!values.cwd.startsWith("/")) throw new UsageError("--cwd requires an absolute workspace path");
 
-  const { registry, client, enrollment } = await discoverMembership().catch(error => {
+  const { registry, enrollment, session } = await enrolledWorkspaces().catch(error => {
     throw new Error("Could not discover Fabric membership. Start this machine with fabric up or fabric join and use its FABRIC_HOME.", { cause: error });
   });
-  const identity = await providerIdentity();
-  if (identity.id !== enrollment.access.id) throw new Error("Local TLS identity does not match enrollment");
-  const session = discoveredWorkspace({ registry, client, identity, caller: identity.id });
   const jobs = new Map<number, BackgroundJob>();
   const pending = new Map<ProviderId, Promise<ShellResult>>();
   const stop = new AbortController();
