@@ -1,0 +1,1076 @@
+{
+  "schema": 2,
+  "mode": "checkpoint-motion",
+  "startedAt": "2026-12-06T05:50:38.595Z",
+  "scope": "Checkpoint motion of a running one-vCPU Wasm guest between two hosts with distinct machine identities, using 256MiB (wasm), 2048MiB (wasm), 8192MiB (wasm-memory64). The guest hashes 24 blocks, pauses after block 12, and resumes from a copy of the encoded snapshot.",
+  "method": [
+    "Run the 24-block digest workload uninterrupted on the source for each memory size. Compare every restored digest with the uninterrupted reference.",
+    "Boot one vCPU on the source, wait for the workload to reach block 12, and park the guest with snapshot({ commit, dropCaches: false }). Encode the snapshot inside commit and write it to a temporary file.",
+    "Invoke the configured mover with the snapshot and kernel paths. The mover copies the snapshot and runs --restore at the destination. The destination reads and decodes the snapshot, restores the guest, creates /tmp/go, and returns its digest, kernel SHA-256, machine identity and load. Verify the kernel SHA-256 against the source image and require the same destination identity for every trial.",
+    "Rotate the arm order (256MiB, 2048MiB, 8192MiB) across 5 rounds.",
+    "motion.transferMs adds the source file write, the mover's copy time, and the destination file read. For the SSH mover, copyMs measures the full scp command including connection setup.",
+    "motion.pauseMs ends when commit receives the snapshot. motion.restoreMs runs from the destination kernel load through the first command after restore. motion.totalMs runs from snapshot invocation until the mover returns. phase.ms also includes the source guest startup and the wait to reach the checkpoint.",
+    "guest script:\ni=0\n: > /tmp/acc\nwhile [ \"$i\" -lt 12 ]; do\n  printf 'fabric-checkpoint-motion %s\\n' \"$i\" | sha256sum >> /tmp/acc\n  printf '%s\\n' \"$i\" > /tmp/progress\n  i=$((i + 1))\ndone\nprintf '%s\\n' ready > /tmp/progress\nwhile [ ! -f /tmp/go ]; do\n  sleep 0.05\ndone\nwhile [ \"$i\" -lt 24 ]; do\n  printf 'fabric-checkpoint-motion %s\\n' \"$i\" | sha256sum >> /tmp/acc\n  printf '%s\\n' \"$i\" > /tmp/progress\n  i=$((i + 1))\ndone\nsha256sum /tmp/acc > /tmp/digest\nprintf '%s\\n' done > /tmp/progress\n"
+  ],
+  "doesNotShow": [
+    "The cost of a densely dirtied guest. encodeSnapshot stores only non-zero 64 KiB chunks.",
+    "The multi-bank memory64 layout used by guests above 16 GiB.",
+    "Application, compiler, or multi-vCPU behavior. The workload is twenty-four BusyBox SHA-256 invocations.",
+    "Live page trading.",
+    "Link performance beyond the snapshot copies in this run."
+  ],
+  "network": "hardware",
+  "providers": [
+    {
+      "name": "source",
+      "identity": {
+        "architecture": "arm64",
+        "platform": "linux",
+        "cores": 20,
+        "hardwareModel": "GX10",
+        "id": "7fdb5b9d35319ae8fd17ef6112d0bf22e2f6fbd8ed90bda4f9b0637f0fa53634"
+      },
+      "backends": [
+        "wasm",
+        "wasm-memory64"
+      ],
+      "load": {
+        "loadAverage": [
+          0.1,
+          0.33,
+          1.73
+        ],
+        "busiest": [
+          "containerd",
+          "node-MainThread",
+          "dockerd",
+          "sshd",
+          "MainThread"
+        ]
+      }
+    },
+    {
+      "name": "destination",
+      "identity": {
+        "architecture": "arm64",
+        "platform": "linux",
+        "cores": 20,
+        "hardwareModel": "GX10",
+        "id": "310bfd93fa858b2420119c4cd5edd4d4f12b06608e2b6c14ff17cd3c149c6ac4"
+      },
+      "load": {
+        "loadAverage": [
+          0.14,
+          0.59,
+          1.11
+        ],
+        "busiest": [
+          "MainThread",
+          "python3",
+          "sshd",
+          "containerd",
+          "avahi-daemon"
+        ]
+      },
+      "backends": [
+        "wasm",
+        "wasm-memory64"
+      ]
+    }
+  ],
+  "rounds": 5,
+  "arms": [
+    "256MiB",
+    "2048MiB",
+    "8192MiB"
+  ],
+  "features": [
+    {
+      "name": "local",
+      "where": [
+        "design/DESIGN.md (preset table)",
+        "packages/guest/src/run.ts"
+      ],
+      "movesRunningGuest": false,
+      "note": "The job starts and ends on this machine."
+    },
+    {
+      "name": "fleet",
+      "where": [
+        "design/DESIGN.md (preset table, amendment 6)",
+        "packages/client/src/batch.ts"
+      ],
+      "movesRunningGuest": false,
+      "note": "A whole job is placed on one provider. A lost connection is not replayed, so a running guest is not moved."
+    },
+    {
+      "name": "workspace",
+      "where": [
+        "design/DESIGN.md (preset table)",
+        "packages/provider/src/workspace-provider.ts"
+      ],
+      "movesRunningGuest": false,
+      "note": "A native process runs on the provider that owns the worktree."
+    },
+    {
+      "name": "portable",
+      "where": [
+        "design/DESIGN.md (preset table)",
+        "packages/guest/src/web.ts"
+      ],
+      "movesRunningGuest": false,
+      "note": "Wasm runs on this machine or in this browser tab."
+    },
+    {
+      "name": "checkpoint resume",
+      "where": [
+        "packages/guest/src/index.ts",
+        "packages/guest/src/saved-machine.ts",
+        "third_party/unkernel/js/core/snapshot.ts",
+        "demos/fabric/restore-cpu-online.mjs"
+      ],
+      "movesRunningGuest": false,
+      "note": "The guest is parked, the snapshot is copied, and another host restores it. That is the motion this script measures."
+    },
+    {
+      "name": "lab shared guest",
+      "where": [
+        "the quarantined machine module"
+      ],
+      "movesRunningGuest": false,
+      "note": "A shared guest was divided across hosts at boot. It did not pause a guest that was already running and resume it on another machine."
+    },
+    {
+      "name": "region lending",
+      "where": [
+        "the quarantined memory module"
+      ],
+      "movesRunningGuest": false,
+      "note": "The lab memory module moves a quiesced region between owners. It does not move a running guest."
+    },
+    {
+      "name": "ownership model",
+      "where": [
+        "packages/guest/src/ownership-model.ts"
+      ],
+      "movesRunningGuest": false,
+      "note": "The model records observations. It does not place or move a guest."
+    }
+  ],
+  "reference": [
+    {
+      "kind": "uninterrupted",
+      "arm": "256MiB",
+      "memoryMiB": 256,
+      "memTotalKiB": 247032,
+      "memory64": false,
+      "bootMs": 265.91694099999995,
+      "totalMs": 496.505326,
+      "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+    },
+    {
+      "kind": "uninterrupted",
+      "arm": "2048MiB",
+      "memoryMiB": 2048,
+      "memTotalKiB": 2054264,
+      "memory64": false,
+      "bootMs": 254.851095,
+      "totalMs": 482.821819,
+      "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+    },
+    {
+      "kind": "uninterrupted",
+      "arm": "8192MiB",
+      "memoryMiB": 8192,
+      "memTotalKiB": 8225600,
+      "memory64": true,
+      "bootMs": 311.943804,
+      "totalMs": 543.769323,
+      "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+    }
+  ],
+  "runs": [
+    {
+      "round": 1,
+      "arm": "256MiB",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "checkpoint-motion",
+          "ms": 2335.04857,
+          "jobs": [
+            {
+              "provider": "destination",
+              "backend": "wasm",
+              "ms": 2335.04857,
+              "bootMs": 259.174211,
+              "execMs": 2075.874359,
+              "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              }
+            }
+          ],
+          "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+        }
+      ],
+      "motion": {
+        "kind": "checkpoint",
+        "arm": "256MiB",
+        "memoryMiB": 256,
+        "memTotalKiB": 247032,
+        "guestPid": 71,
+        "progressAtPause": "ready",
+        "blocksDone": 12,
+        "blocks": 24,
+        "pauseMs": 7.927110999999968,
+        "encodeMs": 5.358026999999765,
+        "snapshotBytes": 19138145,
+        "writeMs": 9.560581999999613,
+        "readMs": 15.912812000000002,
+        "transferMs": 478.62081199999966,
+        "copyMs": 453.147418,
+        "restoreMs": 185.31787000000003,
+        "finishMs": 115.802683,
+        "totalMs": 1956.0779230000003,
+        "bootMs": 259.174211,
+        "wallMs": 2335.04857,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+        "restoredMemTotalKiB": 247032
+      }
+    },
+    {
+      "round": 1,
+      "arm": "2048MiB",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "checkpoint-motion",
+          "ms": 2453.815039,
+          "jobs": [
+            {
+              "provider": "destination",
+              "backend": "wasm",
+              "ms": 2453.815039,
+              "bootMs": 280.1604129999996,
+              "execMs": 2173.6546260000005,
+              "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              }
+            }
+          ],
+          "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+        }
+      ],
+      "motion": {
+        "kind": "checkpoint",
+        "arm": "2048MiB",
+        "memoryMiB": 2048,
+        "memTotalKiB": 2054264,
+        "guestPid": 71,
+        "progressAtPause": "ready",
+        "blocksDone": 12,
+        "blocks": 24,
+        "pauseMs": 6.636249000000134,
+        "encodeMs": 16.61283000000003,
+        "snapshotBytes": 47451427,
+        "writeMs": 30.40595200000007,
+        "readMs": 22.854123999999985,
+        "transferMs": 543.6439680000001,
+        "copyMs": 490.383892,
+        "restoreMs": 204.280036,
+        "finishMs": 119.20995500000004,
+        "totalMs": 2052.362623,
+        "bootMs": 280.1604129999996,
+        "wallMs": 2453.815039,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+        "restoredMemTotalKiB": 2054264
+      }
+    },
+    {
+      "round": 1,
+      "arm": "8192MiB",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "checkpoint-motion",
+          "ms": 3097.086564,
+          "jobs": [
+            {
+              "provider": "destination",
+              "backend": "wasm-memory64",
+              "ms": 3097.086564,
+              "bootMs": 309.3759030000001,
+              "execMs": 2787.710661,
+              "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+              "receipt": {
+                "backend": "wasm-memory64",
+                "imageSha256": "d4940ed6367ee5b6e2ba20f3b804f801b196b58f31f0e877a4485ad0a64159d5",
+                "exitCode": 0
+              }
+            }
+          ],
+          "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+        }
+      ],
+      "motion": {
+        "kind": "checkpoint",
+        "arm": "8192MiB",
+        "memoryMiB": 8192,
+        "memTotalKiB": 8225600,
+        "guestPid": 79,
+        "progressAtPause": "ready",
+        "blocksDone": 12,
+        "blocks": 24,
+        "pauseMs": 16.78822300000047,
+        "encodeMs": 69.77002399999947,
+        "snapshotBytes": 161818731,
+        "writeMs": 72.81677300000047,
+        "readMs": 190.50825999999998,
+        "transferMs": 914.0974450000004,
+        "copyMs": 650.772412,
+        "restoreMs": 362.44819199999995,
+        "finishMs": 118.28419799999995,
+        "totalMs": 2667.7472820000003,
+        "bootMs": 309.3759030000001,
+        "wallMs": 3097.086564,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+        "restoredMemTotalKiB": 8225600
+      }
+    },
+    {
+      "round": 2,
+      "arm": "2048MiB",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "checkpoint-motion",
+          "ms": 2349.191227000001,
+          "jobs": [
+            {
+              "provider": "destination",
+              "backend": "wasm",
+              "ms": 2349.191227000001,
+              "bootMs": 269.35722499999974,
+              "execMs": 2079.8340020000014,
+              "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              }
+            }
+          ],
+          "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+        }
+      ],
+      "motion": {
+        "kind": "checkpoint",
+        "arm": "2048MiB",
+        "memoryMiB": 2048,
+        "memTotalKiB": 2054264,
+        "guestPid": 71,
+        "progressAtPause": "ready",
+        "blocksDone": 12,
+        "blocks": 24,
+        "pauseMs": 5.894505999998728,
+        "encodeMs": 14.752960000001622,
+        "snapshotBytes": 47451427,
+        "writeMs": 10.496869000000515,
+        "readMs": 23.211562999999984,
+        "transferMs": 471.40260200000046,
+        "copyMs": 437.69417,
+        "restoreMs": 220.112321,
+        "finishMs": 115.76332400000007,
+        "totalMs": 1962.1229079999994,
+        "bootMs": 269.35722499999974,
+        "wallMs": 2349.191227000001,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+        "restoredMemTotalKiB": 2054264
+      }
+    },
+    {
+      "round": 2,
+      "arm": "8192MiB",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "checkpoint-motion",
+          "ms": 2956.5681810000005,
+          "jobs": [
+            {
+              "provider": "destination",
+              "backend": "wasm-memory64",
+              "ms": 2956.5681810000005,
+              "bootMs": 281.8789880000004,
+              "execMs": 2674.689193,
+              "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+              "receipt": {
+                "backend": "wasm-memory64",
+                "imageSha256": "d4940ed6367ee5b6e2ba20f3b804f801b196b58f31f0e877a4485ad0a64159d5",
+                "exitCode": 0
+              }
+            }
+          ],
+          "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+        }
+      ],
+      "motion": {
+        "kind": "checkpoint",
+        "arm": "8192MiB",
+        "memoryMiB": 8192,
+        "memTotalKiB": 8225600,
+        "guestPid": 79,
+        "progressAtPause": "ready",
+        "blocksDone": 12,
+        "blocks": 24,
+        "pauseMs": 16.972381999999925,
+        "encodeMs": 34.039661000000706,
+        "snapshotBytes": 161687652,
+        "writeMs": 79.5950699999994,
+        "readMs": 148.537682,
+        "transferMs": 840.3162289999995,
+        "copyMs": 612.183477,
+        "restoreMs": 337.98248899999993,
+        "finishMs": 120.54990499999997,
+        "totalMs": 2554.1438940000007,
+        "bootMs": 281.8789880000004,
+        "wallMs": 2956.5681810000005,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+        "restoredMemTotalKiB": 8225600
+      }
+    },
+    {
+      "round": 2,
+      "arm": "256MiB",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "checkpoint-motion",
+          "ms": 2308.907301000001,
+          "jobs": [
+            {
+              "provider": "destination",
+              "backend": "wasm",
+              "ms": 2308.907301000001,
+              "bootMs": 256.1164059999992,
+              "execMs": 2052.790895000002,
+              "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              }
+            }
+          ],
+          "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+        }
+      ],
+      "motion": {
+        "kind": "checkpoint",
+        "arm": "256MiB",
+        "memoryMiB": 256,
+        "memTotalKiB": 247032,
+        "guestPid": 71,
+        "progressAtPause": "ready",
+        "blocksDone": 12,
+        "blocks": 24,
+        "pauseMs": 10.965699999998833,
+        "encodeMs": 1.5818550000003597,
+        "snapshotBytes": 19138146,
+        "writeMs": 12.596786000000066,
+        "readMs": 16.715114999999997,
+        "transferMs": 439.43806700000005,
+        "copyMs": 410.126166,
+        "restoreMs": 201.84369100000004,
+        "finishMs": 116.51012199999997,
+        "totalMs": 1930.7655649999979,
+        "bootMs": 256.1164059999992,
+        "wallMs": 2308.907301000001,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+        "restoredMemTotalKiB": 247032
+      }
+    },
+    {
+      "round": 3,
+      "arm": "8192MiB",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "checkpoint-motion",
+          "ms": 3118.2821410000033,
+          "jobs": [
+            {
+              "provider": "destination",
+              "backend": "wasm-memory64",
+              "ms": 3118.2821410000033,
+              "bootMs": 295.22843000000285,
+              "execMs": 2823.0537110000005,
+              "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+              "receipt": {
+                "backend": "wasm-memory64",
+                "imageSha256": "d4940ed6367ee5b6e2ba20f3b804f801b196b58f31f0e877a4485ad0a64159d5",
+                "exitCode": 0
+              }
+            }
+          ],
+          "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+        }
+      ],
+      "motion": {
+        "kind": "checkpoint",
+        "arm": "8192MiB",
+        "memoryMiB": 8192,
+        "memTotalKiB": 8225600,
+        "guestPid": 79,
+        "progressAtPause": "ready",
+        "blocksDone": 12,
+        "blocks": 24,
+        "pauseMs": 17.949100999998336,
+        "encodeMs": 34.177771999999095,
+        "snapshotBytes": 161556572,
+        "writeMs": 100.41279199999917,
+        "readMs": 202.36167400000002,
+        "transferMs": 975.926533999999,
+        "copyMs": 673.1520679999999,
+        "restoreMs": 328.776575,
+        "finishMs": 113.028051,
+        "totalMs": 2699.4729430000007,
+        "bootMs": 295.22843000000285,
+        "wallMs": 3118.2821410000033,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+        "restoredMemTotalKiB": 8225600
+      }
+    },
+    {
+      "round": 3,
+      "arm": "256MiB",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "checkpoint-motion",
+          "ms": 2303.070987000003,
+          "jobs": [
+            {
+              "provider": "destination",
+              "backend": "wasm",
+              "ms": 2303.070987000003,
+              "bootMs": 257.18731800000023,
+              "execMs": 2045.8836690000026,
+              "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              }
+            }
+          ],
+          "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+        }
+      ],
+      "motion": {
+        "kind": "checkpoint",
+        "arm": "256MiB",
+        "memoryMiB": 256,
+        "memTotalKiB": 247032,
+        "guestPid": 71,
+        "progressAtPause": "ready",
+        "blocksDone": 12,
+        "blocks": 24,
+        "pauseMs": 8.190711999999621,
+        "encodeMs": 2.1246700000010605,
+        "snapshotBytes": 19269226,
+        "writeMs": 10.68747699999949,
+        "readMs": 12.671154999999999,
+        "transferMs": 470.98474299999947,
+        "copyMs": 447.626111,
+        "restoreMs": 176.66317299999997,
+        "finishMs": 121.14702499999999,
+        "totalMs": 1916.9422679999989,
+        "bootMs": 257.18731800000023,
+        "wallMs": 2303.070987000003,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+        "restoredMemTotalKiB": 247032
+      }
+    },
+    {
+      "round": 3,
+      "arm": "2048MiB",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "checkpoint-motion",
+          "ms": 2448.2469810000002,
+          "jobs": [
+            {
+              "provider": "destination",
+              "backend": "wasm",
+              "ms": 2448.2469810000002,
+              "bootMs": 270.9220389999973,
+              "execMs": 2177.324942000003,
+              "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              }
+            }
+          ],
+          "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+        }
+      ],
+      "motion": {
+        "kind": "checkpoint",
+        "arm": "2048MiB",
+        "memoryMiB": 2048,
+        "memTotalKiB": 2054264,
+        "guestPid": 71,
+        "progressAtPause": "ready",
+        "blocksDone": 12,
+        "blocks": 24,
+        "pauseMs": 6.96933700000227,
+        "encodeMs": 15.58486400000038,
+        "snapshotBytes": 47320348,
+        "writeMs": 44.305553999998665,
+        "readMs": 42.597409,
+        "transferMs": 575.5773679999986,
+        "copyMs": 488.674405,
+        "restoreMs": 203.77685599999998,
+        "finishMs": 120.09926800000005,
+        "totalMs": 2056.7817870000035,
+        "bootMs": 270.9220389999973,
+        "wallMs": 2448.2469810000002,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+        "restoredMemTotalKiB": 2054264
+      }
+    },
+    {
+      "round": 4,
+      "arm": "256MiB",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "checkpoint-motion",
+          "ms": 2499.348238999999,
+          "jobs": [
+            {
+              "provider": "destination",
+              "backend": "wasm",
+              "ms": 2499.348238999999,
+              "bootMs": 268.65376900000047,
+              "execMs": 2230.6944699999985,
+              "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              }
+            }
+          ],
+          "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+        }
+      ],
+      "motion": {
+        "kind": "checkpoint",
+        "arm": "256MiB",
+        "memoryMiB": 256,
+        "memTotalKiB": 247032,
+        "guestPid": 71,
+        "progressAtPause": "ready",
+        "blocksDone": 12,
+        "blocks": 24,
+        "pauseMs": 7.601848999998765,
+        "encodeMs": 2.0561090000010154,
+        "snapshotBytes": 19203686,
+        "writeMs": 7.105865000001359,
+        "readMs": 12.916211000000004,
+        "transferMs": 397.39234000000135,
+        "copyMs": 377.37026399999996,
+        "restoreMs": 190.270503,
+        "finishMs": 116.54855599999996,
+        "totalMs": 2107.1762309999976,
+        "bootMs": 268.65376900000047,
+        "wallMs": 2499.348238999999,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+        "restoredMemTotalKiB": 247032
+      }
+    },
+    {
+      "round": 4,
+      "arm": "2048MiB",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "checkpoint-motion",
+          "ms": 2503.7917070000003,
+          "jobs": [
+            {
+              "provider": "destination",
+              "backend": "wasm",
+              "ms": 2503.7917070000003,
+              "bootMs": 273.8588039999995,
+              "execMs": 2229.932903000001,
+              "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              }
+            }
+          ],
+          "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+        }
+      ],
+      "motion": {
+        "kind": "checkpoint",
+        "arm": "2048MiB",
+        "memoryMiB": 2048,
+        "memTotalKiB": 2054264,
+        "guestPid": 71,
+        "progressAtPause": "ready",
+        "blocksDone": 12,
+        "blocks": 24,
+        "pauseMs": 7.023543999999674,
+        "encodeMs": 14.02401800000007,
+        "snapshotBytes": 47385888,
+        "writeMs": 61.4883370000025,
+        "readMs": 35.72718400000002,
+        "transferMs": 538.9573510000025,
+        "copyMs": 441.74183000000005,
+        "restoreMs": 238.15686100000002,
+        "finishMs": 118.67042399999997,
+        "totalMs": 2108.1406769999994,
+        "bootMs": 273.8588039999995,
+        "wallMs": 2503.7917070000003,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+        "restoredMemTotalKiB": 2054264
+      }
+    },
+    {
+      "round": 4,
+      "arm": "8192MiB",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "checkpoint-motion",
+          "ms": 3150.7905070000015,
+          "jobs": [
+            {
+              "provider": "destination",
+              "backend": "wasm-memory64",
+              "ms": 3150.7905070000015,
+              "bootMs": 299.4867129999984,
+              "execMs": 2851.303794000003,
+              "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+              "receipt": {
+                "backend": "wasm-memory64",
+                "imageSha256": "d4940ed6367ee5b6e2ba20f3b804f801b196b58f31f0e877a4485ad0a64159d5",
+                "exitCode": 0
+              }
+            }
+          ],
+          "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+        }
+      ],
+      "motion": {
+        "kind": "checkpoint",
+        "arm": "8192MiB",
+        "memoryMiB": 8192,
+        "memTotalKiB": 8225600,
+        "guestPid": 79,
+        "progressAtPause": "ready",
+        "blocksDone": 12,
+        "blocks": 24,
+        "pauseMs": 18.329485000002023,
+        "encodeMs": 53.14877599999818,
+        "snapshotBytes": 161884272,
+        "writeMs": 182.48029099999985,
+        "readMs": 164.21997,
+        "transferMs": 1029.9978879999999,
+        "copyMs": 683.297627,
+        "restoreMs": 326.230633,
+        "finishMs": 116.16991799999994,
+        "totalMs": 2725.039829000001,
+        "bootMs": 299.4867129999984,
+        "wallMs": 3150.7905070000015,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+        "restoredMemTotalKiB": 8225600
+      }
+    },
+    {
+      "round": 5,
+      "arm": "2048MiB",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "checkpoint-motion",
+          "ms": 2398.918759,
+          "jobs": [
+            {
+              "provider": "destination",
+              "backend": "wasm",
+              "ms": 2398.918759,
+              "bootMs": 287.85408499999903,
+              "execMs": 2111.064674000001,
+              "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              }
+            }
+          ],
+          "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+        }
+      ],
+      "motion": {
+        "kind": "checkpoint",
+        "arm": "2048MiB",
+        "memoryMiB": 2048,
+        "memTotalKiB": 2054264,
+        "guestPid": 71,
+        "progressAtPause": "ready",
+        "blocksDone": 12,
+        "blocks": 24,
+        "pauseMs": 8.009942999997293,
+        "encodeMs": 9.253302999997686,
+        "snapshotBytes": 47648048,
+        "writeMs": 19.8762990000032,
+        "readMs": 26.80704399999999,
+        "transferMs": 467.0655150000032,
+        "copyMs": 420.38217199999997,
+        "restoreMs": 209.175967,
+        "finishMs": 116.93906799999996,
+        "totalMs": 1988.3061769999986,
+        "bootMs": 287.85408499999903,
+        "wallMs": 2398.918759,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+        "restoredMemTotalKiB": 2054264
+      }
+    },
+    {
+      "round": 5,
+      "arm": "8192MiB",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "checkpoint-motion",
+          "ms": 2963.0589120000004,
+          "jobs": [
+            {
+              "provider": "destination",
+              "backend": "wasm-memory64",
+              "ms": 2963.0589120000004,
+              "bootMs": 302.1988229999988,
+              "execMs": 2660.8600890000016,
+              "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+              "receipt": {
+                "backend": "wasm-memory64",
+                "imageSha256": "d4940ed6367ee5b6e2ba20f3b804f801b196b58f31f0e877a4485ad0a64159d5",
+                "exitCode": 0
+              }
+            }
+          ],
+          "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+        }
+      ],
+      "motion": {
+        "kind": "checkpoint",
+        "arm": "8192MiB",
+        "memoryMiB": 8192,
+        "memTotalKiB": 8225600,
+        "guestPid": 79,
+        "progressAtPause": "ready",
+        "blocksDone": 12,
+        "blocks": 24,
+        "pauseMs": 19.787787000001117,
+        "encodeMs": 48.148094000003766,
+        "snapshotBytes": 162015352,
+        "writeMs": 144.0933709999954,
+        "readMs": 59.67362800000001,
+        "transferMs": 850.5101689999954,
+        "copyMs": 646.74317,
+        "restoreMs": 292.117255,
+        "finishMs": 116.02113399999996,
+        "totalMs": 2538.8212710000007,
+        "bootMs": 302.1988229999988,
+        "wallMs": 2963.0589120000004,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+        "restoredMemTotalKiB": 8225600
+      }
+    },
+    {
+      "round": 5,
+      "arm": "256MiB",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "checkpoint-motion",
+          "ms": 2277.9749169999996,
+          "jobs": [
+            {
+              "provider": "destination",
+              "backend": "wasm",
+              "ms": 2277.9749169999996,
+              "bootMs": 250.69121200000518,
+              "execMs": 2027.2837049999944,
+              "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+                "exitCode": 0
+              }
+            }
+          ],
+          "sha256": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+        }
+      ],
+      "motion": {
+        "kind": "checkpoint",
+        "arm": "256MiB",
+        "memoryMiB": 256,
+        "memTotalKiB": 247032,
+        "guestPid": 71,
+        "progressAtPause": "ready",
+        "blocksDone": 12,
+        "blocks": 24,
+        "pauseMs": 7.664168000002974,
+        "encodeMs": 1.58228699999745,
+        "snapshotBytes": 19203686,
+        "writeMs": 21.936058000006597,
+        "readMs": 12.888083999999992,
+        "transferMs": 421.3769240000066,
+        "copyMs": 386.55278200000004,
+        "restoreMs": 195.705694,
+        "finishMs": 118.19140199999998,
+        "totalMs": 1907.7626769999988,
+        "bootMs": 250.69121200000518,
+        "wallMs": 2277.9749169999996,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012",
+        "restoredMemTotalKiB": 247032
+      }
+    }
+  ],
+  "kernels": [
+    "8a60d5fe0d0f64ed2859818020ed61c4182fe0da7ec02f840d0536da5cc5edf7",
+    "d4940ed6367ee5b6e2ba20f3b804f801b196b58f31f0e877a4485ad0a64159d5"
+  ],
+  "summary": [
+    {
+      "arm": "256MiB",
+      "work": "checkpoint-motion",
+      "ms": {
+        "values": [
+          2335.04857,
+          2308.907301000001,
+          2303.070987000003,
+          2499.348238999999,
+          2277.9749169999996
+        ],
+        "count": 5,
+        "medianMs": 2308.907301000001
+      },
+      "bootMs": {
+        "values": [
+          259.174211,
+          256.1164059999992,
+          257.18731800000023,
+          268.65376900000047,
+          250.69121200000518
+        ],
+        "count": 5,
+        "medianMs": 257.18731800000023
+      },
+      "execMs": {
+        "values": [
+          2075.874359,
+          2052.790895000002,
+          2045.8836690000026,
+          2230.6944699999985,
+          2027.2837049999944
+        ],
+        "count": 5,
+        "medianMs": 2052.790895000002
+      }
+    },
+    {
+      "arm": "2048MiB",
+      "work": "checkpoint-motion",
+      "ms": {
+        "values": [
+          2453.815039,
+          2349.191227000001,
+          2448.2469810000002,
+          2503.7917070000003,
+          2398.918759
+        ],
+        "count": 5,
+        "medianMs": 2448.2469810000002
+      },
+      "bootMs": {
+        "values": [
+          280.1604129999996,
+          269.35722499999974,
+          270.9220389999973,
+          273.8588039999995,
+          287.85408499999903
+        ],
+        "count": 5,
+        "medianMs": 273.8588039999995
+      },
+      "execMs": {
+        "values": [
+          2173.6546260000005,
+          2079.8340020000014,
+          2177.324942000003,
+          2229.932903000001,
+          2111.064674000001
+        ],
+        "count": 5,
+        "medianMs": 2173.6546260000005
+      }
+    },
+    {
+      "arm": "8192MiB",
+      "work": "checkpoint-motion",
+      "ms": {
+        "values": [
+          3097.086564,
+          2956.5681810000005,
+          3118.2821410000033,
+          3150.7905070000015,
+          2963.0589120000004
+        ],
+        "count": 5,
+        "medianMs": 3097.086564
+      },
+      "bootMs": {
+        "values": [
+          309.3759030000001,
+          281.8789880000004,
+          295.22843000000285,
+          299.4867129999984,
+          302.1988229999988
+        ],
+        "count": 5,
+        "medianMs": 299.4867129999984
+      },
+      "execMs": {
+        "values": [
+          2787.710661,
+          2674.689193,
+          2823.0537110000005,
+          2851.303794000003,
+          2660.8600890000016
+        ],
+        "count": 5,
+        "medianMs": 2787.710661
+      }
+    }
+  ]
+}
