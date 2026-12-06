@@ -492,6 +492,26 @@ test("fabric approve treats a provider's own identity as approved, on the seed a
   assert.deepEqual(changes.at(-1), `PUT /workspace-access/${seed.address.id}`);
 });
 
+test("installed fabric ls prints each provider's backends after its ID", { timeout: 10_000 }, async t => {
+  const { dir, seed, authority, member } = await enrollment(t);
+  const beta = await member("beta", ["guest-jobs"]);
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("ls only reads the enrollment"));
+  const rows = async () => {
+    const listed = await call("ls");
+    assert.equal(listed.code, 0, listed.stderr);
+    return listed.stdout.trim().split("\n").map(line => line.split(/\s+/));
+  };
+  const ready = await rows();
+  assert.deepEqual(ready[0], ["PROVIDER", "STATE", "ID", "BACKENDS"]);
+  assert.deepEqual(ready.slice(1).sort(), [
+    ["beta", "ready", beta.key.id, "wasm,process"],
+    ["seed", "ready", seed.address.id, "wasm,process"],
+  ]);
+  // A fresh ls never saw the stopped provider's capabilities, so it has neither its name nor its backends.
+  await beta.peer.close();
+  assert.deepEqual((await rows()).find(row => row[2] === beta.key.id), [beta.key.id, "unreachable", beta.key.id, "-"]);
+});
+
 test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { timeout: 10_000 }, async t => {
   const { dir, seed, authority } = await enrollment(t);
   const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("batch only reads the enrollment"));
