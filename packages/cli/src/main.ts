@@ -38,13 +38,15 @@ ${membershipUsage}
 
 local prefers a native VM and reports when it falls back to Wasm.
 portable always uses Wasm.
-fleet picks a ready enrolled provider with room for one guest.
+fleet picks a ready enrolled provider with room for one guest. That provider runs it in its native VM
+when it can, otherwise in Wasm, and the receipt says why it fell back.
 Batch files accept guest shell commands or JSON objects, one job per line.
 The batch queue deadline defaults to 60s. Job output goes to stdout and stderr in input order,
 and per-job status lines and the summary go to stderr. --json emits job records and a summary as JSON Lines.
 Run reports go to stderr by default. Use --report-fd with an open writable descriptor
 of 3 or higher to get separate workload stdout, workload stderr, and reports.
-fabric open serves the browser guest on loopback.
+fabric open serves the browser guest on loopback. When this machine runs a provider, the page also lists
+the providers and sends commands to the fleet or to a workspace owner.
 Pass --no-browser to print the URL and leave the server running.
 fabric share exports DIR from the running provider on this machine until interrupted or fabric unshare.
 This provider always receives grants for its own exports. --allow adds a recipient provider. Repeat it to add several.
