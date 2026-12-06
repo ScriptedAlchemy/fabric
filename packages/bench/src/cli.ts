@@ -1,26 +1,17 @@
-import { arch } from "node:os";
 import { resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { isCount } from "./derive.ts";
 import { exitStatusFor, formatReport, runBenchmark, writeRecord } from "./index.ts";
 import { localAdapter } from "./local-adapter.ts";
 import { localBenchmark, portableBenchmark } from "./local.ts";
 
-/** Where the Node remote, the native image and the default results directory are. A checkout is the default. */
-export interface BenchLocations {
+interface BenchLocations {
   nodeDir: URL;
   nativeImageDir: string;
   resultsDir: string;
 }
 
-export const checkoutLocations: BenchLocations = {
-  nodeDir: new URL("../../../dist/node/", import.meta.url),
-  nativeImageDir: fileURLToPath(new URL(`../../../build/native-vm/${arch() === "x64" ? "x86_64" : arch()}/`, import.meta.url)),
-  resultsDir: fileURLToPath(new URL("../../../demos/cluster/results/", import.meta.url)),
-};
-
-export async function runBenchCommand(mode: "local" | "portable", args: readonly string[], locations = checkoutLocations) {
+export async function runBenchCommand(mode: "local" | "portable", args: readonly string[], locations: BenchLocations) {
   const { values } = parseArgs({
     args: [...args],
     options: {
@@ -44,19 +35,4 @@ export async function runBenchCommand(mode: "local" | "portable", args: readonly
     console.log(`Record written to ${path}`);
   }
   return exitStatusFor(record);
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [mode, ...args] = process.argv.slice(2);
-  if (mode !== "local" && mode !== "portable") {
-    console.error("Usage: node packages/bench/src/cli.ts local|portable [--rounds N] [--out DIR] [--json]");
-    process.exitCode = 1;
-  } else {
-    runBenchCommand(mode, args).then(code => {
-      process.exitCode = code;
-    }, error => {
-      console.error(error instanceof Error ? error.message : String(error));
-      process.exitCode = 1;
-    });
-  }
 }

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { JobRun, Network, NonEmpty, PhaseRun, PhaseSummary, Provider, Run, TimingSummary } from "./types.ts";
 
-export const sha256Pattern = /^[a-f0-9]{64}$/;
+const sha256Pattern = /^[a-f0-9]{64}$/;
 export const hash = (data: string | Uint8Array): string => createHash("sha256").update(data).digest("hex");
 export const isText = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
 export const isSha256 = (value: unknown): value is string => typeof value === "string" && value.length === 64 && sha256Pattern.test(value);

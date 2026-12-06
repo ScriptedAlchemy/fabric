@@ -8,8 +8,6 @@ import { hash, isText } from "./derive.ts";
 import { readLocalMachineIdentity } from "./machine-identity.ts";
 import type { Fabric, HostLoad, Job } from "./types.ts";
 
-export { readLocalMachineIdentity } from "./machine-identity.ts";
-
 const execute = promisify(execFile);
 
 interface RuntimeOptions {

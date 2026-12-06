@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { parseJobId, parseProviderId } from "@fabric/contract";
 import type { MountJobIdentity, ShareOptions } from "@fabric/provider/filesystem-share";
 
-export const fixtureSessionHeader = "x-fabric-mount-fixture";
+const fixtureSessionHeader = "x-fabric-mount-fixture";
 
 export function createMountFixture(allowOrigins: readonly string[] = []) {
   const exporter = parseProviderId(`SHA256:${"1".repeat(64)}`);

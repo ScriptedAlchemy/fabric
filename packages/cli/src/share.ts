@@ -78,7 +78,7 @@ export async function mountJobShare(
 
 const dayMs = 24 * 60 * 60 * 1000;
 
-export function grantTtl(value: string) {
+function grantTtl(value: string) {
   const match = /^(\d+)(ms|s|m|h)$/.exec(value);
   const unit = match?.[2];
   const ms = Number(match?.[1]) * (unit === "ms" ? 1 : unit === "s" ? 1000 : unit === "m" ? 60_000 : unit === "h" ? 3_600_000 : Number.NaN);

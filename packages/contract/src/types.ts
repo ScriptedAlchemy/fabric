@@ -475,59 +475,7 @@ export interface CapabilityMap {
   "fabric.machine": MachineCapability;
 }
 
-export const TRUST_SCOPES = ["code", "guest-jobs", "workspace-commands", "files"] as const;
-export type TrustScope = (typeof TRUST_SCOPES)[number];
-
 export type Preset = "local" | "fleet" | "workspace" | "portable";
-
-export interface PresetDefinition {
-  readonly name: Preset;
-  readonly placement: "here" | "any-ready-provider" | "workspace-owner" | "here-or-browser";
-  readonly backend: "native-vm-if-available-else-wasm" | "process" | "wasm";
-  readonly isolation: "guest" | "process";
-  readonly cpus: "free-clamped" | "one" | "owner-free-per-slot" | "hardware-clamped";
-  readonly memory: "2048-mib" | "host";
-  readonly selectedBy: readonly string[];
-}
-
-export const PRESETS: Readonly<Record<Preset, PresetDefinition>> = {
-  local: {
-    name: "local",
-    placement: "here",
-    backend: "native-vm-if-available-else-wasm",
-    isolation: "guest",
-    cpus: "free-clamped",
-    memory: "2048-mib",
-    selectedBy: ["fabric run"],
-  },
-  fleet: {
-    name: "fleet",
-    placement: "any-ready-provider",
-    backend: "native-vm-if-available-else-wasm",
-    isolation: "guest",
-    cpus: "one",
-    memory: "2048-mib",
-    selectedBy: ["fabric batch", "fabric run --preset fleet"],
-  },
-  workspace: {
-    name: "workspace",
-    placement: "workspace-owner",
-    backend: "process",
-    isolation: "process",
-    cpus: "owner-free-per-slot",
-    memory: "host",
-    selectedBy: ["fabric shell"],
-  },
-  portable: {
-    name: "portable",
-    placement: "here-or-browser",
-    backend: "wasm",
-    isolation: "guest",
-    cpus: "hardware-clamped",
-    memory: "2048-mib",
-    selectedBy: ["the browser", "fabric run --preset portable"],
-  },
-};
 
 export interface ContractIncompatibility {
   readonly kind: "incompatible-contract";

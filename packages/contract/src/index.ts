@@ -50,7 +50,6 @@ export type { PlacementResult, WorkspaceOwners, WorkspaceOwnership } from "./pla
 export { readLines } from "./streaming.ts";
 export { MAX_JSON_BYTES } from "./validation.ts";
 export { negotiateContract } from "./negotiate.ts";
-export { PRESETS, TRUST_SCOPES } from "./types.ts";
 export type {
   ArtifactCapability,
   ArtifactFile,
@@ -101,7 +100,6 @@ export type {
   ParseResult,
   PlacedJob,
   Preset,
-  PresetDefinition,
   ProcessBackend,
   ProcessJob,
   ProcessJobInit,
@@ -119,7 +117,6 @@ export type {
   RunOptions,
   Sha256,
   ShellSession,
-  TrustScope,
   WasmBackend,
   WorkspaceName,
   WorkspacePath,

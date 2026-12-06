@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { EnrolledProviderPool } from "@fabric/client/provider-pool";
 import type { Backend, GuestJob, ReadyProviderView } from "@fabric/contract";
-import { localLoadAverage, readLocalMachineIdentity } from "./local-adapter.ts";
+import { localLoadAverage } from "./local-adapter.ts";
+import { readLocalMachineIdentity } from "./machine-identity.ts";
 import { formatReport } from "./report.ts";
 import { runBenchmark } from "./runner.ts";
 import type { Benchmark, BenchmarkRecord, Fabric, FleetJob, NonEmpty, Provider } from "./types.ts";

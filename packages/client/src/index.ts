@@ -1,4 +1,4 @@
-export { nodeRemotes, loadNodeRemote, bootNodeMachine } from "./node.ts";
+export { nodeRemotes, loadNodeRemote } from "./node.ts";
 export { fabricRemotes } from "./release/remotes.ts";
 export { ReleaseRefused } from "./release/refusal.ts";
 export type { AdoptOptions, CapabilityResult, FabricRemoteGate, FabricRemotesOptions, ReleaseJob } from "./release/remotes.ts";
