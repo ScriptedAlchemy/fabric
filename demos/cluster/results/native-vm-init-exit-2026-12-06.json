@@ -1,0 +1,583 @@
+{
+  "scope": "Hardware. A native-VM guest whose agent (init) exits with status 2 during a job, first seen as one lost guest in fleet-2026-12-06T10-39-43.810Z. Reproduced with runNativeJob from @fabric/guest at main 3d96699, with no provider, scheduler or network, on the arm64 image 771478db under KVM. Does not show: the agent's own error message (nothing reached the console), the root cause, idle hosts (each host ran a GPU job holding about 99 GiB; the Acer ran other work at load 3-7), x86 or VZ guests, other images.",
+  "method": [
+    "repro.mjs (cwd ~/fabric-hw/repo5, Node v24.23.0) starts N guests of the fabric bench fleet job shape: job i runs the bench script with MiB [1,8,24][i%3], cpus 1 + i%2, memoryMiB 256, timeout 120 s. A core semaphore admits guests while their vCPUs fit CORES; MAX_JOBS caps how many run at once. A guest that throws or exits non-zero is a failure; its full console (onConsole) is kept.",
+    "Concurrent: node repro.mjs 3000 20 OUT on each host, providers stopped. spark-a ran alone; spark-b and spark-gn100 ran at the same time afterwards. Peak 12-14 QEMU processes per host; MemAvailable stayed above 8.3 GiB.",
+    "Control: node repro.mjs 1500 20 OUT 1 on spark-gn100 after its concurrent run: one guest at a time, same job mix (750 one-vCPU guests).",
+    "The initramfs holds /init and an empty /dev with no console node, so whether init's stderr reaches hvc0 was not established."
+  ],
+  "kernels": [
+    "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+  ],
+  "kernelNote": "SHA-256 of build/native-vm/arm64/manifest.json; the guest kernel reports 6.12.120.",
+  "network": "hardware",
+  "hosts": {
+    "spark-a": "node-beta, GX10, 20 cores",
+    "spark-b": "node-alpha, GX10, 20 cores",
+    "spark-gn100": "node-gamma, Acer Veriton GN100, 20 cores"
+  },
+  "startedAt": "2026-12-06T10:43Z",
+  "runs": [
+    {
+      "host": "spark-a",
+      "mode": "concurrent, 20 cores",
+      "guests": 3000,
+      "oneVcpuGuests": 1500,
+      "failures": 0,
+      "seconds": 78.6
+    },
+    {
+      "host": "spark-b",
+      "mode": "concurrent, 20 cores",
+      "guests": 3000,
+      "oneVcpuGuests": 1500,
+      "failures": 2,
+      "seconds": 225.6,
+      "failuresByVcpus": {
+        "1": 2,
+        "2": 0
+      },
+      "failed": [
+        {
+          "job": 113,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 4460,
+          "ms": 747,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.080029,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1099,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 66596,
+          "ms": 932,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.066119,
+          "exitcode": "0x00000200"
+        }
+      ]
+    },
+    {
+      "host": "spark-gn100",
+      "mode": "concurrent, 20 cores",
+      "guests": 3000,
+      "oneVcpuGuests": 1500,
+      "failures": 49,
+      "seconds": 214.3,
+      "failuresByVcpus": {
+        "1": 49,
+        "2": 0
+      },
+      "failuresByError": {
+        "Native VM kernel panicked (init exitcode 0x00000200)": 48,
+        "Native VM exited before reporting a command result": 1
+      },
+      "failed": [
+        {
+          "job": 247,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 7990,
+          "ms": 631,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.156002,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 313,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 10486,
+          "ms": 729,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.154578,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 317,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 10487,
+          "ms": 729,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.164386,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 315,
+          "cpus": 1,
+          "mib": 24,
+          "startedAtMs": 10486,
+          "ms": 730,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.1675,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 331,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 11216,
+          "ms": 696,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.11315,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 425,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 15268,
+          "ms": 646,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.110633,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 421,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 15213,
+          "ms": 703,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.116486,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 679,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 26162,
+          "ms": 675,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.112514,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 689,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 26732,
+          "ms": 595,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.063925,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 785,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 30670,
+          "ms": 543,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.070852,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 783,
+          "cpus": 1,
+          "mib": 24,
+          "startedAtMs": 30670,
+          "ms": 544,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.093188,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 855,
+          "cpus": 1,
+          "mib": 24,
+          "startedAtMs": 33862,
+          "ms": 649,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.068078,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 979,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 38896,
+          "ms": 685,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.095915,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1097,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 43803,
+          "ms": 598,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.099577,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1193,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 48231,
+          "ms": 705,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.049058,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1217,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 49858,
+          "ms": 940,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.136804,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1235,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 50797,
+          "ms": 947,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.100633,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1367,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 59630,
+          "ms": 1013,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.08199,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1397,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 61746,
+          "ms": 1129,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.093331,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1415,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 62875,
+          "ms": 854,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.116387,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1433,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 63991,
+          "ms": 802,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.059424,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1463,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 66159,
+          "ms": 953,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.104866,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1489,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 68412,
+          "ms": 1017,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.106238,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1581,
+          "cpus": 1,
+          "mib": 24,
+          "startedAtMs": 75086,
+          "ms": 1129,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.111417,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1645,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 79481,
+          "ms": 1119,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.126388,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1763,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 88232,
+          "ms": 1038,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.089713,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1887,
+          "cpus": 1,
+          "mib": 24,
+          "startedAtMs": 97115,
+          "ms": 1949,
+          "error": "Native VM exited before reporting a command result",
+          "panicUptimeS": null,
+          "exitcode": null
+        },
+        {
+          "job": 1903,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 98330,
+          "ms": 854,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.115171,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1957,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 102258,
+          "ms": 1073,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.123965,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1967,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 102536,
+          "ms": 1017,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.08101,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 1995,
+          "cpus": 1,
+          "mib": 24,
+          "startedAtMs": 104588,
+          "ms": 1056,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.118543,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2159,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 117151,
+          "ms": 1018,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.134027,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2179,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 118413,
+          "ms": 1004,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.127115,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2215,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 120696,
+          "ms": 969,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.13197,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2227,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 121889,
+          "ms": 1065,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.107577,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2397,
+          "cpus": 1,
+          "mib": 24,
+          "startedAtMs": 134079,
+          "ms": 1152,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.082045,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2425,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 136333,
+          "ms": 1090,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.111289,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2519,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 142975,
+          "ms": 1101,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.106286,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2547,
+          "cpus": 1,
+          "mib": 24,
+          "startedAtMs": 145136,
+          "ms": 1154,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.119621,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2745,
+          "cpus": 1,
+          "mib": 24,
+          "startedAtMs": 159236,
+          "ms": 1086,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.099561,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2807,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 163653,
+          "ms": 1037,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.10929,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2803,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 163653,
+          "ms": 1070,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.110327,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2843,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 166258,
+          "ms": 911,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.112871,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2845,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 166258,
+          "ms": 1189,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.102257,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2917,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 172062,
+          "ms": 1047,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.098343,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2913,
+          "cpus": 1,
+          "mib": 24,
+          "startedAtMs": 172006,
+          "ms": 1343,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.11721,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2977,
+          "cpus": 1,
+          "mib": 1,
+          "startedAtMs": 176502,
+          "ms": 1055,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.082164,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2981,
+          "cpus": 1,
+          "mib": 8,
+          "startedAtMs": 176650,
+          "ms": 1075,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.059829,
+          "exitcode": "0x00000200"
+        },
+        {
+          "job": 2991,
+          "cpus": 1,
+          "mib": 24,
+          "startedAtMs": 177557,
+          "ms": 1013,
+          "error": "Native VM kernel panicked",
+          "panicUptimeS": 0.133317,
+          "exitcode": "0x00000200"
+        }
+      ]
+    },
+    {
+      "host": "spark-gn100",
+      "mode": "one guest at a time",
+      "guests": 1500,
+      "oneVcpuGuests": 750,
+      "failures": 0,
+      "seconds": 336.3
+    }
+  ],
+  "exampleConsole": "[    0.156002] Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000200\r\n[    0.156087] CPU: 0 UID: 0 PID: 1 Comm: init Not tainted 6.12.120 #1\r\n[    0.156123] Hardware name: linux,dummy-virt (DT)\r\n[    0.156149] Call trace:\r\n[    0.156166]  dump_backtrace.part.0+0xd4/0xe0\r\n[    0.156203]  show_stack+0x18/0x30\r\n[    0.156314]  dump_stack_lvl+0x60/0x80\r\n[    0.156344]  dump_stack+0x18/0x24\r\n[    0.156367]  vpanic+0x120/0x318\r\n[    0.156395]  abort+0x0/0x4\r\n[    0.156413]  make_task_dead+0x0/0x188\r\n[    0.156440]  do_group_exit+0x34/0x98\r\n[    0.156464]  __arm64_sys_exit_group+0x18/0x20\r\n[    0.156494]  invoke_syscall+0x44/0xe4\r\n[    0.156518]  el0_svc_common.constprop.0+0x40/0xe0\r\n[    0.156549]  do_el0_svc+0x1c/0x28\r\n[    0.156574]  el0_svc+0xb8/0xf8\r\n[    0.156597]  el0t_64_sync_handler+0xc8/0xdc\r\n[    0.156620]  el0t_64_sync+0x190/0x194\r\n[    0.156647] Kernel Offset: 0x25ef82400000 from 0xffff800080000000\r\n[    0.156681] PHYS_OFFSET: 0xfff0abe780000000\r\n[    0.156700] CPU features: 0x0a,0000000f,00326928,4f7e7667\r\n[    0.156730] Memory Limit: none\r\n[    0.156751] Rebooting in 1 seconds..\r\n",
+  "otherFailureConsole": "",
+  "reading": "Every failure was a one-vCPU guest, and the console held only the kernel panic for init exiting with status 2, 0.05-0.17 s after the guest kernel started (one failure exited without a console line). With one guest at a time the Acer had no failure in 750 one-vCPU guests; at its concurrent rate (49 in 1500) about 25 would be expected. The failure rate therefore depends on concurrent guests on a loaded host. The scheduler reports such a job lost and does not replay it."
+}

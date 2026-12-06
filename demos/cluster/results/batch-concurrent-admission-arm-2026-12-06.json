@@ -1,0 +1,2754 @@
+{
+  "scope": "Hardware. Concurrent guest admission (main 3d96699) against --max-jobs 1 on enrolled providers, all native-VM (KVM) guests on the arm64 image 771478db. Workloads: the 24 small jobs of fabric bench fleet, 24 and 60 fabric batch jobs that hash 64, 128 or 256 MiB of zeros, and 120 small jobs shaped like the bench fleet jobs. Arms: one GX10 (spark-a), two GX10s (spark-a, spark-b), and two GX10s plus an Acer Veriton GN100 (spark-gn100). Does not show: idle hosts (each host ran a root-owned GPU job, tensorfold, holding about 99 GiB of unified memory, so about 9-11 GiB was available; the Acer also ran other work at load 3-7), cold caches (one session, every image and binary already in page cache), more than one session, guests that touch their declared RAM, jobs that share files or memory, long jobs, provider loss, Wasm.",
+  "method": [
+    "Tree: main 3d96699 plus dist built on the Mac, deployed as ~/fabric-hw/repo5 on each host with node_modules copied from repo4 (package-lock unchanged since 95ec4e6). Node v24.23.0. fabric doctor printed 'native-vm (native) ready via kvm. Image SHA-256 771478db...' on all three hosts before timing.",
+    "Fabric n2: spark-a ran fabric up, spark-b joined. Fabric n3: spark-a up, spark-b and spark-gn100 joined. No --listen. Serial arms restarted every provider of the fabric with --max-jobs 1, concurrent arms restarted them with no cap; identities persist across restarts. Clients ran on spark-a.",
+    "Admission comparison on n2, session order serial, concurrent, concurrent, serial, serial, concurrent. Each session: fabric bench fleet --backend native-vm --rounds 3 (its one arm pins spark-a, its all arm uses both GX10s), then fabric batch of heavy24-one.jsonl (each job pinned to spark-a, no backend named), then heavy24-all.txt (plain command lines).",
+    "Scaling and bigger batches on n3, concurrency on: bench fleet, heavy24 one, three, three, one, bench fleet; then heavy60 one, three, small120 three, one, heavy60 three, one, small120 one, three; then providers restarted with --max-jobs 1 and heavy60 one, three, small120 three, one.",
+    "Heavy job i: /bin/sh -c '(echo fabric batch job i; dd if=/dev/zero bs=1M count=[64,128,256][i%3] 2>/dev/null) | sha256sum', no cpus or memoryMiB, as in the 95ec4e6 run. Small job i (1-120): the bench fleet script with arguments i and [1,8,24][(i-1)%3] MiB, cpus 1 + (i-1)%2, memoryMiB 256.",
+    "Wall time is measured around the fabric batch process. Each job's digest is compared to a host-computed SHA-256 (digestsMatchExpected). stdoutDigestSha256Prefix is the SHA-256 of the numerically sorted 'N digest  -' stdout lines, the same method as batch-native-vm-arm-2026-12-06.json; fc6bc5362ae81c78 matches that record.",
+    "Bench guest overlap: maxOverlap counts guests whose booted..stopped interval (guestEvents, measured at the client) overlap, overall and per provider.",
+    "Host: python sampler every 0.2 s on each host for user-owned qemu-system processes, their summed VmRSS, setpriv helpers, MemAvailable and the 1-minute load, with a watchdog that would kill guests below 3 GiB MemAvailable. It never fired. hostDuringRun is the max or min over each run's window. Outside run windows (more than 1.5 s from any run), 2,372 samples on the two GX10s and the Acer saw at most one qemu (two samples, under 32 MiB RSS, at provider restarts) and no setpriv helper."
+  ],
+  "kernels": [
+    "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+  ],
+  "kernelNote": "771478db... is the SHA-256 of the native-VM image manifest (build/native-vm/arm64/manifest.json), the same image as the 95ec4e6 run. Every receipt names native-vm, kvm and this image; none carries a fallback.",
+  "network": "hardware",
+  "hosts": {
+    "spark-a": "node-beta, GX10, 20 cores, 123 GiB",
+    "spark-b": "node-alpha, GX10, 20 cores, 121 GiB",
+    "spark-gn100": "node-gamma, Acer Veriton GN100, 20 cores, 121 GiB"
+  },
+  "startedAt": "2026-12-06T10:31Z",
+  "benchRecords": [
+    {
+      "order": 1,
+      "fabric": "n2",
+      "admission": "serial",
+      "record": "fleet-2026-12-06T10-32-23.263Z-69d4a719-c2d9-40fa-87d7-0b4b26864804.json",
+      "medianMs": {
+        "one": 4928.0,
+        "all": 2730.5
+      },
+      "providerLoad1m": {
+        "spark-a": 2,
+        "spark-b": 0.93
+      },
+      "runs": [
+        {
+          "round": 1,
+          "arm": "one",
+          "status": "passed",
+          "ms": 5009.0,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 1,
+          "maxOverlapPerProvider": {
+            "spark-a": 1
+          },
+          "medianBootMs": 102.8,
+          "medianExecMs": 30.5,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 1,
+          "arm": "all",
+          "status": "passed",
+          "ms": 2715.7,
+          "jobsPerProvider": {
+            "spark-a": 14,
+            "spark-b": 10
+          },
+          "maxOverlap": 2,
+          "maxOverlapPerProvider": {
+            "spark-a": 1,
+            "spark-b": 1
+          },
+          "medianBootMs": 104.8,
+          "medianExecMs": 31.5,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "all",
+          "status": "passed",
+          "ms": 2730.5,
+          "jobsPerProvider": {
+            "spark-a": 13,
+            "spark-b": 11
+          },
+          "maxOverlap": 2,
+          "maxOverlapPerProvider": {
+            "spark-a": 1,
+            "spark-b": 1
+          },
+          "medianBootMs": 106.1,
+          "medianExecMs": 28.2,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "one",
+          "status": "passed",
+          "ms": 4887.0,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 1,
+          "maxOverlapPerProvider": {
+            "spark-a": 1
+          },
+          "medianBootMs": 98.3,
+          "medianExecMs": 32.3,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "one",
+          "status": "passed",
+          "ms": 4928.0,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 1,
+          "maxOverlapPerProvider": {
+            "spark-a": 1
+          },
+          "medianBootMs": 104.8,
+          "medianExecMs": 32.8,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "all",
+          "status": "passed",
+          "ms": 2814.9,
+          "jobsPerProvider": {
+            "spark-a": 13,
+            "spark-b": 11
+          },
+          "maxOverlap": 2,
+          "maxOverlapPerProvider": {
+            "spark-a": 1,
+            "spark-b": 1
+          },
+          "medianBootMs": 104.6,
+          "medianExecMs": 28.6,
+          "backends": {
+            "native-vm": 24
+          }
+        }
+      ],
+      "hostDuringRecord": {
+        "spark-a": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 127,
+          "minMemAvailableMiB": 9139,
+          "maxLoad1m": 2.16,
+          "qemuAfter": 1,
+          "setprivAfter": 0
+        },
+        "spark-b": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 128,
+          "minMemAvailableMiB": 10555,
+          "maxLoad1m": 1.04,
+          "qemuAfter": 0,
+          "setprivAfter": 0
+        }
+      }
+    },
+    {
+      "order": 4,
+      "fabric": "n2",
+      "admission": "concurrent",
+      "record": "fleet-2026-12-06T10-33-45.174Z-acefcd5d-3277-4100-bb1d-aea71b01ccdf.json",
+      "medianMs": {
+        "one": 932.6,
+        "all": 822.9
+      },
+      "providerLoad1m": {
+        "spark-a": 1.85,
+        "spark-b": 1.08
+      },
+      "runs": [
+        {
+          "round": 1,
+          "arm": "one",
+          "status": "passed",
+          "ms": 982.2,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 11,
+          "maxOverlapPerProvider": {
+            "spark-a": 11
+          },
+          "medianBootMs": 263.1,
+          "medianExecMs": 37.0,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 1,
+          "arm": "all",
+          "status": "passed",
+          "ms": 731.3,
+          "jobsPerProvider": {
+            "spark-a": 14,
+            "spark-b": 10
+          },
+          "maxOverlap": 14,
+          "maxOverlapPerProvider": {
+            "spark-a": 10,
+            "spark-b": 5
+          },
+          "medianBootMs": 277.7,
+          "medianExecMs": 37.0,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "all",
+          "status": "passed",
+          "ms": 822.9,
+          "jobsPerProvider": {
+            "spark-a": 14,
+            "spark-b": 10
+          },
+          "maxOverlap": 12,
+          "maxOverlapPerProvider": {
+            "spark-a": 10,
+            "spark-b": 7
+          },
+          "medianBootMs": 260.5,
+          "medianExecMs": 30.8,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "one",
+          "status": "passed",
+          "ms": 932.6,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 8,
+          "maxOverlapPerProvider": {
+            "spark-a": 8
+          },
+          "medianBootMs": 170.2,
+          "medianExecMs": 38.7,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "one",
+          "status": "passed",
+          "ms": 930.6,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 9,
+          "maxOverlapPerProvider": {
+            "spark-a": 9
+          },
+          "medianBootMs": 201.4,
+          "medianExecMs": 40.5,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "all",
+          "status": "passed",
+          "ms": 890.2,
+          "jobsPerProvider": {
+            "spark-a": 14,
+            "spark-b": 10
+          },
+          "maxOverlap": 10,
+          "maxOverlapPerProvider": {
+            "spark-a": 10,
+            "spark-b": 6
+          },
+          "medianBootMs": 261.3,
+          "medianExecMs": 37.6,
+          "backends": {
+            "native-vm": 24
+          }
+        }
+      ],
+      "hostDuringRecord": {
+        "spark-a": {
+          "maxQemu": 14,
+          "maxQemuRssMiB": 1401,
+          "minMemAvailableMiB": 8572,
+          "maxLoad1m": 2.1,
+          "qemuAfter": 20,
+          "setprivAfter": 0
+        },
+        "spark-b": {
+          "maxQemu": 8,
+          "maxQemuRssMiB": 752,
+          "minMemAvailableMiB": 10018,
+          "maxLoad1m": 2.03,
+          "qemuAfter": 0,
+          "setprivAfter": 0
+        }
+      }
+    },
+    {
+      "order": 7,
+      "fabric": "n2",
+      "admission": "concurrent",
+      "record": "fleet-2026-12-06T10-34-29.410Z-4911eb62-1c9f-4e31-b93b-2ed5f24a8400.json",
+      "medianMs": {
+        "one": 873.8,
+        "all": 733.2
+      },
+      "providerLoad1m": {
+        "spark-a": 1.68,
+        "spark-b": 1.66
+      },
+      "runs": [
+        {
+          "round": 1,
+          "arm": "one",
+          "status": "passed",
+          "ms": 925.9,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 8,
+          "maxOverlapPerProvider": {
+            "spark-a": 8
+          },
+          "medianBootMs": 211.3,
+          "medianExecMs": 51.0,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 1,
+          "arm": "all",
+          "status": "passed",
+          "ms": 733.2,
+          "jobsPerProvider": {
+            "spark-a": 14,
+            "spark-b": 10
+          },
+          "maxOverlap": 10,
+          "maxOverlapPerProvider": {
+            "spark-a": 7,
+            "spark-b": 5
+          },
+          "medianBootMs": 221.1,
+          "medianExecMs": 38.8,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "all",
+          "status": "passed",
+          "ms": 816.1,
+          "jobsPerProvider": {
+            "spark-a": 14,
+            "spark-b": 10
+          },
+          "maxOverlap": 9,
+          "maxOverlapPerProvider": {
+            "spark-a": 9,
+            "spark-b": 6
+          },
+          "medianBootMs": 247.8,
+          "medianExecMs": 30.9,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "one",
+          "status": "passed",
+          "ms": 827.0,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 8,
+          "maxOverlapPerProvider": {
+            "spark-a": 8
+          },
+          "medianBootMs": 139.1,
+          "medianExecMs": 37.8,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "one",
+          "status": "passed",
+          "ms": 873.8,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 9,
+          "maxOverlapPerProvider": {
+            "spark-a": 9
+          },
+          "medianBootMs": 184.8,
+          "medianExecMs": 39.4,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "all",
+          "status": "passed",
+          "ms": 731.9,
+          "jobsPerProvider": {
+            "spark-a": 14,
+            "spark-b": 10
+          },
+          "maxOverlap": 10,
+          "maxOverlapPerProvider": {
+            "spark-a": 8,
+            "spark-b": 6
+          },
+          "medianBootMs": 198.9,
+          "medianExecMs": 49.6,
+          "backends": {
+            "native-vm": 24
+          }
+        }
+      ],
+      "hostDuringRecord": {
+        "spark-a": {
+          "maxQemu": 14,
+          "maxQemuRssMiB": 1355,
+          "minMemAvailableMiB": 8844,
+          "maxLoad1m": 2.82,
+          "qemuAfter": 20,
+          "setprivAfter": 1
+        },
+        "spark-b": {
+          "maxQemu": 9,
+          "maxQemuRssMiB": 900,
+          "minMemAvailableMiB": 9982,
+          "maxLoad1m": 1.66,
+          "qemuAfter": 0,
+          "setprivAfter": 0
+        }
+      }
+    },
+    {
+      "order": 10,
+      "fabric": "n2",
+      "admission": "serial",
+      "record": "fleet-2026-12-06T10-35-13.132Z-35959764-68eb-4962-a4b3-f3950bce9d54.json",
+      "medianMs": {
+        "one": 5001.6,
+        "all": 2776.9
+      },
+      "providerLoad1m": {
+        "spark-a": 3.1,
+        "spark-b": 1.33
+      },
+      "runs": [
+        {
+          "round": 1,
+          "arm": "one",
+          "status": "passed",
+          "ms": 5001.6,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 1,
+          "maxOverlapPerProvider": {
+            "spark-a": 1
+          },
+          "medianBootMs": 95.5,
+          "medianExecMs": 28.6,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 1,
+          "arm": "all",
+          "status": "passed",
+          "ms": 2750.9,
+          "jobsPerProvider": {
+            "spark-a": 13,
+            "spark-b": 11
+          },
+          "maxOverlap": 2,
+          "maxOverlapPerProvider": {
+            "spark-a": 1,
+            "spark-b": 1
+          },
+          "medianBootMs": 110.6,
+          "medianExecMs": 28.9,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "all",
+          "status": "passed",
+          "ms": 2847.0,
+          "jobsPerProvider": {
+            "spark-a": 13,
+            "spark-b": 11
+          },
+          "maxOverlap": 2,
+          "maxOverlapPerProvider": {
+            "spark-a": 1,
+            "spark-b": 1
+          },
+          "medianBootMs": 108.3,
+          "medianExecMs": 30.2,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "one",
+          "status": "passed",
+          "ms": 4933.0,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 1,
+          "maxOverlapPerProvider": {
+            "spark-a": 1
+          },
+          "medianBootMs": 102.0,
+          "medianExecMs": 30.1,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "one",
+          "status": "passed",
+          "ms": 5099.0,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 1,
+          "maxOverlapPerProvider": {
+            "spark-a": 1
+          },
+          "medianBootMs": 98.3,
+          "medianExecMs": 30.3,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "all",
+          "status": "passed",
+          "ms": 2776.9,
+          "jobsPerProvider": {
+            "spark-a": 14,
+            "spark-b": 10
+          },
+          "maxOverlap": 2,
+          "maxOverlapPerProvider": {
+            "spark-a": 1,
+            "spark-b": 1
+          },
+          "medianBootMs": 106.5,
+          "medianExecMs": 28.4,
+          "backends": {
+            "native-vm": 24
+          }
+        }
+      ],
+      "hostDuringRecord": {
+        "spark-a": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 126,
+          "minMemAvailableMiB": 10004,
+          "maxLoad1m": 3.29,
+          "qemuAfter": 1,
+          "setprivAfter": 0
+        },
+        "spark-b": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 122,
+          "minMemAvailableMiB": 10300,
+          "maxLoad1m": 1.33,
+          "qemuAfter": 0,
+          "setprivAfter": 0
+        }
+      }
+    },
+    {
+      "order": 13,
+      "fabric": "n2",
+      "admission": "serial",
+      "record": "fleet-2026-12-06T10-36-35.477Z-290adbca-17da-4517-b387-bc29341d31a6.json",
+      "medianMs": {
+        "one": 4863.8,
+        "all": 2992.2
+      },
+      "providerLoad1m": {
+        "spark-a": 2.25,
+        "spark-b": 1.33
+      },
+      "runs": [
+        {
+          "round": 1,
+          "arm": "one",
+          "status": "passed",
+          "ms": 4863.8,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 1,
+          "maxOverlapPerProvider": {
+            "spark-a": 1
+          },
+          "medianBootMs": 99.5,
+          "medianExecMs": 28.9,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 1,
+          "arm": "all",
+          "status": "passed",
+          "ms": 2909.8,
+          "jobsPerProvider": {
+            "spark-a": 14,
+            "spark-b": 10
+          },
+          "maxOverlap": 2,
+          "maxOverlapPerProvider": {
+            "spark-a": 1,
+            "spark-b": 1
+          },
+          "medianBootMs": 102.6,
+          "medianExecMs": 31.8,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "all",
+          "status": "passed",
+          "ms": 3140.7,
+          "jobsPerProvider": {
+            "spark-a": 14,
+            "spark-b": 10
+          },
+          "maxOverlap": 2,
+          "maxOverlapPerProvider": {
+            "spark-a": 1,
+            "spark-b": 1
+          },
+          "medianBootMs": 107.0,
+          "medianExecMs": 34.4,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "one",
+          "status": "passed",
+          "ms": 4933.1,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 1,
+          "maxOverlapPerProvider": {
+            "spark-a": 1
+          },
+          "medianBootMs": 99.4,
+          "medianExecMs": 30.4,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "one",
+          "status": "passed",
+          "ms": 4850.8,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 1,
+          "maxOverlapPerProvider": {
+            "spark-a": 1
+          },
+          "medianBootMs": 98.9,
+          "medianExecMs": 31.1,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "all",
+          "status": "passed",
+          "ms": 2992.2,
+          "jobsPerProvider": {
+            "spark-a": 14,
+            "spark-b": 10
+          },
+          "maxOverlap": 2,
+          "maxOverlapPerProvider": {
+            "spark-a": 1,
+            "spark-b": 1
+          },
+          "medianBootMs": 111.6,
+          "medianExecMs": 31.6,
+          "backends": {
+            "native-vm": 24
+          }
+        }
+      ],
+      "hostDuringRecord": {
+        "spark-a": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 128,
+          "minMemAvailableMiB": 9996,
+          "maxLoad1m": 2.39,
+          "qemuAfter": 1,
+          "setprivAfter": 0
+        },
+        "spark-b": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 119,
+          "minMemAvailableMiB": 10245,
+          "maxLoad1m": 1.66,
+          "qemuAfter": 0,
+          "setprivAfter": 0
+        }
+      }
+    },
+    {
+      "order": 16,
+      "fabric": "n2",
+      "admission": "concurrent",
+      "record": "fleet-2026-12-06T10-37-58.269Z-89ba5091-4e41-44f5-87bc-dededa5f4973.json",
+      "medianMs": {
+        "one": 965.5,
+        "all": 796.4
+      },
+      "providerLoad1m": {
+        "spark-a": 1.67,
+        "spark-b": 1.65
+      },
+      "runs": [
+        {
+          "round": 1,
+          "arm": "one",
+          "status": "passed",
+          "ms": 1120.7,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 13,
+          "maxOverlapPerProvider": {
+            "spark-a": 13
+          },
+          "medianBootMs": 271.8,
+          "medianExecMs": 43.9,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 1,
+          "arm": "all",
+          "status": "passed",
+          "ms": 700.6,
+          "jobsPerProvider": {
+            "spark-a": 14,
+            "spark-b": 10
+          },
+          "maxOverlap": 11,
+          "maxOverlapPerProvider": {
+            "spark-a": 8,
+            "spark-b": 7
+          },
+          "medianBootMs": 259.6,
+          "medianExecMs": 31.9,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "all",
+          "status": "passed",
+          "ms": 856.9,
+          "jobsPerProvider": {
+            "spark-a": 14,
+            "spark-b": 10
+          },
+          "maxOverlap": 10,
+          "maxOverlapPerProvider": {
+            "spark-a": 10,
+            "spark-b": 6
+          },
+          "medianBootMs": 228.8,
+          "medianExecMs": 34.9,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "one",
+          "status": "passed",
+          "ms": 965.5,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 8,
+          "maxOverlapPerProvider": {
+            "spark-a": 8
+          },
+          "medianBootMs": 213.3,
+          "medianExecMs": 42.5,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "one",
+          "status": "passed",
+          "ms": 961.3,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 10,
+          "maxOverlapPerProvider": {
+            "spark-a": 10
+          },
+          "medianBootMs": 240.5,
+          "medianExecMs": 30.6,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "all",
+          "status": "passed",
+          "ms": 796.4,
+          "jobsPerProvider": {
+            "spark-a": 14,
+            "spark-b": 10
+          },
+          "maxOverlap": 10,
+          "maxOverlapPerProvider": {
+            "spark-a": 8,
+            "spark-b": 7
+          },
+          "medianBootMs": 216.3,
+          "medianExecMs": 36.4,
+          "backends": {
+            "native-vm": 24
+          }
+        }
+      ],
+      "hostDuringRecord": {
+        "spark-a": {
+          "maxQemu": 14,
+          "maxQemuRssMiB": 1468,
+          "minMemAvailableMiB": 8906,
+          "maxLoad1m": 1.67,
+          "qemuAfter": 20,
+          "setprivAfter": 0
+        },
+        "spark-b": {
+          "maxQemu": 8,
+          "maxQemuRssMiB": 773,
+          "minMemAvailableMiB": 9800,
+          "maxLoad1m": 1.76,
+          "qemuAfter": 0,
+          "setprivAfter": 0
+        }
+      }
+    },
+    {
+      "order": 101,
+      "fabric": "n3",
+      "admission": "concurrent",
+      "record": "fleet-2026-12-06T10-39-27.351Z-67814c0a-66b1-46db-976b-ed9401a98f33.json",
+      "medianMs": {
+        "one": 889.3,
+        "all": 691.9
+      },
+      "providerLoad1m": {
+        "spark-a": 1.53,
+        "spark-b": 1.05,
+        "spark-gn100": 3.43
+      },
+      "runs": [
+        {
+          "round": 1,
+          "arm": "one",
+          "status": "passed",
+          "ms": 840.2,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 10,
+          "maxOverlapPerProvider": {
+            "spark-a": 10
+          },
+          "medianBootMs": 132.5,
+          "medianExecMs": 34.1,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 1,
+          "arm": "all",
+          "status": "passed",
+          "ms": 657.2,
+          "jobsPerProvider": {
+            "spark-a": 8,
+            "spark-b": 8,
+            "spark-gn100": 8
+          },
+          "maxOverlap": 9,
+          "maxOverlapPerProvider": {
+            "spark-a": 6,
+            "spark-b": 7,
+            "spark-gn100": 4
+          },
+          "medianBootMs": 186.6,
+          "medianExecMs": 34.9,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "all",
+          "status": "passed",
+          "ms": 691.9,
+          "jobsPerProvider": {
+            "spark-a": 8,
+            "spark-b": 8,
+            "spark-gn100": 8
+          },
+          "maxOverlap": 10,
+          "maxOverlapPerProvider": {
+            "spark-a": 7,
+            "spark-b": 6,
+            "spark-gn100": 4
+          },
+          "medianBootMs": 174.7,
+          "medianExecMs": 29.3,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "one",
+          "status": "passed",
+          "ms": 982.2,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 9,
+          "maxOverlapPerProvider": {
+            "spark-a": 9
+          },
+          "medianBootMs": 256.8,
+          "medianExecMs": 32.4,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "one",
+          "status": "passed",
+          "ms": 889.3,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 8,
+          "maxOverlapPerProvider": {
+            "spark-a": 8
+          },
+          "medianBootMs": 187.5,
+          "medianExecMs": 36.8,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "all",
+          "status": "passed",
+          "ms": 702.8,
+          "jobsPerProvider": {
+            "spark-a": 8,
+            "spark-b": 8,
+            "spark-gn100": 8
+          },
+          "maxOverlap": 10,
+          "maxOverlapPerProvider": {
+            "spark-a": 6,
+            "spark-b": 7,
+            "spark-gn100": 5
+          },
+          "medianBootMs": 175.5,
+          "medianExecMs": 30.2,
+          "backends": {
+            "native-vm": 24
+          }
+        }
+      ],
+      "hostDuringRecord": {
+        "spark-a": {
+          "maxQemu": 14,
+          "maxQemuRssMiB": 1411,
+          "minMemAvailableMiB": 9174,
+          "maxLoad1m": 3.01,
+          "qemuAfter": 20,
+          "setprivAfter": 0
+        },
+        "spark-b": {
+          "maxQemu": 8,
+          "maxQemuRssMiB": 845,
+          "minMemAvailableMiB": 9843,
+          "maxLoad1m": 1.05,
+          "qemuAfter": 0,
+          "setprivAfter": 0
+        },
+        "spark-gn100": {
+          "maxQemu": 8,
+          "maxQemuRssMiB": 709,
+          "minMemAvailableMiB": 9122,
+          "maxLoad1m": 3.43,
+          "qemuAfter": 0,
+          "setprivAfter": 0
+        }
+      }
+    },
+    {
+      "order": 106,
+      "fabric": "n3",
+      "admission": "concurrent",
+      "record": "fleet-2026-12-06T10-39-43.810Z-8116b6fa-e254-4431-a144-05465fde399b.json",
+      "medianMs": {
+        "one": 903.5,
+        "all": 584.5
+      },
+      "providerLoad1m": {
+        "spark-a": 2.7,
+        "spark-b": 1.04,
+        "spark-gn100": 3.25
+      },
+      "runs": [
+        {
+          "round": 1,
+          "arm": "one",
+          "status": "passed",
+          "ms": 910.2,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 9,
+          "maxOverlapPerProvider": {
+            "spark-a": 9
+          },
+          "medianBootMs": 225.8,
+          "medianExecMs": 39.4,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 1,
+          "arm": "all",
+          "status": "passed",
+          "ms": 584.0,
+          "jobsPerProvider": {
+            "spark-a": 8,
+            "spark-b": 8,
+            "spark-gn100": 8
+          },
+          "maxOverlap": 8,
+          "maxOverlapPerProvider": {
+            "spark-a": 5,
+            "spark-b": 6,
+            "spark-gn100": 4
+          },
+          "medianBootMs": 133.6,
+          "medianExecMs": 34.0,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "all",
+          "status": "passed",
+          "ms": 585.0,
+          "jobsPerProvider": {
+            "spark-a": 8,
+            "spark-b": 8,
+            "spark-gn100": 8
+          },
+          "maxOverlap": 9,
+          "maxOverlapPerProvider": {
+            "spark-a": 6,
+            "spark-b": 5,
+            "spark-gn100": 5
+          },
+          "medianBootMs": 131.2,
+          "medianExecMs": 30.9,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 2,
+          "arm": "one",
+          "status": "passed",
+          "ms": 903.5,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 10,
+          "maxOverlapPerProvider": {
+            "spark-a": 10
+          },
+          "medianBootMs": 172.1,
+          "medianExecMs": 42.2,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "one",
+          "status": "passed",
+          "ms": 896.0,
+          "jobsPerProvider": {
+            "spark-a": 24
+          },
+          "maxOverlap": 8,
+          "maxOverlapPerProvider": {
+            "spark-a": 8
+          },
+          "medianBootMs": 191.4,
+          "medianExecMs": 41.1,
+          "backends": {
+            "native-vm": 24
+          }
+        },
+        {
+          "round": 3,
+          "arm": "all",
+          "status": "failed",
+          "reason": "lost: Native VM kernel panicked\nVM console tail:\n[    0.095256] Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000200\r\n[    0.095480] CPU: 0 UID: 0 PID: 1 Comm: init Not tainted 6.12"
+        }
+      ],
+      "hostDuringRecord": {
+        "spark-a": {
+          "maxQemu": 14,
+          "maxQemuRssMiB": 1431,
+          "minMemAvailableMiB": 9144,
+          "maxLoad1m": 2.7,
+          "qemuAfter": 20,
+          "setprivAfter": 0
+        },
+        "spark-b": {
+          "maxQemu": 8,
+          "maxQemuRssMiB": 874,
+          "minMemAvailableMiB": 9761,
+          "maxLoad1m": 1.04,
+          "qemuAfter": 0,
+          "setprivAfter": 0
+        },
+        "spark-gn100": {
+          "maxQemu": 8,
+          "maxQemuRssMiB": 804,
+          "minMemAvailableMiB": 9222,
+          "maxLoad1m": 3.25,
+          "qemuAfter": 0,
+          "setprivAfter": 0
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "order": 2,
+      "fabric": "n2",
+      "arm": "one",
+      "admission": "serial",
+      "jobFile": "heavy24-one.jsonl",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 15.788,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 15.50 s",
+      "jobsPerProvider": {
+        "spark-a": 24
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 104.5,
+      "medianExecMs": 414.6,
+      "loadAverage1mAtStart": {
+        "spark-a": 1.96,
+        "spark-b": 1.04,
+        "spark-gn100": 3.54
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 165,
+          "minMemAvailableMiB": 9119,
+          "maxLoad1m": 2.05
+        },
+        "spark-b": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 10627,
+          "maxLoad1m": 1.04
+        }
+      }
+    },
+    {
+      "order": 3,
+      "fabric": "n2",
+      "arm": "two",
+      "admission": "serial",
+      "jobFile": "heavy24-all.txt",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 8.601,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 8.33 s",
+      "jobsPerProvider": {
+        "spark-a": 16,
+        "spark-b": 8
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 115.0,
+      "medianExecMs": 414.6,
+      "loadAverage1mAtStart": {
+        "spark-a": 2.04,
+        "spark-b": 0.96,
+        "spark-gn100": 5.44
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 159,
+          "minMemAvailableMiB": 9139,
+          "maxLoad1m": 2.04
+        },
+        "spark-b": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 148,
+          "minMemAvailableMiB": 10533,
+          "maxLoad1m": 1.05
+        }
+      }
+    },
+    {
+      "order": 5,
+      "fabric": "n2",
+      "arm": "one",
+      "admission": "concurrent",
+      "jobFile": "heavy24-one.jsonl",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 2.498,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 2.21 s",
+      "jobsPerProvider": {
+        "spark-a": 24
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 416.9,
+      "medianExecMs": 495.4,
+      "loadAverage1mAtStart": {
+        "spark-a": 2.1,
+        "spark-b": 2.03,
+        "spark-gn100": 4.35
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 20,
+          "maxQemuRssMiB": 2962,
+          "minMemAvailableMiB": 7165,
+          "maxLoad1m": 2.01
+        },
+        "spark-b": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 10478,
+          "maxLoad1m": 2.03
+        }
+      }
+    },
+    {
+      "order": 6,
+      "fabric": "n2",
+      "arm": "two",
+      "admission": "concurrent",
+      "jobFile": "heavy24-all.txt",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 2.137,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 1.84 s",
+      "jobsPerProvider": {
+        "spark-a": 12,
+        "spark-b": 12
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 249.0,
+      "medianExecMs": 417.3,
+      "loadAverage1mAtStart": {
+        "spark-a": 2.01,
+        "spark-b": 2.03,
+        "spark-gn100": 4.35
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 12,
+          "maxQemuRssMiB": 1654,
+          "minMemAvailableMiB": 8837,
+          "maxLoad1m": 2.25
+        },
+        "spark-b": {
+          "maxQemu": 12,
+          "maxQemuRssMiB": 1595,
+          "minMemAvailableMiB": 8362,
+          "maxLoad1m": 2.11
+        }
+      }
+    },
+    {
+      "order": 8,
+      "fabric": "n2",
+      "arm": "one",
+      "admission": "concurrent",
+      "jobFile": "heavy24-one.jsonl",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 2.378,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 2.11 s",
+      "jobsPerProvider": {
+        "spark-a": 24
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 418.8,
+      "medianExecMs": 488.6,
+      "loadAverage1mAtStart": {
+        "spark-a": 2.82,
+        "spark-b": 1.53,
+        "spark-gn100": 3.5
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 20,
+          "maxQemuRssMiB": 3006,
+          "minMemAvailableMiB": 8194,
+          "maxLoad1m": 4.76
+        },
+        "spark-b": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 10564,
+          "maxLoad1m": 1.53
+        }
+      }
+    },
+    {
+      "order": 9,
+      "fabric": "n2",
+      "arm": "two",
+      "admission": "concurrent",
+      "jobFile": "heavy24-all.txt",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 2.009,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 1.75 s",
+      "jobsPerProvider": {
+        "spark-a": 12,
+        "spark-b": 12
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 295.7,
+      "medianExecMs": 417.6,
+      "loadAverage1mAtStart": {
+        "spark-a": 4.76,
+        "spark-b": 1.49,
+        "spark-gn100": 3.5
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 12,
+          "maxQemuRssMiB": 1800,
+          "minMemAvailableMiB": 9371,
+          "maxLoad1m": 4.76
+        },
+        "spark-b": {
+          "maxQemu": 12,
+          "maxQemuRssMiB": 1556,
+          "minMemAvailableMiB": 9361,
+          "maxLoad1m": 1.49
+        }
+      }
+    },
+    {
+      "order": 11,
+      "fabric": "n2",
+      "arm": "one",
+      "admission": "serial",
+      "jobFile": "heavy24-one.jsonl",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 15.923,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 15.63 s",
+      "jobsPerProvider": {
+        "spark-a": 24
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 108.3,
+      "medianExecMs": 415.0,
+      "loadAverage1mAtStart": {
+        "spark-a": 3.29,
+        "spark-b": 1.24,
+        "spark-gn100": 3.4
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 155,
+          "minMemAvailableMiB": 10812,
+          "maxLoad1m": 3.29
+        },
+        "spark-b": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 10540,
+          "maxLoad1m": 1.24
+        }
+      }
+    },
+    {
+      "order": 12,
+      "fabric": "n2",
+      "arm": "two",
+      "admission": "serial",
+      "jobFile": "heavy24-all.txt",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 8.577,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 8.30 s",
+      "jobsPerProvider": {
+        "spark-a": 16,
+        "spark-b": 8
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 120.7,
+      "medianExecMs": 415.1,
+      "loadAverage1mAtStart": {
+        "spark-a": 3.08,
+        "spark-b": 1.19,
+        "spark-gn100": 3.62
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 165,
+          "minMemAvailableMiB": 10791,
+          "maxLoad1m": 3.08
+        },
+        "spark-b": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 147,
+          "minMemAvailableMiB": 10419,
+          "maxLoad1m": 1.39
+        }
+      }
+    },
+    {
+      "order": 14,
+      "fabric": "n2",
+      "arm": "one",
+      "admission": "serial",
+      "jobFile": "heavy24-one.jsonl",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 15.937,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 15.67 s",
+      "jobsPerProvider": {
+        "spark-a": 24
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 108.5,
+      "medianExecMs": 414.4,
+      "loadAverage1mAtStart": {
+        "spark-a": 2.36,
+        "spark-b": 1.66,
+        "spark-gn100": 4.29
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 165,
+          "minMemAvailableMiB": 10015,
+          "maxLoad1m": 2.36
+        },
+        "spark-b": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 10416,
+          "maxLoad1m": 1.69
+        }
+      }
+    },
+    {
+      "order": 15,
+      "fabric": "n2",
+      "arm": "two",
+      "admission": "serial",
+      "jobFile": "heavy24-all.txt",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 8.646,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 8.35 s",
+      "jobsPerProvider": {
+        "spark-a": 15,
+        "spark-b": 9
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 114.6,
+      "medianExecMs": 415.2,
+      "loadAverage1mAtStart": {
+        "spark-a": 2.26,
+        "spark-b": 1.61,
+        "spark-gn100": 3.93
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 152,
+          "minMemAvailableMiB": 10088,
+          "maxLoad1m": 2.26
+        },
+        "spark-b": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 148,
+          "minMemAvailableMiB": 10272,
+          "maxLoad1m": 1.75
+        }
+      }
+    },
+    {
+      "order": 17,
+      "fabric": "n2",
+      "arm": "one",
+      "admission": "concurrent",
+      "jobFile": "heavy24-one.jsonl",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 2.434,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 2.17 s",
+      "jobsPerProvider": {
+        "spark-a": 24
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 489.3,
+      "medianExecMs": 485.1,
+      "loadAverage1mAtStart": {
+        "spark-a": 1.61,
+        "spark-b": 1.76,
+        "spark-gn100": 4.69
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 20,
+          "maxQemuRssMiB": 3007,
+          "minMemAvailableMiB": 8178,
+          "maxLoad1m": 3.49
+        },
+        "spark-b": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 10169,
+          "maxLoad1m": 1.76
+        }
+      }
+    },
+    {
+      "order": 18,
+      "fabric": "n2",
+      "arm": "two",
+      "admission": "concurrent",
+      "jobFile": "heavy24-all.txt",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 2.289,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 2.00 s",
+      "jobsPerProvider": {
+        "spark-a": 12,
+        "spark-b": 12
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 235.9,
+      "medianExecMs": 414.7,
+      "loadAverage1mAtStart": {
+        "spark-a": 3.49,
+        "spark-b": 1.7,
+        "spark-gn100": 4.56
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 12,
+          "maxQemuRssMiB": 1805,
+          "minMemAvailableMiB": 9064,
+          "maxLoad1m": 3.49
+        },
+        "spark-b": {
+          "maxQemu": 12,
+          "maxQemuRssMiB": 1413,
+          "minMemAvailableMiB": 9359,
+          "maxLoad1m": 1.7
+        }
+      }
+    },
+    {
+      "order": 102,
+      "fabric": "n3",
+      "arm": "one",
+      "admission": "concurrent",
+      "jobFile": "heavy24-one.jsonl",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 2.397,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 2.12 s",
+      "jobsPerProvider": {
+        "spark-a": 24
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 350.4,
+      "medianExecMs": 428.8,
+      "loadAverage1mAtStart": {
+        "spark-a": 3.01,
+        "spark-b": 1.05,
+        "spark-gn100": 3.39
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 20,
+          "maxQemuRssMiB": 3011,
+          "minMemAvailableMiB": 7711,
+          "maxLoad1m": 3.01
+        },
+        "spark-b": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 10428,
+          "maxLoad1m": 1.05
+        },
+        "spark-gn100": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 9831,
+          "maxLoad1m": 3.39
+        }
+      }
+    },
+    {
+      "order": 103,
+      "fabric": "n3",
+      "arm": "three",
+      "admission": "concurrent",
+      "jobFile": "heavy24-all.txt",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 1.772,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 1.51 s",
+      "jobsPerProvider": {
+        "spark-a": 8,
+        "spark-b": 8,
+        "spark-gn100": 8
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 215.0,
+      "medianExecMs": 415.4,
+      "loadAverage1mAtStart": {
+        "spark-a": 3.01,
+        "spark-b": 1.04,
+        "spark-gn100": 3.36
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 8,
+          "maxQemuRssMiB": 1203,
+          "minMemAvailableMiB": 10201,
+          "maxLoad1m": 2.85
+        },
+        "spark-b": {
+          "maxQemu": 8,
+          "maxQemuRssMiB": 1137,
+          "minMemAvailableMiB": 9801,
+          "maxLoad1m": 1.04
+        },
+        "spark-gn100": {
+          "maxQemu": 8,
+          "maxQemuRssMiB": 961,
+          "minMemAvailableMiB": 9062,
+          "maxLoad1m": 3.36
+        }
+      }
+    },
+    {
+      "order": 104,
+      "fabric": "n3",
+      "arm": "three",
+      "admission": "concurrent",
+      "jobFile": "heavy24-all.txt",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 1.874,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 1.59 s",
+      "jobsPerProvider": {
+        "spark-a": 8,
+        "spark-b": 8,
+        "spark-gn100": 8
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 258.0,
+      "medianExecMs": 421.3,
+      "loadAverage1mAtStart": {
+        "spark-a": 2.85,
+        "spark-b": 1.04,
+        "spark-gn100": 3.36
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 8,
+          "maxQemuRssMiB": 1203,
+          "minMemAvailableMiB": 10102,
+          "maxLoad1m": 2.85
+        },
+        "spark-b": {
+          "maxQemu": 8,
+          "maxQemuRssMiB": 1141,
+          "minMemAvailableMiB": 9793,
+          "maxLoad1m": 1.04
+        },
+        "spark-gn100": {
+          "maxQemu": 8,
+          "maxQemuRssMiB": 965,
+          "minMemAvailableMiB": 8972,
+          "maxLoad1m": 3.36
+        }
+      }
+    },
+    {
+      "order": 105,
+      "fabric": "n3",
+      "arm": "one",
+      "admission": "concurrent",
+      "jobFile": "heavy24-one.jsonl",
+      "jobs": 24,
+      "exitCode": 0,
+      "wallSeconds": 2.367,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 2.06 s",
+      "jobsPerProvider": {
+        "spark-a": 24
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 24
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "medianBootMs": 385.4,
+      "medianExecMs": 495.7,
+      "loadAverage1mAtStart": {
+        "spark-a": 2.85,
+        "spark-b": 1.04,
+        "spark-gn100": 3.25
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 20,
+          "maxQemuRssMiB": 2983,
+          "minMemAvailableMiB": 7234,
+          "maxLoad1m": 2.7
+        },
+        "spark-b": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 10682,
+          "maxLoad1m": 1.04
+        },
+        "spark-gn100": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 9902,
+          "maxLoad1m": 3.25
+        }
+      }
+    },
+    {
+      "order": 107,
+      "fabric": "n3",
+      "arm": "one",
+      "admission": "concurrent",
+      "jobFile": "heavy60-one.jsonl",
+      "jobs": 60,
+      "exitCode": 0,
+      "wallSeconds": 3.887,
+      "batchSummary": "60 done, 0 failed, 0 queued \u00b7 3.62 s",
+      "jobsPerProvider": {
+        "spark-a": 60
+      },
+      "receiptBackends": {
+        "native-vm": 60
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 60
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "e5086d203ed2fd38",
+      "medianBootMs": 146.3,
+      "medianExecMs": 457.2,
+      "loadAverage1mAtStart": {
+        "spark-a": 2.56,
+        "spark-b": 0.95,
+        "spark-gn100": 3.23
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 20,
+          "maxQemuRssMiB": 3006,
+          "minMemAvailableMiB": 7295,
+          "maxLoad1m": 4.2
+        },
+        "spark-b": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 10139,
+          "maxLoad1m": 0.96
+        },
+        "spark-gn100": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 9712,
+          "maxLoad1m": 3.29
+        }
+      }
+    },
+    {
+      "order": 108,
+      "fabric": "n3",
+      "arm": "three",
+      "admission": "concurrent",
+      "jobFile": "heavy60-all.txt",
+      "jobs": 60,
+      "exitCode": 0,
+      "wallSeconds": 2.751,
+      "batchSummary": "60 done, 0 failed, 0 queued \u00b7 2.46 s",
+      "jobsPerProvider": {
+        "spark-a": 20,
+        "spark-b": 20,
+        "spark-gn100": 20
+      },
+      "receiptBackends": {
+        "native-vm": 60
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 60
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "e5086d203ed2fd38",
+      "medianBootMs": 273.0,
+      "medianExecMs": 480.4,
+      "loadAverage1mAtStart": {
+        "spark-a": 4.2,
+        "spark-b": 0.96,
+        "spark-gn100": 3.29
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 20,
+          "maxQemuRssMiB": 2981,
+          "minMemAvailableMiB": 8112,
+          "maxLoad1m": 4.2
+        },
+        "spark-b": {
+          "maxQemu": 20,
+          "maxQemuRssMiB": 2531,
+          "minMemAvailableMiB": 7703,
+          "maxLoad1m": 2.4
+        },
+        "spark-gn100": {
+          "maxQemu": 13,
+          "maxQemuRssMiB": 1723,
+          "minMemAvailableMiB": 8310,
+          "maxLoad1m": 4.71
+        }
+      }
+    },
+    {
+      "order": 109,
+      "fabric": "n3",
+      "arm": "three",
+      "admission": "concurrent",
+      "jobFile": "small120-all.jsonl",
+      "jobs": 120,
+      "exitCode": 0,
+      "wallSeconds": 2.487,
+      "batchSummary": "120 done, 0 failed, 0 queued \u00b7 2.22 s",
+      "jobsPerProvider": {
+        "spark-a": 44,
+        "spark-b": 37,
+        "spark-gn100": 39
+      },
+      "receiptBackends": {
+        "native-vm": 120
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 60,
+        "2": 60
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "49c718276d5224da",
+      "medianBootMs": 143.3,
+      "medianExecMs": 32.1,
+      "loadAverage1mAtStart": {
+        "spark-a": 4.02,
+        "spark-b": 2.4,
+        "spark-gn100": 4.71
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 13,
+          "maxQemuRssMiB": 1242,
+          "minMemAvailableMiB": 7899,
+          "maxLoad1m": 4.02
+        },
+        "spark-b": {
+          "maxQemu": 11,
+          "maxQemuRssMiB": 1140,
+          "minMemAvailableMiB": 9594,
+          "maxLoad1m": 2.4
+        },
+        "spark-gn100": {
+          "maxQemu": 9,
+          "maxQemuRssMiB": 753,
+          "minMemAvailableMiB": 9085,
+          "maxLoad1m": 4.71
+        }
+      }
+    },
+    {
+      "order": 110,
+      "fabric": "n3",
+      "arm": "one",
+      "admission": "concurrent",
+      "jobFile": "small120-one.jsonl",
+      "jobs": 120,
+      "exitCode": 0,
+      "wallSeconds": 3.835,
+      "batchSummary": "120 done, 0 failed, 0 queued \u00b7 3.54 s",
+      "jobsPerProvider": {
+        "spark-a": 120
+      },
+      "receiptBackends": {
+        "native-vm": 120
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 60,
+        "2": 60
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "49c718276d5224da",
+      "medianBootMs": 155.9,
+      "medianExecMs": 38.6,
+      "loadAverage1mAtStart": {
+        "spark-a": 4.02,
+        "spark-b": 2.4,
+        "spark-gn100": 7.06
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 14,
+          "maxQemuRssMiB": 1074,
+          "minMemAvailableMiB": 9334,
+          "maxLoad1m": 4.34
+        },
+        "spark-b": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 9995,
+          "maxLoad1m": 2.4
+        },
+        "spark-gn100": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 9540,
+          "maxLoad1m": 7.06
+        }
+      }
+    },
+    {
+      "order": 111,
+      "fabric": "n3",
+      "arm": "three",
+      "admission": "concurrent",
+      "jobFile": "heavy60-all.txt",
+      "jobs": 60,
+      "exitCode": 0,
+      "wallSeconds": 2.905,
+      "batchSummary": "60 done, 0 failed, 0 queued \u00b7 2.63 s",
+      "jobsPerProvider": {
+        "spark-a": 20,
+        "spark-b": 20,
+        "spark-gn100": 20
+      },
+      "receiptBackends": {
+        "native-vm": 60
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 60
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "e5086d203ed2fd38",
+      "medianBootMs": 385.3,
+      "medianExecMs": 509.8,
+      "loadAverage1mAtStart": {
+        "spark-a": 4.34,
+        "spark-b": 2.37,
+        "spark-gn100": 7.06
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 20,
+          "maxQemuRssMiB": 3014,
+          "minMemAvailableMiB": 8276,
+          "maxLoad1m": 5.68
+        },
+        "spark-b": {
+          "maxQemu": 20,
+          "maxQemuRssMiB": 2647,
+          "minMemAvailableMiB": 7787,
+          "maxLoad1m": 2.5
+        },
+        "spark-gn100": {
+          "maxQemu": 15,
+          "maxQemuRssMiB": 1748,
+          "minMemAvailableMiB": 7387,
+          "maxLoad1m": 7.06
+        }
+      }
+    },
+    {
+      "order": 112,
+      "fabric": "n3",
+      "arm": "one",
+      "admission": "concurrent",
+      "jobFile": "heavy60-one.jsonl",
+      "jobs": 60,
+      "exitCode": 0,
+      "wallSeconds": 3.892,
+      "batchSummary": "60 done, 0 failed, 0 queued \u00b7 3.60 s",
+      "jobsPerProvider": {
+        "spark-a": 60
+      },
+      "receiptBackends": {
+        "native-vm": 60
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 60
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "e5086d203ed2fd38",
+      "medianBootMs": 146.3,
+      "medianExecMs": 465.7,
+      "loadAverage1mAtStart": {
+        "spark-a": 5.68,
+        "spark-b": 2.5,
+        "spark-gn100": 6.89
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 20,
+          "maxQemuRssMiB": 3007,
+          "minMemAvailableMiB": 8233,
+          "maxLoad1m": 7.54
+        },
+        "spark-b": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 10653,
+          "maxLoad1m": 2.5
+        },
+        "spark-gn100": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 9901,
+          "maxLoad1m": 6.89
+        }
+      }
+    },
+    {
+      "order": 113,
+      "fabric": "n3",
+      "arm": "one",
+      "admission": "concurrent",
+      "jobFile": "small120-one.jsonl",
+      "jobs": 120,
+      "exitCode": 0,
+      "wallSeconds": 3.809,
+      "batchSummary": "120 done, 0 failed, 0 queued \u00b7 3.53 s",
+      "jobsPerProvider": {
+        "spark-a": 120
+      },
+      "receiptBackends": {
+        "native-vm": 120
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 60,
+        "2": 60
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "49c718276d5224da",
+      "medianBootMs": 146.4,
+      "medianExecMs": 38.9,
+      "loadAverage1mAtStart": {
+        "spark-a": 7.54,
+        "spark-b": 2.3,
+        "spark-gn100": 6.66
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 13,
+          "maxQemuRssMiB": 1178,
+          "minMemAvailableMiB": 9626,
+          "maxLoad1m": 7.9
+        },
+        "spark-b": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 10678,
+          "maxLoad1m": 2.3
+        },
+        "spark-gn100": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 9874,
+          "maxLoad1m": 6.66
+        }
+      }
+    },
+    {
+      "order": 114,
+      "fabric": "n3",
+      "arm": "three",
+      "admission": "concurrent",
+      "jobFile": "small120-all.jsonl",
+      "jobs": 120,
+      "exitCode": 0,
+      "wallSeconds": 2.339,
+      "batchSummary": "120 done, 0 failed, 0 queued \u00b7 2.05 s",
+      "jobsPerProvider": {
+        "spark-a": 44,
+        "spark-b": 39,
+        "spark-gn100": 37
+      },
+      "receiptBackends": {
+        "native-vm": 120
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 60,
+        "2": 60
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "49c718276d5224da",
+      "medianBootMs": 134.2,
+      "medianExecMs": 36.0,
+      "loadAverage1mAtStart": {
+        "spark-a": 7.9,
+        "spark-b": 2.2,
+        "spark-gn100": 6.37
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 11,
+          "maxQemuRssMiB": 985,
+          "minMemAvailableMiB": 9731,
+          "maxLoad1m": 7.9
+        },
+        "spark-b": {
+          "maxQemu": 10,
+          "maxQemuRssMiB": 1030,
+          "minMemAvailableMiB": 9598,
+          "maxLoad1m": 2.2
+        },
+        "spark-gn100": {
+          "maxQemu": 10,
+          "maxQemuRssMiB": 887,
+          "minMemAvailableMiB": 8815,
+          "maxLoad1m": 6.37
+        }
+      }
+    },
+    {
+      "order": 115,
+      "fabric": "n3",
+      "arm": "one",
+      "admission": "serial",
+      "jobFile": "heavy60-one.jsonl",
+      "jobs": 60,
+      "exitCode": 0,
+      "wallSeconds": 39.274,
+      "batchSummary": "60 done, 0 failed, 0 queued \u00b7 38.99 s",
+      "jobsPerProvider": {
+        "spark-a": 60
+      },
+      "receiptBackends": {
+        "native-vm": 60
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 60
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "e5086d203ed2fd38",
+      "medianBootMs": 107.4,
+      "medianExecMs": 414.5,
+      "loadAverage1mAtStart": {
+        "spark-a": 4.18,
+        "spark-b": 1.54,
+        "spark-gn100": 4.94
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 165,
+          "minMemAvailableMiB": 10734,
+          "maxLoad1m": 4.18
+        },
+        "spark-b": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 10672,
+          "maxLoad1m": 1.54
+        },
+        "spark-gn100": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 9816,
+          "maxLoad1m": 4.94
+        }
+      }
+    },
+    {
+      "order": 116,
+      "fabric": "n3",
+      "arm": "three",
+      "admission": "serial",
+      "jobFile": "heavy60-all.txt",
+      "jobs": 60,
+      "exitCode": 0,
+      "wallSeconds": 14.293,
+      "batchSummary": "60 done, 0 failed, 0 queued \u00b7 14.02 s",
+      "jobsPerProvider": {
+        "spark-a": 20,
+        "spark-b": 20,
+        "spark-gn100": 20
+      },
+      "receiptBackends": {
+        "native-vm": 60
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 60
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "e5086d203ed2fd38",
+      "medianBootMs": 118.1,
+      "medianExecMs": 417.0,
+      "loadAverage1mAtStart": {
+        "spark-a": 3.12,
+        "spark-b": 1.21,
+        "spark-gn100": 3.92
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 155,
+          "minMemAvailableMiB": 10816,
+          "maxLoad1m": 3.12
+        },
+        "spark-b": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 148,
+          "minMemAvailableMiB": 10335,
+          "maxLoad1m": 1.38
+        },
+        "spark-gn100": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 148,
+          "minMemAvailableMiB": 9495,
+          "maxLoad1m": 3.93
+        }
+      }
+    },
+    {
+      "order": 117,
+      "fabric": "n3",
+      "arm": "three",
+      "admission": "serial",
+      "jobFile": "small120-all.jsonl",
+      "jobs": 120,
+      "exitCode": 0,
+      "wallSeconds": 10.078,
+      "batchSummary": "120 done, 0 failed, 0 queued \u00b7 9.78 s",
+      "jobsPerProvider": {
+        "spark-a": 43,
+        "spark-b": 38,
+        "spark-gn100": 39
+      },
+      "receiptBackends": {
+        "native-vm": 120
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 60,
+        "2": 60
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "49c718276d5224da",
+      "medianBootMs": 109.9,
+      "medianExecMs": 32.3,
+      "loadAverage1mAtStart": {
+        "spark-a": 2.79,
+        "spark-b": 1.38,
+        "spark-gn100": 3.86
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 126,
+          "minMemAvailableMiB": 10250,
+          "maxLoad1m": 2.79
+        },
+        "spark-b": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 122,
+          "minMemAvailableMiB": 10106,
+          "maxLoad1m": 1.48
+        },
+        "spark-gn100": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 123,
+          "minMemAvailableMiB": 9327,
+          "maxLoad1m": 3.89
+        }
+      }
+    },
+    {
+      "order": 118,
+      "fabric": "n3",
+      "arm": "one",
+      "admission": "serial",
+      "jobFile": "small120-one.jsonl",
+      "jobs": 120,
+      "exitCode": 0,
+      "wallSeconds": 25.178,
+      "batchSummary": "120 done, 0 failed, 0 queued \u00b7 24.91 s",
+      "jobsPerProvider": {
+        "spark-a": 120
+      },
+      "receiptBackends": {
+        "native-vm": 120
+      },
+      "hypervisors": [
+        "kvm"
+      ],
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "fallbacks": 0,
+      "onlineCpus": {
+        "1": 60,
+        "2": 60
+      },
+      "digestsMatchExpected": true,
+      "stdoutDigestSha256Prefix": "49c718276d5224da",
+      "medianBootMs": 101.1,
+      "medianExecMs": 33.3,
+      "loadAverage1mAtStart": {
+        "spark-a": 2.6,
+        "spark-b": 1.48,
+        "spark-gn100": 3.89
+      },
+      "hostDuringRun": {
+        "spark-a": {
+          "maxQemu": 1,
+          "maxQemuRssMiB": 127,
+          "minMemAvailableMiB": 10198,
+          "maxLoad1m": 2.66
+        },
+        "spark-b": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 10351,
+          "maxLoad1m": 1.48
+        },
+        "spark-gn100": {
+          "maxQemu": 0,
+          "maxQemuRssMiB": 0,
+          "minMemAvailableMiB": 9427,
+          "maxLoad1m": 3.89
+        }
+      }
+    }
+  ],
+  "incident": {
+    "what": "Bench record fleet-2026-12-06T10-39-43.810Z (n3, concurrent) lost one guest in round 3 of its all arm: 'Native VM kernel panicked ... Attempted to kill init! exitcode=0x00000200' at 0.095 s guest uptime. The guest agent (init) exited with status 2 before reporting a result and printed nothing on the console. The scheduler reported the job lost and did not replay it.",
+    "followUp": "native-vm-init-exit-2026-12-06.json reproduces it without the fabric scheduler and compares concurrent with one-at-a-time guests."
+  }
+}
