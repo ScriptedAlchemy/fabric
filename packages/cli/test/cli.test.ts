@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -42,6 +42,40 @@ test("unsupported invocations fail before running a workload", () => {
     assert.equal(result.status, 2);
     assert.equal(result.stdout, "");
     assert.match(result.stderr, diagnostic);
+  }
+});
+
+test("a read-only report descriptor is rejected before a workload", () => {
+  const directory = mkdtempSync(join(tmpdir(), "fabric-cli-report-"));
+  const report = join(directory, "report");
+  writeFileSync(report, "keep\n");
+  const fd = openSync(report, "r");
+  try {
+    const result = spawnSync(process.execPath, [bin, "run", "--report-fd", "3", "--", "true"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe", fd],
+      env: { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /not writable/);
+    assert.doesNotMatch(result.stderr, /mf-manifest|npm run build|native-vm/);
+    assert.equal(readFileSync(report, "utf8"), "keep\n");
+
+    const closed = spawnSync(process.execPath, [bin, "run", "--report-fd", "200", "--", "true"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
+    });
+    assert.ifError(closed.error);
+    assert.equal(closed.status, 2);
+    assert.equal(closed.stdout, "");
+    assert.match(closed.stderr, /not open/);
+    assert.doesNotMatch(closed.stderr, /mf-manifest|npm run build/);
+  } finally {
+    closeSync(fd);
+    rmSync(directory, { recursive: true });
   }
 });
 

@@ -14,7 +14,7 @@ const usage = `Usage
 
 local prefers a native VM and reports when it falls back to Wasm.
 portable always uses Wasm.
-Run reports go to stderr by default. Use --report-fd with an open descriptor
+Run reports go to stderr by default. Use --report-fd with an open writable descriptor
 of 3 or higher to get separate workload stdout, workload stderr, and reports.
 `;
 
@@ -48,6 +48,11 @@ function parseRunArgs(args: string[]) {
       fstatSync(reportFd);
     } catch {
       throw new UsageError(`Report descriptor ${reportFd} is not open.`);
+    }
+    try {
+      writeSync(reportFd, new Uint8Array(0));
+    } catch {
+      throw new UsageError(`Report descriptor ${reportFd} is not writable.`);
     }
   }
   return { help: false, preset, command: [file, ...argv], reportFd } as const;
