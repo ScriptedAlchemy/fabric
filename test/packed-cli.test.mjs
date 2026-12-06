@@ -29,13 +29,23 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   }
   assert.ok(![...paths].some(path => path.startsWith("remote/node/native/")), "the native helper is not shipped");
 
+  // Only the guest needs the unkernel SDK, and it carries the SDK's JavaScript without the stock kernel.
+  const needsUnkernel = tarballs.filter(({ manifest }) => manifest.dependencies?.unkernel).map(({ name }) => name);
+  assert.deepEqual(needsUnkernel, ["@fabric/guest"]);
+  const guest = tarballs.find(tarball => tarball.name === "@fabric/guest");
+  assert.deepEqual(guest.manifest.bundleDependencies, ["unkernel"]);
+  const sdk = guest.files.map(file => file.path).filter(path => path.startsWith("node_modules/unkernel/"));
+  assert.ok(sdk.includes("node_modules/unkernel/dist/node.mjs"));
+  assert.deepEqual(sdk.filter(path => path.endsWith(".wasm")), []);
+
   // Lay the tarballs out as npm would, with third-party dependencies from this checkout.
   const modules = join(directory, "node_modules");
   for (const { name, path, manifest } of tarballs) {
     const target = join(modules, name);
     mkdirSync(target, { recursive: true });
     execFileSync("tar", ["-xzf", path, "-C", target, "--strip-components=1"]);
-    for (const dependency of Object.keys(manifest.dependencies ?? {}).filter(name => !name.startsWith("@fabric/"))) {
+    const bundled = new Set(manifest.bundleDependencies);
+    for (const dependency of Object.keys(manifest.dependencies ?? {}).filter(name => !name.startsWith("@fabric/") && !bundled.has(name))) {
       const link = join(modules, dependency);
       if (existsSync(link)) continue;
       mkdirSync(dirname(link), { recursive: true });

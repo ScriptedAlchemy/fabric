@@ -58,6 +58,20 @@ function copyCompiled(from, to) {
   }
 }
 
+// Fabric boots only the kernels it builds, so the guest bundles the unkernel
+// SDK's JavaScript without the stock kernel, GL renderer and CLI that the npm
+// package carries. Each dropped file is loaded lazily by URL, never imported.
+const unusedUnkernel = /^dist\/(?:[^/]+\.wasm|virgl\.mjs|cli\.mjs|cli\.d\.mts)$/;
+
+function bundleUnkernel(stage) {
+  const from = join(root, "node_modules/unkernel");
+  const to = join(stage, "node_modules/unkernel");
+  cpSync(from, to, { recursive: true, filter: path => !unusedUnkernel.test(relative(from, path)) });
+  const { bin: _bin, exports, ...manifest } = JSON.parse(readFileSync(join(from, "package.json"), "utf8"));
+  manifest.exports = Object.fromEntries(Object.entries(exports).filter(([, target]) => typeof target !== "string" || existsSync(join(to, target))));
+  writeFileSync(join(to, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
+}
+
 function requireFile(path, action) {
   if (!existsSync(path)) throw new Error(`Missing ${relative(root, path)}. ${action}`);
 }
@@ -91,9 +105,14 @@ export function packPackages(out, { buildDir = join(root, "dist") } = {}) {
         extra.push("remote");
       }
       const manifest = publishedManifest(JSON.parse(readFileSync(join(directory, "package.json"), "utf8")), extra);
+      if (manifest.dependencies?.unkernel) {
+        bundleUnkernel(stage);
+        manifest.bundleDependencies = ["unkernel"];
+      }
       writeFileSync(join(stage, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
-      const [result] = JSON.parse(execFileSync("npm", ["pack", stage, "--json", "--ignore-scripts", "--pack-destination", out], {
-        encoding: "utf8", stdio: ["ignore", "pipe", "inherit"],
+      const [result] = JSON.parse(execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", resolve(out)], {
+        // npm packs bundled dependencies only when it runs inside the package.
+        cwd: stage, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"],
       }));
       return {
         name: result.name,

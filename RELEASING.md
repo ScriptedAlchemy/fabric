@@ -9,18 +9,19 @@ Every workspace package is published. The root `unkernel-runner-lab` package sta
 | Package | Published | Contents | Packed / unpacked |
 | --- | --- | --- | --- |
 | `@fabric/contract` | yes | Compiled wire types and parsers | 30 KiB / 153 KiB |
-| `@fabric/guest` | yes | Compiled guest runtime: native VM jobs, kernel info, assets | 25 KiB / 90 KiB |
-| `@fabric/client` | yes | Compiled provider clients, pools, batches and remote loading | 30 KiB / 113 KiB |
-| `@fabric/provider` | yes | Compiled job admission, workspace, filesystem and membership servers | 23 KiB / 92 KiB |
-| `@fabric/bench` | yes | Compiled benchmark harness | 23 KiB / 87 KiB |
-| `@fabric/cli` | yes | The `fabric` bin, and the Node remote with its Wasm kernels in `remote/node` | 14.2 MiB / 40.2 MiB |
+| `@fabric/guest` | yes | Compiled guest runtime: native VM jobs, kernel info, assets, and the bundled unkernel SDK JavaScript | 932 KiB / 3.1 MiB |
+| `@fabric/client` | yes | Compiled provider clients, pools, batches and remote loading | 42 KiB / 165 KiB |
+| `@fabric/provider` | yes | Compiled job admission, workspace, filesystem and membership servers | 26 KiB / 108 KiB |
+| `@fabric/bench` | yes | Compiled benchmark harness | 26 KiB / 94 KiB |
+| `@fabric/cli` | yes | The `fabric` bin, and the Node remote with its Wasm kernels in `remote/node` | 14.2 MiB / 40.3 MiB |
 
-The sizes come from one build of this tree; the kernels set the CLI's size. `remote/node` holds `unkernel.wasm` (12.1 MB), `unkernel-memory64.wasm` (21.0 MB) and `unkernel-smp.wasm.gz` (4.2 MB) from `build/` (built by `scripts/build-kernel.sh`), and the federation chunks (4.8 MB). Installing the six tarballs installs 13 packages, about 80 MB in `node_modules`: the six, `unkernel`, four `@module-federation` runtime packages, `playwright` and `playwright-core`. The `unkernel` dependency carries its own stock kernel, which Fabric does not load.
+The sizes come from one build of this tree; the kernels set the CLI's size. `remote/node` holds `unkernel.wasm` (12.1 MB), `unkernel-memory64.wasm` (21.0 MB) and `unkernel-smp.wasm.gz` (4.2 MB) from `build/` (built by `scripts/build-kernel.sh`), and the federation chunks (4.8 MB). Installing the six tarballs installs 12 packages, 65.6 MiB in `node_modules`: the six, four `@module-federation` runtime packages, `playwright` and `playwright-core`.
 
 Reasons:
 
 - **Compiled JavaScript, not source.** Node strips TypeScript types only outside `node_modules`, so an installed package cannot run the `.ts` exports the checkout uses. `scripts/pack.mjs` stages each package from the `dist/src` that `npm run build` emits and rewrites its `exports` and `bin` to that JavaScript. The workspace `package.json` files keep their source exports and `"private": true`, so a fresh clone still tests from source and `npm publish` from a workspace directory refuses to run. `test/packed-cli.test.mjs` checks that no tarball ships `.ts` that Node would strip and that the packed `fabric` passes `doctor` from `node_modules`.
 - **`@fabric/bench` is published** because the CLI imports it for `fabric bench`; keeping it private would mean bundling it into the CLI.
+- **`@fabric/guest` bundles the unkernel SDK's JavaScript.** The guest and the provider's filesystem server call the SDK (`createKernel`, `nodeFs`, snapshots), but the `unkernel` npm package also carries a stock kernel, a GL renderer and a CLI, 14.1 MiB that Fabric never loads. `scripts/pack.mjs` bundles the package into the guest tarball without those files, and the provider reaches the SDK through `@fabric/guest/filesystem`. One install of this tree on macOS arm64 went from 79.7 MiB to 65.6 MiB of `node_modules` (`du -sk`), and `unkernel` within it from 17.2 MiB to 3.0 MiB.
 - **`@fabric/cli` carries the Node remote.** `fabric run` loads the guest through Module Federation from `remote/node` beside the bin. The remote is CommonJS, so `remote/package.json` marks it as such inside the ES module package. The browser remote and app (`dist/web`, `dist/client`) are not shipped: they would repeat the kernels and add about 15 MB packed, and only `fabric open` uses them.
 
 ## What runs from an installed package
