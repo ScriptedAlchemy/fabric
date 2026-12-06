@@ -122,11 +122,6 @@ export default defineConfig({
     rspack(config, { environment }) {
       if (["node", "web"].includes(environment.name)) config.entry = {};
       config.module.rules.push({ resourceQuery: /^\?workerSource$/, type: "asset/source" });
-      if (environment.name === "web") {
-        // URL-keyed chunks allow the same page to switch remote origins.
-        config.output.chunkFormat = "module";
-        config.output.chunkLoading = "import";
-      }
       if (stateFile) config.module.rules.push({
         include: [stateFile], type: "asset/resource",
         generator: { filename: "state/[contenthash].uks", publicPath: "" },

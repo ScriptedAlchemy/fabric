@@ -36,7 +36,6 @@ export default defineConfig({
       output: { target: "node", module: false, distPath: { root: join(dist, "node") } },
       plugins: [consumer("node", "node", {
         remotes: { unkernel_remote: `unkernel_remote@${origin}/node/mf-manifest.json` },
-        remoteType: "script",
         runtimePlugins: [fileURLToPath(import.meta.resolve("@fabric/client/node-remotes"))],
       })],
     },
