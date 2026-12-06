@@ -1,7 +1,7 @@
 // Build the checkout's SDK, including the kernel workers and their nested vCPU
 // workers, using its own package builder. Federation builds may run concurrently.
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,9 +11,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const source = join(root, "third_party/unkernel");
 
 export function buildSdk(kernelFile) {
-  const build = join(root, "build");
-  mkdirSync(build, { recursive: true });
-  const stage = mkdtempSync(join(build, "sdk-"));
+  const stage = mkdtempSync(join(root, ".fabric-sdk-"));
   process.once("exit", () => rmSync(stage, { recursive: true, force: true }));
   for (const name of ["js", "package.json", "build.config.ts", "tsconfig.json"]) {
     cpSync(join(source, name), join(stage, name), { recursive: true, verbatimSymlinks: true });

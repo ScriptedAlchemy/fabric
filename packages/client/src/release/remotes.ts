@@ -236,7 +236,11 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
     if (typeof open !== "function") {
       throw new ReleaseRefused("descriptor-mismatch", { capability: job.capability, message: `${job.capability} has no open() method` });
     }
-    const opened: unknown = await open({ contractVersion: version, signal: new AbortController().signal });
+    const opened: unknown = await open({
+      contractVersion: version,
+      signal: new AbortController().signal,
+      readAsset: (path: string) => readReleaseFile(release, manifestPathFor(release, path)),
+    });
     const invoke = field(opened, "invoke");
     if (typeof invoke !== "function") {
       throw new ReleaseRefused("descriptor-mismatch", { capability: job.capability, message: `${job.capability} has no invoke() method` });

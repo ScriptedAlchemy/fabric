@@ -85,17 +85,19 @@ function remote(environment, target, exposes, extra = {}) {
   }, { environment, target });
 }
 
-export default defineConfig({
-  source: { entry: {}, define: { __UNKERNEL_BANKED_IMAGE__: JSON.stringify(bankedImage), __UNKERNEL_BUNDLED_SMP_ASSET__: JSON.stringify(smpAssetName), __UNKERNEL_USER_PAGE_GRANTS__: JSON.stringify(userPageGrants), __UNKERNEL_PROVIDER_URL__: JSON.stringify(providerUrl ?? ""), __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit) } },
+export const fabricConfig = ({ nodeExposes = {}, define = {} } = {}) => defineConfig({
+  source: { entry: {}, define: { __UNKERNEL_BANKED_IMAGE__: JSON.stringify(bankedImage), __UNKERNEL_BUNDLED_SMP_ASSET__: JSON.stringify(smpAssetName), __UNKERNEL_USER_PAGE_GRANTS__: JSON.stringify(userPageGrants), __UNKERNEL_PROVIDER_URL__: JSON.stringify(providerUrl ?? ""), __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit), ...define } },
   output: { cleanDistPath: !process.env.UNKERNEL_BUILD_DIR },
   server: { cors: { origin: /^https?:\/\/127\.0\.0\.1(:\d+)?$/ } },
   environments: {
     node: {
       resolve: { alias: { ...nodeAliases, "#unkernel-fabric": resolve("packages/guest/src/node.ts") } },
       plugins: [remote("node", "node", {
+        "./run": "./packages/guest/src/exposes/run.ts",
         "./sharedMemory": "./packages/guest/src/shared-memory.ts",
         "./provider": "./packages/provider/src/provider.ts",
         "./workspace": "./packages/client/src/workspace-session.ts",
+        ...nodeExposes,
       })],
       output: { target: "node", module: false, copy: kernelAssets, distPath: { root: join(dist, "node") } },
     },
@@ -141,3 +143,5 @@ export default defineConfig({
     },
   },
 });
+
+export default defineConfig(() => fabricConfig());

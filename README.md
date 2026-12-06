@@ -201,7 +201,7 @@ The package also exports `connect()` for one provider, `runIndependent()` for a 
 
 A host with its own Module Federation runtime adds Fabric as a remote. [`demos/consumer/node.mjs`](demos/consumer/node.mjs) uses the standard runtime with `nodeRemotes()` and a manifest on disk or over HTTP. `npm run test:consumer` builds a consumer against a remote on another origin and runs it in Node and Chromium.
 
-To run code from another machine's release, add `fabricRemotes({ cache, pins })`. It runs a release only when the sha256 of its artifact manifest matches a pin you supply and every file matches that manifest. `node scripts/release-smoke.mjs` seals two releases and shows a running consumer adopting the second one mid-run. A pinned release runs with the full authority of the process. [What pinning checks and what it does not](packages/client/README.md#verified-releases)
+To run code from another machine's release, add `fabricRemotes({ cache, pins })`. It runs a release only when the sha256 of its artifact manifest matches a pin you supply and every file matches that manifest. `node scripts/release-smoke.mjs` seals two Node remotes and runs `uname -sm` in a Linux guest through `fabric.run`. The consumer adopts the second release mid-run and calls a capability it had never seen. A pinned release runs with the full authority of the process. [What pinning checks and what it does not](packages/client/README.md#verified-releases)
 
 ### Trust
 

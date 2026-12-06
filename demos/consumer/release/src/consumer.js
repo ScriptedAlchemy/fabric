@@ -15,7 +15,8 @@ createInstance({ name: "fabric_consumer", remotes: [], plugins: [gate] });
 const before = [...(globalThis.__fabricReleaseBoot ?? [])];
 await gate.adopt(config.releaseA);
 const afterAdopt = [...(globalThis.__fabricReleaseBoot ?? [])];
-const first = await gate.submit({ capability: "fabric.run", verb: "run", input: { id: "job-1" }, release: config.digestA });
+const uname = { capability: "fabric.run", verb: "run", input: { command: "uname", args: ["-sm"] } };
+const first = await gate.submit({ ...uname, release: config.digestA });
 let settled = false;
 const queued = gate.submit({ capability: "acme.snapshots", verb: "create", input: { name: "guest-7" } }).then((result) => {
   settled = true;
@@ -25,8 +26,8 @@ await nextTurn();
 if (settled) throw new Error("The queued snapshot job ran before release B was adopted");
 await gate.adopt(config.releaseB);
 const second = await queued;
-const again = await gate.submit({ capability: "fabric.run", verb: "run", input: { id: "job-3" }, release: config.digestA });
-const onB = await gate.submit({ capability: "fabric.run", verb: "run", input: { id: "job-4" }, release: config.digestB });
+const again = await gate.submit({ ...uname, release: config.digestA });
+const onB = await gate.submit({ ...uname, release: config.digestB });
 console.log(JSON.stringify({
   runtime: config.runtime,
   before,

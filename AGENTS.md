@@ -28,6 +28,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | A provider runs an unpinned guest job in its native VM when its own probe passes and the job needs nothing only Wasm does. Otherwise the Wasm receipt says why it fell back. A pinned backend never falls back. | `test/fleet-native.test.mjs` runs loopback providers with and without a usable native image, a mount, a small job, a pinned job and a cancellation. |
 | The `fabric open` API listens on loopback and refuses a request without the session token from the printed URL or with another `Origin`. | `packages/cli/test/open.test.ts`; `demos/browser/smoke.mjs` drives the page against two loopback providers. |
 | `fabric run` resolves the provider identity before starting a guest. | `packages/cli/test/cli.test.ts` puts the state directory at an unwritable path for both presets. |
+| A bundled consumer can run a Linux command through an adopted Fabric release. Refused releases execute no code. | `npm run test:consumer` runs `scripts/release-smoke.mjs` with two sealed Node remotes, mid-run adoption, and invalid releases. |
 
 Judgment calls, which nothing enforces:
 

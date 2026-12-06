@@ -21,7 +21,8 @@ const runtimeVersion = runtimePackage.version;
 const publisher = `SHA256:${createHash("sha256").update("fabric-release-publisher").digest("hex")}`;
 const otherPublisher = `SHA256:${createHash("sha256").update("fabric-release-other").digest("hex")}`;
 const rsbuild = join(root, "node_modules/@rsbuild/core/bin/rsbuild.js");
-const remoteConfig = join(root, "demos/consumer/release/rsbuild.remote.mjs");
+const guestResult = { exitCode: 0, signal: null, stdout: "Linux aarch64\n", stderr: "" };
+const runCapability = { expose: "./run", contracts: [1] };
 const consumerConfig = join(root, "demos/consumer/release/rsbuild.consumer.mjs");
 
 function bootCount() {
@@ -30,29 +31,31 @@ function bootCount() {
 }
 
 async function buildRemote(out, label, snapshots) {
-  await exec(process.execPath, [rsbuild, "build", "-c", remoteConfig], {
+  const config = snapshots ? "demos/consumer/release/rsbuild.fabric.mjs" : "rsbuild.config.mjs";
+  await exec(process.execPath, [rsbuild, "build", "-c", config, "--environment", "node"], {
     cwd: root,
     env: {
       ...process.env,
-      FABRIC_REMOTE_NAME: RELEASE_NAME_PLACEHOLDER,
-      FABRIC_RELEASE_OUT: out,
-      FABRIC_RELEASE_LABEL: label,
-      FABRIC_EXPOSE_SNAPSHOTS: snapshots ? "1" : "0",
+      UNKERNEL_REMOTE_NAME: RELEASE_NAME_PLACEHOLDER,
+      UNKERNEL_BUILD_DIR: out,
     },
   });
-  const marker = Buffer.from(`fabric-marker-${label}\n`);
-  await writeFile(join(out, "marker.bin"), marker);
-  const sealed = await sealRelease(out, {
+  const directory = join(out, "node");
+  const entry = join(directory, "remoteEntry.js");
+  const code = await readFile(entry, "utf8");
+  await writeFile(entry, `(globalThis.__fabricReleaseBoot ??= []).push(${JSON.stringify(label)});\n${code}`);
+  const kernel = await readFile(join(directory, "unkernel.wasm"));
+  const sealed = await sealRelease(directory, {
     publisher,
     capabilities: {
-      "fabric.run": { expose: "./run", contracts: [1] },
+      "fabric.run": runCapability,
       ...(snapshots ? { "acme.snapshots": { expose: "./snapshots", contracts: [1] } } : {}),
     },
-    kernels: [createHash("sha256").update(marker).digest("hex")],
+    kernels: [createHash("sha256").update(kernel).digest("hex")],
   });
-  const manifest = JSON.parse(await readFile(join(out, "mf-manifest.json"), "utf8"));
+  const manifest = JSON.parse(await readFile(join(directory, "mf-manifest.json"), "utf8"));
   assert.equal(manifest.metaData.pluginVersion, federationVersion);
-  return sealed;
+  return { ...sealed, directory };
 }
 
 async function refuse(gate, directory, kind, capability) {
@@ -67,10 +70,10 @@ async function refuse(gate, directory, kind, capability) {
 const work = await mkdtemp(join(tmpdir(), "fabric-release-"));
 try {
   assert.equal(runtimeVersion, federationVersion);
-  const builtA = join(work, "a");
-  const builtB = join(work, "b");
-  const sealedA = await buildRemote(builtA, "A", false);
-  const sealedB = await buildRemote(builtB, "B", true);
+  const sealedA = await buildRemote(join(work, "a"), "A", false);
+  const sealedB = await buildRemote(join(work, "b"), "B", true);
+  const builtA = sealedA.directory;
+  const builtB = sealedB.directory;
   assert.notEqual(sealedA.digest, sealedB.digest);
   const pins = [
     { publisher, artifactManifest: sealedA.digest },
@@ -84,10 +87,9 @@ try {
   const before = bootCount();
   await library.adopt(builtA);
   assert.equal(bootCount(), before, "adopting a release executed its container");
-  const libraryJob = await library.submit({ capability: "fabric.run", verb: "run", input: { id: "library-job" }, release: sealedA.digest });
+  const libraryJob = await library.submit({ capability: "fabric.run", verb: "run", input: { command: "uname", args: ["-sm"] }, release: sealedA.digest });
   assert.equal(libraryJob.release, sealedA.digest);
-  assert.equal(libraryJob.value.id, "library-job");
-  assert.equal(libraryJob.value.release, "A");
+  assert.deepEqual({ ...libraryJob.value }, guestResult);
   assert.ok(bootCount() > before);
 
   const consumerOut = join(work, "consumer");
@@ -117,13 +119,13 @@ try {
   const consumer = JSON.parse(stdout);
   assert.equal(consumer.runtime, federationVersion);
   assert.deepEqual(consumer.afterAdopt, consumer.before);
-  assert.deepEqual(consumer.first, { release: sealedA.digest, value: { id: "job-1", release: "A" } });
+  assert.deepEqual(consumer.first, { release: sealedA.digest, value: guestResult });
   assert.deepEqual(consumer.second, { release: sealedB.digest, value: { name: "guest-7", release: "B" } });
-  assert.deepEqual(consumer.again, { release: sealedA.digest, value: { id: "job-3", release: "A" } });
-  assert.deepEqual(consumer.onB, { release: sealedB.digest, value: { id: "job-4", release: "B" } });
+  assert.deepEqual(consumer.again, { release: sealedA.digest, value: guestResult });
+  assert.deepEqual(consumer.onB, { release: sealedB.digest, value: guestResult });
   assert.ok(consumer.boot.includes("A") && consumer.boot.includes("B"));
-  const marker = await library.readAsset(sealedA.digest, "marker.bin");
-  assert.equal(Buffer.from(marker).toString(), "fabric-marker-A\n");
+  const kernel = await library.readAsset(sealedA.digest, "unkernel.wasm");
+  assert.equal(createHash("sha256").update(kernel).digest("hex"), sealedA.manifest.kernels[0]);
 
   const negative = fabricRemotes({ cache: join(work, "negative-cache"), pins, ...policy });
   createInstance({ name: "fabric_negative", remotes: [], plugins: [negative] });
@@ -139,8 +141,8 @@ try {
   await cp(builtA, untrustedDir, { recursive: true });
   const resealed = await sealRelease(untrustedDir, {
     publisher: otherPublisher,
-    capabilities: { "fabric.run": { expose: "./run", contracts: [1] } },
-    kernels: [createHash("sha256").update("fabric-marker-A\n").digest("hex")],
+    capabilities: { "fabric.run": runCapability },
+    kernels: sealedA.manifest.kernels,
   });
   const untrustedGate = fabricRemotes({
     cache: join(work, "untrusted-cache"),
@@ -155,7 +157,7 @@ try {
   const unsupportedSeal = await sealRelease(unsupportedDir, {
     publisher,
     capabilities: { "fabric.run": { expose: "./run", contracts: [9] } },
-    kernels: [createHash("sha256").update("fabric-marker-A\n").digest("hex")],
+    kernels: sealedA.manifest.kernels,
   });
   const unsupportedGate = fabricRemotes({
     cache: join(work, "unsupported-cache"),
