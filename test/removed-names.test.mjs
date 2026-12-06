@@ -21,6 +21,19 @@ function publicFiles() {
     existsSync(resolve(root, path)));
 }
 
+test("removed boot options match object keys, not quoted CLI output", () => {
+  const matcher = name => retired.find(entry => entry.name === name).matcher;
+  for (const word of ["fabric", "cluster"]) {
+    const removed = matcher(`options.${word}`);
+    for (const line of [`${word}: receipt {"job":"a","provider":{"id":"SHA256:x"}}`, `${word}: refused · mount-denied`]) {
+      assert.doesNotMatch(line, removed);
+    }
+    for (const line of [`boot(kernel, { ${word}: peers })`, `  ${word}: peers,`, `{"${word}":1}`, `'${word}': peers`, `options?.${word}`]) {
+      assert.match(line, removed);
+    }
+  }
+});
+
 test("removed public names stay removed", () => {
   const hits = [];
   const accepted = new Map(exceptions.map(({ path, name, line }) => [
