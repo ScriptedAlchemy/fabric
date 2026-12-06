@@ -10,7 +10,7 @@ export interface GuestRunOptions {
   memoryMiB?: number | undefined;
   kernel?: KernelSource | undefined;
   input?: string | Uint8Array | undefined;
-  env?: Record<string, string> | string[] | undefined;
+  env?: Record<string, string> | undefined;
   cwd?: string | undefined;
   user?: string | number | undefined;
   signal?: AbortSignal | undefined;
@@ -26,7 +26,6 @@ export interface GuestEvent {
 export interface LocalPlacement {
   mode: "local";
   memoryMiB: number | undefined;
-  transport?: { kind: "none"; reason: "one host" };
   hosts: { name: string; role: "local"; cpus: [number, number] }[];
   guest: {
     requestedCpus: number | "available";
@@ -91,7 +90,7 @@ export function placement(vm: Pick<RunGuest, "memoryMiB" | "stats">, { hostName,
   memoryMiB = vm.memoryMiB ?? memoryMiB;
   const online = guest?.onlineCpus;
   const count = online ?? vm.stats?.()?.cpus ?? cpus ?? 1;
-  return { mode: "local", memoryMiB, transport: { kind: "none", reason: "one host" },
+  return { mode: "local", memoryMiB,
     hosts: [{ name: hostName, role: "local", cpus: [0, count - 1] }],
     guest: { requestedCpus: cpus ?? "available", ...(onlineCpus !== undefined && { requestedOnlineCpus: onlineCpus }),
       online: guest?.online, onlineCpus: online,
@@ -110,15 +109,11 @@ export async function runCommand(boot: (options: BootOptions) => Promise<RunGues
   if (!Array.isArray(args) || !args.every(arg => typeof arg === "string")) throw new TypeError("run() arguments must be strings");
   const { cpus, onlineCpus, memoryMiB, kernel, input, env, cwd, user, signal, onEvent = () => {} } = options;
   signal?.throwIfAborted();
-  const environment = Array.isArray(env) ? Object.fromEntries(env.map(entry => {
-    const separator = typeof entry === "string" ? entry.indexOf("=") : -1;
-    if (separator < 1) throw new TypeError("run() environment entries must be NAME=value strings");
-    return [entry.slice(0, separator), entry.slice(separator + 1)];
-  })) : env;
+  if (Array.isArray(env)) throw new TypeError("run() needs environment variables as a record of strings");
   const emit = (type: string, value: Record<string, unknown> = {}) => { try { onEvent({ type, ...value }); } catch {} };
   const started = performance.now();
   const ms = (from: number) => Math.round(performance.now() - from);
-  emit("boot", { cpus, memoryMiB, hosts: 1 });
+  emit("boot", { cpus, memoryMiB });
   const vm = await boot({ kernel, cpus, memoryMiB, signal, ...(onlineCpus !== undefined && { onlineCpus }) });
   const bootMs = ms(started);
   let stopping: Promise<number> | undefined;
@@ -143,7 +138,7 @@ export async function runCommand(boot: (options: BootOptions) => Promise<RunGues
     emit("exec", { command, args });
     const execStarted = performance.now();
     const result = await exec(command, args, {
-      ...(input !== undefined && { input }), ...(environment !== undefined && { env: environment }),
+      ...(input !== undefined && { input }), ...(env !== undefined && { env }),
       ...(cwd !== undefined && { cwd }), ...(user !== undefined && { user }),
     });
     const execMs = ms(execStarted);

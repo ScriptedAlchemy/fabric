@@ -6,7 +6,7 @@ import { kernelAsset, needsBanks } from "./banked.ts";
 import { createKernel as createSingleMemoryKernel, loadBytes } from "unkernel";
 import { readAsset } from "./assets.ts";
 import { probeCapabilities } from "./capabilities.ts";
-import { kernelSupportsCpuOnline } from "./kernel-info.ts";
+import { kernelSupportsCpuOnlineAfterRestore } from "./kernel-info.ts";
 import { CpuOnlineError, onlineCpu, onlineCpusCmdline } from "./cpu-online.ts";
 
 export { probeCapabilities as capabilities };
@@ -36,7 +36,7 @@ export async function boot(kernel: KernelSource | undefined, { cpus, onlineCpus,
     if (!(kernel instanceof WebAssembly.Module)) kernel = await loadBytes(kernel, { ...(signal !== undefined && { signal }) })
       .catch(error => { signal?.throwIfAborted(); throw error; });
     signal?.throwIfAborted();
-    const supportsColdStart = kernelSupportsCpuOnline(kernel, { afterRestore: true });
+    const supportsColdStart = kernelSupportsCpuOnlineAfterRestore(kernel);
     const vm = await createKernel({ ...workerOptions, kernel });
     return Object.assign(vm, { async onlineCpu(cpu: number) {
       if (!supportsColdStart) throw new CpuOnlineError("unsupported", cpu, "adding an offline CPU after local restore needs a version-2 CPU-online kernel");

@@ -7,7 +7,6 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
-import { checkHostCount } from "./job-options.ts";
 import { kvmUnavailable, qemuArguments } from "./linux-image.ts";
 import type { Hypervisor, LocalImage } from "./linux-image.ts";
 import type { GuestEvent, LocalPlacement, RunTiming } from "./run.ts";
@@ -92,7 +91,6 @@ export interface NativeJobOptions extends ProbeOptions, PayloadOptions {
   onStderr?: (data: Buffer) => void;
   onConsole?: (data: Buffer) => void;
   onEvent?: (event: GuestEvent) => void;
-  hosts?: 1 | "auto";
 }
 
 interface AgentHello {
@@ -291,7 +289,7 @@ async function sendJob(stream: Writable, payload: Buffer, input?: JobBytes) {
 export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] = [], options: NativeJobOptions = {}): Promise<NativeJobOutcome> {
   const { cpus = 1, memoryMiB = 768, signal, timeoutMs = 60000, bootTimeoutMs = 15000,
     maxOutputBytes = defaultOutputLimit, input, onStdout, onStderr, onConsole, onEvent } = options;
-  checkHostCount(options.hosts);
+  if ("hosts" in options) throw new TypeError("A native job runs on one host and takes no hosts option");
   if (![cpus, memoryMiB, timeoutMs, bootTimeoutMs].every(n => Number.isSafeInteger(n) && n > 0) ||
       !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 0) throw new RangeError("Invalid native job resource limit");
   if (input !== undefined && typeof input !== "string" && !(input instanceof Uint8Array)) throw new TypeError("input must be a string or bytes");
@@ -315,7 +313,7 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
       "fabric-kvm", String(process.pid), executable, ...qemuJobArguments(process.arch, image, mounts)];
   signal?.throwIfAborted();
   const emit = (type: string, fields: Record<string, unknown> = {}) => { try { onEvent?.({ type, ...fields }); } catch {} };
-  emit("boot", { cpus, memoryMiB, hosts: 1 });
+  emit("boot", { cpus, memoryMiB });
   const start = performance.now();
   const child = spawn(vz ? executable : "setpriv", vmArgs, { stdio: vz
     ? ["pipe", "pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", "pipe"] });

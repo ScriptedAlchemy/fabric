@@ -6,7 +6,7 @@ import test, { after } from "node:test";
 import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { KernelSnapshot } from "unkernel";
-import { readAsset, readTextAsset } from "../src/assets.ts";
+import { readAsset } from "../src/assets.ts";
 import type { PlatformBootOptions } from "../src/boot-options.ts";
 import { boot as nodeBoot } from "../src/node.ts";
 import { boot as webBoot, readAsset as readWebAsset } from "../src/web.ts";
@@ -109,7 +109,7 @@ test("saved-state loading and resume cancel the snapshot download", { timeout: 4
 });
 
 test("Node and browser asset readers cancel their downloads", { timeout: 5000 }, async t => {
-  for (const read of [readAsset, readTextAsset, readWebAsset]) {
+  for (const read of [readAsset, readWebAsset]) {
     await cancelledDownload(t, (base, signal) => read("asset", base, signal));
   }
 });

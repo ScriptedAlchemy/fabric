@@ -28,10 +28,6 @@ const targets = {
 const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) : {};
 manifest[key] = {};
 for (const target of targets) {
-  if (target.when && !existsSync(target.when)) {
-    console.log(`skip ${target.name}: ${target.when} not found`);
-    continue;
-  }
   const path = join(out, target.file);
   const [compiler, ...args] = target.command;
   execFileSync(compiler, [...args, "-o", path], { stdio: "inherit" });
@@ -40,7 +36,7 @@ for (const target of targets) {
     execFileSync("codesign", ["--verify", "--strict", path], { stdio: "inherit" });
   }
   const sha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
-  manifest[key][target.name] = { file: target.file, sha256, ...(target.abi && { abi: process.versions.modules }) };
+  manifest[key][target.name] = { file: target.file, sha256 };
   console.log(`${key}/${target.file} ${sha256}`);
 }
 writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");

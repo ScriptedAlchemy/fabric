@@ -1,7 +1,7 @@
 // These imports and definitions are supplied by the Rsbuild environments.
 declare module "#unkernel-fabric" {
   export const boot: typeof import("./node.ts").boot;
-  export const capabilities: (options?: unknown) => ReturnType<typeof import("./node.ts").capabilities>;
+  export const capabilities: typeof import("./node.ts").capabilities;
   export const hostName: string;
   export const readAsset: typeof import("./assets.ts").readAsset;
   export const remoteBase: typeof import("./assets.ts").remoteBase;

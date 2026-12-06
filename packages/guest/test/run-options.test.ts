@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { runCommand } from "../src/run.ts";
 
-test("local commands preserve names, empty values and equals signs in environment arrays", async () => {
+test("local commands preserve names, empty values and equals signs in environment records", async () => {
   const environments: unknown[] = [];
   let stopped = 0;
   const boot: Parameters<typeof runCommand>[0] = async () => ({
@@ -12,19 +12,19 @@ test("local commands preserve names, empty values and equals signs in environmen
     },
     async stop() { stopped++; },
   });
-  await runCommand(boot, "local", "env", [], { env: ["TOKEN=a=b=c", "EMPTY=", "DUP=first", "DUP=last"] });
-  assert.deepEqual(environments, [undefined, { TOKEN: "a=b=c", EMPTY: "", DUP: "last" }]);
+  const env = { TOKEN: "a=b=c", EMPTY: "" };
+  await runCommand(boot, "local", "env", [], { env });
+  assert.deepEqual(environments, [undefined, env]);
   assert.equal(stopped, 1);
 });
 
-test("malformed environment array entries are rejected before booting a guest", async () => {
+test("a guest refuses an environment array before booting", async () => {
   let booted = 0;
   const boot: Parameters<typeof runCommand>[0] = async () => {
     booted++;
     throw new Error("invalid environment reached boot");
   };
-  for (const entry of ["MISSING_VALUE", "=missing-name", ""]) {
-    await assert.rejects(runCommand(boot, "local", "env", [], { env: [entry] }), /environment entries must be NAME=value/);
-  }
+  await assert.rejects(Reflect.apply(runCommand, undefined, [boot, "local", "env", [], { env: ["TOKEN=value"] }]),
+    /environment variables as a record of strings/);
   assert.equal(booted, 0);
 });

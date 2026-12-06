@@ -7,7 +7,7 @@ import type { BootOptions } from "./boot-options.ts";
 import type { CpuOnlineResult } from "./cpu-online.ts";
 import type { GuestRunOptions } from "./run.ts";
 
-export const { FabricUnavailableError, runLinuxImage, probeNativeJob, runNativeJob } = host;
+export const { capabilities, FabricUnavailableError, runLinuxImage, probeNativeJob, runNativeJob } = host;
 export { encodeSnapshot, decodeSnapshot } from "unkernel";
 export { CpuOnlineError } from "./cpu-online.ts";
 
@@ -61,10 +61,5 @@ export async function boot(kernelOrOptions?: KernelSource | BootOptions, options
 export async function run(command: string, args?: readonly string[], options?: GuestRunOptions) {
   checkLocalOptions(options);
   return runCommand(boot, host.hostName, command, args, options);
-}
-
-/** Local memory, CPU and addressing capabilities. */
-export function capabilities(options?: unknown) {
-  return host.capabilities(options);
 }
 

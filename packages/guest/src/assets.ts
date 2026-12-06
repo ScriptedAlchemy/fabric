@@ -42,7 +42,3 @@ export async function readAsset(name: string, base?: string | URL, signal?: Abor
   }
 }
 
-export async function readTextAsset(name: string, base?: string | URL, signal?: AbortSignal) {
-  return new TextDecoder().decode(await readAsset(name, base, signal));
-}
-

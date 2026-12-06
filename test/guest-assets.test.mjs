@@ -7,8 +7,8 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { readAsset, readTextAsset } from "@fabric/guest/assets";
-import { hostKey, loadAddon, resolveNative } from "@fabric/guest/native";
+import { readAsset } from "@fabric/guest/assets";
+import { hostKey, resolveNative } from "@fabric/guest/native";
 
 // Keep the actual public machine, platform adapters, asset readers and native
 // cache. Substitute VM creation so cancellation needs neither a guest image
@@ -114,9 +114,8 @@ test("already-cancelled public boots and artifact reads do not fetch or create a
     () => machine.boot({ signal }),
     () => browserMachine.boot({ signal }),
     () => readAsset("ignored", undefined, signal),
-    () => readTextAsset("ignored", undefined, signal),
     () => web.readAsset("ignored", undefined, signal),
-    () => loadAddon("tool", { signal }),
+    () => resolveNative("tool", { signal }),
   ]) await assert.rejects(operation(), error => error === reason);
   assert.equal(fixture.boots.length + fixture.inline.length, 0);
 });
@@ -168,37 +167,6 @@ for (const [platform, exposed] of [["Node", machine], ["browser", browserMachine
     assert.equal(fixture.inline.length, 0);
   });
 }
-
-test("text assets retain cancellation through an HTTP body", { timeout: 5000 }, async t => {
-  const closed = Promise.withResolvers();
-  const { base } = await server(t, (_, response) => heldBody(response, closed));
-  const [reading] = bodyReads(t, "/asset.txt");
-  const controller = new AbortController(), reason = new Error("cancel text asset body");
-  const rejected = assert.rejects(readTextAsset("asset.txt", base, controller.signal), error => error === reason);
-  await reading;
-  controller.abort(reason);
-  await rejected;
-  await closed.promise;
-});
-
-test("cancelling an addon body leaves no cached artifact and never loads native code", { timeout: 5000 }, async t => {
-  const directory = await cache(t), closed = Promise.withResolvers();
-  const bytes = Buffer.from("incomplete native artifact"), digest = createHash("sha256").update(bytes).digest("hex");
-  const { base } = await server(t, (request, response) => {
-    if (request.url.endsWith("manifest.json")) response.end(JSON.stringify({ [hostKey()]: { tool: { file: "tool.node", sha256: digest } } }));
-    else heldBody(response, closed, bytes.subarray(0, 2));
-  });
-  const [reading] = bodyReads(t, `/native/${hostKey()}/tool.node`);
-  const dlopen = t.mock.method(process, "dlopen", () => assert.fail("loading a cancelled addon"));
-  const controller = new AbortController(), reason = new Error("cancel addon body");
-  const rejected = assert.rejects(loadAddon("tool", { base, cache: directory, signal: controller.signal }), error => error === reason);
-  await reading;
-  controller.abort(reason);
-  await rejected;
-  await closed.promise;
-  assert.equal(dlopen.mock.callCount(), 0);
-  assert.deepEqual(await readdir(join(directory, digest)), []);
-});
 
 test("one cancelled native acquisition leaves a concurrent caller and its verified cache intact", { timeout: 5000 }, async t => {
   const directory = await cache(t);

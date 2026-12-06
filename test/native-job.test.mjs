@@ -12,6 +12,10 @@ const probe = await probeNativeJob();
 const vm = (name, run) => test(name, { skip: probe.available ? false : probe.reason }, run);
 const digest = data => createHash("sha256").update(data).digest("hex");
 
+test("native jobs refuse a hosts option before probing for a VM", async () => {
+  await assert.rejects(runNativeJob("true", [], { hosts: 1 }), /takes no hosts option/);
+});
+
 test("native frames survive fragmentation and reject invalid lengths", async () => {
   const packet = Buffer.concat([frame("1", Buffer.from([0, 255])), frame("E")]);
   assert.deepEqual(await Array.fromAsync(frames(Readable.from([...packet].map(byte => Buffer.of(byte))))),

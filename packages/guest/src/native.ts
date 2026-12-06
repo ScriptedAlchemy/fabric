@@ -15,7 +15,6 @@ interface NativeOptions {
 interface Artifact {
   file: string;
   sha256: string;
-  abi?: string;
 }
 
 type NativeResolution = { path: string; reason?: never } | { path?: never; reason: string };
@@ -25,14 +24,14 @@ function nativeEntry(value: unknown, name: string): Artifact | undefined {
   const entry = field(target, name);
   if (entry == null) return;
   if (!isRecord(entry) || typeof entry.file !== "string" || !entry.file || /[/\\\0]/.test(entry.file) ||
-      entry.file === "." || entry.file === ".." || typeof entry.sha256 !== "string" || !/^[\da-f]{64}$/.test(entry.sha256) ||
-      (entry.abi !== undefined && typeof entry.abi !== "string")) throw new TypeError(`Invalid native manifest entry for ${name}`);
-  return { file: entry.file, sha256: entry.sha256, ...(entry.abi !== undefined && { abi: entry.abi }) };
+      entry.file === "." || entry.file === ".." || typeof entry.sha256 !== "string" || !/^[\da-f]{64}$/.test(entry.sha256)) {
+    throw new TypeError(`Invalid native manifest entry for ${name}`);
+  }
+  return { file: entry.file, sha256: entry.sha256 };
 }
 
 // native/manifest.json maps "<platform>-<arch>" to artifacts built for that
 // host: { "unkernel-vz": { file, sha256 } }.
-// Node addons also record process.versions.modules.
 export const hostKey = () => `${process.platform}-${process.arch}`;
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
@@ -68,9 +67,6 @@ export async function resolveNative(name: string, { base, cache = cacheDirectory
     const entry = nativeEntry(await manifest(base, signal), name);
     signal?.throwIfAborted();
     if (!entry) return { reason: `The remote ships no ${name} for ${hostKey()}` };
-    if (entry.abi !== undefined && entry.abi !== process.versions.modules) {
-      return { reason: `${name} targets Node ABI ${entry.abi}; this host runs ${process.versions.modules}` };
-    }
     const asset = `native/${hostKey()}/${encodeURIComponent(entry.file)}`;
     const url = new URL(asset, remoteBase(base));
     if (url.protocol === "file:") {
@@ -109,20 +105,5 @@ export async function resolveNative(name: string, { base, cache = cacheDirectory
     signal?.throwIfAborted();
     throw error;
   }
-}
-
-const addons = new Map<string, unknown>();
-
-// process.dlopen loads an addon without a bundler-visible require().
-export async function loadAddon(name: string, options?: NativeOptions) {
-  const resolved = await resolveNative(name, options);
-  options?.signal?.throwIfAborted();
-  if (!resolved.path) return resolved;
-  if (!addons.has(resolved.path)) {
-    const module: { exports: unknown } = { exports: {} };
-    process.dlopen(module, resolved.path);
-    addons.set(resolved.path, module.exports);
-  }
-  return { path: resolved.path, exports: addons.get(resolved.path) };
 }
 

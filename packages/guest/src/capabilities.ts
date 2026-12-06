@@ -13,7 +13,7 @@ import { hostKey } from "./native.ts";
 
 // The engine rejects an oversized memory at compile time, so a declaration
 // measures the addressing limit without reserving any memory.
-export function sharedMemory64LimitMiB(ceilingMiB = 1 << 24) {
+export function sharedMemory64LimitMiB() {
   function accepts(mib: number) {
     const pages = mib * 16;
     const maximum = [];
@@ -33,7 +33,7 @@ export function sharedMemory64LimitMiB(ceilingMiB = 1 << 24) {
     }
   }
   if (!accepts(1)) return 0;
-  let low = 1, high = ceilingMiB;
+  let low = 1, high = 1 << 24;
   if (accepts(high)) return high;
   while (high - low > 1) {
     const middle = Math.floor((low + high) / 2);
