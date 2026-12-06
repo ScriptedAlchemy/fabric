@@ -7,6 +7,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { formatReport, runBenchmark, validateRecord, writeRecord } from "../src/index.ts";
 import { portableBenchmark } from "../src/local.ts";
+import { fleetBenchmark, formatFleetReport } from "../src/fleet.ts";
 import type { Benchmark, Fabric, Job, JobResult, Measure, Provider } from "../src/index.ts";
 
 const digest = "a".repeat(64);
@@ -259,6 +260,45 @@ test("the portable arm records Wasm only", async () => {
   assert.ok(record.runs.every(run => run.status === "passed"));
   assert.equal(record.network, "none");
   assert.deepEqual(validateRecord(record), []);
+});
+
+test("fleet measures 24 pinned and unpinned jobs with actual providers and expected digests", async () => {
+  const peer = { ...provider, name: "two" };
+  const benchmark = fleetBenchmark("one", "over fixture sockets", "fabric bench fleet --local-providers 2");
+  const fleet: Fabric = {
+    ...adapter,
+    async listProviders() { return [provider, peer]; },
+    async runFleet(jobs) {
+      assert.equal(jobs.length, 24);
+      assert.deepEqual(new Set(jobs.map(job => job.cpus)), new Set([1, 2]));
+      assert.equal(new Set(jobs.map(job => job.expectedSha256)).size, 24);
+      return jobs.map((job, index) => {
+        const provider = job.provider ?? (index % 2 ? "two" : "one");
+        return { provider, ms: index, result: result({ ...job, provider }, job.expectedSha256 + "\n") };
+      });
+    },
+  };
+  const record = await runBenchmark(benchmark, fleet, 3);
+  assert.deepEqual(record.runs.map(run => run.arm), ["one", "all", "all", "one", "one", "all"]);
+  for (const run of record.runs) {
+    assert.equal(run.status, "passed");
+    const [phase] = run.phases;
+    assert.ok(phase);
+    assert.deepEqual(new Set(phase.jobs.map(job => job.provider)), new Set(run.arm === "one" ? ["one"] : ["one", "two"]));
+  }
+  assert.match(formatFleetReport(record), /LOCAL-SOCKET MEASUREMENT/);
+  assert.deepEqual(validateRecord(record), []);
+  const wrong = await runBenchmark(benchmark, { ...fleet, async runFleet(jobs) {
+    const runs = await fleet.runFleet!(jobs);
+    return runs.map((job, index) => index === 2 ? { provider: job.provider, ms: job.ms, result: result({ ...jobs[index]!, provider: "one" }) } : job);
+  } }, 1);
+  assert.ok(wrong.runs.every(run => run.status === "failed" && /Expected job digest/.test(run.reason)));
+  const queued = await runBenchmark(benchmark, { ...fleet, async runFleet(jobs) {
+    const runs = await fleet.runFleet!(jobs);
+    return runs.map((job, index) => index === 2 ? { provider: null, ms: 2, error: "unplaced" } : job);
+  } }, 1);
+  assert.deepEqual(validateRecord(queued), []);
+  assert.ok(queued.runs.every(run => run.status === "failed" && run.reason === "unplaced"));
 });
 
 test("benchmark authors must supply a nonempty limitations tuple", () => {

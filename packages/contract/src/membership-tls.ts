@@ -30,21 +30,23 @@ export class MembershipHttpError extends Error {
   }
 }
 
-type RequestInput = Pick<RequestOptions, "method" | "headers" | "signal"> & { body?: string };
+type RequestInput = Pick<RequestOptions, "method" | "headers" | "signal"> & { body?: string; idleMs?: number };
 
-export async function pinnedRequest(target: ProviderAddress, path: string, options: RequestInput = {}, key?: IdentityKey) {
+export async function pinnedRequest(target: ProviderAddress, path: string, { idleMs, ...options }: RequestInput = {}, key?: IdentityKey) {
   const url = new URL(membershipOrigin(target.url));
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const port = Number(url.port || 443);
   const signal = options.signal ?? AbortSignal.timeout(4_000);
+  signal.throwIfAborted();
   const socket = connect({ ...key, host, port, ...(isIP(host) === 0 && { servername: host }),
     minVersion: "TLSv1.3", rejectUnauthorized: false });
   const abort = () => socket.destroy();
   signal.addEventListener("abort", abort, { once: true });
   socket.once("close", () => signal.removeEventListener("abort", abort));
   try {
-    await once(socket, "secureConnect", { signal });
+    await once(socket, "secureConnect", { signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]) });
     if (tlsPeerId(socket) !== target.id) throw new Error(`TLS identity at ${url.origin} does not match ${target.id}`);
+    if (idleMs !== undefined) socket.setTimeout(idleMs, () => socket.destroy());
     // Supply only the verified socket. The HTTP agent can never reconnect or follow redirects.
     const agent = new Agent();
     agent.createConnection = () => socket;

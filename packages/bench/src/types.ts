@@ -43,18 +43,29 @@ export interface JobResult {
   readonly imageSha256: string;
 }
 
+export interface FleetJob extends Omit<Job, "provider"> {
+  readonly provider?: string;
+  readonly expectedSha256: string;
+}
+
+export type FleetJobResult = JobTiming & { readonly provider: string | null } & (
+  | { readonly result: JobResult; readonly error?: never }
+  | { readonly error: string; readonly result?: never }
+);
+
 export type JobEvent = "boot" | "booted" | "exec" | "stop";
 
 export interface Fabric {
   /** The participating providers, with identity and load sampled on each host. */
   listProviders(): Promise<NonEmpty<Provider>>;
   runJob(job: Job, observe: (event: JobEvent) => void): Promise<JobResult>;
+  runFleet?(jobs: NonEmpty<FleetJob>): Promise<readonly FleetJobResult[]>;
 }
 
-export interface Phase {
-  readonly work: string;
-  readonly job: Job | NonEmpty<Job>;
-}
+export type Phase = { readonly work: string } & (
+  | { readonly job: Job | NonEmpty<Job>; readonly fleet?: never }
+  | { readonly fleet: NonEmpty<FleetJob>; readonly job?: never }
+);
 
 export type Measure = (phase: Phase) => Promise<{ readonly ms: number; readonly sha256: string }>;
 
@@ -76,7 +87,7 @@ interface JobTiming {
 }
 
 export interface JobRun extends JobTiming {
-  readonly provider: string;
+  readonly provider: string | null;
   readonly backend: string;
   readonly receipt?: {
     readonly backend: string;

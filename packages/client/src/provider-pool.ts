@@ -1,0 +1,204 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { parseJob } from "@fabric/contract";
+import type { GuestJob, JobEvent, JobOutcome, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
+import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
+import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
+import type { membershipClient } from "./discovery-enrollment.ts";
+import type { ProviderRegistry } from "./discovery-registry.ts";
+import { runEnrolledGuest } from "./enrolled-guest.ts";
+
+interface Reservation {
+  provider: ProviderId;
+  cpus: number;
+  memoryMiB: number;
+  accepted: boolean;
+}
+
+export interface FleetDiagnostic {
+  readonly provider?: ProviderId;
+  readonly name: string;
+  readonly state: string;
+  readonly why: string;
+}
+
+export interface ScheduledJob {
+  readonly index: number;
+  readonly provider?: { readonly id: ProviderId; readonly name: string };
+  readonly outcome: JobOutcome | { readonly status: "queued"; readonly reason: readonly FleetDiagnostic[] };
+  readonly refusals: readonly FleetDiagnostic[];
+  readonly elapsedMs?: number;
+}
+
+interface ScheduleOptions {
+  /** Queue budget in milliseconds. Once dispatched, the provider controls the job's run deadline. */
+  deadlineMs?: number;
+  signal?: AbortSignal;
+  providers?: ReadonlySet<ProviderId>;
+  onEvent?: (index: number, event: JobEvent) => void;
+}
+
+const ready = (view: ProviderView): view is ReadyProviderView => view.state === "ready";
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+const identity = ({ capabilities: { id, name } }: ReadyProviderView) => ({ id, name });
+const defaultMemory = (maximum: number) => Math.min(2048, maximum);
+
+function fit(job: GuestJob, view: ReadyProviderView, offer: Offer) {
+  const { capabilities } = view;
+  const cpus = job.cpus ?? 1;
+  const memoryMiB = job.memoryMiB ?? defaultMemory(capabilities.limits.maxGuestMemoryMiB);
+  const backends = capabilities.backends.filter(backend => backend.kind !== "process");
+  if (!backends.some(backend => job.backend === undefined || job.backend === backend.kind)) {
+    return { why: `No ${job.backend ?? "guest"} backend` };
+  }
+  if (memoryMiB > capabilities.limits.maxGuestMemoryMiB) return { why: `Admits up to ${capabilities.limits.maxGuestMemoryMiB} MiB per guest` };
+  if (cpus > capabilities.limits.cores) return { why: `Admits up to ${capabilities.limits.cores} vCPUs per guest` };
+  if (offer.freeSlots < 1 || cpus > offer.freeCores || memoryMiB > offer.freeMemoryMiB) {
+    return { why: `${Math.max(0, offer.freeSlots)} free slots, ${Math.max(0, offer.freeCores)} free cores, ${Math.max(0, offer.freeMemoryMiB)} MiB free` };
+  }
+  return { cpus, memoryMiB };
+}
+
+export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderView[],
+  reserved: readonly Pick<Reservation, "provider" | "cpus" | "memoryMiB">[] = [], excluded: ReadonlySet<ProviderId> = new Set()) {
+  return providers.flatMap(view => {
+    const { id } = view.capabilities;
+    if (excluded.has(id) || (job.where.kind === "provider" && job.where.id !== id) || job.where.kind === "here") return [];
+    const offer = reserved.filter(reservation => reservation.provider === id).reduce((offer, job) => ({ ...offer,
+      freeSlots: offer.freeSlots - 1, freeCores: offer.freeCores - job.cpus, freeMemoryMiB: offer.freeMemoryMiB - job.memoryMiB,
+    }), view.offer);
+    const resources = fit(job, view, offer);
+    return resources.why === undefined ? [{ view, offer, ...resources }] : [];
+  }).sort((a, b) => b.offer.freeSlots - a.offer.freeSlots || b.offer.freeCores - a.offer.freeCores ||
+    b.offer.freeMemoryMiB - a.offer.freeMemoryMiB || a.view.capabilities.id.localeCompare(b.view.capabilities.id))[0];
+}
+
+export class EnrolledProviderPool {
+  readonly registry: ProviderRegistry;
+  readonly #client: ReturnType<typeof membershipClient>;
+
+  constructor(registry: ProviderRegistry, client: ReturnType<typeof membershipClient>) {
+    this.registry = registry;
+    this.#client = client;
+  }
+
+  async sampleHost(id: ProviderId) {
+    const target = this.registry.target(id);
+    if (!target) throw new Error(`Provider ${id} is no longer ready`);
+    const grant = await this.#client.grant(id, "discovery");
+    const response = await pinnedRequest(target, "/v1/membership/host", { headers: { authorization: `Bearer ${grant}` } });
+    return membershipReply(response, membershipWire.hostSample, membershipBodyLimit);
+  }
+
+  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, onEvent }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
+    if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 2_147_483_647) throw new RangeError("Invalid fleet queue deadline");
+    const pending = new Map(jobs.map((job, index) => {
+      const parsed = parseJob(job);
+      if (!parsed.ok) throw new TypeError(`Job ${index + 1} ${parsed.error.path}: ${parsed.error.message}`);
+      const value = parsed.value;
+      if (value.isolation !== "guest" || value.where.kind === "here" || value.mounts?.length || (value.memoryMiB ?? 64) < 64) {
+        throw new TypeError(`Job ${index + 1} needs fleet guest placement, at least 64 MiB of RAM and no mounts`);
+      }
+      return [index, { index, job: value, refusals: new Map<string, FleetDiagnostic>(), retryAt: new Map<ProviderId, number>() }];
+    }));
+    type Queued = NonNullable<ReturnType<typeof pending.get>>;
+    const results: ScheduledJob[] = [];
+    const active = new Map<Reservation, Promise<void>>();
+    const deadline = new AbortController();
+    const stopQueue = signal ? AbortSignal.any([deadline.signal, signal]) : deadline.signal;
+    const stopRun = signal ?? new AbortController().signal;
+    const timer = setTimeout(() => deadline.abort(), deadlineMs);
+    let probeFailure: string | undefined;
+    const allowed = (id: ProviderId) => !providers || providers.has(id);
+    const views = () => this.registry.list().filter(view => allowed(view.state === "unreachable" ? view.id : view.capabilities.id));
+
+    async function wait<T>(task: Promise<T>, stop: AbortSignal): Promise<T | undefined> {
+      if (stop.aborted) return;
+      const cancelled = Promise.withResolvers<undefined>();
+      const abort = () => cancelled.resolve(undefined);
+      stop.addEventListener("abort", abort, { once: true });
+      try { return await Promise.race([task, cancelled.promise]); }
+      finally { stop.removeEventListener("abort", abort); }
+    }
+
+    const dispatch = async (work: Queued, provider: ReturnType<typeof identity>, reserved: Reservation) => {
+      const started = performance.now();
+      const retry = (state: string, why: string) => {
+        work.refusals.set(JSON.stringify([provider.id, state, why]), { provider: provider.id, name: provider.name, state, why });
+        work.retryAt.set(provider.id, performance.now() + 500);
+        pending.set(work.index, work);
+      };
+      let target, grant;
+      try {
+        target = this.registry.target(provider.id);
+        if (!target) throw new Error("Provider is no longer ready");
+        grant = await wait(this.#client.grant(provider.id, "guest-jobs"), stopQueue);
+        if (!grant || stopQueue.aborted) { pending.set(work.index, work); return; }
+        if (this.registry.target(provider.id)?.url !== target.url) throw new Error("Provider address changed before dispatch");
+      } catch (error) {
+        retry("pre-dispatch", message(error));
+        return;
+      }
+      const outcome = await runEnrolledGuest(target, grant, { ...work.job, cpus: reserved.cpus, memoryMiB: reserved.memoryMiB }, stopRun, event => {
+        if (event.type === "accepted") reserved.accepted = true;
+        try { onEvent?.(work.index, event); } catch { /* Observers do not control admission. */ }
+      });
+      if (outcome.status === "refused") {
+        const why = outcome.reason.kind === "no-fit" ? outcome.reason.providers.map(entry => entry.why).join("; ") : outcome.reason.kind;
+        retry("refused", why);
+        return;
+      }
+      results[work.index] = { index: work.index, provider, outcome, refusals: [...work.refusals.values()], elapsedMs: performance.now() - started };
+    };
+
+    try {
+      while (pending.size || active.size) {
+        if (signal?.aborted) break;
+        if (pending.size && !stopQueue.aborted) {
+          const observed = new Set([...active.keys()].filter(job => job.accepted));
+          const refreshed = await wait(this.registry.refresh().then(() => true, error => {
+            probeFailure = message(error);
+            return false;
+          }), stopQueue);
+          if (refreshed) {
+            probeFailure = undefined;
+            const offers = views().filter(ready);
+            const reservations = [...active.keys()].filter(job => !observed.has(job));
+            for (const [index, work] of [...pending].sort(([a], [b]) => a - b)) {
+              if (stopQueue.aborted) break;
+              const now = performance.now();
+              const coolingDown = new Set([...work.retryAt].filter(([, until]) => until > now).map(([id]) => id));
+              const placement = placeFleetJob(work.job, offers, reservations, coolingDown);
+              if (!placement) continue;
+              const { view, cpus, memoryMiB } = placement;
+              const provider = identity(view);
+              const reservation = { provider: provider.id, cpus, memoryMiB, accepted: false };
+              pending.delete(index);
+              reservations.push(reservation);
+              active.set(reservation, dispatch(work, provider, reservation).finally(() => { active.delete(reservation); }));
+            }
+          }
+        }
+        if (stopQueue.aborted) break;
+        if (pending.size || active.size) await wait(Promise.race([...active.values(), ...(pending.size ? [delay(250)] : [])]), stopQueue);
+      }
+      await Promise.all(active.values());
+      signal?.throwIfAborted();
+    } finally {
+      clearTimeout(timer);
+    }
+    for (const work of pending.values()) {
+      const reason = views().map(view => view.state === "ready"
+        ? { provider: view.capabilities.id, name: view.capabilities.name, state: view.state,
+          why: work.job.where.kind === "provider" && work.job.where.id !== view.capabilities.id
+            ? "Job is pinned to another provider" : fit(work.job, view, view.offer).why ?? "Queue deadline elapsed before admission" }
+        : { provider: view.state === "unreachable" ? view.id : view.capabilities.id,
+          name: view.state === "unreachable" ? view.name : view.capabilities.name, state: view.state,
+          why: view.state === "unreachable" ? view.why : view.state === "incompatible"
+            ? `Incompatible ${view.capability} versions (${view.reason.theirs.join(", ")})` : "Provider code is untrusted" });
+      const diagnostics: FleetDiagnostic[] = [...reason];
+      if (probeFailure || !reason.length) diagnostics.push({ name: "fabric", state: "unreachable", why: probeFailure ?? "No eligible providers discovered" });
+      results[work.index] = { index: work.index, outcome: { status: "queued", reason: diagnostics }, refusals: [...work.refusals.values()] };
+    }
+    return results;
+  }
+}

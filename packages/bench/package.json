@@ -7,7 +7,7 @@
   "exports": {
     ".": {
       "types": "./dist/src/index.d.ts",
-      "import": "./dist/src/index.js"
+      "import": "./src/index.ts"
     },
     "./browser": {
       "types": "./dist/src/browser-cli.d.ts",
@@ -16,6 +16,10 @@
     "./cli": {
       "types": "./dist/src/cli.d.ts",
       "import": "./src/cli.ts"
+    },
+    "./fleet": {
+      "types": "./dist/src/fleet.d.ts",
+      "import": "./src/fleet.ts"
     },
     "./mount": {
       "types": "./dist/src/mount-cli.d.ts",

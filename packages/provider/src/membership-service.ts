@@ -32,12 +32,13 @@ interface MembershipOptions {
   readonly address: () => ProviderAddress;
   readonly capabilities: () => ProviderCapabilities;
   readonly offer: () => Offer;
+  readonly hostSample?: () => Promise<ReturnType<typeof membershipWire.hostSample>>;
   readonly authority: MemberStore | undefined;
   readonly localScopes?: LocalMemberScopes;
   readonly verify: (token: string, scope: GrantScope) => ProviderId | Promise<ProviderId>;
 }
 
-export function computeMembership({ id, address, capabilities, offer, authority, localScopes, verify }: MembershipOptions): ComputeMembership {
+export function computeMembership({ id, address, capabilities, offer, hostSample, authority, localScopes, verify }: MembershipOptions): ComputeMembership {
   return {
     origin() { return address().url; },
     async authorize(request, scope) {
@@ -65,6 +66,9 @@ export function computeMembership({ id, address, capabilities, offer, authority,
       if (method === "GET" && path === "/v1/membership/view") {
         await verify(bearer(request), "discovery");
         result = { capabilities: capabilities(), offer: offer() };
+      } else if (method === "GET" && path === "/v1/membership/host" && hostSample) {
+        await verify(bearer(request), "discovery");
+        result = await hostSample();
       } else if (!authority || !path.startsWith("/v1/membership/")) {
         return false;
       } else if (method === "POST" && path === "/v1/membership/join") {

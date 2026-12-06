@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomUUID, X509Certificate, createHash } from "node:crypto";
-import { once } from "node:events";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { EventEmitter, once } from "node:events";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { membershipWire } from "@fabric/contract/membership";
 import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
+import { EnrolledProviderPool, placeFleetJob } from "@fabric/client/provider-pool";
 import { computeMembership } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { providerIdentity } from "@fabric/provider/provider-identity";
@@ -29,24 +34,33 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
   const { id } = key;
   let address;
   const hash = "a".repeat(64);
+  const guestBackend = { kind: "wasm", cost: "emulated", wasmKernel: hash, jit: false };
+  const runs = [];
+  const gate = new EventEmitter();
   const membership = computeMembership({ id, authority, localScopes, verify, address: () => address,
+    hostSample: async () => ({ identity: { id: hash, platform: process.platform, architecture: process.arch,
+      hardwareModel: "fixture", cores: 1 }, loadAverage: [0, 0, 0] }),
     offer: () => ({ provider: id, freeCores: 1, freeSlots: 1, freeMemoryMiB: 64, at: Date.now() }),
     capabilities: () => ({
       schema: 1, id, name, platform: process.platform, workspaces: Object.keys(workspaces),
       release: { name: `fabric_${hash}`, publisher: id, version: "0.0.0", artifactManifest: hash },
-      contracts: { "fabric.run": [1] }, backends: [{ kind: "process", cost: "host-user", user: "fixture" }],
+      contracts: { "fabric.run": [1] }, backends: [guestBackend, { kind: "process", cost: "host-user", user: "fixture" }],
       unavailable: [], limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 64, maxSeconds: 10 },
     }),
   });
-  const server = await createWorkspaceServer({ membership, providerId: id, name, workspaces, cpus: 1,
+  const server = await createWorkspaceServer({ membership, providerId: id, name, workspaces, cpus: 1, guestBackend,
     tls: { cert: key.cert, key: key.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
-    async startGuest({ command }, { signal, onEvent }) {
-      assert.ok(["fixture", "wait"].includes(command));
+    async startGuest({ command, args }, { signal, onEvent }) {
+      assert.ok(["fixture", "wait", "hold", "/bin/sh"].includes(command));
+      if (command === "/bin/sh") assert.deepEqual(args, ["-c", "echo fixture"]);
+      runs.push(command);
       if (command === "wait") {
         onEvent({ type: "booted" });
         await delay(5_000, undefined, { signal });
       }
-      return { exitCode: 0, stdout: "guest fixture" };
+      if (command === "hold") await once(gate, "release", { signal });
+      return { exitCode: args[0] === "fail" ? 7 : 0, stdout: "guest fixture", placement: { mode: "local", guest: { onlineCpus: 1, online: "0", linuxMemTotalMiB: 48 } },
+        timing: { bootMs: 1, execMs: 2, stopMs: 3 } };
     },
   });
   const close = async () => {
@@ -58,7 +72,7 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   address = { id, url: `https://127.0.0.1:${server.address().port}` };
-  return { address, server, close };
+  return { address, server, close, runs, release: () => gate.emit("release") };
 }
 
 async function enrollment(t) {
@@ -141,6 +155,9 @@ test("real job handlers enforce grant scope, audience and ownership and deny rev
   await outcome(await request(seed.address, "/v1/runs", peerGuest, "POST", { command: "fixture" }), 401);
   await outcome(await request(seed.address, "/v1/runs", beta.access.access.credential, "POST", { command: "fixture" }), 401);
   assert.match(await outcome(await request(gamma.peer.address, "/v1/runs", peerGuest, "POST", { command: "fixture" }), 200), /guest fixture/);
+  const guestPath = `/v1/guest-jobs/${seed.address.id}/${randomUUID()}`;
+  assert.match(await outcome(await request(seed.address, guestPath, workspace, "POST", { isolation: "guest", where: { kind: "any" }, command: "fixture" }), 401), /"status":"refused"/);
+  assert.match(await outcome(await request(seed.address, guestPath, guest, "POST", workspaceJob), 400), /"status":"refused"/);
 
   const active = await request(seed.address, "/v1/runs", guest, "POST", { command: "wait" });
   const [jobId] = seed.server.active.keys();
@@ -270,4 +287,165 @@ test("membership documents reject duplicate keys, malformed bytes, unknown field
   assert.throws(() => membershipWire.address(Buffer.from([0xff])));
   assert.throws(() => membershipWire.inviteRequest(text({ scopes: ["guest-jobs", "admin"] })), /scope/);
   assert.throws(() => membershipWire.inviteRequest(text({ scopes: ["guest-jobs", "guest-jobs"] })), /scopes/);
+});
+
+test("a fleet host sample needs an audience-bound discovery grant and carries a distinct host identity field", async t => {
+  const { seed, reader, member } = await enrollment(t);
+  const beta = await member("beta", ["guest-jobs"]);
+  const grant = await reader.grant(seed.address.id, "discovery");
+  await outcome(await request(beta.peer.address, "/v1/membership/host", grant), 401);
+  const batch = pool(reader);
+  await batch.registry.refresh();
+  const seedHost = await batch.sampleHost(seed.address.id);
+  const betaHost = await batch.sampleHost(beta.key.id);
+  assert.notEqual(seed.address.id, beta.key.id);
+  assert.deepEqual(seedHost, betaHost);
+  assert.equal(seedHost.identity.id, "a".repeat(64));
+});
+
+const guest = (command = "fixture", provider, resources = {}) => ({ isolation: "guest", command,
+  where: provider ? { kind: "provider", id: provider } : { kind: "any" }, ...resources });
+
+function pool(reader) {
+  return new EnrolledProviderPool(new ProviderRegistry({ client: reader }), reader);
+}
+
+test("fleet placement uses slots, cores, aggregate memory, per-guest limits and pinning", () => {
+  const make = (id, freeSlots, freeCores, freeMemoryMiB, maxGuestMemoryMiB = 2048) => ({ state: "ready",
+    capabilities: { id, limits: { cores: 16, maxGuestMemoryMiB }, backends: [{ kind: "wasm" }] },
+    offer: { provider: id, freeSlots, freeCores, freeMemoryMiB } });
+  const large = make("large", 3, 8, 2048);
+  const small = make("small", 2, 4, 256, 128);
+  const views = [small, large, make("cores", 9, 1, 8192), make("memory", 9, 18, 63), make("slots", 0, 16, 8192)];
+  const job = guest("fixture", undefined, { cpus: 2, memoryMiB: 128 });
+  assert.equal(placeFleetJob(job, views).view, large);
+  assert.equal(placeFleetJob(job, views, [{ provider: "large", cpus: 7, memoryMiB: 256 }]).view, small);
+  assert.equal(placeFleetJob(guest("fixture", "small", { memoryMiB: 256 }), views), undefined);
+  assert.equal(placeFleetJob(guest("fixture", "large"), views).view, large);
+  assert.equal(placeFleetJob({ ...job, backend: "native-vm" }, views), undefined);
+});
+
+test("fleet dispatches queued work to a provider that joins mid-run and records admission refusal", { timeout: 10_000 }, async t => {
+  const { seed, reader, member } = await enrollment(t);
+  const [occupied, refused, joinedWork] = Array.from({ length: 3 }, () => Promise.withResolvers());
+  let attempts = 0;
+  seed.server.on("request", request => {
+    if (request.method === "POST" && request.url.startsWith("/v1/guest-jobs/")) {
+      if (++attempts === 2) refused.resolve();
+    }
+  });
+  const batch = pool(reader).schedule([guest("hold", seed.address.id), guest()], { deadlineMs: 5_000, onEvent(index, event) {
+    if (event.type !== "accepted") return;
+    if (index === 0) occupied.resolve();
+    else joinedWork.resolve();
+  } });
+  await occupied.promise;
+  await refused.promise;
+  const beta = await member("beta", ["guest-jobs"]);
+  await joinedWork.promise;
+  assert.deepEqual(seed.runs, ["hold"]);
+  seed.release();
+  const results = await batch;
+  assert.deepEqual(results.map(job => [job.index, job.provider.name, job.outcome.status]), [[0, "seed", "done"], [1, "beta", "done"]]);
+  assert.equal(results[1].outcome.receipt.provider.id, beta.key.id);
+  assert.equal(results[1].outcome.receipt.backend.kind, "wasm");
+  assert.ok(results[1].refusals.some(item => item.state === "refused" && item.provider === seed.address.id && /at a time/.test(item.why)));
+  assert.deepEqual(beta.peer.runs, ["fixture"]);
+});
+
+for (const accepted of [false, true]) {
+  test(`fleet reports ${accepted ? "lost" : "unknown"} when a provider leaves and does not replay the job`, { timeout: 10_000 }, async t => {
+    const { seed, reader, member } = await enrollment(t);
+    const beta = await member("beta", ["guest-jobs"]);
+    const target = beta.key.id;
+    let socket;
+    let attempts = 0;
+    const departing = Promise.withResolvers();
+    beta.peer.server.on("request", request => {
+      if (request.method !== "POST" || !request.url.startsWith("/v1/guest-jobs/")) return;
+      attempts++;
+      socket = request.socket;
+      if (!accepted) departing.resolve();
+    });
+    const batch = pool(reader).schedule([guest("hold", target), guest("fixture", seed.address.id), guest("fixture", seed.address.id)], {
+      deadlineMs: 4_000, onEvent(index, event) {
+        if (accepted && index === 0 && event.type === "accepted") departing.resolve();
+      },
+    });
+    await departing.promise;
+    socket.destroy();
+    await beta.peer.close();
+    const results = await batch;
+    assert.deepEqual(results.map(job => [job.index, job.outcome.status]), [[0, accepted ? "lost" : "unknown"], [1, "done"], [2, "done"]]);
+    assert.equal(results[0].outcome.provider, target);
+    assert.equal(attempts, 1);
+    assert.deepEqual(seed.runs, ["fixture", "fixture"]);
+    assert.deepEqual(beta.peer.runs, accepted ? ["hold"] : []);
+  });
+}
+
+test("fleet queue deadline identifies only unplaced work and includes refusal and probe reasons", { timeout: 10_000 }, async t => {
+  const { seed, reader, member } = await enrollment(t);
+  const beta = await member("beta", ["guest-jobs"]);
+  const fleet = pool(reader);
+  await fleet.registry.refresh();
+  await beta.peer.close();
+  const results = await fleet.schedule([guest(), guest("fixture", seed.address.id, { memoryMiB: 4096 }), guest("fixture", beta.key.id)],
+    { deadlineMs: 750 });
+  assert.deepEqual(results.map(job => [job.index, job.outcome.status]), [[0, "done"], [1, "queued"], [2, "queued"]]);
+  assert.ok(results[1].outcome.reason.some(item => item.name === "seed" && /64 MiB per guest/.test(item.why)));
+  assert.ok(results[2].outcome.reason.some(item => item.name === "beta" && item.state === "unreachable" && item.why));
+  assert.deepEqual(seed.runs, ["fixture"]);
+});
+
+test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { timeout: 10_000 }, async t => {
+  const { dir, seed, authority } = await enrollment(t);
+  const socket = createServer((request, response) => {
+    assert.equal(request.url, "/");
+    response.end(JSON.stringify({ origin: seed.address.url, enrollment: { schema: 1, fabricName: "fixture", seed: seed.address, access: authority.self } }));
+  });
+  socket.listen(join(dir, "control.sock"));
+  await once(socket, "listening");
+  t.after(() => socket[Symbol.asyncDispose]());
+  const fabric = fileURLToPath(new URL("../node_modules/.bin/fabric", import.meta.url));
+  const execute = promisify(execFile);
+  const call = (...args) => execute(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: dir } })
+    .then(result => ({ code: 0, ...result }), error => {
+      if (typeof error.code !== "number") throw error;
+      return { code: error.code, stdout: error.stdout, stderr: error.stderr };
+    });
+  const path = join(dir, "jobs");
+  await writeFile(path, '# both formats\necho fixture\n{"command":"fixture","args":["fail"],"cwd":"/","env":{"CHECK":"1"},"cpus":1,"memoryMiB":64}\n{"command":"fixture","cpus":99}\n');
+  const batch = await call("batch", path, "--deadline", "500ms", "--json");
+  assert.equal(batch.code, 1, batch.stderr);
+  assert.equal(batch.stderr, "");
+  const [ok, failed, queued, summary] = batch.stdout.trim().split("\n").map(JSON.parse);
+  assert.deepEqual([ok.index, failed.index, queued.index], [0, 1, 2]);
+  assert.equal(ok.outcome.receipt.backend.kind, "wasm");
+  assert.equal(ok.outcome.receipt.provider.id, seed.address.id);
+  assert.equal(failed.outcome.exitCode, 7);
+  assert.equal(queued.outcome.status, "queued");
+  assert.deepEqual({ ...summary, elapsedMs: 0 }, { type: "summary", done: 1, failed: 1, queued: [2], deadlineMs: 500, elapsedMs: 0 });
+  assert.deepEqual(seed.runs, ["/bin/sh", "fixture"]);
+
+  await writeFile(path, 'echo fixture\n{"command":"fixture"}\n');
+  const successful = await call("batch", path);
+  assert.equal(successful.code, 0, successful.stderr);
+  assert.match(successful.stdout, /#1 exit 0 · seed · wasm.*receipt/);
+  assert.match(successful.stdout, /2 done, 0 failed, 0 queued/);
+
+  const run = await call("run", "--preset", "fleet", "--", "fixture", "fail");
+  assert.equal(run.code, 7, run.stderr);
+  assert.equal(run.stdout, "guest fixture");
+  assert.match(run.stderr, /^fabric: receipt /);
+  const receipt = JSON.parse(run.stderr.slice("fabric: receipt ".length));
+  assert.equal(receipt.provider.id, seed.address.id);
+  assert.equal(receipt.backend.kind, "wasm");
+
+  const previous = [...seed.runs];
+  await writeFile(path, 'echo fixture\n{"command":"fixture","command":"duplicate"}\n');
+  const malformed = await call("batch", path);
+  assert.equal(malformed.code, 2);
+  assert.match(malformed.stderr, /Batch line 2/);
+  assert.deepEqual(seed.runs, previous);
 });

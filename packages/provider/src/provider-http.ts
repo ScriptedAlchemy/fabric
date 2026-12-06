@@ -9,8 +9,8 @@ import { TLSSocket } from "node:tls";
 import type { JobScope } from "@fabric/contract/membership";
 import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
-import { parseJobId, parseJobJson, parseProviderId } from "@fabric/contract";
-import type { JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
+import { captureOutput, parseJobId, parseJobJson, parseProviderId, parseReceipt } from "@fabric/contract";
+import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
 import { checkHostCount } from "@fabric/guest/job-options";
 import type { Job, JobContext, JobError, JobEvent, JobOutcome, PlacementDecision, ProviderCapabilities, ProviderLimits } from "./contract-pending.ts";
 import { field, isRecord, parseLegacyJson } from "./wire.ts";
@@ -43,6 +43,7 @@ export type ComputeServerOptions = ComputeAccess & {
   host?: { name?: string; platform?: string; cores?: number; kernel?: { digest: string | null; cpuLimit: number | undefined }; hardwareModel?: string | undefined };
   origin?: string | undefined;
   workspaceStream?: WorkspaceStream;
+  guestBackend?: GuestReceipt["backend"];
 }
 
 const jobFields = ["cpus", "memoryMiB", "input", "env", "cwd", "user"];
@@ -133,7 +134,7 @@ export function validateJob(body: unknown, limits: Pick<ProviderLimits, "maxMemo
 const failure = (status: number, name: string, message: string) => new RequestError(status, { name, message });
 
 export function createComputeServer({ token, membership, startJob, capabilities, limits, allowOrigins = [], tls, log = () => {},
-  host = {}, origin, workspaceStream }: ComputeServerOptions) {
+  host = {}, origin, workspaceStream, guestBackend }: ComputeServerOptions) {
   if (membership ? !tls || token !== undefined : typeof token !== "string" || token.length < 16) {
     throw new TypeError("An enrolled provider needs TLS. A legacy provider needs a bearer token of at least 16 characters");
   }
@@ -200,11 +201,15 @@ export function createComputeServer({ token, membership, startJob, capabilities,
         hardwareModel: host.hardwareModel, cores: host.cores ?? config.hostCores ?? usableCores,
         freeCores: freeCores(), maxGuestMemoryMiB: config.maxMemoryMiB, kernel, active: active.size });
     }
-    const typedPath = /^\/v1\/jobs\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
-    const typedId = typedPath && parseJobId(typedPath[2]);
-    const workspace = workspaceStream && identity?.ok && typedId && typedId.ok &&
-      typedPath?.[1] === identity.value ? { id: typedId.value, provider: identity.value, prepare: workspaceStream.prepare } : undefined;
-    const cancellationId = workspace?.id ?? /^\/v1\/runs\/([\da-f-]{36})$/i.exec(pathname)?.[1];
+    const typedPath = /^\/v1\/(jobs|guest-jobs)\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
+    const typedId = typedPath && parseJobId(typedPath[3]);
+    const target = identity?.ok && typedId && typedId.ok && typedPath?.[2] === identity.value
+      ? { id: typedId.value, provider: identity.value } : undefined;
+    const workspace = target && typedPath?.[1] === "jobs" && workspaceStream
+      ? { ...target, prepare: workspaceStream.prepare } : undefined;
+    const guest = target && typedPath?.[1] === "guest-jobs" && membership && guestBackend
+      ? { ...target, backend: guestBackend } : undefined;
+    const cancellationId = workspace?.id ?? guest?.id ?? /^\/v1\/runs\/([\da-f-]{36})$/i.exec(pathname)?.[1];
     const scope: JobScope = workspace ? "workspace-commands" : "guest-jobs";
     if (request.method === "DELETE" && cancellationId) {
       const job = active.get(cancellationId);
@@ -220,33 +225,70 @@ export function createComputeServer({ token, membership, startJob, capabilities,
       response.writeHead(204).end();
       return;
     }
-    if (request.method !== "POST" || (!workspace && pathname !== "/v1/runs")) {
-      return reply(response, 404, { error: { name: "NotFound", message: `${request.method} ${pathname} is not an endpoint` } });
+    if (request.method !== "POST" || (!workspace && !guest && pathname !== "/v1/runs")) {
+      throw failure(404, "NotFound", `${request.method} ${pathname} is not an endpoint`);
     }
 
     if (membership) await membership.authorize(request, scope);
     const body = await readBody(request);
     let run: { id?: JobId; cpus: number | undefined; timeoutMs?: number;
       execute(cpus: number, context: JobContext, send: SendJobEvent): Promise<JobEvent | ContractOutcome> };
-    if (workspace) {
+    if (workspace || guest) {
       let source;
       try { source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body); }
       catch { throw bad("Expected UTF-8 JSON"); }
       const parsed = parseJobJson(source);
       if (!parsed.ok) throw bad(`${parsed.error.path}: ${parsed.error.message}`);
       const job = parsed.value;
-      if (job.isolation !== "process") throw bad("This endpoint supports workspace process jobs");
       if (job.cpus !== undefined && job.cpus > usableCores) throw bad(`cpus must be 1 to ${usableCores}, or omitted for every available core`);
-      const execute = await workspace.prepare(job, workspace.id, workspace.provider);
-      run = { id: workspace.id, cpus: job.cpus,
+      run = { id: (workspace ?? guest)!.id, cpus: job.cpus,
         ...(job.timeoutMs !== undefined && { timeoutMs: job.timeoutMs }),
-        async execute(cpus, { signal }, send) {
+        execute: workspace ? await prepareWorkspace() : prepareGuest() };
+
+      async function prepareWorkspace(): Promise<typeof run.execute> {
+        if (!workspace || job.isolation !== "process") throw bad("This endpoint supports workspace process jobs");
+        const execute = await workspace.prepare(job, workspace.id, workspace.provider);
+        return async (cpus, { signal }, send) => {
           const started = Date.now();
           log(`job ${workspace.id} admitted: ${job.command} cpus=${cpus}`);
           const outcome = await execute(signal, send);
           log(`job ${workspace.id} finished in ${Date.now() - started} ms, status ${outcome.status}`);
           return outcome;
-        } };
+        };
+      }
+
+      function prepareGuest(): typeof run.execute {
+        if (!guest || job.isolation !== "guest") throw bad("This endpoint supports guest jobs");
+        if (job.where.kind === "here" || (job.where.kind === "provider" && job.where.id !== guest.provider)) {
+          throw bad("Guest placement does not match the receiving provider");
+        }
+        if (job.backend && job.backend !== guest.backend.kind) throw bad(`This provider runs ${guest.backend.kind} guests`);
+        if (job.mounts?.length) throw bad("This provider does not mount exports for guest jobs");
+        const request = validateJob({ command: job.command, args: job.args, cpus: job.cpus, memoryMiB: job.memoryMiB,
+          env: job.env, input: job.input, cwd: job.cwd, user: job.user }, { ...config, maxCpus: usableCores });
+        return async (cpus, context, send) => {
+          send({ type: "accepted", job: guest.id, provider: guest.provider });
+          const result = await startJob({ ...request, cpus }, { ...context, onEvent: event => {
+            if (event.type === "booted") send({ type: "booted", backend: guest.backend });
+          } });
+          const observed = result.placement?.guest;
+          const receipt = parseReceipt({ kind: "guest", job: guest.id, provider: { id: guest.provider, name: hostName },
+            backend: guest.backend, placement: { onlineCpus: observed?.onlineCpus, cpuList: observed?.online,
+              memoryMiB: observed?.linuxMemTotalMiB }, timings: { queuedMs: 0, bootMs: result.timing?.bootMs,
+              execMs: result.timing?.execMs, stopMs: result.timing?.stopMs },
+            decided: { provider: job.where.kind === "provider" ? "pinned" : "first-fit", backend: job.backend ? "pinned" : "provider-rule" } });
+          if (!receipt.ok) throw Error(`Invalid guest receipt at ${receipt.error.path}. ${receipt.error.message}`);
+          const output = captureOutput();
+          output.append("stdout", result.stdout ?? "");
+          output.append("stderr", result.stderr ?? "");
+          send({ type: "stopped" });
+          if (context.signal.aborted || result.signal != null) {
+            return { status: "killed", signal: String(result.signal ?? context.signal.reason.name), receipt: receipt.value, ...output.finish() };
+          }
+          if (result.exitCode === null) throw Error("The guest did not report an exit status");
+          return { status: "done", exitCode: result.exitCode, receipt: receipt.value, ...output.finish() };
+        };
+      }
     } else {
       const job = validateJob(parseJson(body), { ...config, maxCpus: usableCores });
       run = { cpus: job.cpus, async execute(cpus, context) {
@@ -302,12 +344,14 @@ export function createComputeServer({ token, membership, startJob, capabilities,
       response.setHeader("content-type", "application/x-ndjson");
       response.setHeader("cache-control", "no-store");
       response.setHeader("x-content-type-options", "nosniff");
-      if (!workspace) heartbeat = setInterval(() => send({ type: "heartbeat" }), config.heartbeatMs ?? 15_000);
+      if (guest) heartbeat = setInterval(() => { if (!response.destroyed) response.write("\n"); }, config.heartbeatMs ?? 15_000);
+      else if (!workspace) heartbeat = setInterval(() => send({ type: "heartbeat" }), config.heartbeatMs ?? 15_000);
       outcome = await run.execute(cpus, { id, signal, onEvent: send }, send);
     } catch (error) {
       if (!response.headersSent) throw error;
       if (workspace) { response.destroy(); return; }
-      outcome = { type: "error", error: serialize(error) };
+      outcome = guest ? { status: "lost", provider: guest.provider, reason: serialize(error).message || "The guest run failed" }
+        : { type: "error", error: serialize(error) };
       log(`job ${id} failed after ${Date.now() - started} ms: ${field(error, "name")}: ${field(error, "message")}`);
     } finally {
       clearTimeout(timer);
@@ -321,8 +365,12 @@ export function createComputeServer({ token, membership, startJob, capabilities,
   const listener = (request: IncomingMessage, response: ServerResponse) => handle(request, response).catch(error => {
     if (response.destroyed) return;
     if (response.headersSent) { response.end(); return; }
-    reply(response, error instanceof RequestError || error instanceof MembershipError ? error.status : 500,
-      { error: error instanceof RequestError ? error.error : serialize(error) });
+    const rejection = error instanceof RequestError || error instanceof MembershipError;
+    if (rejection && request.url?.startsWith("/v1/guest-jobs/")) {
+      reply(response, error.status, { status: "refused", reason: { kind: "no-fit", providers: [
+        { name: hostName, state: "ready", why: error.message },
+      ] } });
+    } else reply(response, rejection ? error.status : 500, { error: error instanceof RequestError ? error.error : serialize(error) });
   });
   const server = tls ? createHttpsServer(tls, listener) : createHttpServer(listener);
   const cancelJobs = () => {

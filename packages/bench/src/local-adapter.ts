@@ -55,10 +55,14 @@ export async function readLocalMachineIdentity(): Promise<MachineIdentity> {
   throw new Error(`Cannot read hardware identity for ${host.platform}`);
 }
 
-export async function sampleLocalHostLoad(): Promise<HostLoad> {
+export function localLoadAverage() {
   const [one, five, fifteen] = loadavg();
   if (one === undefined || five === undefined || fifteen === undefined) throw new Error("Missing host load averages");
-  const loadAverage = [one, five, fifteen] as const;
+  return [one, five, fifteen] as const;
+}
+
+export async function sampleLocalHostLoad(): Promise<HostLoad> {
+  const loadAverage = localLoadAverage();
   const sample = await execute("ps", ["-A", "-o", "pid=", "-o", "pcpu=", "-o", "comm="], {
     timeout: 1000, env: { ...process.env, LC_ALL: "C" },
   }).catch(() => undefined);

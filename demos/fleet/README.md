@@ -1,0 +1,26 @@
+# Spread jobs across machines
+
+Build the checkout, then run the loopback smoke from the repository root.
+
+```sh
+node demos/fleet/smoke.mjs
+```
+
+Two providers take the first jobs. The smoke waits for both to fill their slots, enrolls a third provider while the batch is active, then checks that all three ran jobs and every digest matched. It prints the ordered `fabric batch --json` results and removes its temporary providers.
+
+On enrolled machines, run `fabric ls` and submit work from any running member. See [enrollment](../fabric/MEMBERSHIP.md) for `fabric up`, invites, and `fabric join`.
+
+```sh
+fabric batch jobs.txt --deadline 30s
+fabric run --preset fleet -- uname -sm
+fabric bench fleet --rounds 3
+```
+
+A text line runs under the guest's `/bin/sh -c`. Empty lines and lines starting with `#` are skipped. A line starting with `{` is a JSON job object. Use `command` and optional `args`, `cwd`, `env`, `cpus`, `memoryMiB`, `input`, and `timeoutMs`. A job can pin a provider by setting `"where":{"kind":"provider","id":"SHA256:…"}`.
+
+```text
+uname -sm
+{"command":"/bin/sh","args":["-c","printf '%s\\n' \"$LABEL\""],"env":{"LABEL":"second job"},"cwd":"/tmp","cpus":2,"memoryMiB":256}
+```
+
+The batch deadline stops new submissions. It defaults to 60 seconds and accepts `ms`, `s`, or `m` units. Admitted jobs run under the provider's runtime limit or the job's shorter `timeoutMs`. Results stay in input order. `--json` writes one job object per line with a zero-based `index`, followed by the summary. Lost and unknown jobs are final outcomes. Later jobs can use a new provider while the batch is still running.

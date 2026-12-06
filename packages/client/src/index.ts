@@ -3,6 +3,8 @@ export { connect, ComputeError } from "./connect.ts";
 export { FabricUnavailableError } from "./errors.ts";
 export { createComputePool } from "./compute-pool.ts";
 export { runIndependent } from "./batch.ts";
+export { EnrolledProviderPool } from "./provider-pool.ts";
+export type { FleetDiagnostic, ScheduledJob } from "./provider-pool.ts";
 export { selectProviders } from "./select-providers.ts";
 export { openWorkspace } from "./workspace-session.ts";
 export { openFilesystem } from "./filesystem-client.ts";

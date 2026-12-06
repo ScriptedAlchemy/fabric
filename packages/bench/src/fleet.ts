@@ -1,0 +1,117 @@
+import { createHash } from "node:crypto";
+import type { EnrolledProviderPool } from "@fabric/client/provider-pool";
+import type { GuestJob, ReadyProviderView } from "@fabric/contract";
+import { localLoadAverage, readLocalMachineIdentity } from "./local-adapter.ts";
+import { formatReport } from "./report.ts";
+import { runBenchmark } from "./runner.ts";
+import type { Benchmark, BenchmarkRecord, Fabric, FleetJob, NonEmpty, Provider } from "./types.ts";
+
+export async function sampleFleetHost() {
+  return { identity: await readLocalMachineIdentity(), loadAverage: localLoadAverage() };
+}
+
+const work = "24 independent jobs";
+const memoryMiB = 256;
+const script = `sum=$({ printf 'fabric fleet job %s\\n' "$1"; dd if=/dev/zero bs=1M count="$2" 2>/dev/null; } | sha256sum)
+printf '%s\\n' "\${sum%% *}"`;
+
+function workload(index: number): FleetJob {
+  const mebibytes = [1, 8, 24][index % 3]!;
+  const number = String(index + 1);
+  const hash = createHash("sha256").update(`fabric fleet job ${number}\n`);
+  const zeros = Buffer.alloc(1024 * 1024);
+  for (let i = 0; i < mebibytes; i++) hash.update(zeros);
+  return { command: "/bin/sh", args: ["-ec", script, "fleet", number, String(mebibytes)], backend: "wasm",
+    cpus: 1 + index % 2, memoryMiB, expectedSha256: hash.digest("hex") };
+}
+
+const jobs = (): NonEmpty<FleetJob> => [workload(0), ...Array.from({ length: 23 }, (_, i) => workload(i + 1))];
+
+export function fleetBenchmark(single: string, where: string, command: string): Benchmark<"one" | "all", NonEmpty<FleetJob>> {
+  return {
+    mode: "fleet",
+    scope: `24 independent digest-checked Wasm jobs per arm ${where}, one guest and one kernel per job.`,
+    method: [
+      command,
+      `one pins every job to ${single}; all queues the same jobs on the benchmark's enrolled providers. Makespan includes placement, admission, boot, execution and teardown.`,
+      "Jobs 1–24 alternate one and two requested vCPUs and cycle through 1, 8 and 24 MiB of zero bytes with a unique job header. Each guest requests 256 MiB RAM.",
+      `/bin/sh -ec (arguments are the job number and MiB):\n${script}`,
+      "Each digest is compared to a host-computed expected SHA-256. Job digests are combined in submission order and checked across every arm and round.",
+    ],
+    arms: ["one", "all"],
+    doesNotShow: ["Jobs that share files or memory.", "Long-running jobs.", "Effects of provider loss.", "Native VM performance."],
+    async prepare() { return jobs(); },
+    async run(arm, [first, ...rest], measure) {
+      const pin = (job: FleetJob) => ({ ...job, provider: single });
+      await measure({ work, fleet: arm === "one" ? [pin(first), ...rest.map(pin)] : [first, ...rest] });
+    },
+  };
+}
+
+export async function runFleetBenchmark(pool: EnrolledProviderPool, rounds: number, command: string, signal: AbortSignal) {
+  await pool.registry.refresh();
+  const members = pool.registry.list();
+  const views: ReadyProviderView[] = members.map(view => {
+    if (view.state !== "ready") throw new Error(`Fleet benchmark needs every enrolled provider ready. ${view.state === "unreachable" ? view.name : view.capabilities.name} is ${view.state}.`);
+    if (!view.capabilities.backends.some(backend => backend.kind === "wasm") || view.capabilities.limits.maxGuestMemoryMiB < memoryMiB) {
+      throw new Error(`${view.capabilities.name} needs a Wasm backend and ${memoryMiB} MiB per guest.`);
+    }
+    return view;
+  });
+  views.sort((a, b) => b.capabilities.limits.cores - a.capabilities.limits.cores || a.capabilities.name.localeCompare(b.capabilities.name));
+  const [first, ...rest] = views;
+  if (!first || !rest.length) throw new Error("Fleet benchmark needs at least two enrolled providers.");
+  if (first.capabilities.limits.cores < 2) throw new Error("Fleet benchmark needs a provider that can run two-vCPU guests in the one arm.");
+  const byName = new Map(views.map(view => [view.capabilities.name, view.capabilities.id]));
+  if (byName.size !== views.length) throw new Error("Fleet benchmark needs unique enrolled provider names.");
+  const providers = new Set(byName.values());
+  const sample = async ({ capabilities: { id, name } }: ReadyProviderView): Promise<Provider> => {
+    const { identity, loadAverage } = await pool.sampleHost(id);
+    return { name, identity, load: { loadAverage }, backends: ["wasm"] };
+  };
+  const [head, ...tail] = await Promise.all([sample(first), ...rest.map(sample)] as const);
+  const cohort: NonEmpty<Provider> = [head, ...tail];
+  const distinct = new Set(cohort.map(provider => provider.identity.id)).size;
+  const where = distinct === cohort.length ? `on ${distinct} distinct hosts over HTTPS` : `over HTTPS across ${cohort.length} providers on ${distinct} host${distinct === 1 ? "" : "s"}`;
+  const adapter: Fabric = {
+    async listProviders() { return cohort; },
+    async runJob() { throw new Error("Use a fleet phase to measure the entire queue."); },
+    async runFleet(jobs) {
+      signal.throwIfAborted();
+      const requests: GuestJob[] = jobs.map(({ provider, command, args, cpus, memoryMiB }) => {
+        const pinned = provider === undefined ? undefined : byName.get(provider);
+        if (provider !== undefined && !pinned) throw new Error(`Unknown fleet provider ${provider}`);
+        return { isolation: "guest", command, where: pinned ? { kind: "provider", id: pinned } : { kind: "any" }, backend: "wasm",
+          ...(args !== undefined && { args }), ...(cpus !== undefined && { cpus }), ...(memoryMiB !== undefined && { memoryMiB }), timeoutMs: 120_000 };
+      });
+      const start = performance.now();
+      const outcomes = await pool.schedule(requests, { providers, deadlineMs: 300_000, signal });
+      if (jobs.every(job => !job.provider) && outcomes.every(job => job.outcome.status === "done" && job.outcome.exitCode === 0) &&
+          new Set(outcomes.map(job => job.provider?.id)).size !== providers.size) {
+        throw new Error("The all arm did not use every enrolled provider.");
+      }
+      const elapsed = performance.now() - start;
+      return outcomes.map(({ provider, outcome, elapsedMs }) => {
+        const target = { provider: provider?.name ?? null, ms: elapsedMs ?? elapsed };
+        if (outcome.status === "queued") return { ...target, error: `Queue deadline: ${outcome.reason.map(item => `${item.name}: ${item.why}`).join(", ")}` };
+        if (outcome.status === "lost" || outcome.status === "unknown") return { ...target, error: `${outcome.status}: ${outcome.reason}` };
+        if (outcome.status === "refused") return { ...target, error: `Refused: ${outcome.reason.kind}` };
+        const { receipt, stdout, stderr } = outcome;
+        if (receipt.backend.kind !== "wasm" || outcome.truncated.stdout) return { ...target, error: "Expected an untruncated Wasm job receipt" };
+        const { bootMs, execMs } = receipt.timings;
+        return { ...target, bootMs, execMs, result: { stdout, stderr, backend: "wasm", imageSha256: receipt.backend.wasmKernel,
+          exitCode: outcome.status === "done" ? outcome.exitCode : null } };
+      });
+    },
+  };
+  const record = await runBenchmark(fleetBenchmark(first.capabilities.name, where, command), adapter, rounds);
+  signal.throwIfAborted();
+  return record;
+}
+
+export function formatFleetReport(record: BenchmarkRecord) {
+  const order = record.runs.map(run => run.arm).join(", ");
+  const digests = record.runs.every(run => run.status === "passed") ? "\nAll job digests matched in every arm and round." : "";
+  const hardware = record.network === "hardware" ? "\nHARDWARE RESULT — distinct host identities" : "";
+  return `24 digest-checked jobs · arm order ${order}\n${formatReport(record)}${digests}${hardware}`;
+}

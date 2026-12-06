@@ -9,6 +9,8 @@ import { runMountCommand } from "@fabric/bench/mount";
 import { parseReceipt } from "@fabric/contract";
 import { FabricUnavailableError } from "@fabric/guest";
 import { providerIdentity } from "@fabric/provider/provider-identity";
+import { fleetBenchCommand } from "./bench-fleet.ts";
+import { batchCommand, runFleet } from "./fleet.ts";
 import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
 import { membershipCommand, membershipCommands, membershipUsage } from "./membership.ts";
 import { openCommand, startBrowserUi } from "./open.ts";
@@ -16,16 +18,21 @@ import { shareCommand } from "./share.ts";
 import { UsageError } from "./usage.ts";
 
 const usage = `Usage
-  fabric run [--preset local|portable] [--report-fd FD] -- COMMAND [ARG ...]
+  fabric run [--preset local|portable|fleet] [--report-fd FD] -- COMMAND [ARG ...]
+  fabric batch FILE [--deadline DURATION] [--json]
   fabric doctor
   fabric open [--build-dir DIR] [--no-browser]
   fabric share DIR [--as NAME]
-  fabric bench local|portable|browser|mount [--rounds N] [--out DIR] [--json]
+  fabric bench local|portable|browser|mount|fleet [--rounds N] [--out DIR] [--json]
+  fabric bench fleet [--local-providers N] [--rounds N] [--out DIR] [--json]
 ${membershipUsage}
   fabric --help
 
 local prefers a native VM and reports when it falls back to Wasm.
 portable always uses Wasm.
+fleet picks a ready enrolled provider with room for one guest.
+Batch files accept guest shell commands or JSON objects, one job per line.
+The batch queue deadline defaults to 60s. --json emits job records and a summary as JSON Lines.
 Run reports go to stderr by default. Use --report-fd with an open writable descriptor
 of 3 or higher to get separate workload stdout, workload stderr, and reports.
 fabric open serves the browser guest on loopback.
@@ -34,6 +41,7 @@ fabric share checks DIR and stops. Mount approval needs a membership authorizer,
 fabric bench local runs the native and Wasm arms on this host.
 fabric bench portable runs the Wasm arm only.
 fabric bench browser and fabric bench mount write a schema-2 record.
+fabric bench fleet compares one provider with all enrolled providers on 24 digest-checked jobs.
 fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage error,
 and 3 when an arm was skipped. The report says why an arm was skipped.
 `;
@@ -55,7 +63,7 @@ function parseRunArgs(args: string[]) {
   }
   if (flags.help) return { help: true } as const;
   const preset = flags.preset;
-  if (preset !== "local" && preset !== "portable") throw new UsageError(`Unknown preset "${preset}". Use local or portable.`);
+  if (preset !== "local" && preset !== "portable" && preset !== "fleet") throw new UsageError(`Unknown preset "${preset}". Use local, portable, or fleet.`);
   const [file, ...argv] = delimiter === -1 ? [] : args.slice(delimiter + 1);
   if (!file) throw new UsageError("Pass a Linux command after --.");
   const reportFd = flags["report-fd"] === undefined ? 2 : Number(flags["report-fd"]);
@@ -76,7 +84,23 @@ function parseRunArgs(args: string[]) {
   return { help: false, preset, command: [file, ...argv], reportFd } as const;
 }
 
-async function run(args: string[]) {
+async function withJobSignals(execute: (signal: AbortSignal) => Promise<number>) {
+  const controller = new AbortController();
+  const interrupt = () => controller.abort(130);
+  const terminate = () => controller.abort(143);
+  process.once("SIGINT", interrupt);
+  process.once("SIGTERM", terminate);
+  try { return await execute(controller.signal); }
+  catch (error) {
+    if (controller.signal.aborted) return controller.signal.reason === 130 ? 130 : 143;
+    throw error;
+  } finally {
+    process.removeListener("SIGINT", interrupt);
+    process.removeListener("SIGTERM", terminate);
+  }
+}
+
+async function run(args: string[], signal: AbortSignal) {
   const options = parseRunArgs(args);
   if (options.help) {
     process.stdout.write(usage);
@@ -97,13 +121,8 @@ async function run(args: string[]) {
     } else writeSync(reportFd, line + "\n");
   };
 
-  const controller = new AbortController();
-  const interrupt = () => controller.abort(130);
-  const terminate = () => controller.abort(143);
-  process.once("SIGINT", interrupt);
-  process.once("SIGTERM", terminate);
-  const { signal } = controller;
   try {
+    if (preset === "fleet") return await runFleet(command, signal, stdout, stderr, report);
     const { id } = await providerIdentity().catch(error => {
       throw new Error(`Could not initialize Fabric provider identity. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     });
@@ -134,12 +153,9 @@ async function run(args: string[]) {
     report(`fabric: receipt ${JSON.stringify(receipt.value)}`);
     return exitCode;
   } catch (error) {
-    if (signal.aborted) return signal.reason === 130 ? 130 : 143;
+    signal.throwIfAborted();
     report(`fabric: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
-  } finally {
-    process.removeListener("SIGINT", interrupt);
-    process.removeListener("SIGTERM", terminate);
   }
 }
 
@@ -196,10 +212,11 @@ async function bench(args: string[]) {
     if (mode === "local" || mode === "portable") return await runBenchCommand(mode, rest);
     if (mode === "browser") return await browserBenchmarkCommand(rest, startBrowserUi);
     if (mode === "mount") return await runMountCommand(rest);
+    if (mode === "fleet") return await withJobSignals(signal => fleetBenchCommand(rest, signal));
   } catch (error) {
     usageFromArguments(error);
   }
-  throw new UsageError("Usage: fabric bench local|portable|browser|mount [--rounds N] [--out DIR] [--json]");
+  throw new UsageError("Usage: fabric bench local|portable|browser|mount|fleet [--rounds N] [--out DIR] [--json]");
 }
 
 async function main([command, ...args]: string[]) {
@@ -207,7 +224,14 @@ async function main([command, ...args]: string[]) {
     process.stdout.write(usage);
     return 0;
   }
-  if (command === "run") return run(args);
+  if (command === "run") return withJobSignals(signal => run(args, signal));
+  if (command === "batch") {
+    if (helpRequested(args)) {
+      process.stdout.write(usage);
+      return 0;
+    }
+    return withJobSignals(signal => batchCommand(args, signal).catch(usageFromArguments));
+  }
   if (command === "doctor") {
     if (helpRequested(args)) {
       process.stdout.write(usage);
