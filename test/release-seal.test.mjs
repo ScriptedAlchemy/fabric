@@ -24,7 +24,7 @@ function federationManifest(scripts) {
       publicPath: "/",
       remoteEntry: { name: "remoteEntry.js", path: "", type: "commonjs-module" },
       types: { path: "", name: "" },
-      pluginVersion: "2.9.5",
+      pluginVersion: "2.9.7",
     },
     shared: [],
     remotes: [],

@@ -13,6 +13,8 @@ import { RELEASE_NAME_PLACEHOLDER } from "@fabric/client/release/bytes";
 import { sealRelease } from "@fabric/client/release/seal";
 
 const root = join(import.meta.dirname, "..");
+// The build plugin and the runtime must both be the version the checkout pins.
+const federationVersion = JSON.parse(await readFile(join(root, "package.json"), "utf8")).devDependencies["@module-federation/rsbuild-plugin"];
 const exec = promisify(execFile);
 const runtimePackage = JSON.parse(await readFile(join(root, "node_modules/@module-federation/enhanced/package.json"), "utf8"));
 const runtimeVersion = runtimePackage.version;
@@ -49,7 +51,7 @@ async function buildRemote(out, label, snapshots) {
     kernels: [createHash("sha256").update(marker).digest("hex")],
   });
   const manifest = JSON.parse(await readFile(join(out, "mf-manifest.json"), "utf8"));
-  assert.equal(manifest.metaData.pluginVersion, "2.9.5");
+  assert.equal(manifest.metaData.pluginVersion, federationVersion);
   return sealed;
 }
 
@@ -64,7 +66,7 @@ async function refuse(gate, directory, kind, capability) {
 
 const work = await mkdtemp(join(tmpdir(), "fabric-release-"));
 try {
-  assert.equal(runtimeVersion, "2.9.5");
+  assert.equal(runtimeVersion, federationVersion);
   const builtA = join(work, "a");
   const builtB = join(work, "b");
   const sealedA = await buildRemote(builtA, "A", false);
@@ -106,14 +108,14 @@ try {
     env: { ...process.env, FABRIC_CONSUMER_OUT: consumerOut },
   });
   const consumerManifest = JSON.parse(await readFile(join(consumerOut, "mf-manifest.json"), "utf8"));
-  assert.equal(consumerManifest.metaData.pluginVersion, "2.9.5");
+  assert.equal(consumerManifest.metaData.pluginVersion, federationVersion);
   assert.equal(consumerManifest.name, "fabric_consumer");
   const { stdout } = await exec(process.execPath, [join(consumerOut, "index.js")], {
     cwd: work,
     env: { ...process.env, FABRIC_RELEASE_CONFIG: configPath },
   });
   const consumer = JSON.parse(stdout);
-  assert.equal(consumer.runtime, "2.9.5");
+  assert.equal(consumer.runtime, federationVersion);
   assert.deepEqual(consumer.afterAdopt, consumer.before);
   assert.deepEqual(consumer.first, { release: sealedA.digest, value: { id: "job-1", release: "A" } });
   assert.deepEqual(consumer.second, { release: sealedB.digest, value: { name: "guest-7", release: "B" } });

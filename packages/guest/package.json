@@ -27,7 +27,7 @@
   },
   "dependencies": {
     "@fabric/contract": "0.0.0",
-    "@module-federation/runtime": "2.9.5",
+    "@module-federation/runtime": "2.9.7",
     "unkernel": "0.3.0-261130-3ef745b"
   }
 }
