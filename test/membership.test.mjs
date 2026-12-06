@@ -60,7 +60,10 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
         await delay(5_000, undefined, { signal });
       }
       if (command === "hold") await once(gate, "release", { signal });
-      return { exitCode: args[0] === "fail" ? 7 : 0, stdout: "guest fixture", placement: { mode: "local", guest: { onlineCpus: 1, online: "0", linuxMemTotalMiB: 48 } },
+      return { exitCode: args[0] === "fail" ? 7 : 0,
+        stdout: args[0] === "output" ? "guest first\n\nguest last" : "guest fixture",
+        stderr: args[0] === "output" ? "guest diagnostic\ncontinued\n" : "",
+        placement: { mode: "local", guest: { onlineCpus: 1, online: "0", linuxMemTotalMiB: 48 } },
         timing: { bootMs: 1, execMs: 2, stopMs: 3 } };
     },
   });
@@ -429,9 +432,10 @@ test("fleet queue deadline identifies only unplaced work and includes refusal an
   assert.deepEqual(seed.runs, ["fixture"]);
 });
 
-test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { timeout: 10_000 }, async t => {
+async function installedCli(t) {
   const { dir, seed, authority } = await enrollment(t);
   const socket = createServer((request, response) => {
+    assert.equal(request.method, "GET");
     assert.equal(request.url, "/");
     response.end(JSON.stringify({ origin: seed.address.url, enrollment: { schema: 1, fabricName: "fixture", seed: seed.address, access: authority.self } }));
   });
@@ -445,6 +449,11 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
       if (typeof error.code !== "number") throw error;
       return { code: error.code, stdout: error.stdout, stderr: error.stderr };
     });
+  return { dir, seed, call };
+}
+
+test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { timeout: 10_000 }, async t => {
+  const { dir, seed, call } = await installedCli(t);
   const path = join(dir, "jobs");
   await writeFile(path, '# both formats\necho fixture\n{"command":"fixture","args":["fail"],"cwd":"/","env":{"CHECK":"1"},"cpus":1,"memoryMiB":64}\n{"command":"fixture","cpus":99}\n');
   const batch = await call("batch", path, "--deadline", "500ms", "--json");
@@ -459,10 +468,13 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
   assert.deepEqual({ ...summary, elapsedMs: 0 }, { type: "summary", done: 1, failed: 1, queued: [2], deadlineMs: 500, elapsedMs: 0 });
   assert.deepEqual(seed.runs, ["/bin/sh", "fixture"]);
 
-  await writeFile(path, 'echo fixture\n{"command":"fixture"}\n');
+  await writeFile(path, 'echo fixture\n{"command":"fixture","args":["output"]}\n');
   const successful = await call("batch", path);
   assert.equal(successful.code, 0, successful.stderr);
   assert.match(successful.stdout, /#1 exit 0 · seed · wasm.*receipt/);
+  assert.match(successful.stdout, /#1 seed stdout \| guest fixture\n#2 exit 0 · seed · wasm.*receipt/);
+  assert.match(successful.stdout, /#2 seed stdout \| guest first\n#2 seed stdout \| \n#2 seed stdout \| guest last\n/);
+  assert.equal(successful.stderr, "#2 seed stderr | guest diagnostic\n#2 seed stderr | continued\n");
   assert.match(successful.stdout, /2 done, 0 failed, 0 queued/);
 
   const run = await call("run", "--preset", "fleet", "--", "fixture", "fail");
@@ -479,4 +491,14 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
   assert.equal(malformed.code, 2);
   assert.match(malformed.stderr, /Batch line 2/);
   assert.deepEqual(seed.runs, previous);
+});
+
+test("the seed tells its own operator that workspace approval is automatic", async t => {
+  const { seed, call } = await installedCli(t);
+  for (const options of [[], ["--workspace-commands"]]) {
+    const { code, stdout, stderr } = await call("approve", seed.address.id, ...options);
+    assert.equal(code, 0, stderr);
+    assert.match(stdout, /already has access to its own workspaces/);
+    assert.equal(stderr, "");
+  }
 });

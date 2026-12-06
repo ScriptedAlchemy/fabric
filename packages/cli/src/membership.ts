@@ -21,7 +21,7 @@ import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provide
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { nodeBuildDir } from "./build-dir.ts";
-import { prepareWasm } from "./local.ts";
+import { checkNative, fleetNative, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 
 export const membershipCommands = ["up", "invite", "join", "ls", "approve", "revoke"] as const;
@@ -175,9 +175,10 @@ async function launch({ command, args, home }: Launch) {
   try {
     if (command === "up") authority = await MemberStore.open(authorityPath, id, name, values["fabric-name"] === undefined ? undefined : membershipName(values["fabric-name"]));
     else localScopes = await LocalMemberScopes.open(join(home, "local-scopes.json"));
-    const [{ machine, kernel, cpus, wasmKernel }, manifest] = await Promise.all([
+    const [{ machine, kernel, cpus, wasmKernel }, manifest, native] = await Promise.all([
       prepareWasm(),
       readFile(join(nodeBuildDir, "mf-manifest.json")),
+      checkNative(),
     ]);
     const artifactManifest = createHash("sha256").update(manifest).digest("hex");
     const maxMemoryMiB = 2048;
@@ -187,14 +188,17 @@ async function launch({ command, args, home }: Launch) {
       release: { name: `fabric_${artifactManifest}`, publisher: id, version: "0.0.0", artifactManifest },
       contracts: { "fabric.run": [1] },
       backends: [{ kind: "wasm", cost: "emulated", wasmKernel, jit: false },
+        ...(native.available ? [{ kind: "native-vm", cost: "native", hypervisor: native.hypervisor, nativeLinuxImage: native.imageDigest }] : []),
         ...(Object.keys(workspaces).length ? [{ kind: "process", cost: "host-user", user: userInfo().username }] : [])],
-      unavailable: [], limits: { cores: cpus, capacitySlots: 1, maxGuestMemoryMiB: maxMemoryMiB, maxSeconds },
+      unavailable: native.available ? [] : [{ kind: "native-vm", why: native.reason }],
+      limits: { cores: cpus, capacitySlots: 1, maxGuestMemoryMiB: maxMemoryMiB, maxSeconds },
       workspaces: Object.keys(workspaces),
     });
     if (!capabilities.ok) throw new Error(capabilities.error.message);
     const verifiedCapabilities = capabilities.value;
     const guestBackend = verifiedCapabilities.backends.find(backend => backend.kind === "wasm");
     if (!guestBackend) throw new Error("The enrolled provider needs its Wasm backend");
+    const nativeBackend = verifiedCapabilities.backends.find(backend => backend.kind === "native-vm");
     function verify(token: string, scope: GrantScope) {
       if (!token) throw new MembershipError(401, "A grant is required");
       if (authority) return authority.verify(token, id, scope);
@@ -214,6 +218,8 @@ async function launch({ command, args, home }: Launch) {
     });
     server = await createWorkspaceServer({
       membership, providerId: id, name, cpus, workspaces, maxMemoryMiB, maxSeconds, guestBackend, files,
+      nativeGuest: nativeBackend && { backend: nativeBackend, run: (job, { signal, onEvent }) =>
+        fleetNative(job, signal, maxSeconds * 1000, () => { void onEvent({ type: "booted" }); }) },
       tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
       startGuest: (job, context) => job.mounts?.length
         ? runMountedGuest(machine, kernel, identity, job, context)
@@ -314,10 +320,18 @@ export async function membershipCommand(command: string, args: string[]) {
   } else if (command === "approve" || command === "revoke") {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { "workspace-commands": { type: "boolean" } } });
     const workspace = values["workspace-commands"];
-    if (positionals.length !== 1 || (command === "approve" && !workspace)) {
+    if (positionals.length !== 1) {
       throw new Error(command === "approve" ? "fabric approve requires PROVIDER_ID --workspace-commands" : "fabric revoke requires PROVIDER_ID");
     }
     const id = membershipProviderId(positionals[0]);
+    if (command === "approve") {
+      const { enrollment } = await local("GET", "/", membershipWire.local);
+      if (enrollment.access.id === id && enrollment.seed.id === id) {
+        process.stdout.write("The seed provider already has access to its own workspaces. No approval is needed.\n");
+        return 0;
+      }
+      if (!workspace) throw new Error("fabric approve requires PROVIDER_ID --workspace-commands");
+    }
     if (!await local(command === "approve" ? "PUT" : "DELETE", workspace ? `/workspace-access/${id}` : `/members/${id}`,
       workspace ? membershipWire.workspaceAccessChanged : membershipWire.revoked)) {
       throw new Error(`No ${workspace ? "matching workspace member" : "enrolled member"} ${id}`);

@@ -18,7 +18,7 @@ const jobCount = 8;
 const jobs = join(fabric.directory, "jobs.jsonl");
 await writeFile(jobs, Array.from({ length: jobCount }, (_, i) => JSON.stringify({
   command: "/bin/sh", args: ["-ec", "sleep 2; sum=$(printf '%s\\n' \"$1\" | sha256sum); printf '%s\\n' \"${sum%% *}\"", "fleet", `job-${i + 1}`],
-  cpus: 1 + i % 2, memoryMiB: 256,
+  cpus: 1 + i % 2, memoryMiB: 256, backend: "wasm",
 })).join("\n") + "\n");
 const batch = fabric.run(["batch", jobs, "--deadline", "30s", "--json"]);
 async function waitForBothProviders() {

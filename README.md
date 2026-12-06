@@ -7,7 +7,7 @@ Fabric runs whole Linux jobs on machines that find each other. Each job runs on 
 | Preset | Where a job runs | Backend | Chosen by |
 | --- | --- | --- | --- |
 | `local` | This machine | The native VM when this machine has a usable hypervisor, helper and image, otherwise the Wasm guest | `fabric run` |
-| `fleet` | One ready enrolled provider with room, one provider per job | The Wasm guest on that provider. Providers do not offer the native VM to fleet jobs yet. | `fabric batch`, `fabric run --preset fleet` |
+| `fleet` | One ready enrolled provider with room, one provider per job | The native VM when that provider has a usable hypervisor, helper and image, otherwise Wasm. Fabric mounts require Wasm, and the receipt records why. | `fabric batch`, `fabric run --preset fleet` |
 | `workspace` | The provider that owns the worktree of the current directory | A native process as that provider's OS user | `fabric shell` |
 | `portable` | This machine or this browser tab | The Wasm guest, always | `fabric run --preset portable`, `fabric open` |
 
@@ -64,6 +64,16 @@ The tarballs carry the Wasm kernels, not the native VM helper or its image. [Wha
 
 The examples below run two providers on one machine over loopback, each with its own `FABRIC_HOME`. On separate machines, drop `--listen 127.0.0.1:…` and `--no-announce` so that providers announce themselves on the local network, and leave `FABRIC_HOME` at its default, `~/.fabric`. To use the `fabric` bin from the checkout, run `export PATH="$PWD/node_modules/.bin:$PATH"`.
 
+Run the examples from an empty directory. Create the workspaces, guest input and batch file:
+
+```sh
+mkdir alpha beta fixtures
+printf '%s\n' 'echo built alpha' >alpha/build.sh
+printf '%s\n' 'echo built beta' >beta/build.sh
+printf '%s\n' 'echo first' 'echo second' 'echo third' >jobs.txt
+printf 'fabric example\n' >fixtures/input.bin
+```
+
 ### More machines
 
 Start a fabric on the first provider and keep it running. `alpha` and `beta` are existing directories that each provider claims as a workspace for the shell below. Create a one-use invite, which expires after ten minutes. Move it privately to the second machine and join there.
@@ -83,7 +93,7 @@ alpha  ready  SHA256:6b1dd63d…554b
 beta  ready  SHA256:699315b2…5c66
 ```
 
-`fabric approve ID --workspace-commands` and `fabric revoke ID` grant and remove access. [Enrollment, restarts and routed networks](demos/fabric/MEMBERSHIP.md)
+`fabric approve ID --workspace-commands` and `fabric revoke ID` grant and remove access. The seed already has workspace access on its own provider. [Enrollment, restarts and routed networks](demos/fabric/MEMBERSHIP.md)
 
 ### A batch
 
@@ -92,16 +102,19 @@ FABRIC_HOME=$PWD/.a fabric run --preset fleet -- uname -sm
 FABRIC_HOME=$PWD/.a fabric batch jobs.txt --deadline 30s
 ```
 
-A fleet run prints `Linux aarch64` and a receipt naming the provider that ran it. Each line of `jobs.txt` is one guest shell command or one JSON job. The batch prints one line per job in input order, then a summary:
+A fleet run on an ARM64 guest prints `Linux aarch64` and a receipt naming the provider that ran it. Each line of `jobs.txt` is one guest shell command or one JSON job. The batch prints receipts and job output in input order, then a summary. This example uses Wasm providers and jobs that print `first`, `second` and `third`:
 
 ```text
 #1 exit 0 · beta · wasm · receipt {…}
+#1 beta stdout | first
 #2 exit 0 · alpha · wasm · receipt {…}
+#2 alpha stdout | second
 #3 exit 0 · beta · wasm · receipt {…}
+#3 beta stdout | third
 3 done, 0 failed, 0 queued · 0.41 s
 ```
 
-The human-readable lines show receipts, not job output. `--json` writes each job's outcome, stdout included. Exit zero means every job finished successfully. A lost or unknown job is never replayed. The [fleet demo](demos/fleet/README.md) covers the file format and a provider joining mid-batch.
+`--json` writes each job's outcome, including stdout and stderr. Exit zero means every job finished successfully. A lost or unknown job is never replayed. The [fleet demo](demos/fleet/README.md) covers the file format and a provider joining mid-batch.
 
 ### One shell across worktrees
 
@@ -126,7 +139,7 @@ wait
 cd /tmp
 ```
 
-The shell prints the following. `jobs` lists the two background builds, one on each provider. The last line is a refusal on stderr, after a `fabric:` prefix, because no provider owns `/tmp`.
+The shell prints the following. `jobs` lists the two background builds, one on each provider, with their exit codes if they already finished. The last line is a refusal on stderr, after a `fabric:` prefix, because no provider owns `/tmp`.
 
 ```text
 alpha
@@ -152,7 +165,7 @@ FABRIC_HOME=$PWD/.a fabric unshare fixtures
 
 `fabric share` stays in the foreground, so run the next lines in another terminal. It prints `Mount grants are issued to every member, …`. The run prints the file's digest from a guest on whichever provider fleet placement chose, and the receipt names it. After `fabric unshare`, the same run is refused with `mount-denied · unknown export fixtures`.
 
-`--allow ID` limits grants to the named providers. It also removes the exporter's own grant, so name the exporter too if its guests should mount. Fleet placement does not yet take grants into account, so a mount job placed on a provider without a grant is refused with `mount-denied · wrong recipient`. A workspace command cannot mount an export, and file locks stay inside each guest. The [share demo](demos/share/README.md) lists what the checks cover.
+`--allow ID` limits grants to the named providers. Include the exporter if its guests should mount. Fleet placement queues a mounted job until a provider allowed by every export has room. A workspace command cannot mount an export, and file locks stay inside each guest. The [share demo](demos/share/README.md) lists what the checks cover.
 
 ### The browser
 
