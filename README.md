@@ -83,7 +83,7 @@ alpha  ready  SHA256:6b1dd63d…554b
 beta  ready  SHA256:699315b2…5c66
 ```
 
-`fabric approve ID --workspace-commands` and `fabric revoke ID` grant and remove access. [Enrollment, restarts and routed networks](demos/fabric/MEMBERSHIP.md)
+`fabric approve ID --workspace-commands` and `fabric revoke ID` grant and remove access. The seed already has workspace access on its own provider. [Enrollment, restarts and routed networks](demos/fabric/MEMBERSHIP.md)
 
 ### A batch
 

@@ -320,10 +320,18 @@ export async function membershipCommand(command: string, args: string[]) {
   } else if (command === "approve" || command === "revoke") {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { "workspace-commands": { type: "boolean" } } });
     const workspace = values["workspace-commands"];
-    if (positionals.length !== 1 || (command === "approve" && !workspace)) {
+    if (positionals.length !== 1) {
       throw new Error(command === "approve" ? "fabric approve requires PROVIDER_ID --workspace-commands" : "fabric revoke requires PROVIDER_ID");
     }
     const id = membershipProviderId(positionals[0]);
+    if (command === "approve") {
+      const { enrollment } = await local("GET", "/", membershipWire.local);
+      if (enrollment.access.id === id && enrollment.seed.id === id) {
+        process.stdout.write("The seed provider already has access to its own workspaces. No approval is needed.\n");
+        return 0;
+      }
+      if (!workspace) throw new Error("fabric approve requires PROVIDER_ID --workspace-commands");
+    }
     if (!await local(command === "approve" ? "PUT" : "DELETE", workspace ? `/workspace-access/${id}` : `/members/${id}`,
       workspace ? membershipWire.workspaceAccessChanged : membershipWire.revoked)) {
       throw new Error(`No ${workspace ? "matching workspace member" : "enrolled member"} ${id}`);

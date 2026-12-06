@@ -16,7 +16,7 @@ import { batchCommand, runFleet } from "./fleet.ts";
 import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
 import { membershipCommand, membershipCommands, membershipUsage } from "./membership.ts";
 import { openCommand, startBrowserUi } from "./open.ts";
-import { parseMountArgument, processMountRefusal, shareCommand, unshareCommand } from "./share.ts";
+import { parseMountArgument, processMountRefusal, shareCommand, shareUsage, unshareCommand } from "./share.ts";
 import { shellCommand, shellUsage } from "./shell.ts";
 import { UsageError } from "./usage.ts";
 import { workspaceBenchmarkCommand, workspaceBenchUsage } from "./workspace-bench.ts";
@@ -42,7 +42,7 @@ const usage = `Usage
   fabric batch FILE [--deadline DURATION] [--json]
   fabric doctor
   fabric open [--build-dir DIR] [--no-browser]
-  fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--ttl DURATION]
+  ${shareUsage}
   fabric unshare NAME
 ${benchUsage}
 ${shellUsage}
@@ -231,7 +231,7 @@ async function open(args: string[]) {
 
 async function share(args: string[]) {
   if (helpRequested(args)) {
-    process.stdout.write(usage);
+    process.stdout.write(`Usage\n  ${shareUsage}\n`);
     return 0;
   }
   return shareCommand(args);

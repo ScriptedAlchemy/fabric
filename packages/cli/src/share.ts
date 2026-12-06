@@ -15,6 +15,8 @@ import { fabricHome } from "@fabric/provider/provider-identity";
 import type { KernelHandle } from "unkernel";
 import { UsageError } from "./usage.ts";
 
+export const shareUsage = "fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--ttl DURATION]";
+
 function parseShareInvocation(args: readonly string[]) {
   const { positionals, values } = parseArgs({
     args: [...args], allowPositionals: true, options: { as: { type: "string" } },
@@ -157,7 +159,7 @@ function parseShareCommand(args: readonly string[]) {
     throw new UsageError(error instanceof Error ? error.message : String(error));
   }
   const [dir] = positionals;
-  if (!dir || positionals.length !== 1) throw new UsageError("Usage: fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--ttl DURATION]");
+  if (!dir || positionals.length !== 1) throw new UsageError(`Usage: ${shareUsage}`);
   if (values["allow-all-members"] && values.allow?.length) throw new UsageError("Use either --allow or --allow-all-members.");
   if (values.mode !== "ro" && values.mode !== "rw") throw new UsageError("--mode must be ro or rw.");
   const root = resolve(dir);

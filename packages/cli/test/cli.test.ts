@@ -21,7 +21,7 @@ function call(...args: string[]) {
 }
 
 test("help works without build artifacts", () => {
-  for (const args of [[], ["--help"], ["run", "--help"], ["doctor", "-h"], ["open", "-h"], ["share", "--help"]]) {
+  for (const args of [[], ["--help"], ["run", "--help"], ["doctor", "-h"], ["open", "-h"]]) {
     const result = call(...args);
     assert.equal(result.status, 0);
     assert.equal(result.stderr, "");
@@ -31,6 +31,13 @@ test("help works without build artifacts", () => {
     assert.match(result.stdout, /fabric share DIR/);
     assert.match(result.stdout, /fabric bench local\|portable/);
   }
+});
+
+test("share help prints only its own usage", () => {
+  const help = call("share", "--help");
+  assert.equal(help.status, 0);
+  assert.equal(help.stderr, "");
+  assert.match(help.stdout, /^Usage\n  fabric share DIR .*\[--ttl DURATION\]\n$/);
 });
 
 test("bench help and invalid-mode usage cover all benchmark modes and flags", () => {

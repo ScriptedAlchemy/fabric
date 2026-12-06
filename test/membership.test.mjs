@@ -432,9 +432,10 @@ test("fleet queue deadline identifies only unplaced work and includes refusal an
   assert.deepEqual(seed.runs, ["fixture"]);
 });
 
-test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { timeout: 10_000 }, async t => {
+async function installedCli(t) {
   const { dir, seed, authority } = await enrollment(t);
   const socket = createServer((request, response) => {
+    assert.equal(request.method, "GET");
     assert.equal(request.url, "/");
     response.end(JSON.stringify({ origin: seed.address.url, enrollment: { schema: 1, fabricName: "fixture", seed: seed.address, access: authority.self } }));
   });
@@ -448,6 +449,11 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
       if (typeof error.code !== "number") throw error;
       return { code: error.code, stdout: error.stdout, stderr: error.stderr };
     });
+  return { dir, seed, call };
+}
+
+test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { timeout: 10_000 }, async t => {
+  const { dir, seed, call } = await installedCli(t);
   const path = join(dir, "jobs");
   await writeFile(path, '# both formats\necho fixture\n{"command":"fixture","args":["fail"],"cwd":"/","env":{"CHECK":"1"},"cpus":1,"memoryMiB":64}\n{"command":"fixture","cpus":99}\n');
   const batch = await call("batch", path, "--deadline", "500ms", "--json");
@@ -485,4 +491,14 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
   assert.equal(malformed.code, 2);
   assert.match(malformed.stderr, /Batch line 2/);
   assert.deepEqual(seed.runs, previous);
+});
+
+test("the seed tells its own operator that workspace approval is automatic", async t => {
+  const { seed, call } = await installedCli(t);
+  for (const options of [[], ["--workspace-commands"]]) {
+    const { code, stdout, stderr } = await call("approve", seed.address.id, ...options);
+    assert.equal(code, 0, stderr);
+    assert.match(stdout, /already has access to its own workspaces/);
+    assert.equal(stderr, "");
+  }
 });
