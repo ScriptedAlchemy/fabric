@@ -9,7 +9,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test 'test/**/*.test.*' 'packages/*/test/**/*.test.*'",
     "build": "npm run typecheck && npm run build:federation && npm run build:native",
     "typecheck": "tsc -b",
     "build:federation": "rsbuild build",
