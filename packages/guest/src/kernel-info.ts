@@ -1,7 +1,6 @@
 // What a kernel bundle and a booted guest report about their CPUs and memory.
 
 const stockSmpCpus = 16;
-export const legacyPolicyStride = 8;
 
 function customSection(bytes: Uint8Array | ArrayBuffer, wanted: string) {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -75,37 +74,6 @@ export function bundledCmdline(kernel: unknown) {
   return section && new TextDecoder().decode(section);
 }
 
-/** Usable memory geometry recorded when the fabric NUMA kernel was bundled. */
-export function fabricMemoryShape(kernel: unknown) {
-  const name = "unkernel.fabric-memory";
-  const section = kernel instanceof WebAssembly.Module ? WebAssembly.Module.customSections(kernel, name)[0] :
-    kernel instanceof Uint8Array || kernel instanceof ArrayBuffer ? customSection(kernel, name) : undefined;
-  if (!section) return undefined;
-  const bytes = new Uint8Array(section);
-  if (bytes.length !== 20) throw new Error("Invalid fabric memory shape");
-  const words = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const version = words.getUint32(0, true), sectionBytes = words.getUint32(4, true);
-  const lowReservedBytes = words.getUint32(8, true), initrdReservedBytes = words.getUint32(12, true);
-  const secondaryCpuBytes = words.getUint32(16, true);
-  if (version !== 1 || sectionBytes !== 16 * 1048576 || !lowReservedBytes || !secondaryCpuBytes)
-    throw new Error("Unsupported fabric memory shape");
-  return { sectionBytes, lowReservedBytes, initrdReservedBytes, secondaryCpuBytes };
-}
-
-export function minimumFabricMemoryMiB(shape: NonNullable<ReturnType<typeof fabricMemoryShape>>, grants: readonly number[]) {
-  const { sectionBytes, lowReservedBytes, initrdReservedBytes, secondaryCpuBytes } = shape;
-  if (![sectionBytes, lowReservedBytes, secondaryCpuBytes].every(n => Number.isSafeInteger(n) && n > 0) ||
-      !Number.isSafeInteger(initrdReservedBytes) || initrdReservedBytes < 0 ||
-      !grants.length || !grants.every(n => Number.isSafeInteger(n) && n > 0))
-    throw new RangeError("Invalid fabric memory reservations or CPU grants");
-  let sections = Math.ceil(lowReservedBytes / sectionBytes);
-  grants.forEach((n, member) => {
-    const cpus = n - (member === 0 ? 1 : 0);
-    sections += Math.ceil((cpus * secondaryCpuBytes + 1) / sectionBytes);
-  });
-  return Math.ceil((sections * sectionBytes + initrdReservedBytes) / 1048576);
-}
-
 /** Count the CPUs in a Linux CPU list such as "0-19" or "0,2-3". */
 export function countCpuList(list: string) {
   return String(list).trim().split(",").filter(Boolean).reduce((count, part) => {
@@ -129,11 +97,4 @@ export function parseGuestProbe(stdout: string) {
   const onlineCpus = countCpuList(online), presentCpus = countCpuList(present);
   return { online: online.trim(), onlineCpus, linuxMemTotalMiB: Number.isFinite(kib) ? Math.round(kib / 1024) : undefined,
     ...(presentCpus && { present: present.trim(), presentCpus, reservedCpus: presentCpus - onlineCpus }) };
-}
-
-export function residencyAbi(globals: ReadonlySet<string>, memory64: boolean) {
-  if (!globals.has("kw_fabric_epoch")) return undefined;
-  if (memory64) return globals.has("kw_fabric_residency_table") && globals.has("kw_fabric_residency_regions") ? "pair64" : undefined;
-  if (!globals.has("kw_fabric_residency")) return undefined;
-  return globals.has("kw_fabric_members") ? "members32" : "pair32";
 }

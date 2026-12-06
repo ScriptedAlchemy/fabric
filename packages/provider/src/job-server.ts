@@ -1,0 +1,418 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { once } from "node:events";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { ServerOptions as TlsOptions } from "node:https";
+import { createServer as createHttpsServer } from "node:https";
+import { TLSSocket } from "node:tls";
+
+import type { JobScope } from "@fabric/contract/membership";
+import { tlsPeerId } from "@fabric/contract/membership-tls";
+import { MembershipError } from "./membership-store.ts";
+import { captureOutput, parseJobId, parseJobJson, parseMountGrant, parseProviderId, parseReceipt } from "@fabric/contract";
+import type { GuestJob, Mount, MountGrant } from "@fabric/contract";
+import { membershipWire } from "@fabric/contract/membership";
+import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
+import { field } from "./wire.ts";
+
+/** A parsed guest job with admitted resources and verified mount grants, passed only to the local adapter. */
+export interface GuestExecutionJob {
+  command: string;
+  args: readonly string[];
+  cpus: number;
+  memoryMiB: number;
+  input?: GuestJob["input"];
+  env?: Record<string, string> | undefined;
+  cwd?: GuestJob["cwd"];
+  user?: GuestJob["user"];
+  backend?: GuestJob["backend"];
+  mounts?: readonly { at: string; mode: "ro" | "rw"; grant: MountGrant }[];
+}
+
+/** Local adapter output, converted to a parsed contract receipt before crossing HTTP. */
+export interface GuestExecutionResult {
+  exitCode: number | null;
+  stdout?: string;
+  stderr?: string;
+  signal?: string | number | null;
+  backend?: GuestReceipt["backend"];
+  fallback?: GuestReceipt["fallback"];
+  placement?: { mode: string; guest?: {
+    onlineCpus?: number | undefined;
+    online?: string | undefined;
+    linuxMemTotalMiB?: number | undefined;
+  } };
+  timing?: { bootMs: number | undefined; execMs: number; stopMs: number };
+}
+
+export interface GuestExecutionEvent {
+  type: string;
+  [field: string]: unknown;
+}
+
+export interface GuestExecutionContext {
+  id: JobId;
+  signal: AbortSignal;
+  onEvent(event: GuestExecutionEvent): void | Promise<void>;
+}
+
+/** An error returned by the job endpoint before a stream starts. */
+interface SerializedError {
+  name: string;
+  message: string;
+  code?: unknown;
+  capability?: unknown;
+  reason?: unknown;
+}
+
+export interface ProviderLimits {
+  maxCpus: number;
+  maxMemoryMiB: number;
+  /** Aggregate declared guest RAM; process jobs do not consume this budget. */
+  memoryBudgetMiB?: number;
+  memoryLimitMiB?: number;
+  memoryHeadroomMiB?: number;
+  concurrency: number;
+  maxSeconds: number;
+  heartbeatMs?: number;
+}
+
+type SendJobEvent = (event: ContractEvent) => void | Promise<void>;
+
+interface WorkspaceStream {
+  prepare(job: ProcessJob, id: JobId, provider: ProviderId): Promise<
+    (signal: AbortSignal, send: SendJobEvent) => Promise<ContractOutcome>>;
+}
+
+export interface JobMembership {
+  route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean>;
+  authorize(request: IncomingMessage, scope: JobScope): ProviderId | Promise<ProviderId>;
+}
+
+export interface JobServerOptions {
+  membership: JobMembership;
+  providerId: string;
+  tls: TlsOptions;
+  startGuest?(job: GuestExecutionJob, context: GuestExecutionContext): GuestExecutionResult | Promise<GuestExecutionResult>;
+  limits?: Partial<ProviderLimits>;
+  allowOrigins?: readonly string[] | undefined;
+  log?: (message: string) => void;
+  host?: { name?: string; cores?: number; kernel?: { cpuLimit: number | undefined } };
+  workspaceStream?: WorkspaceStream;
+  /** Available local guest backends. With no adapter, this server serves only workspace jobs. */
+  guestBackends?: readonly GuestReceipt["backend"][];
+  files?: { route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean> };
+}
+
+const maxBody = 16 * 1048576;
+
+class RequestError extends Error {
+  declare status: number;
+  declare error: SerializedError;
+
+  constructor(status: number, error: SerializedError) {
+    super(error.message);
+    this.status = status;
+    this.error = error;
+  }
+}
+
+function digest(value: string) {
+  return createHash("sha256").update(value).digest();
+}
+
+function cancellationProof(request: IncomingMessage, scope: JobScope) {
+  const peer = scope === "workspace-commands" && request.socket instanceof TLSSocket
+    ? tlsPeerId(request.socket)
+    : undefined;
+  return digest(JSON.stringify([request.headers.authorization, peer]));
+}
+
+function serialize(error: unknown): SerializedError {
+  const name = field(error, "name");
+  const code = field(error, "code");
+  const capability = field(error, "capability");
+  return { name: typeof name === "string" ? name : "Error", message: String(field(error, "message") ?? error),
+    ...(code !== undefined && { code }),
+    ...(capability !== undefined && { capability, reason: field(error, "reason") }) };
+}
+
+async function readBody(request: IncomingMessage) {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  // No encoding is set on this incoming body, so Node delivers Buffer chunks.
+  for await (const chunk of request as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > maxBody) throw new RequestError(413, { name: "TooLarge", message: `Request body exceeds ${maxBody} bytes` });
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+const bad = (message: string) => new RequestError(400, { name: "BadRequest", message });
+
+function requestHeader(value: string | string[] | undefined) {
+  if (typeof value === "string") return value;
+  if (value?.length === 1 && value[0]) return value[0];
+  return undefined;
+}
+
+function executionEnvironment(environment: GuestJob["env"]): GuestExecutionJob["env"] {
+  if (environment === undefined) return;
+  return Object.fromEntries(Object.entries(environment).filter((entry): entry is [string, string] => entry[1] !== undefined));
+}
+
+function grantedMounts(header: string | undefined, mounts: readonly Mount[], job: JobId) {
+  if (!header) throw bad("A guest mount needs a grant from the exporting provider");
+  let parsed: unknown;
+  try { parsed = membershipWire.document(new TextEncoder().encode(header)); }
+  catch { throw bad("The mount grant header is not a JSON list"); }
+  if (!Array.isArray(parsed) || parsed.length !== mounts.length) throw bad("Each guest mount needs its own grant");
+  return mounts.map((mount, index) => {
+    const grant = parseMountGrant(parsed[index]);
+    if (!grant.ok) throw bad(`${grant.error.path}: ${grant.error.message}`);
+    if (grant.value.export !== mount.export || grant.value.mode !== mount.mode || grant.value.job !== job) {
+      throw bad("The mount grant does not match this guest job");
+    }
+    return { at: mount.at, mode: mount.mode, grant: grant.value };
+  });
+}
+
+const failure = (status: number, name: string, message: string) => new RequestError(status, { name, message });
+
+/** The reference native image does not boot below this. */
+const nativeVmMinimumMiB = 128;
+
+/** Why a guest job needs the Wasm guest even where native-vm is ready, or undefined. Decided before the job starts. */
+export function nativeVmUnsupported(job: { readonly mounts?: readonly unknown[] | undefined; readonly memoryMiB?: number | undefined }) {
+  if (job.mounts?.length) return "A native-vm guest cannot mount a Fabric export yet";
+  if (job.memoryMiB !== undefined && job.memoryMiB < nativeVmMinimumMiB) {
+    return `A native-vm guest needs at least ${nativeVmMinimumMiB} MiB and this job asked for ${job.memoryMiB} MiB`;
+  }
+  return undefined;
+}
+
+/** Serve only the current contract endpoints, authenticated by enrolled membership over TLS. */
+export function createJobServer({ membership, providerId, startGuest, limits, allowOrigins = [], tls, log = () => {},
+  host = {}, workspaceStream, guestBackends, files }: JobServerOptions) {
+  if (!membership || !tls) throw new TypeError("A provider needs enrolled membership and TLS");
+  const identity = parseProviderId(providerId);
+  if (!identity.ok) throw new TypeError(`Invalid provider identity: ${identity.error.message}`);
+  const self = identity.value;
+  const guestBackend = guestBackends?.find(backend => backend.kind === "wasm") ?? guestBackends?.[0];
+  const active = new Map<string, { cpus: number; memoryMiB: number; controller: AbortController; member: ProviderId; cancelProof: Buffer; scope: JobScope }>();
+  const config = { maxCpus: 4, maxMemoryMiB: 2048, concurrency: 1, maxSeconds: 3600, ...limits };
+  // Embedded callers have no OS probe. Keep their existing concurrency
+  // allowance finite; provider startup supplies a host-derived budget.
+  config.memoryBudgetMiB ??= config.maxMemoryMiB * config.concurrency;
+  if (!Number.isSafeInteger(config.memoryBudgetMiB) || config.memoryBudgetMiB < 64) {
+    throw new RangeError("memoryBudgetMiB must be a safe integer of at least 64 MiB");
+  }
+  config.maxMemoryMiB = Math.min(config.maxMemoryMiB, config.memoryBudgetMiB);
+  const hostName = host.name ?? "this host";
+  const maxGuestCpus = Math.min(config.maxCpus, host.kernel?.cpuLimit ?? config.maxCpus);
+  const usableCores = Math.min(host.cores ?? maxGuestCpus, maxGuestCpus);
+  let closing = false;
+  const busy = () => closing || active.size >= config.concurrency;
+  const freeCores = () => busy() ? 0 : Math.max(0, usableCores - [...active.values()].reduce((sum, slot) => sum + slot.cpus, 0));
+  const reservedMemoryMiB = () => [...active.values()].reduce((sum, slot) => sum + slot.memoryMiB, 0);
+  const freeMemoryMiB = () => closing ? 0 : Math.max(0, config.memoryBudgetMiB! - reservedMemoryMiB());
+  function cors(request: IncomingMessage, response: ServerResponse) {
+    const origin = request.headers.origin;
+    if (origin && (allowOrigins.includes("*") || allowOrigins.includes(origin))) {
+      response.setHeader("access-control-allow-origin", origin);
+      response.setHeader("vary", "origin");
+      response.setHeader("access-control-allow-headers", "authorization, content-type");
+      response.setHeader("access-control-allow-methods", "GET, POST, DELETE");
+      response.setHeader("access-control-max-age", "600");
+    }
+  }
+
+  function reply(response: ServerResponse, status: number, body: unknown) {
+    response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+    response.end(JSON.stringify(body));
+  }
+
+  async function handle(request: IncomingMessage, response: ServerResponse) {
+    cors(request, response);
+    if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
+    const { pathname } = new URL(String(request.url), "http://provider");
+    if (files && await files.route(request, response, pathname)) return;
+    if (await membership.route(request, response, pathname)) return;
+    const typedPath = /^\/v1\/(jobs|guest-jobs)\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
+    const typedId = typedPath && parseJobId(typedPath[3]);
+    const target = typedId && typedId.ok && typedPath?.[2] === self
+      ? { id: typedId.value, provider: self } : undefined;
+    const workspace = target && typedPath?.[1] === "jobs" && workspaceStream
+      ? { ...target, prepare: workspaceStream.prepare } : undefined;
+    const guest = target && typedPath?.[1] === "guest-jobs" && startGuest && guestBackends && guestBackend
+      ? { ...target, backends: guestBackends, backend: guestBackend } : undefined;
+    const cancellationId = workspace?.id ?? guest?.id;
+    const scope: JobScope = workspace ? "workspace-commands" : "guest-jobs";
+    if (request.method === "DELETE" && cancellationId) {
+      const job = active.get(cancellationId);
+      const matchesAdmission = job?.scope === scope && job.cancelProof &&
+        timingSafeEqual(job.cancelProof, cancellationProof(request, scope));
+      if (!matchesAdmission) {
+        const member = await membership.authorize(request, scope);
+        if (job && (job.member !== member || job.scope !== scope)) {
+          throw failure(403, "Forbidden", "This grant does not own the job");
+        }
+      }
+      job?.controller.abort(new DOMException("The client cancelled the job", "AbortError"));
+      response.writeHead(204).end();
+      return;
+    }
+    if (request.method !== "POST" || (!workspace && !guest)) {
+      throw failure(404, "NotFound", `${request.method} ${pathname} is not an endpoint`);
+    }
+
+    await membership.authorize(request, scope);
+    const body = await readBody(request);
+    let run: { id: JobId; cpus: number | undefined; memoryMiB: number; timeoutMs?: number;
+      execute(cpus: number, context: Omit<GuestExecutionContext, "onEvent">, send: SendJobEvent): Promise<ContractOutcome> };
+    let source;
+    try { source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body); }
+    catch { throw bad("Expected UTF-8 JSON"); }
+    const parsed = parseJobJson(source);
+    if (!parsed.ok) throw bad(`${parsed.error.path}: ${parsed.error.message}`);
+    const job = parsed.value;
+    if (job.cpus !== undefined && job.cpus > usableCores) throw bad(`cpus must be 1 to ${usableCores}, or omitted for every available core`);
+    run = { id: (workspace ?? guest)!.id, cpus: job.cpus,
+      memoryMiB: job.isolation === "guest" ? job.memoryMiB ?? Math.min(2048, config.maxMemoryMiB) : 0,
+      ...(job.timeoutMs !== undefined && { timeoutMs: job.timeoutMs }),
+      execute: workspace ? await prepareWorkspace() : prepareGuest() };
+
+    async function prepareWorkspace(): Promise<typeof run.execute> {
+      if (!workspace || job.isolation !== "process") throw bad("This endpoint supports workspace process jobs");
+      const execute = await workspace.prepare(job, workspace.id, workspace.provider);
+      return async (cpus, { signal }, send) => {
+        const started = Date.now();
+        log(`job ${workspace.id} admitted: ${job.command} cpus=${cpus}`);
+        const outcome = await execute(signal, send);
+        log(`job ${workspace.id} finished in ${Date.now() - started} ms, status ${outcome.status}`);
+        return outcome;
+      };
+    }
+
+    function prepareGuest(): typeof run.execute {
+      if (!guest || job.isolation !== "guest") throw bad("This endpoint supports guest jobs");
+      if (job.where.kind === "here" || (job.where.kind === "provider" && job.where.id !== guest.provider)) {
+        throw bad("Guest placement does not match the receiving provider");
+      }
+      if (job.backend && !guest.backends.some(backend => backend.kind === job.backend)) {
+        throw bad(`This provider has no ${job.backend} backend`);
+      }
+      const nativeLimit = job.backend === "native-vm" ? nativeVmUnsupported(job) : undefined;
+      if (nativeLimit) throw bad(`${nativeLimit}. Use the wasm backend`);
+      const grants = request.headers["x-fabric-mount-grants"];
+      const memoryMiB = job.memoryMiB ?? Math.min(2048, config.maxMemoryMiB);
+      if (memoryMiB < 64 || memoryMiB > config.maxMemoryMiB) throw bad(`memoryMiB must be 64 to ${config.maxMemoryMiB}`);
+      const requestJob = { command: job.command, args: job.args ?? [], memoryMiB,
+        env: executionEnvironment(job.env), input: job.input, cwd: job.cwd, user: job.user };
+      const mounts = job.mounts?.length ? grantedMounts(requestHeader(grants), job.mounts, guest.id) : undefined;
+      return async (cpus, context, send) => {
+        send({ type: "accepted", job: guest.id, provider: guest.provider });
+        const result = await startGuest!({ ...requestJob, cpus, ...(job.backend && { backend: job.backend }), ...(mounts && { mounts }) },
+          { ...context, onEvent: event => {
+            if (event.type !== "booted") return;
+            send({ type: "booted", backend: guest.backends.find(backend => backend.kind === event.backend) ?? guest.backend });
+          } });
+        const observed = result.placement?.guest;
+        const receipt = parseReceipt({ kind: "guest", job: guest.id, provider: { id: guest.provider, name: hostName },
+          backend: result.backend ?? guest.backend, ...(result.fallback && { fallback: result.fallback }), placement: { onlineCpus: observed?.onlineCpus, cpuList: observed?.online,
+            memoryMiB: observed?.linuxMemTotalMiB }, timings: { queuedMs: 0, bootMs: result.timing?.bootMs,
+            execMs: result.timing?.execMs, stopMs: result.timing?.stopMs },
+          decided: { provider: job.where.kind === "provider" ? "pinned" : "first-fit", backend: job.backend ? "pinned" : "provider-rule" } });
+        if (!receipt.ok) throw Error(`Invalid guest receipt at ${receipt.error.path}. ${receipt.error.message}`);
+        const output = captureOutput();
+        output.append("stdout", result.stdout ?? "");
+        output.append("stderr", result.stderr ?? "");
+        send({ type: "stopped" });
+        if (context.signal.aborted || result.signal != null) {
+          return { status: "killed", signal: String(result.signal ?? context.signal.reason.name), receipt: receipt.value, ...output.finish() };
+        }
+        if (result.exitCode === null) throw Error("The guest did not report an exit status");
+        return { status: "done", exitCode: result.exitCode, receipt: receipt.value, ...output.finish() };
+      };
+    }
+    const member = await membership.authorize(request, scope);
+    if (busy()) {
+      response.setHeader("retry-after", "5");
+      throw failure(429, "Busy", `This provider runs ${config.concurrency} job(s) at a time`);
+    }
+
+    const available = freeCores();
+    const cpus = run.cpus ?? available;
+    if (cpus < 1 || cpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
+    const memory = freeMemoryMiB();
+    if (run.memoryMiB > memory) {
+      response.setHeader("retry-after", "5");
+      throw failure(429, "Busy", `This provider has ${memory} MiB of unreserved guest memory in its ${config.memoryBudgetMiB} MiB budget; the guest requires ${run.memoryMiB} MiB`);
+    }
+    const id = run.id;
+    if (active.has(id)) throw failure(409, "JobActive", "This job is already active");
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timeoutMs = Math.min(config.maxSeconds * 1000, run.timeoutMs ?? Infinity);
+    const timer = setTimeout(() => controller.abort(new DOMException(`Job exceeded ${timeoutMs / 1000} s`, "TimeoutError")), timeoutMs);
+    // No await separates the resource checks from this reservation. A second
+    // admission sees RAM held until execute finishes, including cancellation.
+    active.set(id, { cpus, memoryMiB: run.memoryMiB, controller, scope, member, cancelProof: cancellationProof(request, scope) });
+    let heartbeat, outcome;
+
+    const disconnect = () => {
+      if (!response.writableFinished) controller.abort(new DOMException("The client disconnected", "AbortError"));
+    };
+    response.once("close", disconnect);
+    if (response.destroyed) disconnect();
+    const started = Date.now();
+    let streamIncomplete = false;
+    let draining: Promise<void> | undefined;
+    const send = (event: ContractEvent) => {
+      if (streamIncomplete || response.writableEnded || response.destroyed) return;
+      if (response.write(`${JSON.stringify(event)}\n`) || event.type !== "output") return;
+      draining ??= once(response, "drain", { signal }).then(() => {}, () => { streamIncomplete = true; })
+        .finally(() => { draining = undefined; });
+      return draining;
+    };
+    try {
+      signal.throwIfAborted();
+      response.setHeader("content-type", "application/x-ndjson");
+      response.setHeader("cache-control", "no-store");
+      response.setHeader("x-content-type-options", "nosniff");
+      if (guest) heartbeat = setInterval(() => { if (!response.destroyed) response.write("\n"); }, config.heartbeatMs ?? 15_000);
+      outcome = await run.execute(cpus, { id, signal }, send);
+    } catch (error) {
+      if (!response.headersSent) throw error;
+      if (workspace) { response.destroy(); return; }
+      outcome = { status: "lost", provider: guest!.provider, reason: serialize(error).message || "The guest run failed" };
+      log(`job ${id} failed after ${Date.now() - started} ms: ${field(error, "name")}: ${field(error, "message")}`);
+    } finally {
+      clearTimeout(timer);
+      clearInterval(heartbeat);
+      active.delete(id);
+    }
+    if (streamIncomplete) response.destroy();
+    else if (!response.destroyed) response.end(`${JSON.stringify(outcome)}\n`);
+  }
+
+  const listener = (request: IncomingMessage, response: ServerResponse) => handle(request, response).catch(error => {
+    if (response.destroyed) return;
+    if (response.headersSent) { response.end(); return; }
+    const rejection = error instanceof RequestError || error instanceof MembershipError;
+    if (rejection && request.url?.startsWith("/v1/guest-jobs/")) {
+      reply(response, error.status, { status: "refused", reason: { kind: "no-fit", providers: [
+        { name: hostName, state: "ready", why: error.message },
+      ] } });
+    } else reply(response, rejection ? error.status : 500, { error: error instanceof RequestError ? error.error : serialize(error) });
+  });
+  const server = createHttpsServer(tls, listener);
+  const cancelJobs = () => {
+    closing = true;
+    for (const { controller } of active.values()) {
+      controller.abort(new DOMException("Provider is shutting down", "AbortError"));
+    }
+  };
+  return Object.assign(server, { active, cancelJobs, freeCores, freeMemoryMiB, reservedMemoryMiB,
+    freeSlots: () => closing ? 0 : config.concurrency - active.size });
+}

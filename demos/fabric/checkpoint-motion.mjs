@@ -29,25 +29,25 @@ const pauseAfter = 12;
 const features = [
   {
     name: "local",
-    where: ["design/DESIGN.md (preset table)", "packages/guest/src/run.ts"],
+    where: ["README.md (Four presets)", "packages/guest/src/run.ts"],
     movesRunningGuest: false,
     note: "The job starts and ends on this machine.",
   },
   {
     name: "fleet",
-    where: ["design/DESIGN.md (preset table, amendment 6)", "packages/client/src/batch.ts"],
+    where: ["README.md (Four presets)", "packages/client/src/provider-pool.ts"],
     movesRunningGuest: false,
     note: "A whole job is placed on one provider. A lost connection is not replayed, so a running guest is not moved.",
   },
   {
     name: "workspace",
-    where: ["design/DESIGN.md (preset table)", "packages/provider/src/workspace-provider.ts"],
+    where: ["README.md (Four presets)", "packages/provider/src/workspace-provider.ts"],
     movesRunningGuest: false,
     note: "A native process runs on the provider that owns the worktree.",
   },
   {
     name: "portable",
-    where: ["design/DESIGN.md (preset table)", "packages/guest/src/web.ts"],
+    where: ["README.md (Four presets)", "packages/guest/src/web.ts"],
     movesRunningGuest: false,
     note: "Wasm runs on this machine or in this browser tab.",
   },
@@ -61,24 +61,6 @@ const features = [
     ],
     movesRunningGuest: false,
     note: "The guest is parked, the snapshot is copied, and another host restores it. That is the motion this script measures.",
-  },
-  {
-    name: "lab shared guest",
-    where: ["the quarantined machine module"],
-    movesRunningGuest: false,
-    note: "A shared guest was divided across hosts at boot. It did not pause a guest that was already running and resume it on another machine.",
-  },
-  {
-    name: "region lending",
-    where: ["the quarantined memory module"],
-    movesRunningGuest: false,
-    note: "The lab memory module moves a quiesced region between owners. It does not move a running guest.",
-  },
-  {
-    name: "ownership model",
-    where: ["packages/guest/src/ownership-model.ts"],
-    movesRunningGuest: false,
-    note: "The model records observations. It does not place or move a guest.",
   },
 ];
 

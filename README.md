@@ -195,7 +195,7 @@ const result = await run("uname", ["-sm"], { cpus: 1, memoryMiB: 256 });
 console.log(result.exitCode, result.stdout.trim());   // 0 Linux aarch64
 ```
 
-The package also exports `connect()` for one provider, `runIndependent()` for a batch, `openWorkspace()` and `openFilesystem()`. [Package notes](packages/client/README.md)
+The package also exports `EnrolledProviderPool` for fleet jobs, `createWorkspaceClient()` for typed workspace process streams, and `openFilesystem()` for guest mounts. The enrolled workspace adapter resolves the owning provider and supplies its grant and pinned TLS transport. [Package notes](packages/client/README.md)
 
 ### Your own Module Federation consumer
 
@@ -233,17 +233,9 @@ node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
 
 For Chromium, run `npm run serve:federation`, open `http://127.0.0.1:4173/`, enter `http://127.0.0.1:4173/web/mf-manifest.json` in **HTTP manifest** and click **Boot HTTP remote**. A browser remote needs cross-origin isolation for shared Wasm memory, and the included server sets the headers. `npm run test:federation` checks both.
 
-A provider can also run without enrollment, behind a bearer token. The provider stays in the foreground, so run the consumer demo from another terminal. The demo runs one command here and one on that provider.
+Remote jobs use enrolled providers. Start them with `fabric up` and `fabric join`, then submit with `fabric run --preset fleet`, `fabric batch` or `fabric shell`. The [membership guide](demos/fabric/MEMBERSHIP.md) covers discovery, grants and revocation.
 
-```sh
-(umask 077; openssl rand -hex 32 > provider.token)
-npm run fabric:serve -- serve --listen 127.0.0.1:7700 --token-file provider.token --max-cpus 2
-FABRIC_PROVIDER=http://127.0.0.1:7700 FABRIC_TOKEN=$(cat provider.token) node demos/consumer/node.mjs
-```
-
-`--max-memory-mib` limits each guest, while `--memory-budget-mib` limits the sum of declared RAM reserved by active guests. The default aggregate budget leaves host headroom and honors Node's reported process memory limit. A cancelled guest retains its reservation until its worker stops. See [guest memory admission](demos/fabric/MEMBERSHIP.md#guest-memory-admission) for the policy and its limits.
-
-To advertise a provider through Module Federation, see [provider discovery](demos/services/README.md#discover-a-provider).
+`fabric up --memory-budget-mib N` and `fabric join --memory-budget-mib N` limit the sum of declared RAM reserved by active guests. The default aggregate budget leaves host headroom and honors Node's reported process memory limit. A cancelled guest retains its reservation until its worker stops. See [guest memory admission](demos/fabric/MEMBERSHIP.md#guest-memory-admission) for the policy and its limits.
 
 ### Native Linux images and jobs
 
@@ -307,7 +299,6 @@ The Node remote selects the memory64 kernel above 4 GiB and banked Wasm memory a
 
 - `node scripts/filesystem-smoke.mjs` serves a temporary directory over HTTP, mounts it in Node and Chromium guests through the `./filesystem` expose, and checks the writes from a native shell on one machine. [Filesystem provider setup](demos/fabric/workspace-shell.md#share-files-with-browser-and-node-guests)
 - `npm run demo:shared-memory` shares a named buffer between Python and Node on one host through `./sharedMemory`. [Example](demos/shared-memory/python_owner.py)
-- `./ownershipModel` is a CPU-only model trained on observed page outcomes. It does not change guest scheduling or paging. [Model API](packages/guest/src/ownership-model.ts)
 - Publishers can add a startup module or snapshot as separate exposes. [Python and Node services](demos/services/README.md) · [Omarchy guest](demos/omarchy/README.md)
 
 ## Packages and build
@@ -317,7 +308,7 @@ The Node remote selects the memory64 kernel above 4 GiB and banked Wasm memory a
 | `@fabric/contract` | Wire types and their parsers |
 | `@fabric/guest` | One local Wasm guest or native VM, CPU bring-up, snapshots and guest assets |
 | `@fabric/provider` | Job admission, workspace, filesystem and membership servers, and release hosting |
-| `@fabric/client` | Provider connections, pools, batches, workspace and filesystem clients, and remote loading |
+| `@fabric/client` | Enrolled fleet scheduling, workspace and filesystem clients, verified releases and remote loading |
 | `@fabric/bench` | The `fabric bench` modes and their records |
 | `@fabric/cli` | The `fabric` command |
 
@@ -331,7 +322,6 @@ Install the Playwright Chromium version for this checkout if it is missing. The 
 npm test
 npm run test:federation
 npm run test:consumer
-node scripts/compute-pool-smoke.mjs
 ```
 
 Each demo has its own smoke: `node demos/fleet/smoke.mjs`, `node demos/workspace/smoke.mjs`, `node demos/share/smoke.mjs`, `node demos/browser/smoke.mjs` and `node demos/fabric/membership.mjs`.

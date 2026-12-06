@@ -4,7 +4,7 @@ import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership
 import type { GrantScope, ProviderAddress } from "@fabric/contract/membership";
 import { tlsPeerId, readMembershipBody } from "@fabric/contract/membership-tls";
 import type { Offer, ProviderCapabilities, ProviderId } from "@fabric/contract";
-import type { ComputeMembership } from "./provider-http.ts";
+import type { JobMembership } from "./job-server.ts";
 import { LocalMemberScopes, MemberStore, MembershipError } from "./membership-store.ts";
 
 function bearer(request: IncomingMessage) {
@@ -38,9 +38,8 @@ interface MembershipOptions {
   readonly verify: (token: string, scope: GrantScope) => ProviderId | Promise<ProviderId>;
 }
 
-export function computeMembership({ id, address, capabilities, offer, hostSample, authority, localScopes, verify }: MembershipOptions): ComputeMembership {
+export function computeMembership({ id, address, capabilities, offer, hostSample, authority, localScopes, verify }: MembershipOptions): JobMembership {
   return {
-    origin() { return address().url; },
     async authorize(request, scope) {
       const token = bearer(request);
       if (scope !== "workspace-commands") return verify(token, scope);

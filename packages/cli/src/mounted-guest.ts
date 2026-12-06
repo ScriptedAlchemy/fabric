@@ -2,7 +2,7 @@ import { guestProbe, parseGuestProbe } from "@fabric/guest/kernel-info";
 import { openSharedFilesystem } from "@fabric/client/filesystem-client";
 import { memberFetch } from "@fabric/client/file-grants";
 import { parseMountGrant } from "@fabric/contract";
-import type { ComputeJob } from "@fabric/provider/provider-http";
+import type { GuestExecutionJob } from "@fabric/provider/job-server";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 
 interface MountableGuest {
@@ -21,7 +21,7 @@ interface Bootable {
   boot(kernel: Uint8Array | WebAssembly.Module, options: { cpus?: number; memoryMiB?: number; signal?: AbortSignal }): Promise<MountableGuest>;
 }
 
-export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | WebAssembly.Module, key: IdentityKey, job: ComputeJob & { cpus: number },
+export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | WebAssembly.Module, key: IdentityKey, job: GuestExecutionJob,
   { signal, onEvent }: { signal: AbortSignal; onEvent(event: { type: string }): void }) {
   const mounts = job.mounts ?? [];
   signal.throwIfAborted();
@@ -52,10 +52,7 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
     onEvent({ type: "booted" });
     const execStarted = performance.now();
     const input = typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input;
-    const env = Array.isArray(job.env) ? Object.fromEntries(job.env.map(entry => {
-      const separator = entry.indexOf("=");
-      return [entry.slice(0, separator), entry.slice(separator + 1)];
-    })) : job.env;
+    const env = job.env;
     const result = await vm.exec(job.command, job.args, {
       signal, ...(input !== undefined && { input }), ...(env !== undefined && { env }),
       ...(job.cwd !== undefined && { cwd: job.cwd }), ...(job.user !== undefined && { user: job.user }),

@@ -29,7 +29,6 @@ case "$flavor" in
 esac
 output="$base"
 patches=()
-bundle_fabric_memory=0
 if [ "$cpu_online" = 1 ]; then
   if [ "$base" = unkernel-user-page-grants.wasm ]; then
     echo "--cpu-online needs an SMP kernel; --user-page-grants builds one CPU" >&2
@@ -40,6 +39,5 @@ if [ "$cpu_online" = 1 ]; then
 fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 export BASE="$base" OUTPUT="$output" CPU_ONLINE="$cpu_online"
-export KERNEL_PATCHES="${patches[*]}" BUNDLE_FABRIC_MEMORY="$bundle_fabric_memory"
-export FABRIC_MEMORY64=0 WRITE_MAP=0
+export KERNEL_PATCHES="${patches[*]}"
 exec bash "$root/scripts/build-kernel-common.sh"

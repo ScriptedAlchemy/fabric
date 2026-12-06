@@ -1,4 +1,4 @@
-# Importing services and compute with Module Federation
+# Importing services with Module Federation
 
 The Python and Node services are **separate remotes**. Each has a Node script container and a browser ES module container, with its own manifest and content-hashed assets. A consumer can register either remote, both, or two different deployments. The examples use ordinary guest CPython and Node.js binaries.
 
@@ -7,7 +7,6 @@ The Python and Node services are **separate remotes**. Each has a Node script co
 | `python_service/machine` | `boot(options)` starts a fresh Linux VM. Use `vm.exec()` for your own command. A compatible Unkernel root image can be supplied through `distro`. |
 | `python_service/startup` | `install(vm)` unpacks the publisher's read-only runtime archive into that VM. `start(vm)` installs and starts the example HTTP service. `launch(options)` boots a fresh machine and starts the service. |
 | `node_service/state` | `resume(options)` downloads this publisher's checkpoint and returns an independent VM with the captured service process. Open a new connection with `vm.fetch()`. |
-| `spark_a/compute` | `open(credentialFor)` resolves the advertised endpoint. The returned client queries live capabilities and submits work to the provider. |
 
 With these names registered in an ordinary Federation host, the following runs the caller's Python program and resumes a separate Node service.
 
@@ -45,21 +44,8 @@ CHROME_CHANNEL=chrome npm run test:services -- "$archives"
 
 The test builds each publisher, launches its service, sends one request, takes a checkpoint, and builds the remote with its saved state. Separate HTTP servers host the two remotes. The test executes a custom command, cold-starts the service and resumes it on Node from disk and HTTP, and on Chromium over HTTP. It checks the original process ID, random instance UUID and request counter. Each test VM is stopped. The generated builds and checkpoints are temporary, and the two runtime archives remain in the supplied directory for reuse.
 
-## Discover a provider
+## Run jobs on enrolled providers
 
-Set `UNKERNEL_PROVIDER_URL` when building the named remote to publish `./compute`. An HTTP(S) URL or a manifest-relative path on an HTTP deployment identifies the provider. The host chooses credentials for the resolved origin. A disk manifest can advertise an absolute provider URL. Browser callers also need the provider to allow their origin.
+The service remotes above load guest code and snapshots into the consumer's machine or browser. To run whole jobs on another host, enroll providers with `fabric up` and `fabric join`, then use `fabric run --preset fleet` or `fabric batch`. Membership discovers their current capabilities and capacity, and the scheduler places each job on one provider. [Fleet demo](../fleet/README.md) · [Enrollment and grants](../fabric/MEMBERSHIP.md)
 
-Register the runtime plugin `fabricDiscovery(onRemote)` to observe expose names in Federation's manifest snapshots. Use `preloadRemote` to discover registered manifests or let discovery happen on a normal import. A snapshot here is Federation's manifest metadata. Guest RAM is downloaded only by the saved-machine API.
-
-```js
-const open = async name => (await federation.loadRemote(name + "/compute")).open(origin => credentials.get(origin));
-const [sparkA, mac] = await Promise.all(["spark_a", "mac"].map(open));
-const local = await mac.run("uname", ["-m"]);
-const remote = await sparkA.run("cat", ["/sys/devices/system/cpu/online"], { cpus: 20 });
-```
-
-Each provider has its own remote name, manifest, API origin and credential. A job uses one provider. The [discovery consumer](../fabric/discover.mjs) accepts a JSON registry mapping each name to `{ entry, origin, tokenFile }`. Passing `--each` starts a separate Linux guest on every provider. Passing `--batch` measures six independent SHA-256 guest jobs across the available hosts. Explicit selection names one provider. Passing `--auto` asks the compute pool to select one provider with enough capacity. Every provider implements authenticated `GET /v1/advert`.
-
-Six independent unmodified guest commands each hashed 64 MiB. Alternating one Spark, all three providers twice, and one Spark again gave 14.39 seconds mean on Spark A and 5.08 seconds across both Sparks and the wired Mac. Each physical host finished two jobs in each three-provider run. Inputs were generated inside each guest; this measures compute placement for independent jobs with small inputs and outputs. [Trial results](../cluster/results/physical-batch.csv).
-
-A provider started with `--concurrency 4` can run four independent one-vCPU jobs at once when it has four free cores. Set `options.cpus` on each batch job, or run the single-Mac discovery example with `FABRIC_TRIAL_CPUS=1`. A job that omits its CPU count takes the provider’s available core budget. On one Mac, eight fresh guests each hashed 64 MiB. Using the available slots reduced median batch time from 23.37 to 5.92 seconds across five paired runs. This measures one local hash workload with small inputs and outputs. [Measurements](../cluster/results/provider-batch-slots.json)
+For native commands in a provider-owned worktree, publish the workspace during enrollment and use `fabric shell`. Each owner approves the caller's workspace access. [Workspace setup](../fabric/workspace-shell.md)

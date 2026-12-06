@@ -5,78 +5,14 @@ import { cp, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { chromium } from "playwright";
 import { createInstance } from "@module-federation/enhanced/runtime";
-import { bootNodeMachine, loadNodeRemote, nodeRemotes } from "@fabric/client/node";
+import { bootNodeMachine, nodeRemotes } from "@fabric/client/node";
 import { serve } from "@fabric/provider/serve";
-import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { checkSharedFilesystem } from "./filesystem-smoke.mjs";
-
-if (process.argv[2] === "session") await import("./fabric-serve.mjs");
-
-async function checkProvider(federation, machine, manifest) {
-  const { serve, validateJob } = await federation.loadRemote("unkernel_remote/provider");
-  assert.equal(typeof validateJob, "function");
-  const token = "federation-smoke-token";
-  const provider = await serve({ remote: manifest, listen: { host: "127.0.0.1", port: 0 }, token });
-  const origin = `http://127.0.0.1:${provider.address.port}`;
-  try {
-    await assert.rejects(machine.connect(origin, { token: "invalid" }).advert(), { status: 401 });
-    const client = machine.connect(origin, { token });
-    const advert = await client.advert();
-    assert.equal(advert.api, 1);
-    assert.match(advert.kernel.digest, /^sha256:[a-f0-9]{64}$/);
-    assert.equal(advert.active, 0);
-    const events = [];
-    const result = await client.run("sh", ["-c", "grep -c processor /proc/cpuinfo"], {
-      cpus: 2, onEvent: event => events.push(event.type),
-    });
-    assert.equal(result.stdout, "2\n", result.stderr);
-    assert.deepEqual(events, ["accepted", "plan", "boot", "booted", "exec", "stop"]);
-    assert.equal(result.placement.decision.hosts, 1);
-    assert.deepEqual(result.placement.decision.providers, [{ provider: origin, host: advert.host, cpus: 2 }]);
-
-    const controller = new AbortController();
-    await assert.rejects(client.run("sleep", ["60"], {
-      cpus: 2,
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
-      onEvent: event => { if (event.type === "exec") controller.abort(); },
-    }), { name: "AbortError" });
-    const deadline = Date.now() + 15_000;
-    let active;
-    do {
-      ({ active } = await client.capabilities());
-      if (active) await delay(25);
-    } while (active && Date.now() < deadline);
-    assert.equal(active, 0);
-  } finally {
-    await provider.close();
-  }
-}
-
-async function checkWorkspaceStream(root, run, allowOrigins = []) {
-  const token = "federation-workspace-token";
-  const providerId = `SHA256:${"b".repeat(64)}`;
-  const server = await createWorkspaceServer({ token, providerId, name: "smoke", workspaces: { smoke: root }, allowOrigins });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  try {
-    const result = await run({ origin: `http://127.0.0.1:${server.address().port}`, options: { token, providerId },
-      job: { isolation: "process", where: { kind: "workspace", cwd: "/workspace/smoke" },
-        command: "/bin/sh", args: ["-c", "printf 'workspace stream'"] } });
-    assert.equal(result.status, "done");
-    assert.equal(result.exitCode, 0);
-    assert.equal(result.stdout, "workspace stream");
-    assert.deepEqual(result.receipt.provider, { id: providerId, name: "smoke" });
-  } finally {
-    server.cancelJobs();
-    await server[Symbol.asyncDispose]();
-  }
-}
 
 const directory = await mkdtemp(join(tmpdir(), "unkernel-federation-"));
 // A fresh digest cache, so HTTP remotes must download their native artifacts.
@@ -100,7 +36,9 @@ try {
   const cpuLimit = new DataView(WebAssembly.Module.customSections(bundledKernel, "unkernel.smp-cpus")[0]).getUint32(0, true);
   const smpAsset = hasPatch ? "unkernel-smp.wasm.gz" : "unkernel.wasm";
   const browserManifest = JSON.parse(await readFile(join(directory, "web/mf-manifest.json"), "utf8"));
-  assert.deepEqual(browserManifest.exposes.map(expose => expose.path).sort(), ["./filesystem", "./machine", "./ownershipModel", "./persistentOwnershipModel"]);
+  assert.deepEqual(browserManifest.exposes.map(expose => expose.path).sort(), ["./filesystem", "./machine"]);
+  const nodeManifest = JSON.parse(await readFile(join(directory, "node/mf-manifest.json"), "utf8"));
+  assert.deepEqual(nodeManifest.exposes.map(expose => expose.path).sort(), ["./filesystem", "./machine", "./sharedMemory"]);
   await checkSharedFilesystem(directory, { nodeOnly: process.argv.includes("--node-only") });
 
   const fetched = [];
@@ -149,19 +87,6 @@ try {
         assert.equal(ran.placement.mode, "local");
         assert.deepEqual(ran.placement.hosts[0].cpus, [0, 1]);
         console.log(`Node ${transport} run(): ${ran.timing.totalMs} ms on ${ran.placement.hosts[0].name}`);
-        await checkProvider(federation, machine, manifest);
-        console.log(`Node ${transport} provider: authenticated advert, events, 2 CPUs on one host, cancelled job released its slot`);
-        if (transport === "HTTP" && process.platform !== "win32") {
-          await checkWorkspaceStream(directory, ({ origin, options, job }) => machine.connect(origin, options).runJob(job));
-          console.log("Node HTTP workspace provider: authenticated process stream and receipt");
-        }
-        const { createOwnershipModel } = await loadNodeRemote(manifest, "ownershipModel");
-        const model = await createOwnershipModel();
-        try {
-          const observation = { page: 17, score: 3, wrote: true };
-          assert.equal((await model.train([observation]))[0], 0.5);
-          assert.ok((await model.predict([observation]))[0] > 0.5);
-        } finally { await model.dispose(); }
         const vm = await bootNodeMachine(manifest);
         try {
           const result = await vm.exec("uname", ["-sm"]);
@@ -225,29 +150,9 @@ try {
             if (url.pathname.startsWith("/__disk/")) diskResponses.push(response);
           });
           await page.goto(client.origin);
-          if (process.platform !== "win32") {
-            const entry = new URL("/web/remoteEntry.js", hosting.origin).href;
-            await checkWorkspaceStream(directory, params => page.evaluate(async ({ entry, origin, options, job }) => {
-              const container = await import(entry);
-              const machine = (await container.get("./machine"))();
-              return machine.connect(origin, options).runJob(job);
-            }, { entry, ...params }), [client.origin]);
-            console.log("Chromium HTTP workspace provider: authenticated process stream and receipt");
-          }
           await page.getByRole("textbox", { name: "HTTP manifest" }).fill(`${hosting.origin}/web/mf-manifest.json`);
           await page.getByRole("button", { name: "Boot HTTP remote" }).click();
           await assertBoot();
-          const resumed = await page.evaluate(async entry => {
-            const container = await import(entry);
-            const factory = await container.get("./persistentOwnershipModel");
-            const { openBrowserOwnershipModel } = factory();
-            const event = { page: 9, score: 2, wrote: true };
-            const first = await openBrowserOwnershipModel("smoke");
-            try { await first.train([event]); } finally { await first.dispose(); }
-            const second = await openBrowserOwnershipModel("smoke");
-            try { return (await second.predict([event]))[0]; } finally { await second.dispose(); }
-          }, new URL("/web/remoteEntry.js", hosting.origin).href);
-          assert.ok(resumed > 0.5, "Browser remote lost its trained weights");
           assert.ok(fetched.includes("/web/mf-manifest.json"));
           assert.ok(fetched.includes("/web/remoteEntry.js"));
           const bootAsset = cpuLimit > 1 && await page.evaluate(() => navigator.hardwareConcurrency > 1) ? smpAsset : "unkernel.wasm";

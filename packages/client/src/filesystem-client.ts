@@ -1,8 +1,12 @@
 import { parseMountGrant } from "@fabric/contract";
 import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import type { Fs, FsAttr, FsDirEntry, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
-import type { ConnectOptions } from "./connect.ts";
 import { field, isRecord } from "./wire.ts";
+
+export interface FilesystemClientOptions {
+  token: string;
+  fetch?: typeof globalThis.fetch;
+}
 
 const maxTransfer = 128 * 1024;
 
@@ -80,7 +84,7 @@ function acknowledge(value: unknown): void {
 }
 
 /** An Unkernel Fs backed by a Fabric filesystem provider. */
-export function openFilesystem(origin: string | URL, { token, fetch: fetcher = globalThis.fetch }: ConnectOptions = { token: "" }) {
+export function openFilesystem(origin: string | URL, { token, fetch: fetcher = globalThis.fetch }: FilesystemClientOptions = { token: "" }) {
   if (typeof token !== "string" || !token) throw new TypeError("openFilesystem() needs the provider's bearer token");
   const base = new URL(origin);
   if (!["http:", "https:"].includes(base.protocol) || base.username || base.password) {

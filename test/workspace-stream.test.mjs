@@ -4,11 +4,15 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { connect } from "@fabric/client/connect";
+import { createWorkspaceClient } from "@fabric/client/workspace-client";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
+import { providerIdentity } from "@fabric/provider/provider-identity";
+import { MembershipError } from "@fabric/provider/membership-store";
 import { parseJobOutcome } from "@fabric/contract";
+import { pinnedRequest, tlsPeerId } from "@fabric/contract/membership-tls";
 import { doneOutcome, guestReceipt, processReceipt } from "../packages/contract/test/fixtures.ts";
 
 const token = "workspace-stream-test-token";
@@ -21,7 +25,7 @@ function job(command, args = []) {
   return { isolation: "process", where: { kind: "workspace", cwd: "/workspace/project" }, command, args };
 }
 
-async function listen(t, server) {
+async function listen(t, server, identity) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(async () => {
@@ -29,27 +33,56 @@ async function listen(t, server) {
     server.closeAllConnections();
     await server[Symbol.asyncDispose]();
   });
-  const origin = `http://127.0.0.1:${server.address().port}`;
+  const origin = `${identity ? "https" : "http"}://127.0.0.1:${server.address().port}`;
+  const id = identity?.id ?? providerId;
   const requests = [];
   server.prependListener("request", ({ method, url, headers }) => {
     if (url.startsWith("/v1/jobs/")) requests.push({ method, url, authorization: headers.authorization });
   });
-  return { origin, client: connect(origin, { token, providerId }), requests };
+  const clientOptions = { token, providerId: id, ...(identity && { async fetch(input, init) {
+    const url = new URL(input);
+    assert.equal(url.origin, origin);
+    const response = await pinnedRequest({ id, url: origin }, url.pathname, {
+      method: init.method, headers: Object.fromEntries(new Headers(init.headers)),
+      ...(typeof init.body === "string" && { body: init.body }), ...(init.signal && { signal: init.signal }),
+    }, identity);
+    const noBody = [204, 205, 304].includes(response.statusCode);
+    if (noBody) response.resume();
+    return new Response(noBody ? null : Readable.toWeb(response), { status: response.statusCode,
+      headers: response.headers["content-type"] ? { "content-type": response.headers["content-type"] } : {},
+    });
+  } }) };
+  return { origin, client: createWorkspaceClient(origin, clientOptions), clientOptions, providerId: id, requests };
 }
 
 async function workspace(t) {
   const root = await mkdtemp(join(tmpdir(), "fabric-workspace-stream-"));
-  const server = await createWorkspaceServer({ token, providerId, name: "workspace-host", workspaces: { project: root } });
-  const connection = await listen(t, server);
+  const identity = await providerIdentity(join(root, "identity"));
+  let origin;
+  const membership = {
+    origin: () => origin,
+    route: async () => false,
+    authorize(request) {
+      if (request.headers.authorization !== authorization) throw new MembershipError(401, "A workspace grant is required");
+      if (tlsPeerId(request.socket) !== identity.id) throw new MembershipError(403, "The workspace grant requires its TLS identity");
+      return identity.id;
+    },
+  };
+  const server = await createWorkspaceServer({ membership, providerId: identity.id, name: "workspace-host",
+    tls: { cert: identity.cert, key: identity.key, requestCert: true, rejectUnauthorized: false },
+    workspaces: { project: root },
+  });
+  const connection = await listen(t, server, identity);
+  origin = connection.origin;
   t.after(() => rm(root, { recursive: true, force: true }));
   return { ...connection, root, server };
 }
 
 test("runJob authenticates and streams one real workspace process", { timeout, skip: process.platform === "win32" }, async t => {
-  const { client, origin, root, requests } = await workspace(t);
+  const { client, clientOptions, origin, root, providerId, requests } = await workspace(t);
   const program = job("/bin/sh", ["-c", "printf x >> count; printf 'π'; printf diagnostic >&2; exit 7"]);
-  await assert.rejects(connect(origin, { token: "wrong", providerId }).runJob(program), { status: 401 });
-  await assert.rejects(connect(origin, { token, providerId: otherProvider }).runJob(program), { status: 404 });
+  await assert.rejects(createWorkspaceClient(origin, { ...clientOptions, token: "wrong" }).runJob(program), { status: 401 });
+  await assert.rejects(createWorkspaceClient(origin, { ...clientOptions, providerId: otherProvider }).runJob(program), { status: 404 });
 
   const events = [];
   const result = await client.runJob(program, { onEvent: event => events.push(event) });
@@ -71,7 +104,7 @@ test("runJob authenticates and streams one real workspace process", { timeout, s
 });
 
 test("runJob cancels the accepted job and waits for process cleanup", { timeout, skip: process.platform === "win32" }, async t => {
-  const { client, root, requests } = await workspace(t);
+  const { client, server, root, providerId, requests } = await workspace(t);
   const program = job(process.execPath, ["-e", `
     const { writeFileSync } = require('node:fs');
     process.on('SIGTERM', () => { writeFileSync('cleaned', 'yes'); process.exit(0); });
@@ -86,7 +119,7 @@ test("runJob cancels the accepted job and waits for process cleanup", { timeout,
     if (event.type === "output") controller.abort(reason);
   } }), error => error === reason);
   assert.equal(await readFile(join(root, "cleaned"), "utf8"), "yes");
-  assert.equal((await client.advert()).active, 0);
+  assert.equal(server.active.size, 0);
   assert.deepEqual(requests, ["POST", "DELETE"].map(method => ({ method, url: `/v1/jobs/${providerId}/${id}`, authorization })));
 
   await assert.rejects(client.runJob(program, { signal: AbortSignal.abort(reason) }), error => error === reason);
@@ -111,7 +144,7 @@ test("runJob closes the HTTP stream on cancellation before acceptance", { timeou
 });
 
 test("runJob reports a deadline even when the process handles SIGTERM and exits zero", { timeout, skip: process.platform === "win32" }, async t => {
-  const { client, requests } = await workspace(t);
+  const { client, server, requests } = await workspace(t);
   const program = job(process.execPath, ["-e", `
     process.on('SIGTERM', () => { require('node:fs').writeSync(1, 'handled'); process.exit(0); });
     setInterval(() => {}, 1000);
@@ -120,7 +153,7 @@ test("runJob reports a deadline even when the process handles SIGTERM and exits 
   assert.equal(result.stdout, "handled");
   assert.equal(result.status, "killed");
   assert.equal(result.signal, "SIGTERM");
-  assert.equal((await client.advert()).active, 0);
+  assert.equal(server.active.size, 0);
   assert.deepEqual(requests.map(r => r.method), ["POST"]);
 });
 
@@ -163,29 +196,26 @@ function holdOutput(server) {
   return { blocked: blocked.promise, writesBeforeDrain: () => writesBeforeDrain };
 }
 
-for (const method of ["runJob", "run"]) {
-  test(`${method} waits for HTTP drain and delivers the complete workspace output`, { timeout, skip: process.platform === "win32" }, async t => {
-    const { client, server } = await workspace(t);
-    const size = 512 * 1024;
-    const program = job(process.execPath, ["-e", `process.stdout.end(Buffer.alloc(${size}, 'x'))`]);
-    const pressure = holdOutput(server);
-    const chunks = [];
-    const onEvent = event => {
-      if (event.type === "output") chunks.push(event.chunk ? Buffer.from(event.chunk.base64, "base64") : Buffer.from(event.data));
-    };
-    const running = method === "runJob" ? client.runJob(program, { onEvent })
-      : client.run(program.command, program.args, { cwd: program.where.cwd, onEvent });
-    const response = await pressure.blocked;
-    await nextTurn();
-    response.uncork();
-    const result = await running;
-    assert.equal(pressure.writesBeforeDrain(), 0);
-    const received = Buffer.concat(chunks);
-    assert.equal(received.length, size);
-    assert.ok(received.equals(Buffer.alloc(size, "x")));
-    assert.equal(result.exitCode, 0);
-  });
-}
+test("runJob waits for HTTP drain and delivers the complete workspace output", { timeout, skip: process.platform === "win32" }, async t => {
+  const { client, server } = await workspace(t);
+  const size = 512 * 1024;
+  const program = job(process.execPath, ["-e", `process.stdout.end(Buffer.alloc(${size}, 'x'))`]);
+  const pressure = holdOutput(server);
+  const chunks = [];
+  const onEvent = event => {
+    if (event.type === "output") chunks.push(Buffer.from(event.chunk.base64, "base64"));
+  };
+  const running = client.runJob(program, { onEvent });
+  const response = await pressure.blocked;
+  await nextTurn();
+  response.uncork();
+  const result = await running;
+  assert.equal(pressure.writesBeforeDrain(), 0);
+  const received = Buffer.concat(chunks);
+  assert.equal(received.length, size);
+  assert.ok(received.equals(Buffer.alloc(size, "x")));
+  assert.equal(result.exitCode, 0);
+});
 
 test("runJob cancellation releases a workspace even when the response cannot drain", { timeout, skip: process.platform === "win32" }, async t => {
   const { client, server, root, requests } = await workspace(t);
@@ -204,7 +234,7 @@ test("runJob cancellation releases a workspace even when the response cannot dra
   controller.abort();
   await assert.rejects(running, error => error === controller.signal.reason);
   assert.equal(await readFile(join(root, "stopped"), "utf8"), "yes");
-  assert.equal((await client.advert()).active, 0);
+  assert.equal(server.active.size, 0);
   assert.deepEqual(requests.map(r => r.method), ["POST", "DELETE"]);
 });
 

@@ -2,7 +2,6 @@
 # Shared Docker build body. Callers select the output and an ordered patch list.
 set -euo pipefail
 : "${BASE:?}" "${OUTPUT:?}" "${CPU_ONLINE:?}" "${KERNEL_PATCHES-x}"
-: "${BUNDLE_FABRIC_MEMORY:?}" "${FABRIC_MEMORY64:?}" "${WRITE_MAP:?}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="${KERNEL_OUT:-$root/build}"
 mkdir -p "$out"
@@ -10,8 +9,7 @@ node "$root/scripts/extract-userland.mjs" "$root/node_modules/unkernel/dist/unke
 
 docker run --rm --platform linux/arm64 \
   -e JOBS="${JOBS:-10}" -e OUTPUT="$OUTPUT" -e BASE="$BASE" -e CPU_ONLINE="$CPU_ONLINE" \
-  -e KERNEL_PATCHES="$KERNEL_PATCHES" -e BUNDLE_FABRIC_MEMORY="$BUNDLE_FABRIC_MEMORY" \
-  -e FABRIC_MEMORY64="$FABRIC_MEMORY64" -e WRITE_MAP="$WRITE_MAP" \
+  -e KERNEL_PATCHES="$KERNEL_PATCHES" \
   -v "${KERNEL_VOLUME:-unkernel-build}":/work -v "$root:/lab:ro" -v "$out:/out" \
   debian:trixie bash -euxo pipefail -c '
 export DEBIAN_FRONTEND=noninteractive
@@ -56,8 +54,8 @@ if [ "$BASE" = unkernel-user-page-grants.wasm ]; then
   exit 0
 fi
 kernel/build.sh kernel
-if [ "$BASE" != unkernel.wasm ] || [ "$CPU_ONLINE" = 1 ]; then
-  scratch="$(mktemp -d /work/fabric-numa.XXXXXXXX)"
+if [ "$CPU_ONLINE" = 1 ]; then
+  scratch="$(mktemp -d /work/unkernel-cpu-online.XXXXXXXX)"
   src="$PWD/vendor/src/linux-wasm-kernel"
   cleanup() {
     git -C "$src" worktree remove --force "$scratch/src" || true
@@ -68,22 +66,11 @@ if [ "$BASE" != unkernel.wasm ] || [ "$CPU_ONLINE" = 1 ]; then
   for patch in $KERNEL_PATCHES; do
     git -C "$scratch/src" apply "/lab/$patch"
   done
-  if [ "$FABRIC_MEMORY64" = 1 ]; then export KCFLAGS="-DKW_FABRIC_MEMORY64"; fi
   KSRC="$scratch/src" KOUT_SMP="$scratch/smp" KW_BASE_OUT="$scratch/base" kernel/build.sh smp
   # The patched SMP kernel is bundled alone: the bundler pairs a UP kernel only with an SMP build of the same tree.
-  if [ "$BASE" != unkernel.wasm ]; then grep -Fx CONFIG_NUMA=y "$scratch/smp/.config"; fi
-  if [ "$WRITE_MAP" = 1 ]; then
-    cp "$scratch/smp/vmlinux.map" "/out/${OUTPUT%.wasm}.map"
-  fi
-  # The wasm64 vmlinux keeps 64-bit memory addressing; vmlinux32.wasm is lowered to 4 GiB.
-  module="$scratch/smp/vmlinux32.wasm"
-  if [[ "$BASE" = *-memory64.wasm ]]; then module="$scratch/smp/vmlinux"; fi
-  node kernel/tools/bundle.mjs "$module" /out/userland/initrd.cpio.gz \
+  node kernel/tools/bundle.mjs "$scratch/smp/vmlinux32.wasm" /out/userland/initrd.cpio.gz \
     -o "/out/$OUTPUT" --smp-cpus "$(sed -n "s/^CONFIG_NR_CPUS=//p" "$scratch/smp/.config")" --cmdline "$(cat /out/userland/cmdline.txt)" --datadisk /out/userland/kwdata.kwsparse.gz
-  if [ "$BUNDLE_FABRIC_MEMORY" = 1 ]; then
-    node /lab/scripts/bundle-fabric-memory.mjs "/out/$OUTPUT"
-  fi
-  if [ "$CPU_ONLINE" = 1 ]; then node /lab/scripts/bundle-cpu-online.mjs "/out/$OUTPUT"; fi
+  node /lab/scripts/bundle-cpu-online.mjs "/out/$OUTPUT"
   exit 0
 fi
 kernel/build.sh smp

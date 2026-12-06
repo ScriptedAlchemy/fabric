@@ -11,15 +11,10 @@ const dependencies = {
   provider: ["guest"],
 };
 const compositionRoots = [
-  "packages/client/src/exposes/compute-remote",
   "packages/client/src/filesystem-client",
-  "packages/client/src/workspace-session",
-  "packages/guest/src/browser-ownership-model",
   "packages/guest/src/exposes/machine",
-  "packages/guest/src/ownership-model",
   "packages/guest/src/saved-machine",
   "packages/guest/src/shared-memory",
-  "packages/provider/src/provider",
   "scripts/",
   "demos/",
   "test/",

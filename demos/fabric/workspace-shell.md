@@ -46,13 +46,15 @@ The first workspace is the one-provider baseline. The benchmark uses 24 offline 
 
 ## Stream a workspace process with `runJob()`
 
-For the standalone bearer-authenticated API, start `npm run fabric:workspace -- serve provider.json`. Set `workspaces` to a map of names to absolute host directories, `tokenFile` to a private bearer token file, and `providerId` to the provider's assigned ID in the form `SHA256:` followed by 64 lowercase hex digits. Pass that same ID and the bearer token to `connect(url, { token, providerId })`. Submit one process job using `client.runJob(job, { signal, onEvent })`. The job uses `isolation: "process"` and `where: { kind: "workspace", cwd: "/workspace/project" }`.
+The installed shell uses `discoveredWorkspace` from `@fabric/client/discovered-workspace`. It resolves the unique owner of `/workspace/NAME`, obtains a current workspace grant, pins the owner's TLS identity and presents the caller's TLS identity. Submit through its `run(cwd, command, args, { signal, onEvent })` method. The provider must have approved the caller as in the setup above.
+
+For an integration that already supplies this enrolled transport, `createWorkspaceClient(url, { token, providerId, fetch })` handles the typed stream. Submit one process job using `client.runJob(job, { signal, onEvent })`. The job uses `isolation: "process"` and `where: { kind: "workspace", cwd: "/workspace/project" }`. The `fetch` adapter carries the pinned TLS connection and caller identity; the token is its workspace grant.
 
 The stream carries an `accepted` event, binary output events, and a final process receipt for `done` or `killed`. The receipt must match the submitted job ID, provider ID, and workspace path. If the provider stops the process at its deadline, even a SIGTERM handler that exits zero produces `killed`. When a client reads slowly, the provider waits for the HTTP response to drain before reading more process output.
 
 A disconnect before verified acceptance returns `unknown`. A disconnect after verified acceptance returns `lost`. Invalid frames or mismatched receipts reject with `ProviderProtocolError`. Each call submits once. Aborting a confirmed run requests cancellation and waits for the terminal response while the connection remains usable. The installed workspace shell uses this stream through enrolled providers.
 
-For a browser client served from another origin, add that application's exact origin to `allowOrigins` in the workspace provider config. By default the provider allows no cross-origin browser calls. The provider still requires the bearer token.
+Browser callers use `fabric open`, whose loopback API submits through the local enrolled identity. Its session URL carries the browser credential. [Browser demo](../browser/README.md)
 
 ## Share files with browser and Node guests
 
@@ -70,7 +72,7 @@ Create a private token file with `umask 077; openssl rand -hex 32 > workspace.to
 ```
 
 ```sh
-npm run fabric:workspace -- serve-files storage.json
+npm run fabric:filesystem -- storage.json
 ```
 
 Use the Node or browser manifest for your consumer. With the browser's module container, obtain the exposure using `container.get("./filesystem")`. With the Node runtime, use `federation.loadRemote("unkernel_remote/filesystem")`.
