@@ -1,6 +1,14 @@
 # `@fabric/client`
 
-Provider connections, pools, batches, workspace and filesystem clients, and remote loading. The repository [README](../../README.md) covers the package as a whole. This file describes verified release loading.
+Provider connections, pools, batches, workspace and filesystem clients, and remote loading. The repository [README](../../README.md) covers the package as a whole.
+
+## Independent batches
+
+`runIndependent(providers, jobs, { signal })` checks supported job options before probing or dispatching. A completed batch returns one settled result per job in input order. It reserves each provider's advertised CPU capacity and slots while a job runs. When the provider advertises `freeMemoryMiB`, it also reserves the job's declared RAM, including the provider's default when `memoryMiB` is omitted. Older providers without this field retain their existing admission behavior.
+
+A provider can run out of capacity between its probe and the submission. The batch retries elsewhere only when `connect().run()` confirms a capacity refusal before acceptance. It retires that stale provider offer, so retries are bounded by the selected providers. A disconnected accepted run, an uncertain submission, or an unmarked error is returned as a failure without replaying the command. Providers discovered while other jobs run remain available for a refused job.
+
+The batch signal cancels discovery and active work. Each job can also supply its own signal; a queued job cancelled this way never starts. Cancellation of a running job still waits for that provider's run call to settle.
 
 ## Verified releases
 
@@ -18,3 +26,4 @@ Provider connections, pools, batches, workspace and filesystem clients, and remo
 - **No browser path.** Web builds load remotes with the ordinary Module Federation runtime and go through none of these checks. A release loaded in a browser is unverified.
 - **No discovery.** The caller supplies the release directory and the pin. Nothing here finds, downloads, updates or revokes releases.
 - **No sandbox.** A pinned release runs with the full authority of the Node process. Pinning decides which code runs. It does not limit what that code can do. The guarantee covers the loading Fabric does for a release (its entry, its chunks and its shared modules all come from verified bytes or are refused). It does not hold against the release itself: pinned code can switch off its own container's fetch hook, or call `fetch` and `eval` directly, and then run bytes nobody verified. Pin only publishers whose code you would run as yourself.
+

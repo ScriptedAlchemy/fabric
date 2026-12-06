@@ -241,7 +241,9 @@ npm run fabric:serve -- serve --listen 127.0.0.1:7700 --token-file provider.toke
 FABRIC_PROVIDER=http://127.0.0.1:7700 FABRIC_TOKEN=$(cat provider.token) node demos/consumer/node.mjs
 ```
 
- To advertise a provider through Module Federation, see [provider discovery](demos/services/README.md#discover-a-provider).
+`--max-memory-mib` limits each guest, while `--memory-budget-mib` limits the sum of declared RAM reserved by active guests. The default aggregate budget leaves host headroom and honors Node's reported process memory limit. A cancelled guest retains its reservation until its worker stops. See [guest memory admission](demos/fabric/MEMBERSHIP.md#guest-memory-admission) for the policy and its limits.
+
+To advertise a provider through Module Federation, see [provider discovery](demos/services/README.md#discover-a-provider).
 
 ### Native Linux images and jobs
 
@@ -349,3 +351,4 @@ Each demo has its own smoke: `node demos/fleet/smoke.mjs`, `node demos/workspace
 **Decision.** Delete the quarantined lab and the pager. No preset moves a running guest: local, fleet, workspace, and portable each start a job where it runs, and a lost fleet job is not replayed. On this Mac, two Node processes paused a one-vCPU guest after 12 of 24 hashes, copied the snapshot, and restored it in a second process. All fifteen runs, five each at 256 MiB, 2048 MiB, and 8192 MiB, printed `0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012`, the same digest as an uninterrupted run. Median time from the snapshot call to that digest was 655 ms, 743 ms, and 1122 ms. Encoded snapshots were about 18 MiB, 45 MiB, and 154 MiB because zero pages are left out. This is a local-process result on one Mac13,2, not a move between machines and not the cost of a guest whose RAM is full. The lab pair is split across hosts at boot and cannot pause a running guest onto another machine without new work. [Checkpoint motion](demos/cluster/results/local-2026-12-06T05-11-44.139Z-e2f4c873-7ea9-4e52-b50c-aac1e058bba0.json) The same motion between two GX10 hosts is in the benchmark table above.
 
 The [benchmark notes](demos/cluster/BENCHMARKS.md) keep historical measurements and their limits.
+

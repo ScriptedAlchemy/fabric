@@ -86,6 +86,32 @@ test("bench help and invalid-mode usage cover all benchmark modes and flags", ()
   }
 });
 
+test("provider commands expose and validate guest memory budgets before identity or build work", () => {
+  const home = join(missing, "unwritable-memory-budget");
+  writeFileSync(home, "", { mode: 0o600 });
+  for (const command of ["up", "join"]) {
+    assert.match(call(command, "--help").stdout, /--memory-budget-mib N/);
+    for (const budget of ["63", "NaN", "9007199254740991", "64"]) {
+      const result = spawnSync(process.execPath, [bin, command, "--memory-budget-mib", budget, "--listen", "127.0.0.1:0"], {
+        encoding: "utf8", env: { ...process.env, FABRIC_HOME: home,
+          UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
+      });
+      assert.ifError(result.error);
+      assert.equal(result.signal, null);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, "");
+      if (budget === "64") {
+        assert.ok(result.stderr.includes(home), result.stderr);
+        assert.match(result.stderr, /mkdir/);
+      } else {
+        assert.match(result.stderr, /memoryBudgetMiB/);
+        assert.ok(!result.stderr.includes(home), result.stderr);
+      }
+      assert.doesNotMatch(result.stderr, /Unknown option|mf-manifest|npm run build/);
+    }
+  }
+});
+
 test("unsupported invocations fail before running a workload", () => {
   for (const [args, diagnostic] of [
     [["run", "uname", "-a"], /positionals|argument/i],
@@ -203,3 +229,4 @@ for (const preset of ["local", "portable"]) {
     assert.ok(result.stderr.includes(home));
   });
 }
+
