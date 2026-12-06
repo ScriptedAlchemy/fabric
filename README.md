@@ -152,7 +152,7 @@ FABRIC_HOME=$PWD/.a fabric unshare fixtures
 
 `fabric share` stays in the foreground, so run the next lines in another terminal. It prints `Mount grants are issued to every member, …`. The run prints the file's digest from a guest on whichever provider fleet placement chose, and the receipt names it. After `fabric unshare`, the same run is refused with `mount-denied · unknown export fixtures`.
 
-`--allow ID` limits grants to the named providers. It also removes the exporter's own grant, so name the exporter too if its guests should mount. Fleet placement does not yet take grants into account, so a mount job placed on a provider without a grant is refused with `mount-denied · wrong recipient`. A workspace command cannot mount an export, and file locks stay inside each guest. The [share demo](demos/share/README.md) lists what the checks cover.
+`--allow ID` limits grants to the named providers. Include the exporter if its guests should mount. Fleet placement queues a mounted job until a provider allowed by every export has room. A workspace command cannot mount an export, and file locks stay inside each guest. The [share demo](demos/share/README.md) lists what the checks cover.
 
 ### The browser
 

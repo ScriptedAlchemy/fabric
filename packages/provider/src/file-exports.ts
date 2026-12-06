@@ -212,7 +212,7 @@ export function createFileExports(options: {
             json(response, refusalStatus["revoked member"], { error: "revoked member" });
             return true;
           }
-          json(response, 200, { exports: this.list().map(({ name, mode }) => ({ name, mode })) });
+          json(response, 200, { exports: this.list() });
           return true;
         }
         if (pathname === "/v1/files/grants") {

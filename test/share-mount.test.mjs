@@ -34,7 +34,7 @@ async function posted(fetch, url, token, key) {
   return { status: response.status, body: await response.json() };
 }
 
-test("a fleet job on another provider mounts with a grant bound to that provider", async t => {
+test("fleet places mounts on an eligible provider and explains when none has room", async t => {
   const dir = await mkdtemp(join(tmpdir(), "fabric-mount-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const root = join(dir, "fixtures");
@@ -53,6 +53,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
   const runs = [];
 
   async function peer(name, startGuest) {
+    let freeSlots = 1;
     const key = await providerIdentity(join(dir, name));
     let address;
     let client;
@@ -69,7 +70,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
         contracts: { "fabric.run": [1] }, backends: [guestBackend], unavailable: [],
         limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 128, maxSeconds: 10 },
       }),
-      offer: () => ({ provider: key.id, freeCores: 1, freeSlots: 1, freeMemoryMiB: 128, at: Date.now() }),
+      offer: () => ({ provider: key.id, freeCores: 1, freeSlots, freeMemoryMiB: 128, at: Date.now() }),
     });
     const server = await createWorkspaceServer({
       membership, providerId: key.id, name, workspaces: { work: dir }, cpus: 1, guestBackend,
@@ -83,7 +84,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
     const code = await authority.invite(["guest-jobs"]);
     const access = await redeemInvite({ seed: seedAddress, fabricName: "files", code }, seedAddress, address, name, key);
     client = membershipClient(access, direct, key);
-    return { key, address };
+    return { key, address, occupy: () => { freeSlots = 0; } };
   }
 
   const seedMembership = computeMembership({
@@ -132,17 +133,22 @@ test("a fleet job on another provider mounts with a grant bound to that provider
   const reader = membershipClient({ fabricName: "files", seed: seedAddress, access: authority.self }, direct);
   const pool = new EnrolledProviderPool(new ProviderRegistry({ client: reader, selfId: seedKey.id }), reader, seedKey);
   const mounted = { isolation: "guest", command: "cat", args: ["/work/hello"], memoryMiB: 64, mounts: [{ export: "fixtures", at: "/work", mode: "ro" }] };
-  const [served, refused] = await pool.schedule([
-    { ...mounted, where: { kind: "provider", id: runner.address.id } },
-    { ...mounted, where: { kind: "provider", id: outsider.address.id } },
-  ], { deadlineMs: 10_000 });
+  const [served] = await pool.schedule([{ ...mounted, where: { kind: "any" } }], { deadlineMs: 5_000 });
   assert.equal(served.outcome.status, "done", JSON.stringify(served));
   assert.equal(served.outcome.stdout, "hello\n");
   assert.equal(served.provider.id, runner.address.id);
   assert.deepEqual(runs, ["cat"]);
-  assert.equal(refused.outcome.status, "refused");
-  assert.equal(refused.outcome.reason.kind, "mount-denied");
-  assert.equal(refused.outcome.reason.why, "wrong recipient");
+  runner.occupy();
+  const [queued, pinned] = await pool.schedule([
+    { ...mounted, where: { kind: "any" } },
+    { ...mounted, where: { kind: "provider", id: outsider.address.id } },
+  ], { deadlineMs: 750 });
+  assert.equal(queued.outcome.status, "queued", JSON.stringify(queued));
+  assert.match(queued.outcome.reason.find(item => item.name === "seed").why, /fixtures.*wrong recipient/);
+  assert.match(queued.outcome.reason.find(item => item.name === "runner").why, /0 free slots/);
+  assert.equal(pinned.outcome.status, "queued", JSON.stringify(pinned));
+  assert.match(pinned.outcome.reason.find(item => item.name === "outsider").why, /fixtures.*wrong recipient/);
+  assert.deepEqual(runs, ["cat"]);
 });
 
 test("installed fabric share exports to the enrolled provider and a pinned guest reads and writes it", { timeout: 90_000, skip: built ? false : "needs a built checkout: run npm run build" }, async t => {

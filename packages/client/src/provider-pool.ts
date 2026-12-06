@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseJob, parseJobId } from "@fabric/contract";
-import type { GuestJob, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
+import type { ExportName, GuestJob, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
+import type { ProviderAddress } from "@fabric/contract/membership";
 import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 import type { membershipClient } from "./discovery-enrollment.ts";
@@ -44,6 +45,22 @@ const ready = (view: ProviderView): view is ReadyProviderView => view.state === 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const identity = ({ capabilities: { id, name } }: ReadyProviderView) => ({ id, name });
 const defaultMemory = (maximum: number) => Math.min(2048, maximum);
+
+type ListedExport = Awaited<ReturnType<typeof listFileExports>>[number] & { target: ProviderAddress };
+type MountSource = { mount: Mount; exporter: ListedExport };
+
+function mountSources(mounts: readonly Mount[], exports: ReadonlyMap<ExportName, readonly ListedExport[]>) {
+  const sources: MountSource[] = [];
+  for (const mount of mounts) {
+    const found = exports.get(mount.export) ?? [];
+    if (found.length > 1) return { mount, why: `Export ${mount.export} is published by more than one provider` };
+    const exporter = found[0];
+    if (!exporter) return { mount, why: `unknown export ${mount.export}` };
+    if (mount.mode === "rw" && exporter.mode === "ro") return { mount, why: "wrong mode" };
+    sources.push({ mount, exporter });
+  }
+  return { sources };
+}
 
 function fit(job: GuestJob, view: ReadyProviderView, offer: Offer) {
   const { capabilities } = view;
@@ -94,29 +111,32 @@ export class EnrolledProviderPool {
     return membershipReply(response, membershipWire.hostSample, membershipBodyLimit);
   }
 
+  async #fileExports(key: IdentityKey, signal?: AbortSignal) {
+    const lists = await Promise.all(this.registry.list().filter(ready).map(async view => {
+      const target = this.registry.target(view.capabilities.id);
+      if (!target) return [];
+      return (await listFileExports(target, key, signal)).map(item => ({ ...item, target }));
+    }));
+    const exports = new Map<ExportName, ListedExport[]>();
+    for (const item of lists.flat()) {
+      const matches = exports.get(item.name);
+      if (matches) matches.push(item);
+      else exports.set(item.name, [item]);
+    }
+    return exports;
+  }
+
+  async #grantMounts(sources: readonly MountSource[], key: IdentityKey, audience: ProviderId, job: JobId, signal?: AbortSignal) {
+    return Promise.all(sources.map(({ mount, exporter }) => requestFileGrant(exporter.target, key,
+      { export: mount.export, audience, job, mode: mount.mode }, signal)));
+  }
+
   async mountGrants(mounts: readonly Mount[], audience: ProviderId, job: JobId) {
     const key = this.#key;
     if (!key) throw new Error("A mounted fleet job needs the submitting provider's TLS key");
-    const grants = [];
-    for (const mount of mounts) {
-      const exporters = [];
-      for (const view of this.registry.list().filter(ready)) {
-        const target = this.registry.target(view.capabilities.id);
-        if (!target) continue;
-        let listed: Awaited<ReturnType<typeof listFileExports>> = [];
-        try { listed = await listFileExports(target, key); }
-        catch (error) {
-          if (!message(error).includes("HTTP 404")) throw error;
-        }
-        if (listed.some(item => item.name === mount.export)) exporters.push(target);
-      }
-      const exporter = exporters.length === 1 ? exporters[0] : undefined;
-      if (!exporter) {
-        throw new Error(exporters.length === 0 ? `unknown export ${mount.export}` : `Export ${mount.export} is published by more than one provider`);
-      }
-      grants.push(await requestFileGrant(exporter, key, { export: mount.export, audience, job, mode: mount.mode }));
-    }
-    return grants;
+    const resolved = mountSources(mounts, await this.#fileExports(key));
+    if (resolved.why !== undefined) throw new Error(resolved.why);
+    return this.#grantMounts(resolved.sources, key, audience, job);
   }
 
   async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, onEvent }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
@@ -128,7 +148,8 @@ export class EnrolledProviderPool {
       if (value.isolation !== "guest" || value.where.kind === "here" || (value.memoryMiB ?? 64) < 64) {
         throw new TypeError(`Job ${index + 1} needs fleet guest placement and at least 64 MiB of RAM`);
       }
-      return [index, { index, job: value, refusals: new Map<string, FleetDiagnostic>(), retryAt: new Map<ProviderId, number>() }];
+      return [index, { index, job: value, refusals: new Map<string, FleetDiagnostic>(), retryAt: new Map<ProviderId, number>(),
+        mountDenials: new Map<ProviderId, string>() }];
     }));
     type Queued = NonNullable<ReturnType<typeof pending.get>>;
     const results: ScheduledJob[] = [];
@@ -150,7 +171,12 @@ export class EnrolledProviderPool {
       finally { stop.removeEventListener("abort", abort); }
     }
 
-    const dispatch = async (work: Queued, provider: ReturnType<typeof identity>, reserved: Reservation) => {
+    const refuseMount = (work: Queued, name: ExportName, why: string, provider?: ReturnType<typeof identity>) => {
+      pending.delete(work.index);
+      results[work.index] = { index: work.index, ...(provider && { provider }), refusals: [...work.refusals.values()],
+        outcome: { status: "refused", reason: { kind: "mount-denied", export: name, why } } };
+    };
+    const dispatch = async (work: Queued, provider: ReturnType<typeof identity>, reserved: Reservation, sources: readonly MountSource[]) => {
       const started = performance.now();
       const retry = (state: string, why: string) => {
         work.refusals.set(JSON.stringify([provider.id, state, why]), { provider: provider.id, name: provider.name, state, why });
@@ -169,20 +195,20 @@ export class EnrolledProviderPool {
         return;
       }
       let submission: { readonly id: JobId; readonly grants: readonly MountGrant[] } | undefined;
-      const requested = work.job.mounts;
-      if (requested?.length) {
-        const named = requested[0];
-        if (!named) throw new Error("A mount is missing its export");
+      const first = sources[0];
+      if (first && this.#key) {
         const id = parseJobId(randomUUID());
         if (!id.ok) throw new Error(id.error.message);
         try {
-          submission = { id: id.value, grants: await this.mountGrants(requested, provider.id, id.value) };
+          submission = { id: id.value, grants: await this.#grantMounts(sources, this.#key, provider.id, id.value, stopQueue) };
         } catch (error) {
           const why = message(error);
-          results[work.index] = { index: work.index, provider, refusals: [...work.refusals.values()], elapsedMs: performance.now() - started,
-            outcome: { status: "refused", reason: { kind: "mount-denied", export: named.export, why } } };
+          if (stopQueue.aborted) pending.set(work.index, work);
+          else if (why === "wrong recipient" || why === "revoked member") retry("mount-denied", why);
+          else refuseMount(work, first.mount.export, why, provider);
           return;
         }
+        if (stopQueue.aborted) { pending.set(work.index, work); return; }
       }
       const outcome = await runEnrolledGuest(target, grant, { ...work.job, cpus: reserved.cpus, memoryMiB: reserved.memoryMiB }, stopRun, event => {
         if (event.type === "accepted") reserved.accepted = true;
@@ -209,10 +235,40 @@ export class EnrolledProviderPool {
             probeFailure = undefined;
             const offers = views().filter(ready);
             const reservations = [...active.keys()].filter(job => !observed.has(job));
+            let exports: Map<ExportName, ListedExport[]> | undefined;
+            if (this.#key && [...pending.values()].some(work => work.job.mounts?.length)) {
+              exports = await wait(this.#fileExports(this.#key, stopQueue).catch(error => {
+                if (!stopQueue.aborted) probeFailure = `Could not list exports: ${message(error)}`;
+                return undefined;
+              }), stopQueue);
+            }
             for (const [index, work] of [...pending].sort(([a], [b]) => a - b)) {
               if (stopQueue.aborted) break;
               const now = performance.now();
               const coolingDown = new Set([...work.retryAt].filter(([, until]) => until > now).map(([id]) => id));
+              const mounts = work.job.mounts ?? [];
+              let sources: readonly MountSource[] = [];
+              if (mounts[0] && offers.length) {
+                if (!this.#key) {
+                  refuseMount(work, mounts[0].export, "A mounted fleet job needs the submitting provider's TLS key");
+                  continue;
+                }
+                if (!exports) continue;
+                const resolved = mountSources(mounts, exports);
+                if (resolved.why !== undefined) {
+                  refuseMount(work, resolved.mount.export, resolved.why);
+                  continue;
+                }
+                sources = resolved.sources;
+                work.mountDenials.clear();
+                for (const { capabilities: { id } } of offers) {
+                  const denied = sources.find(({ exporter }) => exporter.recipients && !exporter.recipients.includes(id));
+                  if (denied) {
+                    work.mountDenials.set(id, `Export ${denied.mount.export}: wrong recipient`);
+                    coolingDown.add(id);
+                  }
+                }
+              }
               const placement = placeFleetJob(work.job, offers, reservations, coolingDown);
               if (!placement) continue;
               const { view, cpus, memoryMiB } = placement;
@@ -220,7 +276,7 @@ export class EnrolledProviderPool {
               const reservation = { provider: provider.id, cpus, memoryMiB, accepted: false };
               pending.delete(index);
               reservations.push(reservation);
-              active.set(reservation, dispatch(work, provider, reservation).finally(() => { active.delete(reservation); }));
+              active.set(reservation, dispatch(work, provider, reservation, sources).finally(() => { active.delete(reservation); }));
             }
           }
         }
@@ -236,7 +292,8 @@ export class EnrolledProviderPool {
       const reason = views().map(view => view.state === "ready"
         ? { provider: view.capabilities.id, name: view.capabilities.name, state: view.state,
           why: work.job.where.kind === "provider" && work.job.where.id !== view.capabilities.id
-            ? "Job is pinned to another provider" : fit(work.job, view, view.offer).why ?? "Queue deadline elapsed before admission" }
+            ? "Job is pinned to another provider" : work.mountDenials.get(view.capabilities.id) ??
+              fit(work.job, view, view.offer).why ?? "Queue deadline elapsed before admission" }
         : { provider: view.state === "unreachable" ? view.id : view.capabilities.id,
           name: view.state === "unreachable" ? view.name : view.capabilities.name, state: view.state,
           why: view.state === "unreachable" ? view.why : view.state === "incompatible"
