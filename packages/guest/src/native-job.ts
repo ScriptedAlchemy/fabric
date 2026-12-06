@@ -1,7 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { access, readFile, stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,7 +8,7 @@ import { promisify } from "node:util";
 import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import { checkHostCount } from "./job-options.ts";
-import { qemuArguments } from "./linux-image.ts";
+import { kvmUnavailable, qemuArguments } from "./linux-image.ts";
 import type { Hypervisor, LocalImage } from "./linux-image.ts";
 import type { GuestEvent, LocalPlacement, RunTiming } from "./run.ts";
 import type { Duplex, Writable } from "node:stream";
@@ -170,8 +169,9 @@ export async function probeNativeJob({ imageDir = resolve("build/native-vm", ima
     } else if (process.platform === "linux" && ["arm64", "amd64"].includes(architecture)) {
       hypervisor = "kvm";
       executable = architecture === "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64";
-      action = "Install QEMU and util-linux, enable KVM and grant your user read/write access to /dev/kvm";
-      await access("/dev/kvm", constants.R_OK | constants.W_OK);
+      const kvm = await kvmUnavailable();
+      if (kvm) return { available: false, reason: kvm };
+      action = "Install QEMU and util-linux";
       await execute("setpriv", ["--version"], { ...abortOptions, timeout: 5000 });
       const check = execute(executable, ["-no-user-config", "-nodefaults", "-display", "none",
         "-accel", "kvm", "-machine", architecture === "arm64" ? "virt,gic-version=host" : "q35",

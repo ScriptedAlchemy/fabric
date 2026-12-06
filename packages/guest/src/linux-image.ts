@@ -9,10 +9,25 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import { resolveNative } from "./native.ts";
+import { field } from "./wire.ts";
 import type { NativeVmBackend } from "@fabric/contract";
 
 export type Hypervisor = NativeVmBackend["hypervisor"];
-import { field } from "./wire.ts";
+
+/** Why this user cannot use KVM, or undefined when it can. `device` is replaceable for tests. */
+export async function kvmUnavailable(device = "/dev/kvm"): Promise<string | undefined> {
+  try {
+    await access(device, constants.R_OK | constants.W_OK);
+    return undefined;
+  } catch (error) {
+    const code = field(error, "code");
+    if (code === "ENOENT") return "This host has no /dev/kvm. Enable virtualization in the firmware and load the kvm kernel module";
+    if (code === "EACCES" || code === "EPERM") {
+      return "/dev/kvm exists but this user cannot open it. Run `sudo usermod -aG kvm $USER`, then log out and log in again";
+    }
+    return `cannot access /dev/kvm: ${String(code)}`;
+  }
+}
 
 type ImageSource = string | URL | Uint8Array | ArrayBuffer;
 
@@ -160,9 +175,8 @@ export async function runLinuxImage(options: Partial<LinuxImageOptions> = {}) {
     executable = helper.path;
   } else if (process.platform === "linux" && ["arm64", "x64"].includes(process.arch)) {
     backend = "kvm";
-    try { await access("/dev/kvm", constants.R_OK | constants.W_OK); } catch (error) {
-      throw new FabricUnavailableError("kvm", `cannot access /dev/kvm: ${field(error, "code")}`);
-    }
+    const kvm = await kvmUnavailable();
+    if (kvm) throw new FabricUnavailableError("kvm", kvm);
     executable = process.arch === "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64";
   } else throw new FabricUnavailableError("native-linux-image", `unsupported host ${process.platform}-${process.arch}`);
   const directory = await mkdtemp(join(tmpdir(), "unkernel-image-"));
