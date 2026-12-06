@@ -1,4 +1,5 @@
-import { chmod, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { chmod, link, mkdir, open, readFile, realpath, stat, unlink } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArtifactManifestJson, parsePublisherId, parseSha256, releaseNameFor } from "@fabric/contract";
@@ -79,15 +80,29 @@ async function ensurePrivate(path: string): Promise<void> {
   await ensureSafeAncestors(path);
 }
 
+// A file appears under its final name only once all its bytes are on disk:
+// it is written and synced under a temporary name, then hard-linked into
+// place, which fails rather than replaces when another adopter got there
+// first. A crash leaves at most an unused temporary file.
 async function writeImmutable(path: string, bytes: Uint8Array): Promise<void> {
+  const temporary = `${path}.${randomUUID()}.partial`;
+  const handle = await open(temporary, "wx", 0o600);
   try {
-    await writeFile(path, bytes, { mode: 0o600, flag: "wx" });
+    await handle.writeFile(bytes);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  try {
+    await link(temporary, path);
   } catch (error) {
     if (field(error, "code") !== "EEXIST") throw error;
     const existing = await readFile(path);
     if (Buffer.compare(existing, bytes) !== 0) {
       throw new ReleaseRefused("digest-mismatch", { path, message: "Cached release bytes no longer match the sealed file" });
     }
+  } finally {
+    await unlink(temporary);
   }
 }
 
