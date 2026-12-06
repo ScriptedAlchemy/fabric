@@ -40,6 +40,16 @@ test("share help prints only its own usage", () => {
   assert.match(help.stdout, /^Usage\n  fabric share DIR .*\[--ttl DURATION\]\n$/);
 });
 
+test("each bench mode's help prints the bench usage", () => {
+  for (const mode of ["local", "portable", "browser", "mount", "fleet", "workspace"]) {
+    const help = call("bench", mode, "--help");
+    assert.equal(help.status, 0, help.stderr);
+    assert.equal(help.stderr, "");
+    assert.match(help.stdout, /^Usage\n  fabric bench local\|portable /);
+    assert.match(help.stdout, /fabric bench mount --across/);
+  }
+});
+
 test("bench help and invalid-mode usage cover all benchmark modes and flags", () => {
   const help = call("bench", "--help");
   const usage = call("bench", "invalid");

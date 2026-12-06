@@ -51,12 +51,14 @@ ${membershipUsage}
 
 local prefers a native VM and reports when it falls back to Wasm.
 portable always uses Wasm.
-fleet picks a ready enrolled provider with room for one guest.
+fleet picks a ready enrolled provider with room for one guest. That provider runs it in its native VM
+when it can, otherwise in Wasm.
 Batch files accept guest shell commands or JSON objects, one job per line.
 The batch queue deadline defaults to 60s. --json emits job records and a summary as JSON Lines.
 Run reports go to stderr by default. Use --report-fd with an open writable descriptor
 of 3 or higher to get separate workload stdout, workload stderr, and reports.
-fabric open serves the browser guest on loopback.
+fabric open serves the browser guest on loopback. When this machine runs a provider, the page also lists
+the providers and sends commands to the fleet or to a workspace owner.
 Pass --no-browser to print the URL and leave the server running.
 fabric share exports DIR from the running provider on this machine until interrupted or fabric unshare.
 --allow names a recipient provider. Repeat it to name several. --allow-all-members issues grants to any member, including members that join later.
@@ -251,6 +253,10 @@ async function bench(args: string[]) {
     return 0;
   }
   const [mode, ...rest] = args;
+  if (helpRequested(rest)) {
+    process.stdout.write(`Usage\n${benchUsage}\n\n${benchHelp}\n`);
+    return 0;
+  }
   try {
     if (mode === "local" || mode === "portable") return await runBenchCommand(mode, rest, benchLocations);
     if (mode === "browser") return await browserBenchmarkCommand(rest, startBrowserUi);

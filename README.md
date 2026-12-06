@@ -88,12 +88,14 @@ FABRIC_HOME=$PWD/.a fabric ls
 Each provider prints `Fabric lab provider NAME SHA256:… at https://…` when ready. `fabric ls` lists every provider that passed its TLS identity check and capability probe:
 
 ```text
-PROVIDER  STATE  ID
-alpha  ready  SHA256:6b1dd63d…554b
-beta  ready  SHA256:699315b2…5c66
+PROVIDER  STATE  ID  BACKENDS
+alpha  ready  SHA256:6b1dd63d…554b  wasm,native-vm,process
+beta  ready  SHA256:699315b2…5c66  wasm,native-vm,process
 ```
 
-`fabric approve ID --workspace-commands` and `fabric revoke ID` grant and remove access. The seed already has workspace access on its own provider. [Enrollment, restarts and routed networks](demos/fabric/MEMBERSHIP.md)
+BACKENDS lists `native-vm` only on a provider whose own native VM check passed.
+
+`fabric approve ID --workspace-commands` and `fabric revoke ID` grant and remove access. Each provider already runs its own workspace commands, so approving its own ID changes nothing. [Enrollment, restarts and routed networks](demos/fabric/MEMBERSHIP.md)
 
 ### A batch
 
@@ -170,10 +172,10 @@ FABRIC_HOME=$PWD/.a fabric unshare fixtures
 ### The browser
 
 ```sh
-npx fabric open
+FABRIC_HOME=$PWD/.a fabric open
 ```
 
-Chromium opens a loopback page with a command box. Each submission boots a fresh Wasm Linux guest in the tab and shows its output and receipt. `--no-browser` prints the URL, `http://127.0.0.1:PORT/?guest`, and leaves the server running. The page runs only the guest in the tab. It does not submit fleet or workspace jobs. [Browser demo](demos/browser/README.md)
+Chromium opens a loopback page with a command box. In the tab, each submission boots a fresh Wasm Linux guest and shows its output and receipt. Because this `FABRIC_HOME` belongs to a running provider, the page also lists the providers, and its **Run on** choice sends a command to the fleet or to a workspace owner with this machine's enrollment. The printed URL carries a per-session token after `#session=`. The server refuses an API request without that token or from another origin. `--no-browser` prints the URL and leaves the server running. [Browser demo](demos/browser/README.md)
 
 ### The library
 

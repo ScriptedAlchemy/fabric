@@ -73,7 +73,7 @@ async function fleetChecks(browser) {
     await where.selectOption("fleet");
     await command.fill("uname -sm");
     await run.click();
-    assert.match(await finish(), /^Command exited with code 0 on (alpha|beta) \(wasm\)\.$/);
+    assert.match(await finish(), /^Command exited with code 0 on (alpha|beta) \((?:native-vm|wasm)\)\.$/);
     assert.equal(await read("stdout"), "Linux aarch64\n");
     const fleetReceipt = JSON.parse(await read("receipt"));
     assert.equal(fleetReceipt.kind, "guest");

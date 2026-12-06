@@ -91,7 +91,11 @@ test("the README multi-machine examples work with two loopback providers", {
   const [, alpha] = await start(listen(up)).ready(/^Fabric lab provider alpha (SHA256:[a-f0-9]{64}) at https:\/\/127\.0\.0\.1:\d+\n/m);
   assert.match((await run(invite)).stdout, /^Wrote a one-use invite to lab\.invite\n$/);
   const [, beta] = await start(listen(joinMember)).ready(/^Fabric lab provider beta (SHA256:[a-f0-9]{64}) at https:\/\/127\.0\.0\.1:\d+\n/m);
-  assert.deepEqual((await run(list)).stdout.trimEnd().split("\n"), ["PROVIDER  STATE  ID", `alpha  ready  ${alpha}`, `beta  ready  ${beta}`]);
+  // BACKENDS lists native-vm only where the provider's own native probe passed.
+  const listed = (await run(list)).stdout.trimEnd().split("\n");
+  assert.equal(listed[0], "PROVIDER  STATE  ID  BACKENDS");
+  assert.match(listed[1], new RegExp(`^alpha  ready  ${alpha}  wasm,(?:native-vm,)?process$`));
+  assert.match(listed[2], new RegExp(`^beta  ready  ${beta}  wasm,(?:native-vm,)?process$`));
   const members = new Map([[alpha, "alpha"], [beta, "beta"]]);
   const boundReceipt = line => {
     const parsed = receipt(line);
