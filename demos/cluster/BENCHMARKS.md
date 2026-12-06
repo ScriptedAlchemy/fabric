@@ -106,6 +106,61 @@ Each record holds one cold and one warm digest across all of its runs, and they 
 
 What this section does not show: idle hosts (the Acer was busy throughout), cold page caches (every arm ran after earlier runs), more than one guest per provider at a time (each provider runs one guest), native-VM guests on mounts, guests spanning two hosts, and a Wasm three-host arm. Each `fabric bench` record has three rounds, and the batch arms ran twice each.
 
+### Concurrent admission
+
+Hardware, 2026-12-06, 10:31–10:42 UTC, about 25 minutes after the runs above, on the same hosts and the same arm64 image (`771478db…a830`). Each host ran `~/fabric-hw/repo5`: `main` at `3d96699`, where a provider admits guests while their requested cores and declared RAM fit, plus `dist/`. Before any timing, `fabric doctor` printed `native-vm (native) ready via kvm` on all three. Every receipt names `native-vm`, `kvm` and that image, and none carries a fallback. Serial arms restarted every provider in the fabric with `--max-jobs 1`, which restores the earlier one-guest behaviour. Concurrent arms restarted them with no cap. Every host was running a root-owned GPU job, `tensorfold`, that held about 99 GiB of its unified memory, which left 9–11 GiB available. The GX10 load averages were 1–3 before the session and reached 8 between back-to-back runs. The Acer's were 3–7 from its own work. [Every run, with its host samples and guest overlap](results/batch-concurrent-admission-arm-2026-12-06.json)
+
+**Admission compared.** Fabric n2 held spark-a and spark-b, and the sessions alternated serial and concurrent admission. Each session ran `fabric bench fleet --backend native-vm --rounds 3`. Its one arm pins every job to spark-a, and its all arm uses both GX10s. The session then ran the 24 heavier `fabric batch` jobs, first pinned to spark-a and then unpinned. Bench cells give three rounds in record order. Batch cells give one run.
+
+| Order | Admission | Record | 24 small, one GX10 | 24 small, two GX10 | 24 heavier, one | 24 heavier, two |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | serial | [10-32-23](results/fleet-2026-12-06T10-32-23.263Z-69d4a719-c2d9-40fa-87d7-0b4b26864804.json) | 5.01, 4.89, 4.93 s | 2.72, 2.73, 2.81 s | 15.79 s | 8.60 s |
+| 2 | concurrent | [10-33-45](results/fleet-2026-12-06T10-33-45.174Z-acefcd5d-3277-4100-bb1d-aea71b01ccdf.json) | 0.98, 0.93, 0.93 s | 0.73, 0.82, 0.89 s | 2.50 s | 2.14 s |
+| 3 | concurrent | [10-34-29](results/fleet-2026-12-06T10-34-29.410Z-4911eb62-1c9f-4e31-b93b-2ed5f24a8400.json) | 0.93, 0.83, 0.87 s | 0.73, 0.82, 0.73 s | 2.38 s | 2.01 s |
+| 4 | serial | [10-35-13](results/fleet-2026-12-06T10-35-13.132Z-35959764-68eb-4962-a4b3-f3950bce9d54.json) | 5.00, 4.93, 5.10 s | 2.75, 2.85, 2.78 s | 15.92 s | 8.58 s |
+| 5 | serial | [10-36-35](results/fleet-2026-12-06T10-36-35.477Z-290adbca-17da-4517-b387-bc29341d31a6.json) | 4.86, 4.93, 4.85 s | 2.91, 3.14, 2.99 s | 15.94 s | 8.65 s |
+| 6 | concurrent | [10-37-58](results/fleet-2026-12-06T10-37-58.269Z-89ba5091-4e41-44f5-87bc-dededa5f4973.json) | 1.12, 0.97, 0.96 s | 0.70, 0.86, 0.80 s | 2.43 s | 2.29 s |
+
+The serial arms reproduce the `95ec4e6` run: 4.86–5.00 s against 4.85–4.96 s for the small jobs, and 15.79–15.94 s against 15.79–15.83 s for the heavier jobs on one GX10. With concurrent admission, one GX10 finished the small jobs 5.0–5.7× faster (bench medians 0.87–0.97 s against 4.86–5.00 s) and the heavier jobs 6.3–6.7× faster. On two GX10s the gain was 3.3–4.1× and 3.7–4.3×. Every bench record combines its job digests to `51154ccf…`, and every heavier batch run combines to `fc6bc536…`, as in the `95ec4e6` records.
+
+Guests overlapped. The bench records time each guest's `booted` and `stopped` events at the client. In the serial records no two guests on one provider overlapped. In the concurrent records, 8–13 guests overlapped on spark-a in the one arm. In the all arm, 7–10 overlapped on spark-a and 5–7 on spark-b. These jobs ask for one or two vCPUs, so 20 cores hold about 13. The host sampler counted QEMU processes every 0.2 s. It saw 20 at once on spark-a in each pinned heavier run, whose guests take one vCPU each, and 12 on each GX10 in the unpinned runs. Overlap costs some per-guest time. Median boot rose from about 100 ms to 130–490 ms. The median exec of the heavier jobs rose from 415 ms to 429–510 ms with 20 guests on a host. It stayed at 415–421 ms with 8–12 per host.
+
+**Scaling with concurrency on.** Fabric n3 added spark-gn100. Medians of three rounds, except as noted.
+
+| Workload | One GX10 | Two GX10 (n2) | Two GX10 and the Acer |
+| --- | --- | --- | --- |
+| 24 small, `fabric bench fleet` | 0.87–0.97 s on n2, [0.89 s](results/fleet-2026-12-06T10-39-27.351Z-67814c0a-66b1-46db-976b-ed9401a98f33.json) and [0.90 s](results/fleet-2026-12-06T10-39-43.810Z-8116b6fa-e254-4431-a144-05465fde399b.json) on n3 | 0.73–0.82 s | 0.69 s (0.66, 0.69, 0.70 s), then 0.58, 0.58 s and a lost guest |
+| 24 heavier, `fabric batch` | 2.38–2.50 s on n2, 2.40 and 2.37 s on n3 | 2.01–2.29 s | 1.77, 1.87 s, 8 jobs per host |
+
+Spreading the 24 jobs over more hosts now saves little. Most of the gain from three hosts came from running guests at the same time, which one GX10 now does by itself.
+
+**Bigger batches.** These runs used 60 heavier jobs and 120 small ones. The small ones are shaped like the bench jobs: 1, 8 or 24 MiB, one or two vCPUs and 256 MiB each. Each job's digest was compared with a host-computed SHA-256. The 60 heavier jobs combine to `e5086d20…` and the 120 small ones to `49c71827…` in every run.
+
+| Order | Jobs | Hosts | Admission | Wall | Jobs per host (a / b / Acer) | Peak QEMU per host |
+| --- | --- | --- | --- | --- | --- | --- |
+| 107 | 60 heavier | one GX10 | concurrent | 3.89 s | 60 | 20 |
+| 108 | 60 heavier | three | concurrent | 2.75 s | 20 / 20 / 20 | 20 / 20 / 13 |
+| 109 | 120 small | three | concurrent | 2.49 s | 44 / 37 / 39 | 13 / 11 / 9 |
+| 110 | 120 small | one GX10 | concurrent | 3.84 s | 120 | 14 |
+| 111 | 60 heavier | three | concurrent | 2.91 s | 20 / 20 / 20 | 20 / 20 / 15 |
+| 112 | 60 heavier | one GX10 | concurrent | 3.89 s | 60 | 20 |
+| 113 | 120 small | one GX10 | concurrent | 3.81 s | 120 | 13 |
+| 114 | 120 small | three | concurrent | 2.34 s | 44 / 39 / 37 | 11 / 10 / 10 |
+| 115 | 60 heavier | one GX10 | serial | 39.27 s | 60 | 1 |
+| 116 | 60 heavier | three | serial | 14.29 s | 20 / 20 / 20 | 1 / 1 / 1 |
+| 117 | 120 small | three | serial | 10.08 s | 43 / 38 / 39 | 1 / 1 / 1 |
+| 118 | 120 small | one GX10 | serial | 25.18 s | 120 | 1 |
+
+On one GX10, concurrency cut the 60 heavier jobs from 39.3 s to 3.9 s (10×) and the 120 small ones from 25.2 s to 3.8 s (6.6×). Three hosts with concurrency were 1.3–1.4× faster than one concurrent GX10 for the heavier jobs and 1.5–1.6× for the small ones. One concurrent GX10 beat three serial hosts by 3.7× and 2.6×. On these hosts, admitting guests concurrently now matters more than spreading them across machines. The serial arms ran once each, after the concurrent arms.
+
+**The host during concurrent runs.** At 20 heavier guests, spark-a's QEMU processes summed to 3.0 GiB of RSS, about 150 MiB each, although each guest declared 1990 MiB. MemAvailable fell to 7.2 GiB at the lowest. The 1-minute load average peaked at 7.9, but it lags these 2–4 s bursts. A watchdog that would have killed the guests below 3 GiB available never fired. More than 1.5 s from any run, 2,372 samples on the three hosts found no `setpriv` helper and at most one QEMU process. That happened in two samples, each under 32 MiB, when a provider restarted and probed its native VM. After the last run, every host had no provider, guest or helper process.
+
+Admission counts declared RAM against a budget derived from physical RAM (see [guest memory admission](../fabric/MEMBERSHIP.md#guest-memory-admission)). Each provider therefore admitted 20 × 1990 MiB, 39 GiB of declarations, while about 10 GiB was available. It fit because these guests touch about 150 MiB each. These runs do not show what happens when guests touch their declared RAM at this concurrency on a host whose memory is held by other work.
+
+**A guest whose init exited.** In round 3 of the three-host all arm of [10-39-43](results/fleet-2026-12-06T10-39-43.810Z-8116b6fa-e254-4431-a144-05465fde399b.json), one guest was lost. The console tail reads `Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000200` at 0.095 s uptime. The guest agent, which runs as init, exited with status 2 before it reported a result, and it printed nothing to the console. The scheduler reported the job lost and did not replay it, as it should. That bench arm was not run again. The failure reproduces without the scheduler. `runNativeJob` started 3,000 bench-shaped guests on each host with 20 cores in use. It lost 0 guests on spark-a, 2 on spark-b and 49 on the Acer, every one of them a one-vCPU guest, at 0.05–0.17 s of guest uptime. The Acer then ran 1,500 guests of the same mix one at a time and lost none of its 750 one-vCPU guests. At the concurrent rate, about 25 losses would be expected. The initramfs has no `/dev/console` node, so these runs do not show whether the agent's error message could reach the console. The cause is unknown. [Reproduction record](results/native-vm-init-exit-2026-12-06.json)
+
+What this section does not show: idle hosts or free memory (the GPU job held about 99 GiB on each host), cold caches (one session, after earlier runs), more than one session, guests that touch their declared RAM, jobs that share files or memory, long jobs, provider loss and Wasm. The bench records label a run's admission only through this section and the batch record, since `fabric bench` does not record provider flags.
+
 ## Historical: Cold reads
 
 Each of 64 trials used two fresh processes and a new 16 MiB Wasm memory. The primary seeded 256 pages. The secondary faulted them in and hashed every byte in sequential or seeded shuffled order. Every SHA-256 digest matched. Four paired repetitions rotated the policies through all four positions. The table gives median useful MiB/s as seen by the reader, including SHA-256. [Per-trial results](results/cold-reads.csv)
