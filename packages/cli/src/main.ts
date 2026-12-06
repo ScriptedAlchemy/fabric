@@ -84,6 +84,10 @@ async function run(args: string[]) {
   process.once("SIGTERM", terminate);
   const { signal } = controller;
   try {
+    const { id } = await providerIdentity().catch(error => {
+      throw new Error(`Could not initialize Fabric provider identity. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    });
+    signal.throwIfAborted();
     let native;
     if (preset === "local") {
       try {
@@ -97,7 +101,6 @@ async function run(args: string[]) {
     const { observed, timings, backend } = result;
     const exitCode = result.exitCode ?? (result.signalNumber == null ? undefined : 128 + result.signalNumber);
     if (exitCode === undefined) throw new Error("The guest did not report an exit status.");
-    const { id } = await providerIdentity();
     const receipt = parseReceipt({
       kind: "guest",
       job: randomUUID(),
