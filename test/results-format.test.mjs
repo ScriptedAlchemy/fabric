@@ -51,3 +51,22 @@ test("the README checkpoint medians come from the linked record's motion interva
     assert.equal(times[index], Number((median / 1000).toFixed(2)), `${arm} checkpoint median`);
   }
 });
+
+test("the README fleet and workspace medians match the linked hardware records", () => {
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  for (const mode of ["fleet", "workspace"]) {
+    const row = readme.split("\n").find(line => line.startsWith("| [") && line.includes(`demos/cluster/results/${mode}-`));
+    assert.ok(row, `README ${mode} benchmark row`);
+    const path = /\]\(([^)]+)\)/.exec(row)?.[1];
+    assert.ok(path, `linked ${mode} measurement`);
+    const record = JSON.parse(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"));
+    assert.equal(record.network, "hardware");
+    const work = mode === "workspace" ? ["cold", "warm"] : ["24 independent jobs"];
+    const medians = work.flatMap(name => ["one", "all"].map(arm => {
+      const summary = record.summary.find(item => item.work === name && item.arm === arm);
+      assert.equal(typeof summary?.ms.medianMs, "number", `${mode} ${arm} ${name} median`);
+      return Number((summary.ms.medianMs / 1000).toFixed(2));
+    }));
+    assert.deepEqual([...row.matchAll(/([\d.]+) s\b/g)].map(match => Number(match[1])), medians, mode);
+  }
+});
