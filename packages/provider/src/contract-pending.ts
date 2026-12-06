@@ -34,7 +34,7 @@ export interface JobEvent {
 export interface JobContext {
   id: string;
   signal: AbortSignal;
-  onEvent(event: JobEvent): void;
+  onEvent(event: JobEvent): void | Promise<void>;
 }
 
 export interface JobError {

@@ -99,10 +99,7 @@ async function* responseBytes(stream: ReadableStream<Uint8Array>) {
   catch (cause) { throw new StreamDisconnected("The provider response body disconnected", { cause }); }
 }
 
-/**
- * connect(url, { token, fetch }) → { url, capabilities(), run(command, args, options) }.
- * run options: cpus, memoryMiB, input, env, cwd, user, signal, onEvent.
- */
+/** Set providerId to use runJob() for a workspace process. run() does not require it. */
 export function connect(url: string | URL, options: ConnectOptions): ConnectedComputeClient;
 export function connect(url: string | URL, { token, providerId, fetch: fetcher = globalThis.fetch }: Partial<ConnectOptions> = {}): ConnectedComputeClient {
   if (typeof token !== "string" || !token) throw new TypeError("connect() needs the provider's bearer token");
@@ -149,6 +146,7 @@ export function connect(url: string | URL, { token, providerId, fetch: fetcher =
       signal?.throwIfAborted();
       if (!identity?.ok) throw new TypeError("runJob() needs the providerId configured on connect()");
       const provider = identity.value;
+      const cwd = job.where.cwd;
       const id = crypto.randomUUID();
       const path = `v1/jobs/${provider}/${id}`;
       const transport = new AbortController();
@@ -187,7 +185,8 @@ export function connect(url: string | URL, { token, providerId, fetch: fetcher =
             if (!outcome.ok) throw protocolError("Invalid provider job frame", outcome.error);
             const value = outcome.value;
             if (!accepted || (value.status !== "done" && value.status !== "killed") ||
-                value.receipt.job !== id || value.receipt.provider.id !== provider) {
+                value.receipt.job !== id || value.receipt.provider.id !== provider ||
+                value.receipt.kind !== "process" || value.receipt.cwd !== cwd) {
               throw protocolError("Invalid provider job outcome");
             }
             signal?.throwIfAborted();

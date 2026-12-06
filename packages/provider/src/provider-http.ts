@@ -1,4 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ServerOptions as TlsOptions } from "node:https";
@@ -10,10 +11,12 @@ import { checkHostCount } from "@fabric/guest/job-options";
 import type { Job, JobContext, JobError, JobEvent, JobOutcome, PlacementDecision, ProviderCapabilities, ProviderLimits } from "./contract-pending.ts";
 import { field, isRecord, parseLegacyJson } from "./wire.ts";
 
+type SendJobEvent = (event: ContractEvent) => void | Promise<void>;
+
 interface WorkspaceStream {
   providerId: string;
   prepare(job: ProcessJob, id: JobId, provider: ProviderId): Promise<
-    (signal: AbortSignal, send: (event: ContractEvent) => void) => Promise<ContractOutcome>>;
+    (signal: AbortSignal, send: SendJobEvent) => Promise<ContractOutcome>>;
 }
 
 export interface ComputeServerOptions {
@@ -189,7 +192,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
 
     const body = await readBody(request);
     let run: { id?: JobId; cpus: number | undefined; timeoutMs?: number;
-      execute(cpus: number, context: JobContext, send: (frame: ContractEvent) => void): Promise<JobEvent | ContractOutcome> };
+      execute(cpus: number, context: JobContext, send: SendJobEvent): Promise<JobEvent | ContractOutcome> };
     if (workspace) {
       let source;
       try { source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body); }
@@ -249,8 +252,14 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     response.once("close", disconnect);
     if (response.destroyed) disconnect();
     const started = Date.now();
-    const send = (event: JobEvent | ContractEvent | ContractOutcome) => {
-      if (!response.writableEnded && !response.destroyed) response.write(`${JSON.stringify(event)}\n`);
+    let streamIncomplete = false;
+    let draining: Promise<void> | undefined;
+    const send = (event: JobEvent | ContractEvent) => {
+      if (streamIncomplete || response.writableEnded || response.destroyed) return;
+      if (response.write(`${JSON.stringify(event)}\n`) || event.type !== "output") return;
+      draining ??= once(response, "drain", { signal }).then(() => {}, () => { streamIncomplete = true; })
+        .finally(() => { draining = undefined; });
+      return draining;
     };
     try {
       signal.throwIfAborted();
@@ -269,8 +278,8 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       clearInterval(heartbeat);
       active.delete(id);
     }
-    send(outcome);
-    response.end();
+    if (streamIncomplete) response.destroy();
+    else if (!response.destroyed) response.end(`${JSON.stringify(outcome)}\n`);
   }
 
   const listener = (request: IncomingMessage, response: ServerResponse) => handle(request, response).catch(error => {

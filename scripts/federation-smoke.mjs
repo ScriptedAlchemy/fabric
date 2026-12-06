@@ -58,16 +58,16 @@ async function checkProvider(federation, machine, manifest) {
   }
 }
 
-async function checkWorkspaceStream(machine, root) {
+async function checkWorkspaceStream(root, run, allowOrigins = []) {
   const token = "federation-workspace-token";
   const providerId = `SHA256:${"b".repeat(64)}`;
-  const server = await createWorkspaceServer({ token, providerId, name: "smoke", workspaces: { smoke: root } });
+  const server = await createWorkspaceServer({ token, providerId, name: "smoke", workspaces: { smoke: root }, allowOrigins });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   try {
-    const client = machine.connect(`http://127.0.0.1:${server.address().port}`, { token, providerId });
-    const result = await client.runJob({ isolation: "process", where: { kind: "workspace", cwd: "/workspace/smoke" },
-      command: "/bin/sh", args: ["-c", "printf 'workspace stream'"] });
+    const result = await run({ origin: `http://127.0.0.1:${server.address().port}`, options: { token, providerId },
+      job: { isolation: "process", where: { kind: "workspace", cwd: "/workspace/smoke" },
+        command: "/bin/sh", args: ["-c", "printf 'workspace stream'"] } });
     assert.equal(result.status, "done");
     assert.equal(result.exitCode, 0);
     assert.equal(result.stdout, "workspace stream");
@@ -156,7 +156,7 @@ try {
         await checkProvider(federation, machine, manifest);
         console.log(`Node ${transport} provider: authenticated advert, events, 2 CPUs on one host, cancelled job released its slot`);
         if (transport === "HTTP" && process.platform !== "win32") {
-          await checkWorkspaceStream(machine, directory);
+          await checkWorkspaceStream(directory, ({ origin, options, job }) => machine.connect(origin, options).runJob(job));
           console.log("Node HTTP workspace provider: authenticated process stream and receipt");
         }
         const { createOwnershipModel } = await loadNodeRemote(manifest, "ownershipModel");
@@ -229,6 +229,15 @@ try {
             if (url.pathname.startsWith("/__disk/")) diskResponses.push(response);
           });
           await page.goto(client.origin);
+          if (process.platform !== "win32") {
+            const entry = new URL("/web/remoteEntry.js", hosting.origin).href;
+            await checkWorkspaceStream(directory, params => page.evaluate(async ({ entry, origin, options, job }) => {
+              const container = await import(entry);
+              const machine = (await container.get("./machine"))();
+              return machine.connect(origin, options).runJob(job);
+            }, { entry, ...params }), [client.origin]);
+            console.log("Chromium HTTP workspace provider: authenticated process stream and receipt");
+          }
           await page.getByRole("textbox", { name: "HTTP manifest" }).fill(`${hosting.origin}/web/mf-manifest.json`);
           await page.getByRole("button", { name: "Boot HTTP remote" }).click();
           await assertBoot();

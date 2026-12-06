@@ -56,7 +56,11 @@ The workspaces form one namespace for the coordinator. A program runs against th
 
 Set `providerId` in `provider.json` to the provider's assigned ID in the form `SHA256:` followed by 64 lowercase hex digits. Pass that same ID and the bearer token to `connect(url, { token, providerId })`. Submit one process job using `client.runJob(job, { signal, onEvent })`. The job uses `isolation: "process"` and `where: { kind: "workspace", cwd: "/workspace/project" }`.
 
-The stream carries an `accepted` event, binary output events, and a final process receipt for `done` or `killed`. A disconnect before verified acceptance returns `unknown`. A disconnect after verified acceptance returns `lost`. Invalid frames or mismatched identities reject with `ProviderProtocolError`. Each call submits once. Aborting a confirmed run requests cancellation and waits for the terminal response while the connection remains usable. The workspace shell continues to use `run()`.
+The stream carries an `accepted` event, binary output events, and a final process receipt for `done` or `killed`. The receipt must match the submitted job ID, provider ID, and workspace path. If the provider stops the process at its deadline, even a SIGTERM handler that exits zero produces `killed`. When a client reads slowly, the provider waits for the HTTP response to drain before reading more process output.
+
+A disconnect before verified acceptance returns `unknown`. A disconnect after verified acceptance returns `lost`. Invalid frames or mismatched receipts reject with `ProviderProtocolError`. Each call submits once. Aborting a confirmed run requests cancellation and waits for the terminal response while the connection remains usable. The workspace shell continues to use `run()`.
+
+For a browser client served from another origin, add that application's exact origin to `allowOrigins` in the workspace provider config. By default the provider allows no cross-origin browser calls. The provider still requires the bearer token.
 
 ## Share files with browser and Node guests
 

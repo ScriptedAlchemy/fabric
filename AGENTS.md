@@ -17,6 +17,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | The client and guest have no runtime dependency on each other or the provider. The provider may import the guest. Federation exposes, scripts, demos, and tests can compose packages. | `test/package-direction.test.mjs`. |
 | Removed public names stay out of code and docs. Historical benchmark sections and specific guards are allowed. | `test/removed-names.test.mjs` checks the inventory in `test/removed-names.json`. |
 | Contract wire values are parsed, not cast. | packages/contract/test/boundary-call-sites.test.ts checks the contract package and its consumers. |
+| A workspace receipt must match the submitted process and workspace. A process stopped at its deadline is not a successful exit. Workspace output waits for HTTP backpressure. | `test/workspace-stream.test.mjs` checks receipt mismatches, a handled SIGTERM, blocked output, and cancellation. |
 
 Judgment calls, which nothing enforces:
 

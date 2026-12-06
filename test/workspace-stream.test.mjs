@@ -5,8 +5,11 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { connect } from "@fabric/client/connect";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
+import { parseJobOutcome } from "@fabric/contract";
+import { doneOutcome, guestReceipt, processReceipt } from "../packages/contract/test/fixtures.ts";
 
 const token = "workspace-stream-test-token";
 const providerId = `SHA256:${"a".repeat(64)}`;
@@ -39,7 +42,7 @@ async function workspace(t) {
   const server = await createWorkspaceServer({ token, providerId, name: "workspace-host", workspaces: { project: root } });
   const connection = await listen(t, server);
   t.after(() => rm(root, { recursive: true, force: true }));
-  return { ...connection, root };
+  return { ...connection, root, server };
 }
 
 test("runJob authenticates and streams one real workspace process", { timeout, skip: process.platform === "win32" }, async t => {
@@ -105,6 +108,104 @@ test("runJob closes the HTTP stream on cancellation before acceptance", { timeou
   await assert.rejects(running, error => error === reason);
   await closed.promise;
   assert.deepEqual(requests.map(request => request.method), ["POST"]);
+});
+
+test("runJob reports a deadline even when the process handles SIGTERM and exits zero", { timeout, skip: process.platform === "win32" }, async t => {
+  const { client, requests } = await workspace(t);
+  const program = job(process.execPath, ["-e", `
+    process.on('SIGTERM', () => { require('node:fs').writeSync(1, 'handled'); process.exit(0); });
+    setInterval(() => {}, 1000);
+  `]);
+  const result = await client.runJob({ ...program, timeoutMs: 1000 });
+  assert.equal(result.stdout, "handled");
+  assert.equal(result.status, "killed");
+  assert.equal(result.signal, "SIGTERM");
+  assert.equal((await client.advert()).active, 0);
+  assert.deepEqual(requests.map(r => r.method), ["POST"]);
+});
+
+for (const [name, receipt] of [["guest receipt", guestReceipt], ["another workspace path", processReceipt]]) {
+  test(`runJob rejects a valid outcome for ${name}`, { timeout }, async t => {
+    const { client, requests } = await listen(t, createServer((req, res) => {
+      req.resume();
+      const id = req.url.split("/").at(-1);
+      const accepted = { type: "accepted", job: id, provider: providerId };
+      const outcome = { ...doneOutcome, receipt: { ...receipt, job: id, provider: { id: providerId, name: "peer" } } };
+      assert.equal(parseJobOutcome(outcome).ok, true);
+      res.setHeader("content-type", "application/x-ndjson");
+      res.end([accepted, outcome].map(frame => JSON.stringify(frame)).join("\n") + "\n");
+    }));
+    await assert.rejects(client.runJob(job("unused")), { name: "ProviderProtocolError" });
+    assert.deepEqual(requests.map(r => r.method), ["POST"]);
+  });
+}
+
+// Cork a real response to make write() reach its high-water mark regardless of OS socket buffers.
+function holdOutput(server) {
+  const blocked = Promise.withResolvers();
+  let writesBeforeDrain = 0;
+  server.prependOnceListener("request", (_req, res) => {
+    const write = res.write;
+    let held = false, waiting = false;
+    res.write = function (line, ...args) {
+      if (JSON.parse(line).type !== "output") return write.call(this, line, ...args);
+      if (!held) { this.cork(); held = true; }
+      if (waiting) writesBeforeDrain++;
+      const ready = write.call(this, line, ...args);
+      if (!ready && !waiting) {
+        waiting = true;
+        this.once("drain", () => { waiting = false; });
+        blocked.resolve(this);
+      }
+      return ready;
+    };
+  });
+  return { blocked: blocked.promise, writesBeforeDrain: () => writesBeforeDrain };
+}
+
+for (const method of ["runJob", "run"]) {
+  test(`${method} waits for HTTP drain and delivers the complete workspace output`, { timeout, skip: process.platform === "win32" }, async t => {
+    const { client, server } = await workspace(t);
+    const size = 512 * 1024;
+    const program = job(process.execPath, ["-e", `process.stdout.end(Buffer.alloc(${size}, 'x'))`]);
+    const pressure = holdOutput(server);
+    const chunks = [];
+    const onEvent = event => {
+      if (event.type === "output") chunks.push(event.chunk ? Buffer.from(event.chunk.base64, "base64") : Buffer.from(event.data));
+    };
+    const running = method === "runJob" ? client.runJob(program, { onEvent })
+      : client.run(program.command, program.args, { cwd: program.where.cwd, onEvent });
+    const response = await pressure.blocked;
+    await nextTurn();
+    response.uncork();
+    const result = await running;
+    assert.equal(pressure.writesBeforeDrain(), 0);
+    const received = Buffer.concat(chunks);
+    assert.equal(received.length, size);
+    assert.ok(received.equals(Buffer.alloc(size, "x")));
+    assert.equal(result.exitCode, 0);
+  });
+}
+
+test("runJob cancellation releases a workspace even when the response cannot drain", { timeout, skip: process.platform === "win32" }, async t => {
+  const { client, server, root, requests } = await workspace(t);
+  const pressure = holdOutput(server);
+  const program = job(process.execPath, ["-e", `
+    process.on('SIGTERM', () => setTimeout(() => { require('node:fs').writeFileSync('stopped', 'yes'); process.exit(0); }, 50));
+    process.stdout.write(Buffer.alloc(128 * 1024, 'x'));
+    setInterval(() => {}, 1000);
+  `]);
+  const accepted = Promise.withResolvers();
+  const controller = new AbortController();
+  const running = client.runJob(program, { signal: controller.signal, onEvent(event) {
+    if (event.type === "accepted") accepted.resolve();
+  } });
+  await Promise.all([accepted.promise, pressure.blocked]);
+  controller.abort();
+  await assert.rejects(running, error => error === controller.signal.reason);
+  assert.equal(await readFile(join(root, "stopped"), "utf8"), "yes");
+  assert.equal((await client.advert()).active, 0);
+  assert.deepEqual(requests.map(r => r.method), ["POST", "DELETE"]);
 });
 
 for (const [name, fault, status, accepted] of [

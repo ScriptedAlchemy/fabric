@@ -21,6 +21,7 @@ export interface WorkspaceServerOptions {
   concurrency?: number;
   maxSeconds?: number;
   tls?: TlsOptions;
+  allowOrigins?: readonly string[];
 }
 
 const workspaceName = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
@@ -32,14 +33,15 @@ function contains(root: string, path: string) {
 }
 
 function signalGroup(child: ChildProcess, signal: NodeJS.Signals) {
-  if (child.pid === undefined) return;
-  try { process.kill(-child.pid, signal); }
+  if (child.pid === undefined) return false;
+  try { return process.kill(-child.pid, signal); }
   catch (error) { if (field(error, "code") !== "ESRCH") throw error; }
+  return false;
 }
 
 type Stream = "stdout" | "stderr";
-type ProcessOutput = { encoding: "utf8"; send(stream: Stream, data: string): void } |
-  { encoding: "bytes"; send(stream: Stream, data: Buffer): void };
+type ProcessOutput = { encoding: "utf8"; send(stream: Stream, data: string): void | Promise<void> } |
+  { encoding: "bytes"; send(stream: Stream, data: Buffer): Promise<void> };
 
 async function runInWorkspace(job: Pick<Job, "command"> & {
   args?: readonly string[] | undefined;
@@ -55,27 +57,31 @@ async function runInWorkspace(job: Pick<Job, "command"> & {
   });
   const closed = once(child, "close");
   if (started) child.once("spawn", started);
-  for (const stream of ["stdout", "stderr"] as const) {
+  const outputDrained = (["stdout", "stderr"] as const).map(async stream => {
     if (output.encoding === "utf8") {
-      child[stream].setEncoding("utf8").on("data", (data: string) => output.send(stream, data));
+      for await (const text of child[stream].setEncoding("utf8") as AsyncIterable<string>) await output.send(stream, text);
     } else {
-      child[stream].on("data", (data: Buffer) => output.send(stream, data));
+      for await (const data of child[stream] as AsyncIterable<Buffer>) await output.send(stream, data);
     }
-  }
+  });
   child.stdin.on("error", () => {});
   const input = typeof job.input === "string" ? job.input : job.input && Buffer.from(job.input.base64, "base64");
   child.stdin.end(input);
 
   let escalation: ReturnType<typeof setTimeout> | undefined;
+  let requestedStop = false;
   const cancel = () => {
-    signalGroup(child, "SIGTERM");
+    requestedStop = signalGroup(child, "SIGTERM") && child.exitCode === null && child.signalCode === null;
     escalation = setTimeout(() => signalGroup(child, "SIGKILL"), 500);
     escalation.unref();
   };
   signal.addEventListener("abort", cancel, { once: true });
   try {
     // The child process close event emits its exit code and terminating signal.
-    return await closed as [number, null] | [null, NodeJS.Signals];
+    const [exit] = await Promise.all([closed, ...outputDrained] as const);
+    const [code, exitSignal] = exit as [number, null] | [null, NodeJS.Signals];
+    if (exitSignal || requestedStop) return { signal: exitSignal ?? "SIGTERM" } as const;
+    return { code } as const;
   } finally {
     signal.removeEventListener("abort", cancel);
     clearTimeout(escalation);
@@ -84,7 +90,7 @@ async function runInWorkspace(job: Pick<Job, "command"> & {
 }
 
 export async function createWorkspaceServer({ token, providerId, name = hostname(), workspaces, cpus = availableParallelism(),
-  concurrency = 1, maxSeconds = 3600, tls }: WorkspaceServerOptions) {
+  concurrency = 1, maxSeconds = 3600, tls, allowOrigins }: WorkspaceServerOptions) {
   if (process.platform === "win32") throw new Error("Workspace members require POSIX process groups");
   if (![cpus, concurrency, maxSeconds].every(n => Number.isSafeInteger(n) && n > 0)) {
     throw new TypeError("cpus, concurrency and maxSeconds must be positive integers");
@@ -115,18 +121,18 @@ export async function createWorkspaceServer({ token, providerId, name = hostname
   }
 
   return createComputeServer({
-    token, tls, host: { name, cores: cpus }, limits: { maxCpus: cpus, concurrency, maxSeconds },
+    token, tls, allowOrigins, host: { name, cores: cpus }, limits: { maxCpus: cpus, concurrency, maxSeconds },
     capabilities: async () => ({ backend: "workspace", host: name, workspaces: [...roots.keys()] }),
     async startJob(job, { signal, onEvent }) {
       if (job.user !== undefined) {
         throw new TypeError("Workspace commands run as the provider's configured user");
       }
       const cwd = await workspaceCwd(job.cwd);
-      const [code, exitSignal] = await runInWorkspace(job, { cwd, signal, env, output: {
+      const result = await runInWorkspace(job, { cwd, signal, env, output: {
         encoding: "utf8", send: (stream, data) => onEvent({ type: "output", stream, data }),
       } });
       signal.throwIfAborted();
-      return { exitCode: code ?? 128 + constants.signals[exitSignal], signal: exitSignal };
+      return { exitCode: result.signal ? 128 + constants.signals[result.signal] : result.code, signal: result.signal ?? null };
     },
     ...(providerId !== undefined && { workspaceStream: { providerId, async prepare(job, id, provider) {
       const cwd = await workspaceCwd(job.where.cwd);
@@ -134,16 +140,16 @@ export async function createWorkspaceServer({ token, providerId, name = hostname
       return async (signal, send) => {
         const output = captureOutput();
         let startedAt = performance.now();
-        const [code, exitSignal] = await runInWorkspace(job, {
+        const result = await runInWorkspace(job, {
           cwd, signal, env, started() {
             startedAt = performance.now();
             send({ type: "accepted", job: id, provider });
           },
-          output: { encoding: "bytes", send(stream, data) {
+          output: { encoding: "bytes", async send(stream, data) {
             output.append(stream, data);
             const chunkBytes = 48 * 1024;
             for (let offset = 0; offset < data.length; offset += chunkBytes) {
-              send({ type: "output", stream, chunk: { base64: data.subarray(offset, offset + chunkBytes).toString("base64") } });
+              await send({ type: "output", stream, chunk: { base64: data.subarray(offset, offset + chunkBytes).toString("base64") } });
             }
           } },
         });
@@ -152,9 +158,9 @@ export async function createWorkspaceServer({ token, providerId, name = hostname
           cwd: job.where.cwd, timings: { queuedMs: 0, bootMs: 0, execMs: performance.now() - startedAt, stopMs: 0 },
           decided: { provider: "workspace-owner", backend: "provider-rule" } };
         const captured = output.finish();
-        return exitSignal
-          ? { status: "killed", signal: exitSignal, receipt, ...captured }
-          : { status: "done", exitCode: code, receipt, ...captured };
+        return result.signal
+          ? { status: "killed", signal: result.signal, receipt, ...captured }
+          : { status: "done", exitCode: result.code, receipt, ...captured };
       };
     } } }),
   });
