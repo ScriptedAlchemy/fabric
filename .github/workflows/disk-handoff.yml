@@ -11,7 +11,7 @@ env:
 
 jobs:
   write-disk:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
@@ -29,7 +29,7 @@ jobs:
           node scripts/disk-handoff.mjs write "$RUNNER_TEMP/unkernel.ext4" "$HANDOFF_MARKER"
           tar --sparse -cf "$RUNNER_TEMP/unkernel-disk.tar" -C "$RUNNER_TEMP" unkernel.ext4
           unlink "$RUNNER_TEMP/unkernel.ext4"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: upload
         with:
           name: unkernel-disk
@@ -40,7 +40,7 @@ jobs:
 
   read-disk:
     needs: write-disk
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 5
     permissions:
       contents: read
@@ -54,7 +54,7 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - run: npm ci --omit=dev --ignore-scripts
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           artifact-ids: ${{ needs.write-disk.outputs.artifact-id }}
           path: ${{ runner.temp }}
