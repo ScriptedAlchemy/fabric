@@ -151,7 +151,8 @@ test("real job handlers enforce grant scope, audience and ownership and deny rev
   await outcome(await request(seed.address, `/v1/jobs/${seed.address.id}/${randomUUID()}`, workspace, "POST", workspaceJob, beta.key), 403);
   assert.match(await outcome(await request(seed.address, path, workspace, "POST", workspaceJob, gamma.key), 200), /"status":"done","exitCode":0/);
   const peerPath = `/v1/jobs/${gamma.key.id}/${randomUUID()}`;
-  await outcome(await request(gamma.peer.address, peerPath, workspace, "POST", workspaceJob, gamma.key), 403);
+  // gamma admits its own TLS key, but a grant addressed to the seed does not verify at gamma.
+  await outcome(await request(gamma.peer.address, peerPath, workspace, "POST", workspaceJob, gamma.key), 401);
   await outcome(await request(seed.address, "/v1/runs", workspace, "POST", { command: "fixture" }), 401);
   await outcome(await request(seed.address, "/v1/runs", peerGuest, "POST", { command: "fixture" }), 401);
   await outcome(await request(seed.address, "/v1/runs", beta.access.access.credential, "POST", { command: "fixture" }), 401);
@@ -248,6 +249,19 @@ test("joined workspace admission requires local approval and the approved member
     /"status":"done","exitCode":0/);
   assert.equal(await destination.localScopes.setWorkspaceAccess(caller.key.id, false), true);
   await outcome(await request(destination.peer.address, path, token, "POST", workspaceJob, caller.key), 403);
+});
+
+test("a joined provider admits its own workspace commands without a local approval while it is a member", async t => {
+  const { dir, authority, member } = await enrollment(t);
+  const destination = await member("destination", ["guest-jobs"], { work: dir });
+  const token = await destination.client.grant(destination.key.id, "workspace-commands");
+  const path = () => `/v1/jobs/${destination.key.id}/${randomUUID()}`;
+  assert.equal(destination.localScopes.allows(destination.key.id, "workspace-commands"), false);
+  assert.match(await outcome(await request(destination.peer.address, path(), token, "POST", workspaceJob, destination.key), 200),
+    /"status":"done","exitCode":0/);
+  await outcome(await request(destination.peer.address, path(), token, "POST", workspaceJob), 401);
+  assert.equal(await authority.revoke(destination.key.id), true);
+  await outcome(await request(destination.peer.address, path(), token, "POST", workspaceJob, destination.key), 401);
 });
 
 test("registry adds late peers and retains unreachable owners and conflicts", async t => {
@@ -448,17 +462,18 @@ async function installedFabric(t, home, origin, access, onRequest = () => {}) {
     });
 }
 
-test("fabric approve treats the seed's own identity as approved and still approves a joined provider's own identity", { timeout: 10_000 }, async t => {
+test("fabric approve treats a provider's own identity as approved, on the seed and on a joined provider", { timeout: 10_000 }, async t => {
   const { dir, seed, authority, member } = await enrollment(t);
   const changes = [];
   const record = (request, response) => {
     changes.push(`${request.method} ${request.url}`);
     response.end(JSON.stringify({ changed: true }));
   };
+  const own = id => `${id} is this provider. It runs its own workspace commands without approval.\n`;
   const atSeed = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, record);
-  const own = await atSeed("approve", seed.address.id, "--workspace-commands");
-  assert.equal(own.code, 0, own.stderr);
-  assert.equal(own.stdout, `${seed.address.id} is this provider. It owns the fabric and runs its own workspace commands without approval.\n`);
+  const seedSelf = await atSeed("approve", seed.address.id, "--workspace-commands");
+  assert.equal(seedSelf.code, 0, seedSelf.stderr);
+  assert.equal(seedSelf.stdout, own(seed.address.id));
   assert.deepEqual(changes, []);
 
   const beta = await member("beta", ["guest-jobs"]);
@@ -468,10 +483,13 @@ test("fabric approve treats the seed's own identity as approved and still approv
 
   const betaHome = await directory(t);
   const atBeta = await installedFabric(t, betaHome, beta.peer.address.url, { seed: beta.access.seed, self: beta.access.access }, record);
-  const joined = await atBeta("approve", beta.key.id, "--workspace-commands");
-  assert.equal(joined.code, 0, joined.stderr);
-  assert.match(joined.stdout, /^Approved .* for workspace commands on this provider\n$/);
-  assert.deepEqual(changes.at(-1), `PUT /workspace-access/${beta.key.id}`);
+  const joinedSelf = await atBeta("approve", beta.key.id, "--workspace-commands");
+  assert.equal(joinedSelf.code, 0, joinedSelf.stderr);
+  assert.equal(joinedSelf.stdout, own(beta.key.id));
+  assert.equal(changes.length, 1);
+  const seedAtBeta = await atBeta("approve", seed.address.id, "--workspace-commands");
+  assert.equal(seedAtBeta.code, 0, seedAtBeta.stderr);
+  assert.deepEqual(changes.at(-1), `PUT /workspace-access/${seed.address.id}`);
 });
 
 test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { timeout: 10_000 }, async t => {

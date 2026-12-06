@@ -371,10 +371,10 @@ export async function membershipCommand(command: string, args: string[]) {
     }
     const id = membershipProviderId(positionals[0]);
     if (command === "approve") {
-      // The seed admits its own workspace commands unconditionally; a joined provider still needs its own approval.
+      // Every provider admits its own workspace commands, so approving itself changes nothing.
       const { enrollment } = await local("GET", "/", membershipWire.local);
-      if (id === enrollment.access.id && id === enrollment.seed.id) {
-        process.stdout.write(`${id} is this provider. It owns the fabric and runs its own workspace commands without approval.\n`);
+      if (id === enrollment.access.id) {
+        process.stdout.write(`${id} is this provider. It runs its own workspace commands without approval.\n`);
         return 0;
       }
     }
