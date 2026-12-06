@@ -1,6 +1,6 @@
 import { bootRemote, createRemoteLoader } from "./remote.ts";
 import type { MachineBootOptions, RemoteLoader } from "./remote.ts";
-import { isRecord } from "./wire.ts";
+import { isRecord } from "@fabric/contract/wire";
 import { untilAbort } from "./abort.ts";
 
 export type BrowserRemoteSource = string | URL | FileList | readonly File[];

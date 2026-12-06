@@ -1,4 +1,4 @@
-import { field } from "./wire.ts";
+import { field } from "@fabric/contract/wire";
 
 const unavailable = Symbol.for("unkernel.fabric.unavailable");
 

@@ -13,7 +13,7 @@ import type { GuestJob, Mount, MountGrant } from "@fabric/contract";
 import { guestWorkingSetMiB, membershipWire } from "@fabric/contract/membership";
 import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
 import { defaultMemoryFloorMiB, hostMemorySampler } from "./host-memory.ts";
-import { field } from "./wire.ts";
+import { field } from "@fabric/contract/wire";
 
 /** A parsed guest job with admitted resources and verified mount grants, passed only to the local adapter. */
 export interface GuestExecutionJob {

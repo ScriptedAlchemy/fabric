@@ -1,4 +1,4 @@
-import { field, isRecord } from "../wire.ts";
+import { field, isRecord } from "@fabric/contract/wire";
 
 export interface FederationExpose {
   readonly path: string;

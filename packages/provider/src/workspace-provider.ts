@@ -10,7 +10,7 @@ import type { ProcessJob, ProcessReceipt } from "@fabric/contract";
 import type { JobServerOptions } from "./job-server.ts";
 import { createJobServer } from "./job-server.ts";
 
-import { field } from "./wire.ts";
+import { field } from "@fabric/contract/wire";
 
 export interface WorkspaceServerOptions {
   membership: JobServerOptions["membership"];

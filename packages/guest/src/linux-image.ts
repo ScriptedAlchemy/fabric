@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import { resolveNative } from "./native.ts";
-import { field } from "./wire.ts";
+import { field } from "@fabric/contract/wire";
 import type { NativeVmBackend } from "@fabric/contract";
 
 export type Hypervisor = NativeVmBackend["hypervisor"];

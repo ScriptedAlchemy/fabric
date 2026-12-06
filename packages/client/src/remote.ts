@@ -6,8 +6,6 @@ import { untilAbort } from "./abort.ts";
 
 const remoteName = "unkernel_remote";
 
-export { artifactPlugin };
-
 export type MachineBootOptions = CreateKernelOptions & { onlineCpus?: number; worker?: boolean; signal?: AbortSignal };
 
 export interface RemoteLoader {

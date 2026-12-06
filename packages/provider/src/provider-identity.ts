@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { certificateIdentity } from "@fabric/contract/membership-tls";
-import { field } from "./wire.ts";
+import { field } from "@fabric/contract/wire";
 
 const execute = promisify(execFile);
 

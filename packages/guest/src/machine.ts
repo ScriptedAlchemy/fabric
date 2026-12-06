@@ -1,7 +1,7 @@
 // The machine expose delegates local execution to the selected platform adapter.
 import * as host from "#unkernel-fabric";
 import { runCommand } from "./run.ts";
-import { isRecord } from "./wire.ts";
+import { isRecord } from "@fabric/contract/wire";
 import type { KernelHandle, KernelSource } from "unkernel";
 import type { BootOptions } from "./boot-options.ts";
 import type { CpuOnlineResult } from "./cpu-online.ts";

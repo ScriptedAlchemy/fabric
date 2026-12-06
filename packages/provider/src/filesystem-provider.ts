@@ -8,7 +8,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { isAbsolute, parse, resolve } from "node:path";
 import { nodeFs } from "@fabric/guest/filesystem";
 import type { Fs, FsAttr, FsFile, FsSetAttr } from "@fabric/guest/filesystem";
-import { field, isRecord } from "./wire.ts";
+import { field, isRecord } from "@fabric/contract/wire";
 
 interface ScopedAccess {
   route: string;

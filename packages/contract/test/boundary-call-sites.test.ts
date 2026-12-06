@@ -37,9 +37,9 @@ test("call-site class: JSON.parse and contract casts stay inside the decoder", (
   const violations: string[] = [];
   for (const file of files(packages)) {
     const source = readFileSync(file, "utf8");
-    // Only modules that consume the contract own a contract decoding boundary.
+    // The wire helpers inspect JavaScript values and do not consume a Fabric document.
     if (!file.startsWith(path.join(packages, "contract") + path.sep) &&
-        !source.includes("@fabric/contract") && !/contract\/(?:src|dist)\//.test(source)) continue;
+        !/@fabric\/contract(?!\/wire["'])/.test(source) && !/contract\/(?:src|dist)\//.test(source)) continue;
     const relative = path.relative(root, file);
     if (source.includes(`${parseCall}(`) && path.resolve(file) !== decoder) {
       violations.push(`${relative} calls ${parseCall}`);

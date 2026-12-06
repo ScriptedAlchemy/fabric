@@ -2,7 +2,7 @@
 // bound to the provider's TLS identity and a current workspace grant.
 import { parseJobEventJson, parseJobOutcomeJson, parseProviderId, readLines } from "@fabric/contract";
 import type { JobEvent, JobOutcome, ProcessJob } from "@fabric/contract";
-import { field, isRecord } from "./wire.ts";
+import { field, isRecord } from "@fabric/contract/wire";
 
 export interface WorkspaceClientOptions {
   token: string;

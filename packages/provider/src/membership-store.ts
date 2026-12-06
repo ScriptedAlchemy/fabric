@@ -3,7 +3,7 @@ import { membershipWire } from "@fabric/contract/membership";
 import type { AuthorityState, GrantScope, JobScope, Member, ProviderAddress } from "@fabric/contract/membership";
 import type { ProviderId } from "@fabric/contract";
 import { privateRead, privateWrite } from "./provider-identity.ts";
-import { field } from "./wire.ts";
+import { field } from "@fabric/contract/wire";
 
 const secret = () => randomBytes(32).toString("base64url");
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");

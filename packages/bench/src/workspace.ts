@@ -1,7 +1,6 @@
 import type { discoveredWorkspace } from "@fabric/client/discovered-workspace";
 import { runBenchmark } from "./runner.ts";
 import { isProvider, isToolchain } from "./record.ts";
-export { exitStatusFor, formatReport, writeRecord } from "./index.ts";
 import type { Benchmark, Fabric, Job, JobResult, NonEmpty, Provider, Toolchain } from "./types.ts";
 
 type Session = ReturnType<typeof discoveredWorkspace>;

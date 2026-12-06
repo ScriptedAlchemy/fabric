@@ -9,6 +9,10 @@
       "types": "./dist/src/index.d.ts",
       "import": "./src/index.ts"
     },
+    "./wire": {
+      "types": "./dist/src/wire.d.ts",
+      "import": "./src/wire.ts"
+    },
     "./membership": {
       "types": "./dist/src/membership.d.ts",
       "import": "./src/membership.ts"

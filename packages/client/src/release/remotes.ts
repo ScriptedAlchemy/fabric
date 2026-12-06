@@ -6,7 +6,7 @@ import { getInstance } from "@module-federation/runtime";
 import type { ModuleFederation, ModuleFederationRuntimePlugin } from "@module-federation/runtime";
 import { artifactPlugin } from "../artifact-plugin.ts";
 import type { ArtifactPluginOptions } from "../artifact-plugin.ts";
-import { field } from "../wire.ts";
+import { field } from "@fabric/contract/wire";
 import {
   cacheRelease,
   manifestPathFor,

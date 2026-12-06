@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAsset, remoteBase } from "./assets.ts";
-import { field, isRecord } from "./wire.ts";
+import { field, isRecord } from "@fabric/contract/wire";
 
 interface NativeOptions {
   base?: string | URL | undefined;

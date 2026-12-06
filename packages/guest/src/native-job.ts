@@ -12,7 +12,7 @@ import { kvmUnavailable, qemuArguments } from "./linux-image.ts";
 import type { Hypervisor, LocalImage } from "./linux-image.ts";
 import type { GuestEvent, LocalPlacement, RunTiming } from "./run.ts";
 import type { Duplex, Writable } from "node:stream";
-import { field, isRecord } from "./wire.ts";
+import { field, isRecord } from "@fabric/contract/wire";
 
 type JobBytes = string | Uint8Array;
 

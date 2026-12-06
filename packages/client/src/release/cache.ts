@@ -15,7 +15,7 @@ import {
 } from "./bytes.ts";
 import { readFederationManifest } from "./federation-manifest.ts";
 import { ReleaseRefused } from "./refusal.ts";
-import { field } from "../wire.ts";
+import { field } from "@fabric/contract/wire";
 
 export interface ReleasePin {
   readonly publisher: PublisherId;

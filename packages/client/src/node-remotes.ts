@@ -6,7 +6,7 @@
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { field } from "./wire.ts";
+import { field } from "@fabric/contract/wire";
 import { artifactPlugin } from "./artifact-plugin.ts";
 import type { ArtifactPluginOptions } from "./artifact-plugin.ts";
 

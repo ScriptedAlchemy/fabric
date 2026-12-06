@@ -1,5 +1,5 @@
 import type { ModuleFederationRuntimePlugin as RuntimePlugin } from "@module-federation/runtime";
-import { isRecord } from "./wire.ts";
+import { isRecord } from "@fabric/contract/wire";
 
 export interface ArtifactPluginOptions {
   read?: (url: URL, init?: RequestInit) => Promise<Response>;

@@ -1,7 +1,7 @@
 import { parseMountGrant } from "@fabric/contract";
 import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import type { Fs, FsAttr, FsDirEntry, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
-import { field, isRecord } from "./wire.ts";
+import { field, isRecord } from "@fabric/contract/wire";
 
 export interface FilesystemClientOptions {
   token: string;
