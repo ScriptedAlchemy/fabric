@@ -72,6 +72,25 @@ test("run() releases the guest when the command fails or is aborted", async () =
   assert.deepEqual(before.calls, []);
 });
 
+test("the browser reader fallback cancels a response after a result, error or malformed event", async () => {
+  for (const event of ['{"type":"result","result":{"exitCode":0}}\n',
+    '{"type":"error","error":{"name":"GuestError","message":"guest failed"}}\n', 'invalid JSON\n']) {
+    let cancelled = 0;
+    const stream = new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode(event)); },
+      cancel() { cancelled++; },
+    });
+    const client = connect("https://provider.test", { token: "test", fetch: async () => ({
+      ok: true, body: { getReader: () => stream.getReader() },
+    }) });
+    const run = client.run("test");
+    if (event.includes('"type":"result"')) assert.equal((await run).exitCode, 0);
+    else await assert.rejects(run, event.startsWith("invalid") ? SyntaxError : { name: "GuestError" });
+    assert.equal(cancelled, 1);
+    assert.equal(stream.locked, false);
+  }
+});
+
 // The kernel the remote ships: built from third_party/unkernel by scripts/build-kernel.sh.
 const subtreeKernel = new URL("../build/unkernel.wasm", import.meta.url);
 

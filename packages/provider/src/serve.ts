@@ -1,7 +1,8 @@
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
+import { pipeline } from "node:stream/promises";
 
 const contentTypes: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -19,7 +20,13 @@ interface ServeOptions {
 export async function serve(directory: string, { port = 0, onAsset = () => {} }: ServeOptions = {}) {
   const root = resolve(directory);
   const server = createServer(async (request, response) => {
-    const pathname = new URL(String(request.url), "http://localhost").pathname;
+    let pathname: string;
+    try {
+      pathname = new URL(String(request.url), "http://localhost").pathname;
+    } catch {
+      response.writeHead(400).end();
+      return;
+    }
     if (pathname === "/favicon.ico") {
       response.writeHead(204).end();
       return;
@@ -36,20 +43,33 @@ export async function serve(directory: string, { port = 0, onAsset = () => {} }:
       }
 
       // A packed CLI ships each kernel once, in node/, which the web remote shares byte for byte.
-      const data = await readFile(path).catch(error => {
+      const file = await open(path, "r").catch(error => {
         if (error?.code !== "ENOENT" || !/^web\/[^/]+\.wasm(?:\.gz)?$/.test(relative)) throw error;
-        return readFile(resolve(root, "node", relative.slice("web/".length)));
+        return open(resolve(root, "node", relative.slice("web/".length)), "r");
       });
-      onAsset(pathname);
-      response.writeHead(200, {
-        "Content-Type": contentTypes[extname(path)] ?? "application/octet-stream",
-        "Access-Control-Allow-Origin": "*",
-        "Cross-Origin-Opener-Policy": "same-origin",
-        "Cross-Origin-Embedder-Policy": "require-corp",
-        "Cross-Origin-Resource-Policy": "cross-origin",
-      }).end(data);
+      try {
+        const info = await file.stat();
+        if (!info.isFile()) {
+          response.writeHead(404).end();
+          return;
+        }
+        onAsset(pathname);
+        response.writeHead(200, {
+          "Content-Type": contentTypes[extname(path)] ?? "application/octet-stream",
+          "Content-Length": info.size,
+          "Access-Control-Allow-Origin": "*",
+          "Cross-Origin-Opener-Policy": "same-origin",
+          "Cross-Origin-Embedder-Policy": "require-corp",
+          "Cross-Origin-Resource-Policy": "cross-origin",
+        });
+        if (request.method === "HEAD") response.end();
+        else await pipeline(file.createReadStream({ autoClose: false }), response);
+      } finally {
+        await file.close();
+      }
     } catch {
-      response.writeHead(404).end();
+      if (!response.headersSent && !response.destroyed) response.writeHead(404).end();
+      else response.destroy();
     }
   });
   server.listen(port, "127.0.0.1");
