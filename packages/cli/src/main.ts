@@ -31,6 +31,8 @@ fabric share checks DIR and stops. Mount approval needs a membership authorizer,
 fabric bench local runs the native and Wasm arms on this host.
 fabric bench portable runs the Wasm arm only.
 fabric bench browser and fabric bench mount write a schema-2 record.
+fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage error,
+and 3 when an arm was skipped. The report says why an arm was skipped.
 `;
 
 function parseRunArgs(args: string[]) {
@@ -154,7 +156,8 @@ function helpRequested(args: string[]) {
 
 function usageFromArguments(error: unknown): never {
   const message = error instanceof Error ? error.message : String(error);
-  if (message.startsWith("--rounds") || message.startsWith("Unknown option") || message.startsWith("Option ")) {
+  const code = error instanceof Error && "code" in error ? String(error.code) : "";
+  if (code.startsWith("ERR_PARSE_ARGS_") || message.startsWith("--rounds") || message.startsWith("Unknown option") || message.startsWith("Option ")) {
     throw new UsageError(message);
   }
   throw error;

@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { isCount } from "./derive.ts";
-import { formatReport, runBenchmark, writeRecord } from "./index.ts";
+import { exitStatusFor, formatReport, runBenchmark, writeRecord } from "./index.ts";
 import { localAdapter } from "./local-adapter.ts";
 import { localBenchmark, portableBenchmark } from "./local.ts";
 
@@ -31,7 +31,7 @@ export async function runBenchCommand(mode: "local" | "portable", args: readonly
     console.log(formatReport(record));
     console.log(`Record written to ${path}`);
   }
-  return record.runs.some(run => run.status === "failed") ? 1 : 0;
+  return exitStatusFor(record);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

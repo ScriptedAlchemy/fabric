@@ -269,3 +269,14 @@ test("benchmark authors must supply a nonempty limitations tuple", () => {
   const noJobs: Parameters<Measure>[0] = { work: "empty", job: [] };
   assert.deepEqual(noJobs.job, []);
 });
+
+test("the command's exit status says whether every arm passed", async () => {
+  const { exitStatusFor } = await import("../src/index.ts");
+  const passed = await runBenchmark(bench, adapter, 1);
+  assert.equal(exitStatusFor(passed), 0);
+  const skipped = await runBenchmark({ ...bench, unavailable: arm => arm === "native-vm" ? "No usable hypervisor" : undefined }, adapter, 1);
+  assert.equal(exitStatusFor(skipped), 3);
+  const failed = await runBenchmark({ ...bench, unavailable: arm => arm === "native-vm" ? "No usable hypervisor" : undefined },
+    { ...adapter, async runJob(job) { return { ...result(job), exitCode: 7, stderr: "broken" }; } }, 1);
+  assert.equal(exitStatusFor(failed), 1);
+});

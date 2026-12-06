@@ -67,7 +67,8 @@ export function mountGuestCommand() {
         backend: "browser-wasm",
         imageSha256,
         exitCode: ran.exitCode,
-        ...resources,
+        requestedCpus: resources.cpus,
+        requestedMemoryMiB: resources.memoryMiB,
         totalMs: ran.timing.totalMs,
       }, null, 2);
       result.hidden = false;

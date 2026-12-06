@@ -45,6 +45,8 @@ test("unsupported invocations fail before running a workload", () => {
     [["share", join(missing, "fixtures")], /membership authorizer/],
     [["bench", "fleet"], /fabric bench local/],
     [["bench", "portable", "--rounds", "0"], /positive integer/],
+    [["bench", "portable", "stray"], /Unexpected argument/],
+    [["bench", "local", "--not-a-flag"], /Unknown option/],
   ] as const) {
     const result = call(...args);
     assert.equal(result.status, 2);

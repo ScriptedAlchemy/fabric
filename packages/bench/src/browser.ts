@@ -95,7 +95,8 @@ export function browserAdapter(provider: Provider, page?: Page): Fabric {
       if (!raw || typeof raw !== "object" || !("backend" in raw) || raw.backend !== backend ||
           !("imageSha256" in raw) || !isSha256(raw.imageSha256) ||
           !("exitCode" in raw) || (raw.exitCode !== null && (typeof raw.exitCode !== "number" || !Number.isInteger(raw.exitCode))) ||
-          !("cpus" in raw) || raw.cpus !== cpusRequested || !("memoryMiB" in raw) || raw.memoryMiB !== memoryMiB) {
+          !("requestedCpus" in raw) || raw.requestedCpus !== cpusRequested ||
+          !("requestedMemoryMiB" in raw) || raw.requestedMemoryMiB !== memoryMiB) {
         throw new Error("The browser returned an invalid guest receipt");
       }
       const [stdout, stderr] = await Promise.all([read("stdout"), read("stderr")]);
