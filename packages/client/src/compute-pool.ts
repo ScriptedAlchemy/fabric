@@ -3,7 +3,7 @@ import { admissionCapacityRefusal, submissionGuard } from "./connect.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import { checkRunOptions } from "./job-options.ts";
 import { selectProviders } from "./select-providers.ts";
-import type { ModuleFederation, ModuleFederationRuntimePlugin } from "@module-federation/enhanced/runtime";
+import type { ModuleFederation, ModuleFederationRuntimePlugin } from "@module-federation/runtime";
 import type { ComputeClient, ProviderRunOptions } from "./connect.ts";
 import type { ProviderAdvert, JobOptions } from "./contract-pending.ts";
 import { field } from "./wire.ts";

@@ -1,5 +1,5 @@
 import { types } from "node:util";
-import type { ModuleFederationRuntimePlugin } from "@module-federation/enhanced/runtime";
+import type { ModuleFederationRuntimePlugin } from "@module-federation/runtime";
 
 interface SharedRegion {
   buffer: SharedArrayBuffer;

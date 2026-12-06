@@ -1,4 +1,4 @@
-import { createInstance } from "@module-federation/enhanced/runtime";
+import { createInstance } from "@module-federation/runtime";
 import type { CreateKernelOptions, KernelHandle } from "unkernel";
 import { artifactPlugin } from "./artifact-plugin.ts";
 import type { ArtifactPluginOptions } from "./artifact-plugin.ts";

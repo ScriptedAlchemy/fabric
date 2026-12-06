@@ -2,11 +2,10 @@ import { execFile, spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { mainModule as bin } from "./build-dir.ts";
 
 const execute = promisify(execFile);
-const bin = fileURLToPath(new URL("./main.ts", import.meta.url));
 const seed = "fleet-1";
 
 export async function startLoopbackFleet(signal: AbortSignal) {

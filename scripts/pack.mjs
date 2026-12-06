@@ -1,0 +1,115 @@
+// Pack the published workspace packages into tarballs that run under node_modules.
+//
+// The checkout runs every package from its TypeScript source, and Node strips
+// types only outside node_modules. So each tarball is staged from the compiled
+// dist/src of `npm run build`, with its exports and bin rewritten to that
+// JavaScript. @fabric/cli also carries the Node remote and its Wasm kernels
+// from dist/node in remote/node. The workspace package.json files stay
+// private, so `npm publish` from a workspace directory refuses to run.
+//
+//   node scripts/pack.mjs [out directory]
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const root = fileURLToPath(new URL("../", import.meta.url));
+// Dependency order: each package depends only on packages before it.
+export const published = ["contract", "guest", "client", "provider", "bench", "cli"];
+
+const source = /^\.\/src\/(.*)\.ts$/;
+
+function compiled(target) {
+  if (typeof target === "string") {
+    const match = source.exec(target);
+    if (!match) throw new Error(`Export ${target} is not a ./src/*.ts module`);
+    return `./dist/src/${match[1]}.js`;
+  }
+  if (target === null) return null;
+  return Object.fromEntries(Object.entries(target).map(([condition, file]) =>
+    [condition, condition === "types" ? file : compiled(file)]));
+}
+
+/** The package.json a tarball ships: compiled entry points, no workspace-only fields. */
+export function publishedManifest(manifest, extraFiles = []) {
+  const { private: _private, scripts: _scripts, devDependencies: _dev, files: _files, ...rest } = manifest;
+  return {
+    ...rest,
+    ...(manifest.bin && { bin: Object.fromEntries(Object.entries(manifest.bin).map(([name, file]) => [name, compiled(file)])) }),
+    ...(manifest.exports && { exports: Object.fromEntries(Object.entries(manifest.exports).map(([path, target]) => [path, compiled(target)])) }),
+    files: ["dist/src", ...extraFiles],
+    publishConfig: { access: "public" },
+  };
+}
+
+// Source maps point at src/, which the tarball does not carry.
+function copyCompiled(from, to) {
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    const path = join(from, entry.name);
+    if (entry.isDirectory()) {
+      copyCompiled(path, join(to, entry.name));
+      continue;
+    }
+    if (entry.name.endsWith(".map")) continue;
+    mkdirSync(to, { recursive: true });
+    const text = readFileSync(path, "utf8").replace(/\n\/\/# sourceMappingURL=\S+\s*$/, "\n");
+    writeFileSync(join(to, entry.name), text);
+  }
+}
+
+function requireFile(path, action) {
+  if (!existsSync(path)) throw new Error(`Missing ${relative(root, path)}. ${action}`);
+}
+
+/**
+ * Stage and pack every published package into `out`.
+ * Returns one entry per tarball: name, path, packed size, and each file with its size.
+ */
+export function packPackages(out, { buildDir = join(root, "dist") } = {}) {
+  requireFile(join(buildDir, "node/mf-manifest.json"), "Run npm run build first.");
+  mkdirSync(out, { recursive: true });
+  const staging = mkdtempSync(join(tmpdir(), "fabric-pack-"));
+  try {
+    return published.map(name => {
+      const directory = join(root, "packages", name);
+      const compiledDir = join(directory, "dist/src");
+      for (const file of readdirSync(join(directory, "src")).filter(file => file.endsWith(".ts") && !file.endsWith(".d.ts"))) {
+        requireFile(join(compiledDir, file.replace(/\.ts$/, ".js")), "Run npm run build first.");
+      }
+      const stage = join(staging, name);
+      copyCompiled(compiledDir, join(stage, "dist/src"));
+      const extra = [];
+      if (name === "cli") {
+        // The native helper is built per host and not shipped; see RELEASING.md.
+        cpSync(join(buildDir, "node"), join(stage, "remote/node"), {
+          recursive: true,
+          filter: path => relative(join(buildDir, "node"), path) !== "native",
+        });
+        // The Rsbuild Node remote is CommonJS; the CLI package is an ES module package.
+        writeFileSync(join(stage, "remote/package.json"), JSON.stringify({ type: "commonjs" }) + "\n");
+        extra.push("remote");
+      }
+      const manifest = publishedManifest(JSON.parse(readFileSync(join(directory, "package.json"), "utf8")), extra);
+      writeFileSync(join(stage, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
+      const [result] = JSON.parse(execFileSync("npm", ["pack", stage, "--json", "--ignore-scripts", "--pack-destination", out], {
+        encoding: "utf8", stdio: ["ignore", "pipe", "inherit"],
+      }));
+      return {
+        name: result.name,
+        path: resolve(out, result.filename),
+        size: result.size,
+        unpackedSize: result.unpackedSize,
+        files: result.files.map(({ path, size }) => ({ path, size })),
+        manifest,
+      };
+    });
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const out = resolve(process.argv[2] ?? join(root, "release"));
+  for (const tarball of packPackages(out)) console.log(`${relative(process.cwd(), tarball.path)} ${tarball.size} bytes, ${tarball.files.length} files`);
+}
