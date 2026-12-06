@@ -29,6 +29,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | The `fabric open` API listens on loopback and refuses a request without the session token from the printed URL or with another `Origin`. | `packages/cli/test/open.test.ts`; `demos/browser/smoke.mjs` drives the page against two loopback providers. |
 | `fabric run` resolves the provider identity before starting a guest. | `packages/cli/test/cli.test.ts` puts the state directory at an unwritable path for both presets. |
 | A bundled consumer can run a Linux command through an adopted Fabric release. Refused releases execute no code. | `npm run test:consumer` runs `scripts/release-smoke.mjs` with two sealed Node remotes, mid-run adoption, and invalid releases. |
+| The demo gate runs every demo smoke that needs only a built checkout. The services smoke takes guest runtime archives separately. | `test/demo-smokes.test.mjs` checks `npm run test:demos` against the smoke files. |
 
 Judgment calls, which nothing enforces:
 

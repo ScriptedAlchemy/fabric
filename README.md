@@ -330,11 +330,11 @@ Install the Playwright Chromium version for this checkout if it is missing. The 
 ```sh
 npm test
 npm run test:federation
-npm run test:consumer
+npm run test:demos
 node scripts/compute-pool-smoke.mjs
 ```
 
-Each demo has its own smoke: `node demos/fleet/smoke.mjs`, `node demos/workspace/smoke.mjs`, `node demos/share/smoke.mjs`, `node demos/browser/smoke.mjs` and `node demos/fabric/membership.mjs`.
+`npm run test:demos` runs hello, fleet, workspace, share, browser and consumer. The services smoke uses separate guest runtime archives. [Services smoke setup](demos/services/README.md)
 
 ## What was removed and why
 
