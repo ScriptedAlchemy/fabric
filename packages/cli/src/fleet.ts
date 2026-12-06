@@ -25,7 +25,10 @@ function jobsFromFile(text: string) {
       throw new UsageError(`Batch line ${index + 1}: ${processMountRefusal}`);
     }
     const job = parseFleetJobJson(line);
-    if (!job.ok) throw new UsageError(`Batch line ${index + 1} ${job.error.path}. ${job.error.message}`);
+    if (!job.ok) {
+      const hint = document === undefined ? ' Lines starting with "{" are parsed as JSON jobs.' : "";
+      throw new UsageError(`Batch line ${index + 1} ${job.error.path}. ${job.error.message}${hint}`);
+    }
     if ((job.value.memoryMiB ?? 64) < 64) throw new UsageError(`Batch line ${index + 1} needs at least 64 MiB of RAM.`);
     return [job.value];
   });

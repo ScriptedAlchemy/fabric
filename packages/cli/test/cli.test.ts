@@ -35,6 +35,14 @@ test("help works without build artifacts", () => {
   }
 });
 
+test("a batch line beginning with a brace explains the JSON interpretation", () => {
+  const file = join(missing, "brace-job.txt");
+  writeFileSync(file, "{ uname -sm; }\n");
+  const result = call("batch", file);
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /Batch line 1 .*Lines starting with "\{" are parsed as JSON jobs/);
+});
+
 test("each subcommand's help prints only its own usage and notes", () => {
   for (const [args, notes] of [
     [["run", "--help"], [/^local prefers a native VM/m, /^Run reports go to stderr/m]],

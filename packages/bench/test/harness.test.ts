@@ -7,6 +7,8 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { formatReport, runBenchmark, validateRecord, writeRecord } from "../src/index.ts";
 import { portableBenchmark } from "../src/local.ts";
+import { browserProvider } from "../src/browser.ts";
+import { readLocalMachineIdentity } from "../src/machine-identity.ts";
 import { fleetBenchmark, formatFleetReport } from "../src/fleet.ts";
 import type { Benchmark, Fabric, Job, JobResult, Measure, Provider } from "../src/index.ts";
 
@@ -33,6 +35,12 @@ const bench: Benchmark<string, void> = {
   async prepare() {},
   async run(arm, _, measure) { await measure({ work: "hash", job: { ...job, backend: arm } }); },
 };
+
+test("the browser records the same machine identity as the local benchmark", {
+  skip: !["darwin", "linux"].includes(process.platform),
+}, async () => {
+  assert.deepEqual((await browserProvider(true)).identity, await readLocalMachineIdentity());
+});
 
 test("requires a final sha256 line for non-empty work", async () => {
   for (const stdout of [

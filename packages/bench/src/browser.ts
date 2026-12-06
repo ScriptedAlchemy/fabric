@@ -1,9 +1,7 @@
-import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
-import { arch, cpus, loadavg, platform } from "node:os";
-import { promisify } from "node:util";
+import { loadavg } from "node:os";
 import type { Page } from "playwright";
-import { hash, isSha256 } from "./derive.ts";
+import { isSha256 } from "./derive.ts";
+import { readLocalMachineIdentity } from "./machine-identity.ts";
 import type { Benchmark, Fabric, Provider } from "./types.ts";
 
 const backend = "browser-wasm";
@@ -12,31 +10,14 @@ const cpusRequested = 1;
 const memoryMiB = 128;
 const digest = "83ee47245398adee79bd9c0a8bc57b821e92aba10f5f9ade8a5d1fae4d8c4302";
 const script = 'dd if=/dev/zero bs=1M count=32 2>/dev/null | sha256sum | cut -d " " -f 1';
-const execute = promisify(execFile);
 
 export async function browserProvider(available: boolean): Promise<Provider> {
-  const system = platform();
-  if (system !== "darwin" && system !== "linux") throw new Error(`Cannot read the host boot identity on ${system}`);
-  const processors = cpus();
-  const sysctl = async (key: string) => (await execute("sysctl", ["-n", key], { timeout: 2000 })).stdout.trim();
-  const [bootId, model] = system === "darwin"
-    ? await Promise.all([sysctl("kern.bootsessionuuid"), sysctl("hw.model")])
-    : await Promise.all([
-      readFile("/proc/sys/kernel/random/boot_id", "utf8"),
-      readFile("/sys/devices/virtual/dmi/id/product_name", "utf8").catch(() => ""),
-    ]);
-  if (!bootId.trim()) throw new Error("Could not read the host boot identifier");
+  const identity = await readLocalMachineIdentity();
   const [one, five, fifteen] = loadavg();
   if (one === undefined || five === undefined || fifteen === undefined) throw new Error("Missing host load averages");
   return {
     name,
-    identity: {
-      platform: system,
-      architecture: arch(),
-      hardwareModel: [model.replaceAll("\0", "").trim(), processors[0]?.model].filter(Boolean).join(" / ") || "unknown",
-      cores: processors.length,
-      id: hash(bootId.trim().toLowerCase()),
-    },
+    identity,
     backends: available ? [backend] : [],
     load: { loadAverage: [one, five, fifteen] },
   };
