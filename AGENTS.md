@@ -13,6 +13,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | The client and guest have no runtime dependency on each other or the provider. The provider may import the guest. Federation exposes, scripts, demos, and tests can compose packages. | `test/package-direction.test.mjs`. |
 | Every package export runs from source, so a fresh clone can run `npm test` before building. | `test/package-exports.test.mjs`. |
 | A packed package runs from `node_modules` as JavaScript: no tarball ships `.ts` that Node would have to strip, and the packed `fabric` bin passes `doctor`. | `test/packed-cli.test.mjs` packs with `scripts/pack.mjs` after a build. |
+| Every command in README.md's "Ways to drive it" section runs as written. | `test/readme.test.mjs` replays its `sh` blocks on two loopback providers in an empty directory and checks the output lines the README quotes. It skips when the checkout is not built. |
 | Relative links and anchors in markdown resolve. | `test/markdown-links.test.mjs`. It skips `lab/` and the vendored `third_party/`; link a removed file at a pinned commit. |
 | Removed public names stay out of code and docs. Historical benchmark sections and specific guards are allowed. | `test/removed-names.test.mjs` checks the inventory in `test/removed-names.json`. |
 | Contract wire values are parsed, not cast. | packages/contract/test/boundary-call-sites.test.ts checks the contract package and its consumers. |
