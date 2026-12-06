@@ -31,6 +31,11 @@ export const buildDir = process.env.UNKERNEL_BUILD_DIR
 
 export const nodeBuildDir = join(buildDir, "node");
 
+/** The Node Federation manifest for the checkout or installed CLI. */
+export function manifestUrl(): URL {
+  return pathToFileURL(join(nodeBuildDir, "mf-manifest.json"));
+}
+
 /** Where benchmark records go by default: the checkout's results, or the working directory of an installed CLI. */
 export const resultsDir = installed ? process.cwd() : resolve(base, "demos/cluster/results");
 

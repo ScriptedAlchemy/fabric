@@ -184,13 +184,13 @@ Chromium opens a loopback page with a command box. Each submission boots a fresh
 
 ### The library
 
-`@fabric/client` loads the guest through Module Federation and runs commands from Node. Run this from the checkout root:
+`@fabric/client` loads the guest through Module Federation and runs commands from Node. `@fabric/cli` locates the Node remote in the installed package or built checkout.
 
 ```js
 import { loadNodeRemote } from "@fabric/client/node";
+import { manifestUrl } from "@fabric/cli";
 
-const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
-const { run } = await loadNodeRemote(manifest, "machine");
+const { run } = await loadNodeRemote(manifestUrl(), "machine");
 const result = await run("uname", ["-sm"], { cpus: 1, memoryMiB: 256 });
 console.log(result.exitCode, result.stdout.trim());   // 0 Linux aarch64
 ```

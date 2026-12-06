@@ -77,6 +77,16 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.match(doctor.stdout, /wasm \(emulated\) ready\. Kernel SHA-256 [0-9a-f]{64}\n/);
   assert.match(doctor.stdout, /native-vm needs .*a Linux image, which this package does not ship\./);
 
+  const readme = readFileSync(join(root, "README.md"), "utf8");
+  const sample = /^### The library\n[\s\S]*?^```js\n([\s\S]*?)^```/m.exec(readme)?.[1];
+  assert.ok(sample, "The library example in the README");
+  const library = spawnSync(process.execPath, ["--input-type=module", "--eval", sample], {
+    cwd: directory, env, encoding: "utf8", timeout: 30_000,
+  });
+  assert.ifError(library.error);
+  assert.equal(library.status, 0, library.stderr);
+  assert.equal(library.stdout, "0 Linux aarch64\n");
+
   // fabric bench portable writes its record to the working directory of an installed CLI.
   const bench = call("bench", "portable", "--rounds", "1");
   assert.equal(bench.status, 0, bench.stderr + bench.stdout);

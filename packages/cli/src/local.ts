@@ -7,7 +7,7 @@ import { gunzipSync } from "node:zlib";
 import { loadNodeRemote } from "@fabric/client/node";
 import { probeNativeJob, runNativeJob } from "@fabric/guest";
 import { guestProbe, kernelCpuLimit, parseGuestProbe } from "@fabric/guest/kernel-info";
-import { installed, nativeImageDir as imageDir, nodeBuildDir } from "./build-dir.ts";
+import { installed, manifestUrl, nativeImageDir as imageDir, nodeBuildDir } from "./build-dir.ts";
 
 const assetBase = pathToFileURL(nodeBuildDir + sep);
 const resources = { cpus: availableParallelism(), memoryMiB: 2048 };
@@ -29,7 +29,7 @@ export function checkNative() {
 
 export async function prepareWasm() {
   try {
-    const manifest = new URL("mf-manifest.json", assetBase);
+    const manifest = manifestUrl();
     await access(manifest);
     const [baseBytes, machine] = await Promise.all([
       readFile(new URL("unkernel.wasm", assetBase)),
