@@ -40,7 +40,7 @@ export interface JobResult {
   readonly stderr: string;
   readonly exitCode: number | null;
   readonly backend: string;
-  readonly imageSha256: string;
+  readonly imageSha256?: string;
 }
 
 export type JobEvent = "boot" | "booted" | "exec" | "stop";
@@ -80,7 +80,7 @@ export interface JobRun extends JobTiming {
   readonly backend: string;
   readonly receipt?: {
     readonly backend: string;
-    readonly imageSha256: string;
+    readonly imageSha256?: string;
     readonly exitCode: number | null;
   };
   readonly sha256?: string;

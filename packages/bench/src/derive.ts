@@ -9,6 +9,10 @@ export const isWorkDigest = (value: unknown): value is string =>
   isSha256(value) && value !== "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 export const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
+export function validKernelImage(backend: string, image: unknown): boolean {
+  return backend === "process" ? image === undefined : isSha256(image);
+}
+
 export function armOrder<Arm extends string>(arms: NonEmpty<Arm>, round: number): readonly Arm[] {
   const offset = (round - 1) % arms.length;
   return [...arms.slice(offset), ...arms.slice(0, offset)];
@@ -24,7 +28,7 @@ export function kernelsFor(runs: readonly Run[]): string[] {
   for (const run of runs) {
     if (run.status === "skipped") continue;
     for (const phase of run.phases) {
-      for (const { receipt } of phase.jobs) if (receipt) hashes.add(receipt.imageSha256);
+      for (const { receipt } of phase.jobs) if (receipt?.imageSha256 !== undefined) hashes.add(receipt.imageSha256);
     }
   }
   return [...hashes].sort();
@@ -43,7 +47,7 @@ export class Proofs {
 
   check(phase: PhaseRun, label: string): string | undefined {
     for (const job of phase.jobs) {
-      if (!job.receipt) continue;
+      if (job.receipt?.imageSha256 === undefined) continue;
       const key = JSON.stringify([job.provider, job.receipt.backend]);
       const old = this.images.get(key);
       const sha256 = job.receipt.imageSha256;

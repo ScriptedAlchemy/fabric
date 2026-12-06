@@ -15,6 +15,7 @@ import { openCommand, startBrowserUi } from "./open.ts";
 import { shareCommand } from "./share.ts";
 import { shellCommand, shellUsage } from "./shell.ts";
 import { UsageError } from "./usage.ts";
+import { workspaceBenchmarkCommand, workspaceBenchUsage } from "./workspace-bench.ts";
 
 const usage = `Usage
   fabric run [--preset local|portable] [--report-fd FD] -- COMMAND [ARG ...]
@@ -22,6 +23,7 @@ const usage = `Usage
   fabric open [--build-dir DIR] [--no-browser]
   fabric share DIR [--as NAME]
   fabric bench local|portable|browser|mount [--rounds N] [--out DIR] [--json]
+  ${workspaceBenchUsage}
 ${shellUsage}
 ${membershipUsage}
   fabric --help
@@ -198,10 +200,11 @@ async function bench(args: string[]) {
     if (mode === "local" || mode === "portable") return await runBenchCommand(mode, rest);
     if (mode === "browser") return await browserBenchmarkCommand(rest, startBrowserUi);
     if (mode === "mount") return await runMountCommand(rest);
+    if (mode === "workspace") return await workspaceBenchmarkCommand(rest);
   } catch (error) {
     usageFromArguments(error);
   }
-  throw new UsageError("Usage: fabric bench local|portable|browser|mount [--rounds N] [--out DIR] [--json]");
+  throw new UsageError("Usage: fabric bench local|portable|browser|mount|workspace [--rounds N] [--out DIR] [--json]");
 }
 
 async function main([command, ...args]: string[]) {

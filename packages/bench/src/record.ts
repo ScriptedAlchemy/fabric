@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { link, mkdir, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { armOrder, isCount, isSha256, isText, isWorkDigest, kernelsFor, networkFor, phaseDigest, Proofs, summarize } from "./derive.ts";
+import { armOrder, isCount, isSha256, isText, isWorkDigest, kernelsFor, networkFor, phaseDigest, Proofs, summarize, validKernelImage } from "./derive.ts";
 import { isBenchmarkMode, type BenchmarkRecord, type JobRun, type NonEmpty, type PhaseRun, type Provider, type Run } from "./types.ts";
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -11,7 +11,7 @@ const words = (value: unknown): value is NonEmpty<string> => array(value) && val
 const ms = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const optional = <T>(value: unknown, check: (value: unknown) => value is T): value is T | undefined => value === undefined || check(value);
 
-function isProvider(value: unknown): value is Provider {
+export function isProvider(value: unknown): value is Provider {
   if (!object(value) || !isText(value.name) || !array(value.backends) || !value.backends.every(isText) ||
       new Set(value.backends).size !== value.backends.length || !object(value.identity) || !object(value.load)) return false;
   const { platform, architecture, hardwareModel, id, cores } = value.identity;
@@ -27,7 +27,7 @@ function isJobRun(value: unknown): value is JobRun {
       !optional(value.error, isText)) return false;
   const { receipt, error, sha256 } = value;
   if (receipt === undefined) return error !== undefined && sha256 === undefined;
-  if (!object(receipt) || !isText(receipt.backend) || !isSha256(receipt.imageSha256) ||
+  if (!object(receipt) || !isText(receipt.backend) || !validKernelImage(receipt.backend, receipt.imageSha256) ||
       (receipt.exitCode !== null && !Number.isInteger(receipt.exitCode))) return false;
   const succeeded = value.backend === receipt.backend && receipt.exitCode === 0 && sha256 !== undefined;
   return succeeded ? error === undefined : error !== undefined && sha256 === undefined;

@@ -1,4 +1,4 @@
-import { armOrder, isCount, isSha256, isText, isWorkDigest, kernelsFor, networkFor, phaseDigest, Proofs, summarize } from "./derive.ts";
+import { armOrder, isCount, isText, isWorkDigest, kernelsFor, networkFor, phaseDigest, Proofs, summarize, validKernelImage } from "./derive.ts";
 import { validateRecord } from "./record.ts";
 import type {
   Benchmark, BenchmarkRecord, Fabric, Job, JobEvent, JobRun, Measure, NonEmpty, PhaseRun, Provider, Run,
@@ -30,10 +30,10 @@ async function runJob(adapter: Fabric, job: Job): Promise<JobRun> {
   try {
     const result = await adapter.runJob(job, event => { marks[event] ??= performance.now(); });
     const { backend, imageSha256, exitCode, stdout, stderr } = result;
-    if (!isText(backend) || !isSha256(imageSha256) || (exitCode !== null && !Number.isInteger(exitCode))) {
+    if (!isText(backend) || !validKernelImage(backend, imageSha256) || (exitCode !== null && !Number.isInteger(exitCode))) {
       throw new Error("Provider returned an invalid job receipt");
     }
-    const receipt = { backend, imageSha256, exitCode };
+    const receipt = { backend, ...(imageSha256 !== undefined && { imageSha256 }), exitCode };
     const measured = { ...target, ...timing(), receipt };
     if (backend !== job.backend) return { ...measured, error: `Requested ${job.backend}, ran ${backend}` };
     if (exitCode !== 0) {

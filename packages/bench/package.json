@@ -21,6 +21,10 @@
       "types": "./dist/src/mount-cli.d.ts",
       "import": "./src/mount-cli.ts"
     },
+    "./workspace": {
+      "types": "./dist/src/workspace.d.ts",
+      "import": "./src/workspace.ts"
+    },
     "./mount-fixture": {
       "types": "./dist/src/mount-fixture.d.ts",
       "import": "./src/mount-fixture.ts"
