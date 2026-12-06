@@ -131,7 +131,10 @@ test("real job handlers enforce grant scope, audience and ownership and deny rev
   const path = `/v1/jobs/${seed.address.id}/${randomUUID()}`;
   await outcome(await request(seed.address, path, guest, "POST", workspaceJob), 401);
   await outcome(await request(seed.address, path, guest, "DELETE"), 401);
-  assert.match(await outcome(await request(seed.address, path, workspace, "POST", workspaceJob), 200), /"status":"done","exitCode":0/);
+  // A seed-issued workspace grant is bound to the member's TLS key, like a destination's: a copied token is not enough.
+  await outcome(await request(seed.address, path, workspace, "POST", workspaceJob), 401);
+  await outcome(await request(seed.address, `/v1/jobs/${seed.address.id}/${randomUUID()}`, workspace, "POST", workspaceJob, beta.key), 403);
+  assert.match(await outcome(await request(seed.address, path, workspace, "POST", workspaceJob, gamma.key), 200), /"status":"done","exitCode":0/);
   const peerPath = `/v1/jobs/${gamma.key.id}/${randomUUID()}`;
   await outcome(await request(gamma.peer.address, peerPath, workspace, "POST", workspaceJob, gamma.key), 403);
   await outcome(await request(seed.address, "/v1/runs", workspace, "POST", { command: "fixture" }), 401);
