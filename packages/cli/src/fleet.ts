@@ -41,7 +41,7 @@ function queueDeadline(value: string) {
   return ms;
 }
 
-function describe({ outcome }: ScheduledJob): string {
+export function describe({ outcome }: ScheduledJob): string {
   switch (outcome.status) {
     case "done": return `exit ${outcome.exitCode}`;
     case "killed": return `killed ${outcome.signal}`;
@@ -99,12 +99,20 @@ export async function batchCommand(args: string[], signal: AbortSignal) {
   return done === jobs.length ? 0 : 1;
 }
 
-export async function runFleet(command: Command, signal: AbortSignal, stdout: (chunk: Uint8Array) => void,
-  stderr: (chunk: Uint8Array) => void, report: (line: string) => void, mounts?: readonly Mount[]) {
-  const pool = await enrolledPool();
+/** Schedules one guest job with this machine's enrollment, as fabric run --preset fleet does. */
+export async function scheduleFleetGuest(command: Command, { signal, mounts, home }: {
+  signal: AbortSignal; mounts?: readonly Mount[]; home?: string;
+}) {
+  const pool = await enrolledPool(home);
   const guest = fleetGuest(command[0], command.slice(1));
   const [job] = await pool.schedule([mounts?.length ? { ...guest, mounts } : guest], { signal });
   if (!job) throw new Error("The scheduler returned no outcome.");
+  return job;
+}
+
+export async function runFleet(command: Command, signal: AbortSignal, stdout: (chunk: Uint8Array) => void,
+  stderr: (chunk: Uint8Array) => void, report: (line: string) => void, mounts?: readonly Mount[]) {
+  const job = await scheduleFleetGuest(command, { signal, ...(mounts && { mounts }) });
   const { outcome } = job;
   if (outcome.status === "done" || outcome.status === "killed") {
     stdout(Buffer.from(outcome.stdout));

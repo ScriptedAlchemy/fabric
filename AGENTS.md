@@ -22,6 +22,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | A fleet benchmark proves each job's expected digest and identifies physical hosts independently of provider names or keys. | `packages/bench/test/harness.test.ts` checks the `one` and `all` workload, per-job placement and digest failures, and schema-2 network labeling. |
 | A joined provider admits workspace commands only for locally approved TLS identities backed by current membership. | `test/membership.test.mjs` exercises submission, cancellation and identity matching. |
 | An admitted job can be cancelled by its submitting credential during a seed outage. New admissions still fail closed. | `test/membership.test.mjs` stops the seed during guest and workspace jobs. |
+| The `fabric open` API listens on loopback and refuses a request without the session token from the printed URL or with another `Origin`. | `packages/cli/test/open.test.ts`; `demos/browser/smoke.mjs` drives the page against two loopback providers. |
 | `fabric run` resolves the provider identity before starting a guest. | `packages/cli/test/cli.test.ts` puts the state directory at an unwritable path for both presets. |
 | Relative links and anchors resolve in tracked Markdown, with historical result files excluded from the scan. | `test/markdown-links.test.mjs`. |
 | The README enrollment, batch, workspace shell and sharing examples run with two providers over loopback. | `test/readme-loopback.test.mjs` runs the documented commands from a built checkout. |

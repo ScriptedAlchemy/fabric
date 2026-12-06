@@ -8,6 +8,7 @@
     #guest-command { max-width: 44rem; margin: 3rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
     #guest-command fieldset { margin: 0; padding: 0; border: 0; }
     #guest-command label { display: block; }
+    #guest-command select { display: block; margin: 0.25rem 0 0.75rem; font: inherit; }
     #guest-command textarea { display: block; box-sizing: border-box; width: 100%; margin: 0.25rem 0 0.75rem; padding: 0.5rem; font: 1rem monospace; }
     #guest-command button { font: inherit; padding: 0.35rem 0.75rem; }
     #guest-command pre { overflow: auto; padding: 0.75rem; border: 1px solid; }
@@ -24,12 +25,21 @@
     <h1>Fabric browser guest</h1>
     <form>
       <fieldset disabled>
+        <label for="guest-target">Run on</label>
+        <select id="guest-target">
+          <option value="tab">This tab (Wasm guest)</option>
+        </select>
         <label for="guest-script">Linux shell command</label>
         <textarea id="guest-script" rows="3" required spellcheck="false">uname -sm</textarea>
         <button type="submit">Run command</button>
       </fieldset>
     </form>
     <p role="status" data-state="checking">Checking browser support…</p>
+    <section aria-labelledby="fabric-title">
+      <h2 id="fabric-title">Fleet</h2>
+      <p id="fabric-status" aria-live="polite" data-fabric="checking">Checking this machine's fabric…</p>
+      <ul aria-label="Providers" hidden></ul>
+    </section>
     <section hidden aria-label="Command result">
       <h2 id="guest-stdout">Standard output</h2>
       <pre aria-labelledby="guest-stdout"></pre>
