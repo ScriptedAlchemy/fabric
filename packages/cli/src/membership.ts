@@ -14,6 +14,7 @@ import { httpRequest, membershipReply, MembershipHttpError } from "@fabric/contr
 import { announceProvider, browseProviders } from "@fabric/client/discovery-announcement";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
+import { EnrolledProviderPool } from "@fabric/client/provider-pool";
 import { computeMembership, membershipResponse, requestDocument } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
@@ -230,6 +231,21 @@ async function launch({ command, args, home }: Launch) {
   }
 }
 
+function localControl<T>(home: string, method: string, path: string, decode: (bytes: Uint8Array) => T, body?: unknown) {
+  return httpRequest({ socketPath: join(home, "control.sock"), method, path,
+    signal: AbortSignal.timeout(4_000), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+    .then(response => membershipReply(response, decode, membershipBodyLimit));
+}
+
+export async function enrolledPool(home = fabricHome()) {
+  const { origin, enrollment } = await localControl(home, "GET", "/", membershipWire.local).catch(error => {
+    if (["ENOENT", "ECONNREFUSED"].includes(error?.code)) throw new Error(`No running Fabric provider at ${home}. Start fabric up or fabric join.`, { cause: error });
+    throw error;
+  });
+  const client = membershipClient(enrollment, locator(new URL(origin).hostname));
+  return new EnrolledProviderPool(new ProviderRegistry({ client, selfId: enrollment.access.id }), client);
+}
+
 export async function membershipCommand(command: string, args: string[]) {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
     process.stdout.write(`Usage\n${membershipUsage}\n`);
@@ -238,9 +254,7 @@ export async function membershipCommand(command: string, args: string[]) {
   const home = fabricHome();
   if (command === "up" || command === "join") return launch({ command, args, home });
   function local<T>(method: string, path: string, decode: (bytes: Uint8Array) => T, body?: unknown) {
-    return httpRequest({ socketPath: join(home, "control.sock"), method, path,
-      signal: AbortSignal.timeout(4_000), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
-      .then(response => membershipReply(response, decode, membershipBodyLimit));
+    return localControl(home, method, path, decode, body);
   }
 
   if (command === "invite") {
@@ -264,9 +278,7 @@ export async function membershipCommand(command: string, args: string[]) {
     process.stdout.write(`${command === "approve" ? "Approved" : "Revoked"} ${id}${workspace ? " for workspace commands on this provider" : ""}\n`);
   } else if (command === "ls") {
     if (args.length) throw new Error("fabric ls takes no arguments");
-    const { origin, enrollment } = await local("GET", "/", membershipWire.local);
-    const client = membershipClient(enrollment, locator(new URL(origin).hostname));
-    const registry = new ProviderRegistry({ client, selfId: enrollment.access.id });
+    const { registry } = await enrolledPool(home);
     await registry.refresh();
     process.stdout.write("PROVIDER  STATE  ID\n");
     for (const view of registry.list()) {

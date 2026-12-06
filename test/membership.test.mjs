@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomUUID, X509Certificate, createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { membershipWire } from "@fabric/contract/membership";
 import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
@@ -44,15 +48,16 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
   });
   const server = await createWorkspaceServer({ membership, providerId: id, name, workspaces, cpus: 1, guestBackend,
     tls: { cert: key.cert, key: key.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
-    async startGuest({ command }, { signal, onEvent }) {
-      assert.ok(["fixture", "wait", "hold"].includes(command));
+    async startGuest({ command, args }, { signal, onEvent }) {
+      assert.ok(["fixture", "wait", "hold", "/bin/sh"].includes(command));
+      if (command === "/bin/sh") assert.deepEqual(args, ["-c", "echo fixture"]);
       runs.push(command);
       if (command === "wait") {
         onEvent({ type: "booted" });
         await delay(5_000, undefined, { signal });
       }
       if (command === "hold") await once(gate, "release", { signal });
-      return { exitCode: 0, stdout: "guest fixture", placement: { mode: "local", guest: { onlineCpus: 1, online: "0", linuxMemTotalMiB: 48 } },
+      return { exitCode: args[0] === "fail" ? 7 : 0, stdout: "guest fixture", placement: { mode: "local", guest: { onlineCpus: 1, online: "0", linuxMemTotalMiB: 48 } },
         timing: { bootMs: 1, execMs: 2, stopMs: 3 } };
     },
   });
@@ -372,4 +377,56 @@ test("fleet queue deadline identifies only unplaced work and includes refusal an
   assert.ok(results[1].outcome.reason.some(item => item.name === "seed" && /64 MiB per guest/.test(item.why)));
   assert.ok(results[2].outcome.reason.some(item => item.name === "beta" && item.state === "unreachable" && item.why));
   assert.deepEqual(seed.runs, ["fixture"]);
+});
+
+test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { timeout: 10_000 }, async t => {
+  const { dir, seed, authority } = await enrollment(t);
+  const socket = createServer((request, response) => {
+    assert.equal(request.url, "/");
+    response.end(JSON.stringify({ origin: seed.address.url, enrollment: { schema: 1, fabricName: "fixture", seed: seed.address, access: authority.self } }));
+  });
+  socket.listen(join(dir, "control.sock"));
+  await once(socket, "listening");
+  t.after(() => socket[Symbol.asyncDispose]());
+  const fabric = fileURLToPath(new URL("../node_modules/.bin/fabric", import.meta.url));
+  const execute = promisify(execFile);
+  const call = (...args) => execute(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: dir } })
+    .then(result => ({ code: 0, ...result }), error => {
+      if (typeof error.code !== "number") throw error;
+      return { code: error.code, stdout: error.stdout, stderr: error.stderr };
+    });
+  const path = join(dir, "jobs");
+  await writeFile(path, '# both formats\necho fixture\n{"command":"fixture","args":["fail"],"cwd":"/","env":{"CHECK":"1"},"cpus":1,"memoryMiB":64}\n{"command":"fixture","cpus":99}\n');
+  const batch = await call("batch", path, "--deadline", "500ms", "--json");
+  assert.equal(batch.code, 1, batch.stderr);
+  assert.equal(batch.stderr, "");
+  const [ok, failed, queued, summary] = batch.stdout.trim().split("\n").map(JSON.parse);
+  assert.deepEqual([ok.index, failed.index, queued.index], [0, 1, 2]);
+  assert.equal(ok.outcome.receipt.backend.kind, "wasm");
+  assert.equal(ok.outcome.receipt.provider.id, seed.address.id);
+  assert.equal(failed.outcome.exitCode, 7);
+  assert.equal(queued.outcome.status, "queued");
+  assert.deepEqual({ ...summary, elapsedMs: 0 }, { type: "summary", done: 1, failed: 1, queued: [2], deadlineMs: 500, elapsedMs: 0 });
+  assert.deepEqual(seed.runs, ["/bin/sh", "fixture"]);
+
+  await writeFile(path, 'echo fixture\n{"command":"fixture"}\n');
+  const successful = await call("batch", path);
+  assert.equal(successful.code, 0, successful.stderr);
+  assert.match(successful.stdout, /#1 exit 0 · seed · wasm.*receipt/);
+  assert.match(successful.stdout, /2 done, 0 failed, 0 queued/);
+
+  const run = await call("run", "--preset", "fleet", "--", "fixture", "fail");
+  assert.equal(run.code, 7, run.stderr);
+  assert.equal(run.stdout, "guest fixture");
+  assert.match(run.stderr, /^fabric: receipt /);
+  const receipt = JSON.parse(run.stderr.slice("fabric: receipt ".length));
+  assert.equal(receipt.provider.id, seed.address.id);
+  assert.equal(receipt.backend.kind, "wasm");
+
+  const previous = [...seed.runs];
+  await writeFile(path, 'echo fixture\n{"command":"fixture","command":"duplicate"}\n');
+  const malformed = await call("batch", path);
+  assert.equal(malformed.code, 2);
+  assert.match(malformed.stderr, /Batch line 2/);
+  assert.deepEqual(seed.runs, previous);
 });

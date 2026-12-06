@@ -873,6 +873,16 @@ export function parseJobOutcome(value: unknown): ParseResult<JobOutcome> {
 }
 
 export const parseJobJson = jsonParser(parseJob);
+export const parseFleetJobJson = jsonParser((value): ParseResult<GuestJob> => {
+  const record = recordAt(value, "$");
+  if (!record.ok) return record;
+  const parsed = parseJob({ isolation: "guest", where: { kind: "any" }, ...record.value });
+  if (!parsed.ok) return parsed;
+  if (parsed.value.isolation !== "guest" || parsed.value.where.kind === "here") {
+    return fail("$", "invalid-value", "A fleet job needs guest isolation and fleet placement.");
+  }
+  return ok(parsed.value);
+});
 export const parseReceiptJson = jsonParser(parseReceipt);
 export const parseJobOutcomeJson = jsonParser(parseJobOutcome);
 export const parseJobEventJson = jsonParser(parseJobEvent);

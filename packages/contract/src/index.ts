@@ -23,6 +23,7 @@ export {
   MAX_CAPTURED_OUTPUT_UNITS,
   parseJob,
   parseJobJson,
+  parseFleetJobJson,
   parseJobEvent,
   parseJobEventJson,
   parseJobOutcome,

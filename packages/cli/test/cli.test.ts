@@ -37,9 +37,10 @@ test("unsupported invocations fail before running a workload", () => {
   for (const [args, diagnostic] of [
     [["run", "uname", "-a"], /positionals|argument/i],
     [["run", "--"], /Pass a Linux command after --/],
-    [["run", "--preset", "fleet", "--", "uname"], /Unknown preset/],
+    [["run", "--preset", "invalid", "--", "uname"], /Unknown preset/],
     [["run", "--report-fd", "1", "--", "uname"], /descriptor of 3 or higher/],
-    [["batch"], /Unknown command/],
+    [["batch"], /Use fabric batch FILE/],
+    [["batch", "jobs.txt", "--deadline", "0"], /positive duration/],
     [["open", "--not-a-flag"], /Unknown option/],
     [["share"], /Usage: fabric share/],
     [["share", join(missing, "fixtures")], /membership authorizer/],
