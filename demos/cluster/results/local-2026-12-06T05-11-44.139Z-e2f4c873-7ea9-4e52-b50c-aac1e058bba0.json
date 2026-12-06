@@ -1,5 +1,6 @@
 {
   "schema": 2,
+  "decision": "Delete the lab and the pager. The rule, fixed before these runs, keeps a lab mechanism only when a retained feature must move a running guest between machines and checkpoint motion cannot. No preset does that: local, fleet, workspace, and portable start a job where it runs, and a lost fleet job is not replayed. Checkpoint resume is this measurement. The ownership model only records observations. Region lending moves a quiesced region and has no caller outside the lab and tests. The lab shared guest is divided at boot and cannot pause a guest that is already running. All fifteen runs and the three uninterrupted runs printed 0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012. Median pause-to-digest time was 655 ms at 256 MiB, 743 ms at 2048 MiB, and 1122 ms at 8192 MiB. These are two processes on one Mac, and zero pages are omitted from the snapshot.",
   "mode": "local",
   "startedAt": "2026-12-06T05:11:44.139Z",
   "scope": "Checkpoint motion of a running one-vCPU Wasm guest between two Node processes on this Mac. Local processes, not hardware. The guest hashes 24 blocks, is snapshotted while it waits after block 12, and a second process restores that snapshot and finishes. 8192 MiB uses the memory64 kernel (one 64-bit Wasm memory). 256 MiB and 2048 MiB use the same 32-bit kernel.",
