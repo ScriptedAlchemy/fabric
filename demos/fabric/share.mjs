@@ -9,8 +9,8 @@ import { chromium } from "playwright";
 import { bootNodeMachine } from "@fabric/client/node";
 import { parseJob } from "@fabric/contract";
 import { serve } from "@fabric/provider/serve";
-import { createMountFixture } from "../../packages/bench/src/mount-fixture.ts";
-import { mountJobShare, parseMountArgument, runShareCommand } from "../../packages/cli/src/share.ts";
+import { createMountFixture } from "@fabric/bench/mount-fixture";
+import { mountJobShare, parseMountArgument, runShareCommand } from "@fabric/cli/share";
 
 const native = promisify(execFile);
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");

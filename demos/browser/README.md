@@ -1,9 +1,21 @@
 # Browser guest
 
-From a built checkout, run `node demos/browser/demo.mjs`. Chromium opens a loopback page with `uname -sm` in the command box. Click **Run command** to see `Linux aarch64` and the guest receipt. Each submission runs in a fresh Wasm Linux guest.
+Build the checkout, then open the guest page.
 
-Install Chromium with `npx playwright install chromium` or set `CHROMIUM_EXECUTABLE` to use an existing installation. Pass `--no-browser` to start the server and open the printed URL yourself. Pass `--build-dir DIR` if you built into a different directory.
+```sh
+npm exec -- fabric open
+```
+
+Chromium opens a loopback page with `uname -sm` in the command box. Click **Run command**. The page shows `Linux aarch64` and the guest receipt. Each submission starts a fresh Wasm Linux guest.
+
+Install Chromium with `npx playwright install chromium`, or set `CHROMIUM_EXECUTABLE` to an existing installation. Pass `--no-browser` to print the URL and leave the server running. Pass `--build-dir DIR` when the build is not in `dist`.
 
 `node demos/browser/smoke.mjs` checks command output, exit codes, the kernel hash, and the diagnostic when isolation headers are absent.
 
-`node demos/browser/bench.mjs --out DIR` writes a schema-2 measurement for the browser guest on the local host. Use `--rounds N` to set the run count. The command measures the local Chromium flow through loopback. Each record gives the work and kernel hashes, host identity and load, and the limits of the measurement.
+Record the browser guest with:
+
+```sh
+npm exec -- fabric bench browser --rounds N --out DIR
+```
+
+The record is schema 2. It names the work, the kernel hash, the host identity, the host load, and the limits of the measurement. The run uses headless Chromium on this machine through loopback.

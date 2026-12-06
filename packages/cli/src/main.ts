@@ -3,22 +3,35 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { fstatSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
+import { browserBenchmarkCommand } from "@fabric/bench/browser";
+import { runBenchCommand } from "@fabric/bench/cli";
+import { runMountCommand } from "@fabric/bench/mount";
 import { parseReceipt } from "@fabric/contract";
 import { FabricUnavailableError } from "@fabric/guest";
 import { checkNative, digest, localNative, localWasm, prepareWasm } from "./local.ts";
+import { openCommand, startBrowserUi } from "./open.ts";
+import { shareCommand } from "./share.ts";
+import { UsageError } from "./usage.ts";
 
 const usage = `Usage
   fabric run [--preset local|portable] [--report-fd FD] -- COMMAND [ARG ...]
   fabric doctor
+  fabric open [--build-dir DIR] [--no-browser]
+  fabric share DIR [--as NAME]
+  fabric bench local|portable|browser|mount [--rounds N] [--out DIR] [--json]
   fabric --help
 
 local prefers a native VM and reports when it falls back to Wasm.
 portable always uses Wasm.
 Run reports go to stderr by default. Use --report-fd with an open writable descriptor
 of 3 or higher to get separate workload stdout, workload stderr, and reports.
+fabric open serves the browser guest on loopback.
+Pass --no-browser to print the URL and leave the server running.
+fabric share checks DIR and stops. Mount approval needs a membership authorizer, which this command does not have.
+fabric bench local runs the native and Wasm arms on this host.
+fabric bench portable runs the Wasm arm only.
+fabric bench browser and fabric bench mount write a schema-2 record.
 `;
-
-class UsageError extends Error {}
 
 function parseRunArgs(args: string[]) {
   const delimiter = args.indexOf("--");
@@ -135,6 +148,51 @@ async function doctor() {
   return wasm.status === "fulfilled" ? 0 : 1;
 }
 
+function helpRequested(args: string[]) {
+  return args.length === 1 && (args[0] === "--help" || args[0] === "-h");
+}
+
+function usageFromArguments(error: unknown): never {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.startsWith("--rounds") || message.startsWith("Unknown option") || message.startsWith("Option ")) {
+    throw new UsageError(message);
+  }
+  throw error;
+}
+
+async function open(args: string[]) {
+  if (helpRequested(args)) {
+    process.stdout.write(usage);
+    return 0;
+  }
+  await openCommand(args);
+  return 0;
+}
+
+async function share(args: string[]) {
+  if (helpRequested(args)) {
+    process.stdout.write(usage);
+    return 0;
+  }
+  await shareCommand(args);
+}
+
+async function bench(args: string[]) {
+  if (args.length === 0 || helpRequested(args)) {
+    process.stdout.write(usage);
+    return 0;
+  }
+  const [mode, ...rest] = args;
+  try {
+    if (mode === "local" || mode === "portable") return await runBenchCommand(mode, rest);
+    if (mode === "browser") return await browserBenchmarkCommand(rest, startBrowserUi);
+    if (mode === "mount") return await runMountCommand(rest);
+  } catch (error) {
+    usageFromArguments(error);
+  }
+  throw new UsageError("Usage: fabric bench local|portable|browser|mount [--rounds N] [--out DIR] [--json]");
+}
+
 async function main([command, ...args]: string[]) {
   if (command === undefined || command === "--help" || command === "-h" || command === "help") {
     process.stdout.write(usage);
@@ -142,13 +200,16 @@ async function main([command, ...args]: string[]) {
   }
   if (command === "run") return run(args);
   if (command === "doctor") {
-    if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    if (helpRequested(args)) {
       process.stdout.write(usage);
       return 0;
     }
     if (args.length) throw new UsageError("fabric doctor takes no arguments.");
     return doctor();
   }
+  if (command === "open") return open(args);
+  if (command === "share") return share(args);
+  if (command === "bench") return bench(args);
   throw new UsageError(`Unknown command "${command}". See fabric --help.`);
 }
 

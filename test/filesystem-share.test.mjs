@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { openSharedFilesystem } from "@fabric/client/filesystem-client";
 import { parseJob } from "@fabric/contract";
-import { mountJobShare, parseMountArgument, runShareCommand } from "../packages/cli/src/share.ts";
+import { mountJobShare, parseMountArgument, runShareCommand } from "@fabric/cli/share";
 
 const exporter = `SHA256:${"1".repeat(64)}`;
 const provider = `SHA256:${"2".repeat(64)}`;

@@ -1,4 +1,4 @@
-import { openCommand } from "../../packages/cli/src/open.ts";
+import { openCommand } from "@fabric/cli/open";
 
 try {
   await openCommand(process.argv.slice(2));

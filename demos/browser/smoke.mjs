@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import { startBrowserUi } from "../../packages/cli/src/open.ts";
+import { startBrowserUi } from "@fabric/cli/open";
 
 const directory = process.env.UNKERNEL_BUILD_DIR ?? "dist";
 const ui = await startBrowserUi(directory);

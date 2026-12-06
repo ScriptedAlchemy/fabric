@@ -8,7 +8,29 @@
     ".": {
       "types": "./dist/src/index.d.ts",
       "import": "./dist/src/index.js"
+    },
+    "./browser": {
+      "types": "./dist/src/browser-cli.d.ts",
+      "import": "./src/browser-cli.ts"
+    },
+    "./cli": {
+      "types": "./dist/src/cli.d.ts",
+      "import": "./src/cli.ts"
+    },
+    "./mount": {
+      "types": "./dist/src/mount-cli.d.ts",
+      "import": "./src/mount-cli.ts"
+    },
+    "./mount-fixture": {
+      "types": "./dist/src/mount-fixture.d.ts",
+      "import": "./src/mount-fixture.ts"
     }
+  },
+  "dependencies": {
+    "@fabric/client": "0.0.0",
+    "@fabric/contract": "0.0.0",
+    "@fabric/provider": "0.0.0",
+    "playwright": "1.65.2"
   },
   "files": ["dist/src"],
   "scripts": {

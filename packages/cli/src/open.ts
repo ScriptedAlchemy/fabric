@@ -1,7 +1,9 @@
 import { access } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { chromium } from "playwright";
 import { serve } from "@fabric/provider/serve";
+import { UsageError } from "./usage.ts";
 
 export async function startBrowserUi(directory: string) {
   await Promise.all(["client/index.html", "web/mf-manifest.json", "web/unkernel.wasm"].map(async file => {
@@ -13,13 +15,18 @@ export async function startBrowserUi(directory: string) {
 }
 
 export async function openCommand(args: string[]) {
-  const { values } = parseArgs({
-    args,
-    options: {
-      "build-dir": { type: "string" },
-      "no-browser": { type: "boolean" },
-    },
-  });
+  let values;
+  try {
+    ({ values } = parseArgs({
+      args,
+      options: {
+        "build-dir": { type: "string" },
+        "no-browser": { type: "boolean" },
+      },
+    }));
+  } catch (error) {
+    throw new UsageError(error instanceof Error ? error.message : String(error));
+  }
   const ui = await startBrowserUi(values["build-dir"] ?? process.env.UNKERNEL_BUILD_DIR ?? "dist");
   console.log(ui.url.href);
   try {
@@ -27,7 +34,6 @@ export async function openCommand(args: string[]) {
       await new Promise<never>(() => {});
       return;
     }
-    const { chromium } = await import("playwright");
     const browser = await chromium.launch({
       headless: false,
       ...(process.env.CHROMIUM_EXECUTABLE && { executablePath: process.env.CHROMIUM_EXECUTABLE }),

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { formatReport, runBenchmark, validateRecord, writeRecord } from "../src/index.ts";
+import { portableBenchmark } from "../src/local.ts";
 import type { Benchmark, Fabric, Job, JobResult, Measure, Provider } from "../src/index.ts";
 
 const digest = "a".repeat(64);
@@ -248,6 +249,16 @@ test("publishes distinct files for the same timestamp and leaves no staging", as
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("the portable arm records Wasm only", async () => {
+  const record = await runBenchmark(portableBenchmark(), adapter, 1);
+  assert.equal(record.mode, "portable");
+  assert.deepEqual(record.arms, ["wasm"]);
+  assert.deepEqual(record.runs.map(run => run.arm), ["wasm"]);
+  assert.ok(record.runs.every(run => run.status === "passed"));
+  assert.equal(record.network, "none");
+  assert.deepEqual(validateRecord(record), []);
 });
 
 test("benchmark authors must supply a nonempty limitations tuple", () => {

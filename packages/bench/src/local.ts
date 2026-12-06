@@ -1,4 +1,4 @@
-import type { Benchmark } from "./index.ts";
+import type { Benchmark, Measure } from "./types.ts";
 
 const workloads = [
   {
@@ -49,12 +49,37 @@ export function localBenchmark(nativeUnavailable?: string): Benchmark<"wasm" | "
     ],
     async prepare(_, [provider]) { return provider.name; },
     unavailable: arm => arm === "native-vm" ? nativeUnavailable : undefined,
-    async run(backend, provider, measure) {
-      for (const { work, script } of workloads) {
-        await measure({ work, job: {
-          provider, backend, command: "/bin/sh", args: ["-ec", script], cpus: 1, memoryMiB: 768,
-        } });
-      }
-    },
+    async run(backend, provider, measure) { await runWorkloads(backend, provider, measure); },
   };
+}
+
+export function portableBenchmark(): Benchmark<"wasm", string> {
+  return {
+    mode: "portable",
+    scope: "Cold one-vCPU Wasm guest jobs with 768 MiB requested RAM on one local host. The portable preset uses Wasm and does not start a native VM.",
+    method: [
+      "The arm runs both workloads in the listed order, with a fresh Wasm guest for each workload.",
+      "Wall time covers the whole host-side dispatch through teardown. Boot covers the Wasm boot event through readiness, including the guest probe. Execution covers host-side dispatch through the stop event before teardown.",
+      "Wasm kernel bytes and their digest are loaded before timing.",
+      ...workloads.map(({ work, script }) => `${work}: /bin/sh -ec\n${script}`),
+    ],
+    arms: ["wasm"],
+    doesNotShow: [
+      "Native VM performance.",
+      "Performance on other machines, architectures, or under different host load.",
+      "Multi-vCPU or concurrent jobs.",
+      "Network or shared-storage performance.",
+      "Real compiler, linker, or persistent-storage behavior.",
+    ],
+    async prepare(_, [provider]) { return provider.name; },
+    async run(backend, provider, measure) { await runWorkloads(backend, provider, measure); },
+  };
+}
+
+async function runWorkloads(backend: string, provider: string, measure: Measure) {
+  for (const { work, script } of workloads) {
+    await measure({ work, job: {
+      provider, backend, command: "/bin/sh", args: ["-ec", script], cpus: 1, memoryMiB: 768,
+    } });
+  }
 }

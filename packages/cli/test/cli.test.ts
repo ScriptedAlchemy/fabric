@@ -21,12 +21,15 @@ function call(...args: string[]) {
 }
 
 test("help works without build artifacts", () => {
-  for (const args of [[], ["--help"], ["run", "--help"], ["doctor", "-h"]]) {
+  for (const args of [[], ["--help"], ["run", "--help"], ["doctor", "-h"], ["open", "-h"], ["share", "--help"], ["bench"]]) {
     const result = call(...args);
     assert.equal(result.status, 0);
     assert.equal(result.stderr, "");
     assert.match(result.stdout, /fabric run .* -- COMMAND/);
     assert.match(result.stdout, /fabric doctor/);
+    assert.match(result.stdout, /fabric open/);
+    assert.match(result.stdout, /fabric share DIR/);
+    assert.match(result.stdout, /fabric bench local\|portable\|browser\|mount/);
   }
 });
 
@@ -37,6 +40,11 @@ test("unsupported invocations fail before running a workload", () => {
     [["run", "--preset", "fleet", "--", "uname"], /Unknown preset/],
     [["run", "--report-fd", "1", "--", "uname"], /descriptor of 3 or higher/],
     [["batch"], /Unknown command/],
+    [["open", "--not-a-flag"], /Unknown option/],
+    [["share"], /Usage: fabric share/],
+    [["share", join(missing, "fixtures")], /membership authorizer/],
+    [["bench", "fleet"], /fabric bench local/],
+    [["bench", "portable", "--rounds", "0"], /positive integer/],
   ] as const) {
     const result = call(...args);
     assert.equal(result.status, 2);
@@ -77,6 +85,14 @@ test("a read-only report descriptor is rejected before a workload", () => {
     closeSync(fd);
     rmSync(directory, { recursive: true });
   }
+});
+
+test("open reports a missing build before serving", () => {
+  const result = call("open", "--no-browser");
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /Missing .*client\/index.html/);
+  assert.doesNotMatch(result.stderr, /127\.0\.0\.1/);
 });
 
 test("doctor names missing build inputs and portable refuses to run without them", () => {

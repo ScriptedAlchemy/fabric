@@ -1,5 +1,5 @@
-import { browserBenchmarkCommand } from "../../packages/bench/src/browser-cli.ts";
-import { startBrowserUi } from "../../packages/cli/src/open.ts";
+import { browserBenchmarkCommand } from "@fabric/bench/browser";
+import { startBrowserUi } from "@fabric/cli/open";
 
 try {
   process.exitCode = await browserBenchmarkCommand(process.argv.slice(2), startBrowserUi);

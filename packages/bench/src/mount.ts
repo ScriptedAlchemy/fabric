@@ -87,7 +87,7 @@ export async function runLocalMountBenchmark(dist: string, rounds: number) {
             }
             return { ...result, backend: "wasm", imageSha256 };
           } finally {
-            try { await fs.close(); }
+            try { await fs.close?.(); }
             finally { await rm(output, { force: true }); }
           }
         },
