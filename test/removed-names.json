@@ -345,6 +345,24 @@
     {"path": "scripts/federation-smoke.mjs", "name": "options.cluster", "reason": "Asserts that this retired entry point is absent or rejected.", "line": "^\\s*bootNodeMachine\\(manifest, \\{ cluster:"},
     {"path": "scripts/federation-smoke.mjs", "name": "options.fabric", "reason": "Asserts that this retired entry point is absent or rejected.", "line": "^\\s*await assert\\.rejects\\(machine\\.boot"},
     {"path": "scripts/federation-smoke.mjs", "name": "machine.join", "reason": "Asserts that this retired entry point is absent or rejected.", "line": "^\\s*assert\\.equal\\(machine\\.join, undefined\\);$"},
-    {"path": "packages/guest/src/run.ts", "name": "guest transport", "reason": "The local result describes its transport as absent; this is an output field.", "line": "transport: \\{ kind: \"none\", reason: \"one host\" \\}"}
+    {"path": "packages/guest/src/run.ts", "name": "guest transport", "reason": "The local result describes its transport as absent; this is an output field.", "line": "transport: \\{ kind: \"none\", reason: \"one host\" \\}"},
+    {
+      "path": "packages/contract/test/review-types.test-d.ts",
+      "name": "job peers",
+      "reason": "Negative type test verifies the retired option is rejected.",
+      "line": "^const\\ peers\\ =\\ \\{\\ \\.\\.\\.guest,\\ peers:\\ \\[provider\\]\\ \\};$"
+    },
+    {
+      "path": "packages/contract/test/review-types.test-d.ts",
+      "name": "guest members",
+      "reason": "Negative type test verifies the retired option is rejected.",
+      "line": "^const\\ members\\ =\\ \\{\\ \\.\\.\\.guest,\\ members:\\ \\[provider\\]\\ \\};$"
+    },
+    {
+      "path": "packages/contract/test/review-types.test-d.ts",
+      "name": "guest reserve",
+      "reason": "Negative type test verifies the retired option is rejected.",
+      "line": "^const\\ reserve\\ =\\ \\{\\ \\.\\.\\.guest,\\ reserve:\\ \\[provider\\]\\ \\};$"
+    }
   ]
 }

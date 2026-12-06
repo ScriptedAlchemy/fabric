@@ -3,6 +3,7 @@
   "references": [
     { "path": "packages/bench/tsconfig.json" },
     { "path": "packages/client/tsconfig.json" },
+    { "path": "packages/contract/tsconfig.json" },
     { "path": "packages/guest/tsconfig.json" },
     { "path": "packages/provider/tsconfig.json" }
   ]

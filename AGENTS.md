@@ -16,6 +16,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | Public kernel builds name no lab flavour or patch, and no file under `scripts/` or `packages/` names a machine model. | `test/public-surface.test.mjs`. |
 | The client and guest have no runtime dependency on each other or the provider. The provider may import the guest. Federation exposes, scripts, demos, and tests can compose packages. | `test/package-direction.test.mjs`. |
 | Removed public names stay out of code and docs. Historical benchmark sections and specific guards are allowed. | `test/removed-names.test.mjs` checks the inventory in `test/removed-names.json`. |
+| Contract wire values are parsed, not cast. | packages/contract/test/boundary-call-sites.test.ts checks the contract package and its consumers. |
 
 Judgment calls, which nothing enforces:
 
