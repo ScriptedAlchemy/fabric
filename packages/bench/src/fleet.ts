@@ -15,27 +15,34 @@ export async function sampleFleetHost() {
   return { identity: await readLocalMachineIdentity(), loadAverage: localLoadAverage() };
 }
 
+/** The guest backend every job in a fleet benchmark requests. */
+export type FleetBackend = "wasm" | "native-vm";
+export const fleetBackends: readonly FleetBackend[] = ["wasm", "native-vm"];
+const backendLabel = (backend: FleetBackend) => backend === "wasm" ? "Wasm" : "native-VM";
+
 const work = "24 independent jobs";
 const memoryMiB = 256;
 const script = `sum=$({ printf 'fabric fleet job %s\\n' "$1"; dd if=/dev/zero bs=1M count="$2" 2>/dev/null; } | sha256sum)
 printf '%s\\n' "\${sum%% *}"`;
 
-function workload(index: number): FleetJob {
+function workload(index: number, backend: FleetBackend): FleetJob {
   const mebibytes = [1, 8, 24][index % 3]!;
   const number = String(index + 1);
   const hash = createHash("sha256").update(`fabric fleet job ${number}\n`);
   const zeros = Buffer.alloc(1024 * 1024);
   for (let i = 0; i < mebibytes; i++) hash.update(zeros);
-  return { command: "/bin/sh", args: ["-ec", script, "fleet", number, String(mebibytes)], backend: "wasm",
+  return { command: "/bin/sh", args: ["-ec", script, "fleet", number, String(mebibytes)], backend,
     cpus: 1 + index % 2, memoryMiB, expectedSha256: hash.digest("hex") };
 }
 
-const jobs = (): NonEmpty<FleetJob> => [workload(0), ...Array.from({ length: 23 }, (_, i) => workload(i + 1))];
+const jobs = (backend: FleetBackend): NonEmpty<FleetJob> =>
+  [workload(0, backend), ...Array.from({ length: 23 }, (_, i) => workload(i + 1, backend))];
 
-export function fleetBenchmark(single: string, where: string, command: string): Benchmark<"one" | "all", NonEmpty<FleetJob>> {
+export function fleetBenchmark(single: string, where: string, command: string, backend: FleetBackend = "wasm"):
+  Benchmark<"one" | "all", NonEmpty<FleetJob>> {
   return {
     mode: "fleet",
-    scope: `24 independent digest-checked Wasm jobs per arm ${where}, one guest and one kernel per job.`,
+    scope: `24 independent digest-checked ${backendLabel(backend)} jobs per arm ${where}, one guest and one kernel per job.`,
     method: [
       command,
       `one pins every job to ${single}; all queues the same jobs on the benchmark's enrolled providers. Makespan includes placement, admission, boot, execution and teardown.`,
@@ -44,8 +51,9 @@ export function fleetBenchmark(single: string, where: string, command: string): 
       "Each digest is compared to a host-computed expected SHA-256. Job digests are combined in submission order and checked across every arm and round.",
     ],
     arms: ["one", "all"],
-    doesNotShow: ["Jobs that share files or memory.", "Long-running jobs.", "Effects of provider loss.", "Native VM performance."],
-    async prepare() { return jobs(); },
+    doesNotShow: ["Jobs that share files or memory.", "Long-running jobs.", "Effects of provider loss.",
+      backend === "wasm" ? "Native VM performance." : "Wasm performance."],
+    async prepare() { return jobs(backend); },
     async run(arm, [first, ...rest], measure) {
       const pin = (job: FleetJob) => ({ ...job, provider: single });
       await measure({ work, fleet: arm === "one" ? [pin(first), ...rest.map(pin)] : [first, ...rest] });
@@ -53,13 +61,14 @@ export function fleetBenchmark(single: string, where: string, command: string): 
   };
 }
 
-export async function runFleetBenchmark(pool: EnrolledProviderPool, rounds: number, command: string, signal: AbortSignal) {
+export async function runFleetBenchmark(pool: EnrolledProviderPool, rounds: number, command: string, signal: AbortSignal,
+  backend: FleetBackend = "wasm") {
   await pool.registry.refresh();
   const members = pool.registry.list();
   const views: ReadyProviderView[] = members.map(view => {
     if (view.state !== "ready") throw new Error(`Fleet benchmark needs every enrolled provider ready. ${view.state === "unreachable" ? view.name : view.capabilities.name} is ${view.state}.`);
-    if (!view.capabilities.backends.some(backend => backend.kind === "wasm") || view.capabilities.limits.maxGuestMemoryMiB < memoryMiB) {
-      throw new Error(`${view.capabilities.name} needs a Wasm backend and ${memoryMiB} MiB per guest.`);
+    if (!view.capabilities.backends.some(offered => offered.kind === backend) || view.capabilities.limits.maxGuestMemoryMiB < memoryMiB) {
+      throw new Error(`${view.capabilities.name} needs a ${backendLabel(backend)} backend and ${memoryMiB} MiB per guest.`);
     }
     return view;
   });
@@ -86,7 +95,7 @@ export async function runFleetBenchmark(pool: EnrolledProviderPool, rounds: numb
       const requests: GuestJob[] = jobs.map(({ provider, command, args, cpus, memoryMiB }) => {
         const pinned = provider === undefined ? undefined : byName.get(provider);
         if (provider !== undefined && !pinned) throw new Error(`Unknown fleet provider ${provider}`);
-        return { isolation: "guest", command, where: pinned ? { kind: "provider", id: pinned } : { kind: "any" }, backend: "wasm",
+        return { isolation: "guest", command, where: pinned ? { kind: "provider", id: pinned } : { kind: "any" }, backend,
           ...(args !== undefined && { args }), ...(cpus !== undefined && { cpus }), ...(memoryMiB !== undefined && { memoryMiB }), timeoutMs: 120_000 };
       });
       const start = performance.now();
@@ -102,14 +111,18 @@ export async function runFleetBenchmark(pool: EnrolledProviderPool, rounds: numb
         if (outcome.status === "lost" || outcome.status === "unknown") return { ...target, error: `${outcome.status}: ${outcome.reason}` };
         if (outcome.status === "refused") return { ...target, error: `Refused: ${outcome.reason.kind}` };
         const { receipt, stdout, stderr } = outcome;
-        if (receipt.backend.kind !== "wasm" || outcome.truncated.stdout) return { ...target, error: "Expected an untruncated Wasm job receipt" };
+        const image = receipt.backend.kind === "wasm" ? receipt.backend.wasmKernel
+          : receipt.backend.kind === "native-vm" ? receipt.backend.nativeLinuxImage : undefined;
+        if (receipt.backend.kind !== backend || image === undefined || outcome.truncated.stdout) {
+          return { ...target, error: `Expected an untruncated ${backendLabel(backend)} job receipt, got ${receipt.backend.kind}` };
+        }
         const { bootMs, execMs } = receipt.timings;
-        return { ...target, bootMs, execMs, result: { stdout, stderr, backend: "wasm", imageSha256: receipt.backend.wasmKernel,
+        return { ...target, bootMs, execMs, result: { stdout, stderr, backend, imageSha256: image,
           exitCode: outcome.status === "done" ? outcome.exitCode : null } };
       });
     },
   };
-  const record = await runBenchmark(fleetBenchmark(first.capabilities.name, where, command), adapter, rounds);
+  const record = await runBenchmark(fleetBenchmark(first.capabilities.name, where, command, backend), adapter, rounds);
   signal.throwIfAborted();
   return record;
 }

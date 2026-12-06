@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { exitStatusFor, writeRecord } from "@fabric/bench";
-import { formatFleetReport, runFleetBenchmark } from "@fabric/bench/fleet";
+import { type FleetBackend, fleetBackends, formatFleetReport, runFleetBenchmark } from "@fabric/bench/fleet";
 import { startLoopbackFleet } from "./loopback-fleet.ts";
 import { enrolledPool } from "./membership.ts";
 import { UsageError } from "./usage.ts";
@@ -10,8 +10,10 @@ import { UsageError } from "./usage.ts";
 export async function fleetBenchCommand(args: string[], signal: AbortSignal) {
   const { values } = parseArgs({ args, options: {
     rounds: { type: "string", default: "3" }, out: { type: "string" }, json: { type: "boolean" },
-    "local-providers": { type: "string" },
+    "local-providers": { type: "string" }, backend: { type: "string", default: "wasm" },
   } });
+  const backend = values.backend as FleetBackend;
+  if (!fleetBackends.includes(backend)) throw new UsageError(`--backend must be one of ${fleetBackends.join(", ")}`);
   const rounds = Number(values.rounds);
   if (!/^\d+$/.test(values.rounds) || !Number.isSafeInteger(rounds) || rounds < 1) throw new UsageError("--rounds must be a positive integer");
   const countText = values["local-providers"];
@@ -26,8 +28,8 @@ export async function fleetBenchCommand(args: string[], signal: AbortSignal) {
     for (let index = 2; index <= count; index++) await fixture.join(`fleet-${index}`);
   }
   const pool = await enrolledPool(fixture?.home);
-  const method = `fabric bench fleet${fixture ? ` --local-providers ${count}` : ""} --rounds ${rounds}`;
-  const record = await runFleetBenchmark(pool, rounds, method, signal);
+  const method = `fabric bench fleet${fixture ? ` --local-providers ${count}` : ""}${backend === "wasm" ? "" : ` --backend ${backend}`} --rounds ${rounds}`;
+  const record = await runFleetBenchmark(pool, rounds, method, signal, backend);
   const path = await writeRecord(record, directory);
   if (values.json) {
     console.log(JSON.stringify(record, null, 2));
