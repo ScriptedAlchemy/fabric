@@ -34,6 +34,13 @@ fabric bench browser and fabric bench mount write a schema-2 record.
 fabric bench mount --across compares guest-here with guest-elsewhere.
 --local-providers 2 runs that comparison on two providers on this machine and labels the record local-socket.
 fabric bench fleet compares one provider with all enrolled providers on 24 digest-checked jobs.
+An installed CLI runs portable, fleet, and the Wasm arm of local. The local native arm needs
+a Linux image and, on macOS, a separately built helper.
+For browser and mount with an installed CLI, pass the package's remote directory to
+--build-dir and --dist, respectively. Browser also needs Chromium.
+Use the checkout CLI for mount --across. Workspace --local-providers needs checkout fixtures.
+Workspace --workspace works from an installed CLI when each provider serves a checkout
+with the benchmark fixtures and dependencies.
 fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage error,
 and 3 when an arm was skipped. The report says why an arm was skipped.`;
 
