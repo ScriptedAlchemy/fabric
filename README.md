@@ -59,6 +59,8 @@ The tarballs carry the Wasm kernels, not the native VM helper or its image. [Wha
 
 The examples below run two providers on one machine over loopback, each with its own `FABRIC_HOME`. On separate machines, drop `--listen 127.0.0.1:…` and `--no-announce` so that providers announce themselves on the local network, and leave `FABRIC_HOME` at its default, `~/.fabric`. To use the `fabric` bin from a checkout, run `export PATH="/path/to/checkout/node_modules/.bin:$PATH"`. `test/readme.test.mjs` runs every command in this section in an empty directory, on free ports, with `--no-browser` added to `fabric open`.
 
+Providers listening on all interfaces advertise the IPv4 address selected by the default route. Bind `--listen` to a specific IPv4 address to advertise on another network.
+
 Run the examples from an empty directory. These lines create the workspaces, the shared file and the batch file they use:
 
 ```sh

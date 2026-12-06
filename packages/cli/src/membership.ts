@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
+import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { access, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { isIPv4 } from "node:net";
-import { hostname, networkInterfaces, userInfo } from "node:os";
+import { hostname, networkInterfaces, userInfo, type NetworkInterfaceInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parseProviderCapabilities, parseSha256 } from "@fabric/contract";
@@ -38,13 +39,33 @@ export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [
 
 type Launch = { command: "up" | "join"; args: string[]; home: string };
 
-function listenAddress(value: string) {
+async function defaultRouteSource(): Promise<string | undefined> {
+  const socket = createSocket("udp4");
+  try {
+    return await new Promise(resolve => {
+      socket.once("error", () => resolve(undefined));
+      // UDP connect selects the kernel's source address without sending a packet.
+      socket.connect(9, "192.0.2.1", () => resolve(socket.address().address));
+    });
+  } finally {
+    socket.close();
+  }
+}
+
+export async function listenAddress(
+  value: string,
+  interfaces?: ReturnType<typeof networkInterfaces>,
+  routeSource = defaultRouteSource,
+) {
   const match = /^([^:]+):(\d+)$/.exec(value);
   const host = match?.[1];
   const port = Number(match?.[2]);
   if (!host || !isIPv4(host) || !Number.isSafeInteger(port) || port > 65535) throw new Error("--listen requires IPv4:PORT");
-  const advertise = host === "0.0.0.0" ? Object.values(networkInterfaces()).flat()
-    .find(entry => entry?.family === "IPv4" && !entry.internal)?.address ?? "127.0.0.1" : host;
+  if (host !== "0.0.0.0") return { host, port, advertise: host };
+  const addresses = Object.values(interfaces ?? networkInterfaces()).flat()
+    .filter((entry): entry is NetworkInterfaceInfo => entry?.family === "IPv4" && !entry.internal);
+  const source = addresses.length > 1 ? await routeSource() : undefined;
+  const advertise = addresses.find(entry => entry.address === source)?.address ?? addresses[0]?.address ?? "127.0.0.1";
   return { host, port, advertise };
 }
 
@@ -115,7 +136,7 @@ async function launch({ command, args, home }: Launch) {
   const memoryLimits = providerMemoryLimits(values["memory-budget-mib"] === undefined ? {}
     : { memoryBudgetMiB: Number(values["memory-budget-mib"]) });
   if ((command === "up" && values["invite-file"]) || (command === "join" && values["fabric-name"])) throw new Error("Use an invite to choose the fabric when joining");
-  const { host, port, advertise } = listenAddress(values.listen ?? "0.0.0.0:0");
+  const { host, port, advertise } = await listenAddress(values.listen ?? "0.0.0.0:0");
   const name = membershipName(values.name ?? hostname().split(".")[0]);
   const workspaces = mounts(values.workspace);
   const identity = await providerIdentity(home);
