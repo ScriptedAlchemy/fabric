@@ -170,3 +170,30 @@ test("an ordinary HTTP manifest remote still loads on a host with the gate", asy
   const run = await host.loadRemote(`${manifest.name}/run`);
   assert.equal(run.descriptor.id, "fabric.run");
 });
+
+// A build with no `shared` key never initialises sharing, so the container never registers plugins passed
+// in its init options: the gate has to reach the container's runtime another way.
+test("a release built without shared modules still loads every chunk through the gate", async (t) => {
+  const requests = watchNetwork(t);
+  const directory = await mkdtemp(join(tmpdir(), "fabric-gate-noshared-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { digest } = await buildRelease(directory, { label: "N", noShared: true });
+  const cache = await mkdtemp(join(tmpdir(), "fabric-gate-cache-"));
+  t.after(() => rm(cache, { recursive: true, force: true }));
+  const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: digest }], contracts: { "fabric.run": [1] } });
+  createInstance({ name: `fabric_gate_host_${hosts++}`, remotes: [], plugins: [gate] });
+  const release = await gate.adopt(directory);
+  const job = await gate.submit({ capability: "fabric.run", verb: "run", input: { id: "x" } });
+  assert.equal(job.release, release.digest);
+  assert.equal(job.value.release, "N");
+  assert.deepEqual(requests, []);
+  assert.equal(globalThis.__fabricFromNetwork, undefined);
+});
+
+test("a cached shared chunk deleted after adoption is refused as unverified, not with a bare file error", async (t) => {
+  const requests = watchNetwork(t);
+  const { host, release, cached } = await adopted(t);
+  await unlink(cached(sharedChunk));
+  await assert.rejects(() => host.loadRemote(`${release.name}/lazy`), (error) => refused(error) && error.kind === "unverified-load");
+  assert.deepEqual(requests, []);
+});

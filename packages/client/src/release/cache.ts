@@ -244,7 +244,12 @@ export async function readReleaseFile(release: CachedRelease, manifestPath: stri
 export async function recheckExecutables(release: CachedRelease): Promise<void> {
   for (const file of release.manifest.files) {
     if (!isExecutable(file.path)) continue;
-    const cached = await readFile(join(release.directory, stampPath(file.path, release.digest)));
+    const cached = await readFile(join(release.directory, stampPath(file.path, release.digest))).catch((error: unknown) => {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+        throw new ReleaseRefused("unverified-load", { path: file.path, message: `${file.path} is missing from the verified cache` });
+      }
+      throw error;
+    });
     if (sha256(normalizeBytes(cached, release.digest)) !== file.sha256) {
       throw new ReleaseRefused("digest-mismatch", { path: file.path, message: `${file.path} changed after it was cached` });
     }

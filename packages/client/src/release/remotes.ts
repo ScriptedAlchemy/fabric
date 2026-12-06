@@ -165,6 +165,22 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
     return entry;
   }
 
+  function gateContainerRuntime(release: CachedRelease) {
+    const federation: unknown = Reflect.get(globalThis, "__FEDERATION__");
+    const instances: unknown = typeof federation === "object" && federation !== null ? Reflect.get(federation, "__INSTANCES__") : undefined;
+    const runtime = Array.isArray(instances)
+      ? instances.find((instance: unknown) => typeof instance === "object" && instance !== null &&
+          Reflect.get(instance, "name") === release.name && typeof Reflect.get(instance, "registerPlugins") === "function")
+      : undefined;
+    if (runtime === undefined) {
+      throw new ReleaseRefused("unverified-load", {
+        path: release.name,
+        message: `${release.name} started without a runtime the gate can reach, so its chunks would not be verified`,
+      });
+    }
+    Reflect.apply(Reflect.get(runtime, "registerPlugins"), runtime, [[containerGate(release.digest)]]);
+  }
+
   // A release's container gets its own share scope, so the shared modules it
   // uses are the ones in its verified files, never another provider's.
   function isolate(release: CachedRelease, args: BeforeInitContainerArgs): BeforeInitContainerArgs {
@@ -266,6 +282,14 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
     beforeInitContainer(args) {
       const release = byName.get(args.remoteInfo.name);
       return release === undefined ? args : isolate(release, args);
+    },
+    // A container built without `shared` never initialises sharing, so it never registers the plugins
+    // passed in its init options. Register the gate on the container's own runtime here, before any of
+    // its chunks can load; registering it twice is a no-op because plugins are keyed by name.
+    initContainer(args) {
+      const release = byName.get(args.remoteInfo.name);
+      if (release !== undefined) gateContainerRuntime(release);
+      return args;
     },
     afterLoadSnapshot(args) {
       const release = byName.get(args.moduleInfo.name);

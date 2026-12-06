@@ -14,7 +14,7 @@ const remoteConfig = join(root, "demos/consumer/release/rsbuild.remote.mjs");
 export const publisher = `SHA256:${createHash("sha256").update("fabric-release-publisher").digest("hex")}`;
 
 // lazy adds `./lazy`, which loads a second chunk on first call and uses a shared module.
-export async function buildRelease(out, { label = "L", snapshots = false, lazy = false, contracts = [1] } = {}) {
+export async function buildRelease(out, { label = "L", snapshots = false, lazy = false, noShared = false, contracts = [1] } = {}) {
   await promisify(execFile)(process.execPath, [rsbuild, "build", "-c", remoteConfig], {
     cwd: root,
     env: {
@@ -24,6 +24,7 @@ export async function buildRelease(out, { label = "L", snapshots = false, lazy =
       FABRIC_RELEASE_LABEL: label,
       FABRIC_EXPOSE_SNAPSHOTS: snapshots ? "1" : "0",
       FABRIC_EXPOSE_LAZY: lazy ? "1" : "0",
+      FABRIC_RELEASE_NO_SHARED: noShared ? "1" : "0",
     },
   });
   const marker = Buffer.from(`fabric-marker-${label}\n`);

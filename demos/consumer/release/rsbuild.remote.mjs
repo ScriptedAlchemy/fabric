@@ -28,7 +28,8 @@ export default defineConfig({
         name,
         filename: "remoteEntry.js",
         exposes,
-        shared,
+        // FABRIC_RELEASE_NO_SHARED leaves the key out entirely, as a release with nothing to share would.
+        ...(process.env.FABRIC_RELEASE_NO_SHARED === "1" ? {} : { shared }),
         dts: false,
         manifest: true,
       }, { environment: "node", target: "node" })],
