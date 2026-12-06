@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArtifactManifestJson, parsePublisherId, parseSha256, releaseNameFor } from "@fabric/contract";
@@ -47,6 +47,28 @@ function cachedLocation(path: string, digest: string): { readonly path: string; 
   return { path: stampPath(path, digest), bytes: (bytes) => stampBytes(bytes, digest) };
 }
 
+const STICKY = 0o1000;
+
+// Anyone who can rename entries in a directory above the cache can swap the
+// whole cache after adoption. Only this user and root may own those
+// directories, and one others can write needs the sticky bit, as /tmp has.
+async function ensureSafeAncestors(path: string): Promise<void> {
+  const uid = process.getuid?.();
+  let directory = dirname(await realpath(path));
+  for (;;) {
+    const info = await stat(directory);
+    if (info.uid !== uid && info.uid !== 0) {
+      throw new Error(`Release cache ${path} is below ${directory}, which another user owns`);
+    }
+    if (info.mode & 0o022 && !(info.mode & STICKY)) {
+      throw new Error(`Release cache ${path} is below ${directory}, which others can write without the sticky bit`);
+    }
+    const parent = dirname(directory);
+    if (parent === directory) return;
+    directory = parent;
+  }
+}
+
 async function ensurePrivate(path: string): Promise<void> {
   await mkdir(path, { recursive: true, mode: 0o700 });
   await chmod(path, 0o700);
@@ -54,6 +76,7 @@ async function ensurePrivate(path: string): Promise<void> {
   if (!info.isDirectory() || info.uid !== process.getuid?.() || info.mode & 0o077) {
     throw new Error(`Release cache ${path} must be an owner-only directory`);
   }
+  await ensureSafeAncestors(path);
 }
 
 async function writeImmutable(path: string, bytes: Uint8Array): Promise<void> {
