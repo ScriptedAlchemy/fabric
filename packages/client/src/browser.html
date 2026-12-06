@@ -2,7 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Unkernel Federation</title>
+  <style>
+    #guest-command { max-width: 44rem; margin: 3rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
+    #guest-command fieldset { margin: 0; padding: 0; border: 0; }
+    #guest-command label { display: block; }
+    #guest-command textarea { display: block; box-sizing: border-box; width: 100%; margin: 0.25rem 0 0.75rem; padding: 0.5rem; font: 1rem monospace; }
+    #guest-command button { font: inherit; padding: 0.35rem 0.75rem; }
+    #guest-command pre { overflow: auto; padding: 0.75rem; border: 1px solid; }
+  </style>
 </head>
 <body>
   <form id="remote-form">
@@ -11,5 +20,24 @@
     <label>Local remote directory <input name="directory" type="file" webkitdirectory></label>
     <output aria-live="polite"></output>
   </form>
+  <main id="guest-command" hidden>
+    <h1>Fabric browser guest</h1>
+    <form>
+      <fieldset disabled>
+        <label for="guest-script">Linux shell command</label>
+        <textarea id="guest-script" rows="3" required spellcheck="false">uname -sm</textarea>
+        <button type="submit">Run command</button>
+      </fieldset>
+    </form>
+    <p role="status" data-state="checking">Checking browser support…</p>
+    <section hidden aria-label="Command result">
+      <h2 id="guest-stdout">Standard output</h2>
+      <pre aria-labelledby="guest-stdout"></pre>
+      <h2 id="guest-stderr">Standard error</h2>
+      <pre aria-labelledby="guest-stderr"></pre>
+      <h2 id="guest-receipt">Receipt</h2>
+      <pre aria-labelledby="guest-receipt"></pre>
+    </section>
+  </main>
 </body>
 </html>
