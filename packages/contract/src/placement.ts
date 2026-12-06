@@ -26,7 +26,18 @@ export class WorkspaceOwners implements ReadonlyMap<string, WorkspaceOwnership> 
   readonly #entries: Map<string, WorkspaceOwnership>;
 
   constructor(entries: Iterable<readonly [string, WorkspaceOwnership]>) {
-    this.#entries = new Map(entries);
+    this.#entries = new Map();
+    for (const [name, ownership] of entries) {
+      if (ownership.ok) {
+        this.#entries.set(name, Object.freeze({ ...ownership }));
+      } else {
+        const error = ownership.error.kind === "ambiguous-owner"
+          ? { ...ownership.error, providers: Object.freeze([...ownership.error.providers]) }
+          : { ...ownership.error };
+        this.#entries.set(name, Object.freeze({ ok: false, error: Object.freeze(error) }));
+      }
+    }
+    Object.freeze(this);
   }
 
   get size(): number {

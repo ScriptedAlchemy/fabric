@@ -111,3 +111,28 @@ test("decision 6: validateAgainstSchema checks generic invoke input", () => {
   assert.equal(validateAgainstSchema({ type: "array", items: { type: "integer" } }, [1, 2, 3]).ok, true);
   assert.equal(validateAgainstSchema({ type: "string", nullable: true }, null).ok, true);
 });
+
+test("published ownership entries cannot redirect placement", () => {
+  const ready = provider(alphaText, ["rspack"]);
+  const other = provider(betaText, ["rspack"]);
+  const owners = workspaceOwners([ready]);
+  const beta = other.capabilities.id;
+  const entry = owners.get("rspack");
+  assert.ok(entry?.ok);
+  assert.equal(Reflect.set(entry, "owner", beta), false);
+  for (const [, value] of owners) assert.equal(Reflect.set(value, "owner", beta), false);
+  owners.forEach(value => assert.equal(Reflect.set(value, "owner", beta), false));
+  const job = parseJob(processJob);
+  assert.ok(job.ok);
+  assert.equal(placeJob(job.value, beta, owners).ok, false);
+  assert.equal(placeJob(job.value, alpha, owners).ok, true);
+
+  const refreshed = workspaceOwners([ready, {
+    state: "unreachable", id: beta, name: "provider-b", lastSeen: 0, why: "offline", workspaces: other.capabilities.workspaces,
+  }]);
+  const conflict = refreshed.get("rspack");
+  assert.ok(conflict?.ok === false && conflict.error.kind === "ambiguous-owner");
+  assert.equal(Reflect.set(conflict.error.providers, "1", alpha), false);
+  assert.deepEqual(conflict.error.providers, [alpha, beta]);
+  assert.equal(placeJob(job.value, alpha, refreshed).ok, false);
+});
