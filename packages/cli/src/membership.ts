@@ -302,8 +302,8 @@ export async function discoverMembership(home = fabricHome()) {
 /** The rows fabric ls prints. */
 export function providerRows(registry: ProviderRegistry) {
   return registry.list().map(view => view.state === "ready"
-    ? { name: view.capabilities.name, state: "ready", id: view.capabilities.id }
-    : { name: view.name, state: "unreachable", id: view.id });
+    ? { name: view.capabilities.name, state: "ready", id: view.capabilities.id, backends: view.capabilities.backends.map(backend => backend.kind) }
+    : { name: view.name, state: "unreachable", id: view.id, backends: [] });
 }
 
 export async function membershipCommand(command: string, args: string[]) {
@@ -347,8 +347,10 @@ export async function membershipCommand(command: string, args: string[]) {
   } else if (command === "ls") {
     if (args.length) throw new Error("fabric ls takes no arguments");
     const { registry } = await discoverMembership(home);
-    process.stdout.write("PROVIDER  STATE  ID\n");
-    for (const { name, state, id } of providerRows(registry)) process.stdout.write(`${name}  ${state}  ${id}\n`);
+    process.stdout.write("PROVIDER  STATE  ID  BACKENDS\n");
+    for (const { name, state, id, backends } of providerRows(registry)) {
+      process.stdout.write(`${name}  ${state}  ${id}  ${backends.join(",") || "-"}\n`);
+    }
   } else {
     throw new Error(`Unknown membership command ${command}`);
   }

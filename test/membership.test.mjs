@@ -433,7 +433,7 @@ test("fleet queue deadline identifies only unplaced work and includes refusal an
 });
 
 async function installedCli(t) {
-  const { dir, seed, authority } = await enrollment(t);
+  const { dir, seed, authority, member } = await enrollment(t);
   const socket = createServer((request, response) => {
     assert.equal(request.method, "GET");
     assert.equal(request.url, "/");
@@ -449,8 +449,27 @@ async function installedCli(t) {
       if (typeof error.code !== "number") throw error;
       return { code: error.code, stdout: error.stdout, stderr: error.stderr };
     });
-  return { dir, seed, call };
+  return { dir, seed, member, call };
 }
+
+test("installed fabric ls prints each provider's backends after its ID", { timeout: 10_000 }, async t => {
+  const { seed, member, call } = await installedCli(t);
+  const beta = await member("beta", ["guest-jobs"]);
+  const rows = async () => {
+    const listed = await call("ls");
+    assert.equal(listed.code, 0, listed.stderr);
+    return listed.stdout.trim().split("\n").map(line => line.split(/\s+/));
+  };
+  const ready = await rows();
+  assert.deepEqual(ready[0], ["PROVIDER", "STATE", "ID", "BACKENDS"]);
+  assert.deepEqual(ready.slice(1).sort(), [
+    ["beta", "ready", beta.key.id, "wasm,process"],
+    ["seed", "ready", seed.address.id, "wasm,process"],
+  ]);
+  // A fresh ls never saw the stopped provider's capabilities, so it has neither its name nor its backends.
+  await beta.peer.close();
+  assert.deepEqual((await rows()).find(row => row[2] === beta.key.id), [beta.key.id, "unreachable", beta.key.id, "-"]);
+});
 
 test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { timeout: 10_000 }, async t => {
   const { dir, seed, call } = await installedCli(t);
