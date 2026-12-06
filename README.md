@@ -31,7 +31,7 @@ npx fabric run -- uname -a
 Node.js v26.12.1
 Fabric 0.0.0 from the checkout at /path/to/checkout
 wasm (emulated) ready. Kernel SHA-256 3ab309e0…6c324
-native-vm (native) ready via vz. Image SHA-256 771478db…2a830
+native-vm (native) ready via vz. Image SHA-256 f6215b84…d10b9
 ```
 
 Without the image, the `native-vm` line names what is missing and the command that builds it, `scripts/build-native-vm-image.sh arm64`. That build uses Docker and takes a few minutes. Until then, `fabric run` says it fell back to Wasm.

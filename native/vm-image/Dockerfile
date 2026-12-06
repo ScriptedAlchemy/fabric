@@ -58,7 +58,11 @@ COPY --from=tools /out/fabric-agent /out/archive /work/tools/
 COPY agent/main.go agent/go.mod archive.go /work/sources/
 ARG GO_IMAGE
 ARG DEBIAN_IMAGE
+# Linux opens /dev/console before starting init. Go opens /dev/null for any
+# missing standard descriptors if the virtio console is still registering.
 RUN mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run rootfs/sys rootfs/tmp && \
+    mknod -m 0600 rootfs/dev/console c 5 1 && \
+    mknod -m 0666 rootfs/dev/null c 1 3 && \
     cp /usr/bin/busybox rootfs/bin/busybox && chmod 0755 rootfs/bin/busybox && \
     for applet in $(rootfs/bin/busybox --list); do [ "$applet" = busybox ] || ln -s busybox "rootfs/bin/$applet"; done && \
     printf 'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/bin/false\n' > rootfs/etc/passwd && \

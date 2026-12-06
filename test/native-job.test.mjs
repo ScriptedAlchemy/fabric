@@ -143,8 +143,12 @@ vm("native VM bounds command and readiness waits", async () => {
 });
 
 vm("native VM reports a guest kernel panic with its console tail", async () => {
-  await assert.rejects(runNativeJob("sh", ["-c", "printf c > /proc/sysrq-trigger"]), error =>
-    /kernel panicked/.test(error.message) && error.consoleTail.includes("Kernel panic - not syncing:"));
+  await assert.rejects(runNativeJob("sh", ["-ec", "echo 'PID 1 diagnostic' > /proc/1/fd/2; printf c > /proc/sysrq-trigger"]), error => {
+    assert.match(error.message, /kernel panicked/);
+    assert.match(error.consoleTail, /PID 1 diagnostic/);
+    assert.match(error.consoleTail, /Kernel panic - not syncing:/);
+    return true;
+  });
 });
 
 vm("four native jobs run concurrently with separate streams", async () => {
