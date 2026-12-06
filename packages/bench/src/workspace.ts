@@ -1,8 +1,8 @@
 import type { discoveredWorkspace } from "@fabric/client/discovered-workspace";
 import { runBenchmark } from "./runner.ts";
-import { isProvider } from "./record.ts";
+import { isProvider, isToolchain } from "./record.ts";
 export { exitStatusFor, formatReport, writeRecord } from "./index.ts";
-import type { Benchmark, Fabric, Job, JobResult, NonEmpty, Provider } from "./types.ts";
+import type { Benchmark, Fabric, Job, JobResult, NonEmpty, Provider, Toolchain } from "./types.ts";
 
 type Session = ReturnType<typeof discoveredWorkspace>;
 type Destination = { cwd: string; script: string };
@@ -26,6 +26,7 @@ export async function runWorkspaceBenchmark(
   type Target = (typeof targets)[number];
   const byName = new Map(targets.map(target => [target.name, target]));
   const pending = new Map<string, Promise<JobResult>>();
+  const toolchains = new Map<string, Toolchain>();
 
   async function invoke(destination: Target, args: readonly string[], commandSignal?: AbortSignal, observe?: Parameters<Fabric["runJob"]>[1]) {
     if (session.owner(destination.cwd).target.id !== destination.target.id) {
@@ -64,7 +65,10 @@ export async function runWorkspaceBenchmark(
       const measured = await Promise.all(targets.map(async target => {
         const probe: unknown = JSON.parse(await checked(target, ["host"], signal));
         if (!isProvider(probe)) throw new Error(`${target.name} returned invalid host details`);
-        return { ...probe, name: target.name };
+        if (!("toolchain" in probe) || !isToolchain(probe.toolchain)) throw new Error(`${target.name} returned invalid Node or tsc versions`);
+        toolchains.set(target.name, probe.toolchain);
+        const { toolchain: _, ...provider } = probe;
+        return { ...provider, name: target.name };
       }));
       const [first, ...rest] = measured;
       if (!first) throw new Error("No workspace owners");
@@ -72,12 +76,14 @@ export async function runWorkspaceBenchmark(
     },
     async runJob(job, observe) {
       const target = byName.get(job.provider);
-      if (!target) throw new Error(`Unknown workspace provider ${job.provider}`);
+      const toolchain = toolchains.get(job.provider);
+      if (!target || !toolchain) throw new Error(`Unknown workspace provider ${job.provider}`);
       const previous = pending.get(job.provider);
       const task = (async () => {
         await previous?.catch(() => {});
         signal.throwIfAborted();
-        return invoke(target, job.args ?? [], signal, observe);
+        const result = await invoke(target, job.args ?? [], signal, observe);
+        return result.backend === backend ? { ...result, toolchain } : result;
       })();
       pending.set(job.provider, task);
       try { return await task; }
@@ -94,7 +100,7 @@ export async function runWorkspaceBenchmark(
       "One runs the same queue on the first workspace owner. All assigns jobs round-robin to the selected owners. Each owner runs one process at a time.",
       "Cold compiles with fresh job directories. Warm edits a generated entry, reuses the TypeScript build state, and verifies changed output.",
       "Each job hashes emitted JavaScript and declarations. The harness compares the ordered digests for each phase across arms and rounds.",
-      "Wall time covers the full queue, TLS admission, compilation and proof hashing. Host probes, directory preparation and cleanup are outside the timed phases.",
+      "Wall time covers the full queue, TLS admission, compilation and proof hashing. Host probes capture Node and tsc versions before timing. Directory preparation and cleanup are outside the timed phases.",
     ],
     doesNotShow: [
       "Cold host filesystem caches, hardware scaling from loopback runs, or performance of the Rspack, T3 and TraceDecay workloads.",

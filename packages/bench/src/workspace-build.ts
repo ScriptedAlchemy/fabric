@@ -57,8 +57,11 @@ async function build(stage: string, index: number, warm: boolean) {
 
 const [operation, stage, row] = process.argv.slice(2);
 if (operation === "host") {
-  const [identity, load] = await Promise.all([readLocalMachineIdentity(), sampleLocalHostLoad()]);
-  console.log(JSON.stringify({ name: "workspace", backends: ["process"], identity, load }));
+  const [identity, load, compilerVersion] = await Promise.all([
+    readLocalMachineIdentity(), sampleLocalHostLoad(), execute(compiler, ["--version"]),
+  ]);
+  const toolchain = { node: process.versions.node, tsc: compilerVersion.stdout.trim().replace(/^Version /, "") };
+  console.log(JSON.stringify({ name: "workspace", backends: ["process"], identity, load, toolchain }));
 } else if (operation === "prepare") {
   console.log(await mkdtemp(staging));
 } else {

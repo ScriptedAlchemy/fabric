@@ -3,13 +3,18 @@ import { link, mkdir, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { armOrder, isCount, isSha256, isText, isWorkDigest, kernelsFor, networkFor, phaseDigest, Proofs, summarize, validKernelImage } from "./derive.ts";
-import { isBenchmarkMode, type BenchmarkRecord, type JobRun, type NonEmpty, type PhaseRun, type Provider, type Run } from "./types.ts";
+import { isBenchmarkMode, type BenchmarkRecord, type JobRun, type NonEmpty, type PhaseRun, type Provider, type Run, type Toolchain } from "./types.ts";
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const array = (value: unknown): value is unknown[] => Array.isArray(value);
 const words = (value: unknown): value is NonEmpty<string> => array(value) && value.length > 0 && value.every(isText);
 const ms = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const optional = <T>(value: unknown, check: (value: unknown) => value is T): value is T | undefined => value === undefined || check(value);
+const version = (value: unknown) => typeof value === "string" && /^\d+\.\d+\.\d+(?:[-+][\w.-]+)*$/.test(value);
+
+export function isToolchain(value: unknown): value is Toolchain {
+  return object(value) && version(value.node) && version(value.tsc);
+}
 
 export function isProvider(value: unknown): value is Provider {
   if (!object(value) || !isText(value.name) || !array(value.backends) || !value.backends.every(isText) ||
@@ -29,6 +34,8 @@ function isJobRun(value: unknown): value is JobRun {
   if (receipt === undefined) return error !== undefined && sha256 === undefined;
   if (value.provider === null || !object(receipt) || !isText(receipt.backend) || !validKernelImage(receipt.backend, receipt.imageSha256) ||
       (receipt.exitCode !== null && !Number.isInteger(receipt.exitCode))) return false;
+  // Historical schema-2 records predate toolchain capture. New process receipts require it when measured.
+  if (receipt.toolchain !== undefined && (receipt.backend !== "process" || !isToolchain(receipt.toolchain))) return false;
   const succeeded = value.backend === receipt.backend && receipt.exitCode === 0 && sha256 !== undefined;
   return succeeded ? error === undefined : error !== undefined && sha256 === undefined;
 }
@@ -64,7 +71,7 @@ function readRuns(value: unknown, problems: string[]): Run[] | undefined {
       }
       const jobs = phase.jobs.filter((job, k): job is JobRun => {
         if (isJobRun(job)) return true;
-        problems.push(`${place}.jobs[${k}] needs valid origin, outcome, timing and image receipt fields`);
+        problems.push(`${place}.jobs[${k}] needs valid origin, outcome, timing and image receipt fields, including any process toolchain`);
         return false;
       });
       if (jobs.length !== phase.jobs.length) continue;

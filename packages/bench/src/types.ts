@@ -35,12 +35,18 @@ export interface Job {
   readonly memoryMiB?: number;
 }
 
+export interface Toolchain {
+  readonly node: string;
+  readonly tsc: string;
+}
+
 export interface JobResult {
   readonly stdout: string;
   readonly stderr: string;
   readonly exitCode: number | null;
   readonly backend: string;
   readonly imageSha256?: string;
+  readonly toolchain?: Toolchain;
 }
 
 export interface FleetJob extends Omit<Job, "provider"> {
@@ -92,6 +98,7 @@ export interface JobRun extends JobTiming {
   readonly receipt?: {
     readonly backend: string;
     readonly imageSha256?: string;
+    readonly toolchain?: Toolchain;
     readonly exitCode: number | null;
   };
   readonly sha256?: string;

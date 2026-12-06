@@ -1,5 +1,5 @@
 import { armOrder, isCount, isText, isWorkDigest, kernelsFor, networkFor, phaseDigest, Proofs, summarize, validKernelImage } from "./derive.ts";
-import { validateRecord } from "./record.ts";
+import { isToolchain, validateRecord } from "./record.ts";
 import type {
   Benchmark, BenchmarkRecord, Fabric, FleetJob, Job, JobEvent, JobResult, JobRun, Measure, NonEmpty, PhaseRun, Provider, Run,
 } from "./types.ts";
@@ -17,11 +17,12 @@ function finalDigest(output: string): string {
 
 function proveJob(measured: Pick<JobRun, "provider" | "backend" | "ms" | "bootMs" | "execMs">,
   result: JobResult, expected?: string): JobRun {
-  const { backend, imageSha256, exitCode, stdout, stderr } = result;
-  if (!isText(backend) || !validKernelImage(backend, imageSha256) || (exitCode !== null && !Number.isInteger(exitCode))) {
+  const { backend, imageSha256, toolchain, exitCode, stdout, stderr } = result;
+  if (!isText(backend) || !validKernelImage(backend, imageSha256) || (exitCode !== null && !Number.isInteger(exitCode)) ||
+      (backend === "process" ? !isToolchain(toolchain) : toolchain !== undefined)) {
     return { ...measured, error: "Provider returned an invalid job receipt" };
   }
-  const receipt = { backend, ...(imageSha256 !== undefined && { imageSha256 }), exitCode };
+  const receipt = { backend, ...(imageSha256 !== undefined && { imageSha256 }), ...(toolchain !== undefined && { toolchain }), exitCode };
   if (backend !== measured.backend) return { ...measured, receipt, error: `Requested ${measured.backend}, ran ${backend}` };
   if (exitCode !== 0) {
     const diagnostic = stderr.trim().slice(-2000);

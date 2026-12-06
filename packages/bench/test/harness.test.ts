@@ -189,16 +189,29 @@ test("batch proof is indexed by input order and retains each job receipt", async
   assert.equal(run.phases[0]?.jobs[0]?.receipt?.imageSha256, image);
 });
 
-test("native process receipts omit images while guest receipts still require them", async () => {
+test("native process receipts identify the toolchain while guest receipts require images", async () => {
+  const toolchain = { node: "24.23.0", tsc: "7.0.2" };
   const native = await runBenchmark({ ...bench, mode: "workspace", arms: ["process"] }, {
     async listProviders() { return [{ ...provider, backends: ["process"] }]; },
-    async runJob() { return { backend: "process", exitCode: 0, stdout: digest + "\n", stderr: "" }; },
+    async runJob() { return { backend: "process", toolchain, exitCode: 0, stdout: digest + "\n", stderr: "" }; },
   }, 1);
   assert.deepEqual(native.kernels, []);
   assert.equal(native.runs[0]?.status, "passed");
   const run = native.runs[0];
   assert.ok(run?.status === "passed");
-  assert.deepEqual(run.phases[0]?.jobs[0]?.receipt, { backend: "process", exitCode: 0 });
+  assert.deepEqual(run.phases[0]?.jobs[0]?.receipt, { backend: "process", toolchain, exitCode: 0 });
+  const phase = run.phases[0]!;
+  const attempt = phase.jobs[0]!;
+  const withReceipt = (value: unknown) => ({
+    ...native, runs: [{ ...run, phases: [{ ...phase, jobs: [{ ...attempt, receipt: value }] }] }],
+  });
+  assert.match(validateRecord(withReceipt({ backend: "process", exitCode: 0, toolchain: { node: toolchain.node } })).join("\n"), /toolchain/);
+  assert.deepEqual(validateRecord(withReceipt({ backend: "process", exitCode: 0 })), []);
+  const unversioned = await runBenchmark({ ...bench, mode: "workspace", arms: ["process"] }, {
+    async listProviders() { return [{ ...provider, backends: ["process"] }]; },
+    async runJob() { return { backend: "process", exitCode: 0, stdout: digest + "\n", stderr: "" }; },
+  }, 1);
+  assert.equal(unversioned.runs[0]?.status, "failed");
   const guest = await runBenchmark(bench, {
     ...adapter,
     async runJob(job) { return { backend: job.backend, exitCode: 0, stdout: digest + "\n", stderr: "" }; },
