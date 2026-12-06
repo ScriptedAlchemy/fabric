@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
-import { isIPv4 } from "node:net";
+import { connect, isIPv4 } from "node:net";
+import type { Server } from "node:net";
 import { availableParallelism, hostname, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -237,8 +238,7 @@ async function launch({ command, args, home }: Launch) {
       if (!response.destroyed) membershipResponse(response, error instanceof MembershipError ? error.status : 500, {});
     }
   });
-  control.listen(localPath);
-  await once(control, "listening");
+  await listenControl(control, localPath);
 
   let server: Awaited<ReturnType<typeof createWorkspaceServer>> | undefined;
   let stopAnnouncing: (() => void) | undefined;
@@ -327,10 +327,15 @@ async function launch({ command, args, home }: Launch) {
       tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
     });
     if (stop.signal.aborted) return 0;
-    server.listen(port, host);
-    await once(server, "listening");
+    // Members pin the seed's address, so a provider asked for any port keeps the one it had across restarts.
+    const portPath = join(home, "port");
+    const remembered = port === 0 ? await rememberedPort(portPath) : undefined;
+    await listenTcp(server, host, remembered ?? port, remembered !== undefined);
     const bound = server.address();
     if (!bound || typeof bound === "string") throw new Error("The provider needs a TCP address");
+    if (port === 0 && bound.port !== remembered) {
+      await privateWrite(portPath, `${bound.port}\n`);
+    }
     address = { id, url: membershipOrigin(`https://${advertise}:${bound.port}`) };
     const locate = locator(advertise);
     if (!values["no-announce"]) {
@@ -451,3 +456,47 @@ export async function membershipCommand(command: string, args: string[]) {
   return 0;
 }
 
+/**
+ * Listens on the provider's control socket. A provider that crashed leaves its socket file behind;
+ * when nothing answers on it, it is removed so a restart can listen. A live provider is never displaced.
+ */
+export async function listenControl(server: Server, path: string): Promise<void> {
+  const listen = async () => {
+    server.listen(path);
+    await once(server, "listening");
+  };
+  try {
+    await listen();
+  } catch (error) {
+    if (!(error instanceof Error) || Reflect.get(error, "code") !== "EADDRINUSE") throw error;
+    const answered = await new Promise<boolean>(settle => {
+      const probe = connect(path, () => { probe.destroy(); settle(true); });
+      probe.once("error", () => settle(false));
+    });
+    if (answered) throw new Error(`Another Fabric provider is running with this FABRIC_HOME (${path} answers)`);
+    await unlink(path);
+    await listen();
+  }
+}
+
+async function rememberedPort(path: string): Promise<number | undefined> {
+  try {
+    const text = (await privateRead(path)).toString("utf8").trim();
+    const port = /^\d{1,5}$/.test(text) ? Number(text) : 0;
+    return port > 0 && port <= 65535 ? port : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Listens on host:port. With fallback, a port another process now holds gives way to a fresh one. */
+export async function listenTcp(server: Server, host: string, port: number, fallback: boolean): Promise<void> {
+  try {
+    server.listen(port, host);
+    await once(server, "listening");
+  } catch (error) {
+    if (!fallback || !(error instanceof Error) || Reflect.get(error, "code") !== "EADDRINUSE") throw error;
+    server.listen(0, host);
+    await once(server, "listening");
+  }
+}

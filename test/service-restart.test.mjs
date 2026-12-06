@@ -41,6 +41,11 @@ function start(args, env) {
   })();
   return {
     ready,
+    async crash() {
+      stopped = true;
+      child.kill("SIGKILL");
+      await exited;
+    },
     async stop() {
       if (stopped) return;
       stopped = true;
@@ -52,7 +57,7 @@ function start(args, env) {
   };
 }
 
-test("a restarted join without the invite rejoins the same fabric", {
+test("a restarted join without the invite rejoins the same fabric, and a crashed seed returns on its address", {
   skip: !existsSync(manifest) && "the checkout is not built. Run npm run build.",
   timeout: 120_000,
 }, async t => {
@@ -78,7 +83,8 @@ test("a restarted join without the invite rejoins the same fabric", {
     paths,
     fabricHome: memberHome,
     cwd: root,
-    run: async () => ({ code: 0, stdout: "Linger=yes\n", stderr: "" }),
+    run: async (file, args) => ({ code: 0, stdout: args.includes("--property=LoadState") ? "loaded\n" : "Linger=yes\n", stderr: "" }),
+    missingGroups: async () => [],
   });
   const recorded = await readServiceRecord(paths.recordPath);
   assert.equal(recorded.home, memberHome);
@@ -107,4 +113,14 @@ test("a restarted join without the invite rejoins the same fabric", {
   const again = await run(process.execPath, [bin, "ls"], { env: seedEnv, encoding: "utf8", timeout: 15_000 });
   assert.match(again.stdout, /^member {2}ready {2}/m);
   assert.match(again.stdout, new RegExp(joined.id));
+
+  // A crashed seed leaves its control socket behind and comes back on the address members pinned.
+  const seedAt = (await seed.ready).url;
+  await seed.crash();
+  assert.equal(existsSync(join(seedHome, "control.sock")), true);
+  const restartedSeed = start(["up", "--fabric-name", "service", "--name", "seed", "--listen", "127.0.0.1:0", "--no-announce"], seedEnv);
+  running.push(restartedSeed);
+  assert.equal((await restartedSeed.ready).url, seedAt);
+  const afterCrash = await run(process.execPath, [bin, "ls"], { env: seedEnv, encoding: "utf8", timeout: 15_000 });
+  assert.match(afterCrash.stdout, /^member {2}ready {2}/m);
 });

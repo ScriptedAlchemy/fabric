@@ -65,7 +65,39 @@ export type ServiceDeps = {
   execPath?: string;
   cli?: string;
   cwd?: string;
+  /** Names of groups this user has that the running service lacks. */
+  missingGroups?: () => Promise<string[]>;
 };
+
+/** Groups this user has, by name, that a process's /proc status does not carry. */
+export function groupsMissingFrom(procStatus: string, mine: readonly number[], groupFile: string): string[] {
+  const line = procStatus.split("\n").find(entry => entry.startsWith("Groups:"));
+  if (!line) return [];
+  const theirs = new Set(line.slice("Groups:".length).trim().split(/\s+/).filter(Boolean).map(Number));
+  const names = new Map(groupFile.split("\n").map(entry => entry.split(":")).filter(fields => fields.length >= 3)
+    .map(fields => [Number(fields[2]), fields[0]!] as const));
+  return [...new Set(mine)].filter(gid => !theirs.has(gid)).map(gid => names.get(gid) ?? String(gid));
+}
+
+async function serviceMissingGroups(run: CommandRunner): Promise<string[]> {
+  const shown = await run("systemctl", ["--user", "show", "fabric.service", "--property=MainPID", "--value"]);
+  const pid = Number(shown.stdout.trim());
+  if (shown.code !== 0 || !Number.isInteger(pid) || pid <= 0) return [];
+  try {
+    return groupsMissingFrom(await readFile(`/proc/${pid}/status`, "utf8"), process.getgroups?.() ?? [],
+      await readFile("/etc/group", "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+function groupWarning(missing: readonly string[], uid: number): string | undefined {
+  if (missing.length === 0) return undefined;
+  const which = missing.join(", ");
+  const kvm = missing.includes("kvm") ? " Without kvm, guests run in Wasm instead of the native VM." : "";
+  return `The service lacks your group membership in ${which}: systemd --user started before you joined, and services inherit its groups.${kvm} ` +
+    `Restart the user manager with sudo systemctl restart user@${uid}.service (this stops your other user services), or reboot.`;
+}
 
 export function serviceLayout(input: {
   platform?: NodeJS.Platform;
@@ -182,13 +214,24 @@ export function providerArgs(record: Pick<ServiceRecord, "command" | "args">, me
   return args;
 }
 
+// systemd expands % specifiers in every setting and $ variables in ExecStart.
 function systemdArg(value: string): string {
-  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`;
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/%/g, "%%")}"`;
+}
+
+function execArg(value: string): string {
+  return systemdArg(value).replace(/\$/g, "$$$$");
+}
+
+// WorkingDirectory takes a bare absolute path: systemd does not unquote it.
+function workingDirectory(path: string): string {
+  if (!path.startsWith("/") || /[\n\r]/.test(path)) throw new Error("The service working directory must be an absolute path without newlines.");
+  return path.replace(/%/g, "%%");
 }
 
 function logAssignment(path: string): string {
   if (/[\n\r"]/.test(path)) throw new Error("The service log path cannot contain quotes or newlines.");
-  return path;
+  return path.replace(/%/g, "%%");
 }
 
 export function systemdUnit(record: ServiceRecord, recordPath: string): string {
@@ -200,8 +243,8 @@ Description=Fabric provider
 [Service]
 Type=simple
 Environment=${systemdArg(`FABRIC_HOME=${record.home}`)}
-WorkingDirectory=${systemdArg(record.cwd)}
-ExecStart=${argv.map(systemdArg).join(" ")}
+WorkingDirectory=${workingDirectory(record.cwd)}
+ExecStart=${argv.map(execArg).join(" ")}
 Restart=on-failure
 RestartSec=5
 StandardOutput=append:${log}
@@ -275,6 +318,14 @@ async function must(run: CommandRunner, file: string, args: readonly string[]) {
   }
 }
 
+// systemctl enable --now succeeds for a unit systemd refused to parse, so confirm it loaded.
+async function mustLoad(run: CommandRunner) {
+  const shown = await run("systemctl", ["--user", "show", "fabric.service", "--property=LoadState", "--value"]);
+  if (shown.code === 0 && shown.stdout.trim() === "loaded") return;
+  const status = await run("systemctl", ["--user", "--no-pager", "status", "fabric.service"]);
+  throw new Error(`systemd did not load fabric.service.\n${`${status.stdout}${status.stderr}`.trim()}`);
+}
+
 async function writeText(path: string, data: string, mode: number) {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, data, { mode });
@@ -346,7 +397,10 @@ export async function installService(args: readonly string[], deps: ServiceDeps 
     await must(run, "systemctl", ["--user", "daemon-reload"]);
     await must(run, "systemctl", ["--user", "enable", "--now", "fabric.service"]);
     if (replacing) await must(run, "systemctl", ["--user", "restart", "fabric.service"]);
-    return installedMessage(layout, record, await lingerState(run, layout.uid));
+    await mustLoad(run);
+    const warning = groupWarning(await (deps.missingGroups ?? (() => serviceMissingGroups(run)))(), layout.uid);
+    const message = installedMessage(layout, record, await lingerState(run, layout.uid));
+    return warning ? `${message}\n${warning}` : message;
   }
   await writeText(layout.plistPath, launchdPlist(record, layout.recordPath), 0o644);
   await run("launchctl", ["bootout", `gui/${layout.uid}`, layout.plistPath]);
@@ -372,7 +426,11 @@ export async function serviceStatus(deps: ServiceDeps = {}): Promise<CommandResu
   const layout = layoutOf(deps);
   await readServiceRecord(layout.recordPath);
   const run = runnerOf(deps);
-  if (layout.platform === "linux") return run("systemctl", ["--user", "--no-pager", "status", "fabric.service"]);
+  if (layout.platform === "linux") {
+    const status = await run("systemctl", ["--user", "--no-pager", "status", "fabric.service"]);
+    const warning = groupWarning(await (deps.missingGroups ?? (() => serviceMissingGroups(run)))(), layout.uid);
+    return warning ? { ...status, stdout: `${status.stdout}${status.stdout.endsWith("\n") || !status.stdout ? "" : "\n"}${warning}\n` } : status;
+  }
   return run("launchctl", ["print", `gui/${layout.uid}/fabric`]);
 }
 

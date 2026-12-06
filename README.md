@@ -269,7 +269,9 @@ fabric service uninstall
 
 On Linux the unit is `~/.config/systemd/user/fabric.service`, enabled with `systemctl --user enable --now`. If linger is off, the install output tells you to run `loginctl enable-linger` so the service keeps running after logout. On macOS the agent is `~/Library/LaunchAgents/fabric.plist`, with `RunAtLoad` and `KeepAlive`, loaded with `launchctl bootstrap gui/$UID`.
 
-An invite works once. After the first join saves membership, the service starts again without `--invite-file` and reuses that `FABRIC_HOME`. [Enrollment and restarts](demos/fabric/MEMBERSHIP.md#restart-and-routed-seeds)
+An invite works once. After the first join saves membership, the service starts again without `--invite-file` and reuses that `FABRIC_HOME`. A provider asked for any port, which is the default, keeps the port it first bound across restarts, so members still reach a restarted seed at the address they saved. A provider that crashed leaves its control socket behind; the next start removes it when nothing answers on it. [Enrollment and restarts](demos/fabric/MEMBERSHIP.md#restart-and-routed-seeds)
+
+A service inherits its groups from `systemd --user`, which started at your first login. If you were added to `kvm` after that, the service cannot open `/dev/kvm` and guests fall back to Wasm. `fabric service install` and `fabric service status` say so; restart the user manager (`sudo systemctl restart user@$UID.service`) or reboot.
 
 ### Native Linux images and jobs
 
