@@ -31,7 +31,7 @@
   "devDependencies": {
     "@module-federation/enhanced": "2.9.7",
     "@module-federation/rsbuild-plugin": "2.9.7",
-    "@rsbuild/core": "2.3.7",
+    "@rsbuild/core": "2.3.8",
     "@types/node": "24.19.2",
     "github-slugger": "2.0.0",
     "markdown-it": "15.0.3",
