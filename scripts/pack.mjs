@@ -101,6 +101,10 @@ export function packPackages(out, { buildDir = join(root, "dist") } = {}) {
           recursive: true,
           filter: path => relative(join(buildDir, "node"), path) !== "native",
         });
+        // The kernels' licences and source pointer travel with them.
+        for (const notice of ["LICENSE", "LICENSE-MIT", "THIRD-PARTY.md"]) {
+          cpSync(join(root, "third_party/unkernel", notice), join(stage, "remote/node", notice));
+        }
         // fabric open serves the browser page and web remote. Their kernels are the
         // Node remote's files byte for byte, so they ship once, in remote/node.
         const kernels = join(buildDir, "node");

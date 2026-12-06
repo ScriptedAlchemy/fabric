@@ -26,7 +26,8 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   const bin = cli.manifest.bin.fabric.replace(/^\.\//, "");
   assert.equal(bin, "dist/src/main.js");
   assert.ok(paths.has(bin));
-  for (const file of ["remote/package.json", "remote/node/mf-manifest.json", "remote/node/remoteEntry.js", "remote/node/unkernel.wasm"]) {
+  for (const file of ["remote/package.json", "remote/node/mf-manifest.json", "remote/node/remoteEntry.js", "remote/node/unkernel.wasm",
+    "remote/node/LICENSE", "remote/node/LICENSE-MIT", "remote/node/THIRD-PARTY.md"]) {
     assert.ok(paths.has(file), file);
   }
   assert.ok(![...paths].some(path => path.startsWith("remote/node/native/")), "the native helper is not shipped");

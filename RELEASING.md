@@ -63,7 +63,8 @@ npm publish --access public release/fabric-contract-0.0.0.tgz && \
 The script prints absolute paths. Open before anyone runs it:
 
 - Nobody has checked that the `@fabric` scope on npm belongs to this project.
-- The packages declare no licence. The kernels are Linux, which is GPL-2.0, so the release needs a licence field and a way to get the kernel source.
 - `0.0.0` would become `latest`. Choose a version and tag first.
 - The tarballs are not signed and no registry provenance is attached.
 - Only `arm64` hosts have run the tarballs.
+
+Licensing: the owner accepted the current licensing on 2026-12-06. The `@fabric/cli` tarball ships the unkernel kernels, which are GPL-2.0 (Linux, BusyBox) under unkernel's own notices: `remote/node/LICENSE`, `remote/node/LICENSE-MIT` and `remote/node/THIRD-PARTY.md`, copied from `third_party/unkernel`, sit beside the kernels and say where their source is.
