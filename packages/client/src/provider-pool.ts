@@ -1,6 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { parseJob } from "@fabric/contract";
 import type { GuestJob, JobEvent, JobOutcome, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
+import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
+import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
 import type { membershipClient } from "./discovery-enrollment.ts";
 import type { ProviderRegistry } from "./discovery-registry.ts";
 import { runEnrolledGuest } from "./enrolled-guest.ts";
@@ -77,6 +79,14 @@ export class EnrolledProviderPool {
   constructor(registry: ProviderRegistry, client: ReturnType<typeof membershipClient>) {
     this.registry = registry;
     this.#client = client;
+  }
+
+  async sampleHost(id: ProviderId) {
+    const target = this.registry.target(id);
+    if (!target) throw new Error(`Provider ${id} is no longer ready`);
+    const grant = await this.#client.grant(id, "discovery");
+    const response = await pinnedRequest(target, "/v1/membership/host", { headers: { authorization: `Bearer ${grant}` } });
+    return membershipReply(response, membershipWire.hostSample, membershipBodyLimit);
   }
 
   async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, onEvent }: ScheduleOptions = {}): Promise<ScheduledJob[]> {

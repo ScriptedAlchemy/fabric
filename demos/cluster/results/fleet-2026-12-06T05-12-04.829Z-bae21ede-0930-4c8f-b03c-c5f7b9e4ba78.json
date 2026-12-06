@@ -1,0 +1,2057 @@
+{
+  "schema": 2,
+  "mode": "fleet",
+  "startedAt": "2026-12-06T05:12:04.829Z",
+  "scope": "24 independent digest-checked Wasm jobs per arm over HTTPS across 2 providers on 1 host, one guest and one kernel per job.",
+  "method": [
+    "fabric bench fleet --local-providers 2 --rounds 3",
+    "one pins every job to fleet-1; all queues the same jobs on the benchmark's enrolled providers. Makespan includes placement, admission, boot, execution and teardown.",
+    "Jobs 1–24 alternate one and two requested vCPUs and cycle through 1, 8 and 24 MiB of zero bytes with a unique job header. Each guest requests 256 MiB RAM.",
+    "/bin/sh -ec (arguments are the job number and MiB):\nsum=$({ printf 'fabric fleet job %s\\n' \"$1\"; dd if=/dev/zero bs=1M count=\"$2\" 2>/dev/null; } | sha256sum)\nprintf '%s\\n' \"${sum%% *}\"",
+    "Each digest is compared to a host-computed expected SHA-256. Job digests are combined in submission order and checked across every arm and round.",
+    "Arm order: one, all, all, one, one, all"
+  ],
+  "doesNotShow": [
+    "Jobs that share files or memory.",
+    "Long-running jobs.",
+    "Effects of provider loss.",
+    "Native VM performance."
+  ],
+  "network": "local-socket",
+  "providers": [
+    {
+      "name": "fleet-1",
+      "identity": {
+        "platform": "darwin",
+        "architecture": "arm64",
+        "hardwareModel": "Mac13,2 (Apple M1 Ultra)",
+        "cores": 20,
+        "id": "05b5c96c1afce21e5fc6405e8dd208ee26c5fb61ca474fddd6cdf8526270b457"
+      },
+      "load": {
+        "loadAverage": [
+          16.51953125,
+          20.1767578125,
+          18.28369140625
+        ]
+      },
+      "backends": [
+        "wasm"
+      ]
+    },
+    {
+      "name": "fleet-2",
+      "identity": {
+        "platform": "darwin",
+        "architecture": "arm64",
+        "hardwareModel": "Mac13,2 (Apple M1 Ultra)",
+        "cores": 20,
+        "id": "05b5c96c1afce21e5fc6405e8dd208ee26c5fb61ca474fddd6cdf8526270b457"
+      },
+      "load": {
+        "loadAverage": [
+          16.51953125,
+          20.1767578125,
+          18.28369140625
+        ]
+      },
+      "backends": [
+        "wasm"
+      ]
+    }
+  ],
+  "kernels": [
+    "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324"
+  ],
+  "rounds": 3,
+  "arms": [
+    "one",
+    "all"
+  ],
+  "runs": [
+    {
+      "round": 1,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 9488.895583000001,
+          "jobs": [
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 249.35845800000016,
+              "bootMs": 60,
+              "execMs": 30,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 343.5321250000002,
+              "bootMs": 36,
+              "execMs": 157,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 592.0151249999999,
+              "bootMs": 35,
+              "execMs": 432,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 207.38366700000006,
+              "bootMs": 34,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 313.3070829999997,
+              "bootMs": 36,
+              "execMs": 152,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 604.6721249999996,
+              "bootMs": 35,
+              "execMs": 424,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 187.16758299999947,
+              "bootMs": 35,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 374.33408299999974,
+              "bootMs": 59,
+              "execMs": 160,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 588.0596669999995,
+              "bootMs": 36,
+              "execMs": 427,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 329.05075000000033,
+              "bootMs": 36,
+              "execMs": 41,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 314.26687500000025,
+              "bootMs": 36,
+              "execMs": 153,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 601.8833750000003,
+              "bootMs": 35,
+              "execMs": 423,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 187.58679200000006,
+              "bootMs": 35,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 329.41604199999983,
+              "bootMs": 36,
+              "execMs": 150,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 587.4849169999989,
+              "bootMs": 35,
+              "execMs": 429,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 209.32350000000042,
+              "bootMs": 36,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 312.20937500000036,
+              "bootMs": 35,
+              "execMs": 152,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 598.8362909999996,
+              "bootMs": 34,
+              "execMs": 420,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 185.67333400000098,
+              "bootMs": 34,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 326.1496669999997,
+              "bootMs": 34,
+              "execMs": 149,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 585.8310000000001,
+              "bootMs": 33,
+              "execMs": 428,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 204.437582999999,
+              "bootMs": 34,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 311.0353749999995,
+              "bootMs": 35,
+              "execMs": 151,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 651.029708,
+              "bootMs": 34,
+              "execMs": 471,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 6859.662208,
+          "jobs": [
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 264.0288330000003,
+              "bootMs": 63,
+              "execMs": 31,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 335.1088749999999,
+              "bootMs": 35,
+              "execMs": 153,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 601.909834,
+              "bootMs": 36,
+              "execMs": 431,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 208.82574999999997,
+              "bootMs": 35,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 312.7078330000004,
+              "bootMs": 36,
+              "execMs": 153,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 617.3644160000003,
+              "bootMs": 36,
+              "execMs": 427,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 188.31333300000006,
+              "bootMs": 35,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 331.0152500000004,
+              "bootMs": 35,
+              "execMs": 152,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 591.9835000000003,
+              "bootMs": 35,
+              "execMs": 434,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 217.90966600000138,
+              "bootMs": 36,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 321.04683300000033,
+              "bootMs": 35,
+              "execMs": 153,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 604.7009999999991,
+              "bootMs": 37,
+              "execMs": 425,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 195.0682080000006,
+              "bootMs": 35,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 341.41020799999933,
+              "bootMs": 36,
+              "execMs": 153,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 864.1190829999996,
+              "bootMs": 35,
+              "execMs": 635,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 212.18545799999993,
+              "bootMs": 37,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 510.7854159999988,
+              "bootMs": 36,
+              "execMs": 333,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 1611.258167,
+              "bootMs": 66,
+              "execMs": 1153,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 347.32024999999885,
+              "bootMs": 43,
+              "execMs": 98,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 1059.3145830000012,
+              "bootMs": 55,
+              "execMs": 478,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 893.901167,
+              "bootMs": 45,
+              "execMs": 656,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 435.43545900000026,
+              "bootMs": 68,
+              "execMs": 54,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 348.02837499999805,
+              "bootMs": 39,
+              "execMs": 173,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 867.2403750000012,
+              "bootMs": 39,
+              "execMs": 563,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 4983.639166000001,
+          "jobs": [
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 211.0799999999981,
+              "bootMs": 40,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 346.60299999999916,
+              "bootMs": 38,
+              "execMs": 155,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 612.2466249999998,
+              "bootMs": 36,
+              "execMs": 439,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 215.40550000000076,
+              "bootMs": 36,
+              "execMs": 30,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 320.76554199999737,
+              "bootMs": 36,
+              "execMs": 154,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 621.1862909999982,
+              "bootMs": 36,
+              "execMs": 431,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 191.51437499999884,
+              "bootMs": 38,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 334.8187080000025,
+              "bootMs": 35,
+              "execMs": 154,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 596.4882080000025,
+              "bootMs": 36,
+              "execMs": 435,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 217.90074999999706,
+              "bootMs": 36,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 323.99908399999913,
+              "bootMs": 36,
+              "execMs": 155,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 618.2256669999988,
+              "bootMs": 36,
+              "execMs": 429,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 186.5535000000018,
+              "bootMs": 34,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 335.9994579999984,
+              "bootMs": 35,
+              "execMs": 152,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 588.3979160000017,
+              "bootMs": 35,
+              "execMs": 429,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 214.4533330000013,
+              "bootMs": 36,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 318.31404199999815,
+              "bootMs": 36,
+              "execMs": 153,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 610.6075000000019,
+              "bootMs": 36,
+              "execMs": 426,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 187.12666700000045,
+              "bootMs": 35,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 331.9916250000024,
+              "bootMs": 35,
+              "execMs": 154,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 588.2191249999996,
+              "bootMs": 35,
+              "execMs": 431,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 213.63045799999963,
+              "bootMs": 35,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 316.9651249999988,
+              "bootMs": 35,
+              "execMs": 154,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 602.7132090000014,
+              "bootMs": 35,
+              "execMs": 425,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 12292.313832999997,
+          "jobs": [
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 187.6420419999995,
+              "bootMs": 35,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 332.523333000001,
+              "bootMs": 35,
+              "execMs": 153,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 590.9498750000021,
+              "bootMs": 35,
+              "execMs": 432,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 206.79979100000128,
+              "bootMs": 34,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 312.0079579999983,
+              "bootMs": 35,
+              "execMs": 153,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 604.8765000000021,
+              "bootMs": 34,
+              "execMs": 425,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 190.76504199999908,
+              "bootMs": 37,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 334.8787080000002,
+              "bootMs": 36,
+              "execMs": 153,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 749.0890419999996,
+              "bootMs": 36,
+              "execMs": 587,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 995.1244169999991,
+              "bootMs": 47,
+              "execMs": 99,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 666.1231659999976,
+              "bootMs": 60,
+              "execMs": 356,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 854.5020829999994,
+              "bootMs": 72,
+              "execMs": 469,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 191.30370799999946,
+              "bootMs": 37,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 337.1465840000019,
+              "bootMs": 35,
+              "execMs": 154,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 600.1596250000002,
+              "bootMs": 37,
+              "execMs": 439,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 212.77429100000154,
+              "bootMs": 36,
+              "execMs": 30,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 337.9777499999982,
+              "bootMs": 53,
+              "execMs": 155,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 1685.551875000001,
+              "bootMs": 35,
+              "execMs": 1503,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 219.8764999999985,
+              "bootMs": 48,
+              "execMs": 33,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 475.4563750000016,
+              "bootMs": 46,
+              "execMs": 252,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 607.1370420000021,
+              "bootMs": 40,
+              "execMs": 439,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 219.41754100000253,
+              "bootMs": 36,
+              "execMs": 30,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 338.6756669999959,
+              "bootMs": 41,
+              "execMs": 162,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 640.2612079999963,
+              "bootMs": 37,
+              "execMs": 447,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 9468.404292,
+          "jobs": [
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 197.16529199999786,
+              "bootMs": 37,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 336.4851250000065,
+              "bootMs": 35,
+              "execMs": 155,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 616.3755830000009,
+              "bootMs": 36,
+              "execMs": 455,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 217.87537500000326,
+              "bootMs": 37,
+              "execMs": 31,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 326.20379200000025,
+              "bootMs": 40,
+              "execMs": 157,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 683.0695839999971,
+              "bootMs": 56,
+              "execMs": 479,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 200.8908750000046,
+              "bootMs": 37,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 334.4140419999967,
+              "bootMs": 36,
+              "execMs": 152,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 671.9726660000015,
+              "bootMs": 36,
+              "execMs": 513,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 212.26183399999718,
+              "bootMs": 37,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 313.1142919999984,
+              "bootMs": 36,
+              "execMs": 154,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 613.1579999999958,
+              "bootMs": 37,
+              "execMs": 431,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 189.4207499999975,
+              "bootMs": 35,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 331.1542499999996,
+              "bootMs": 35,
+              "execMs": 153,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 594.6923330000063,
+              "bootMs": 35,
+              "execMs": 435,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 206.61837500000547,
+              "bootMs": 34,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 313.68304199999693,
+              "bootMs": 35,
+              "execMs": 153,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 604.9096659999996,
+              "bootMs": 35,
+              "execMs": 427,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 189.156332999999,
+              "bootMs": 36,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 329.57745799999975,
+              "bootMs": 35,
+              "execMs": 150,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 587.0437080000047,
+              "bootMs": 36,
+              "execMs": 428,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 204.5467079999944,
+              "bootMs": 34,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 311.2764590000006,
+              "bootMs": 35,
+              "execMs": 152,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 597.9730829999971,
+              "bootMs": 34,
+              "execMs": 421,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 4943.2232499999955,
+          "jobs": [
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 196.98983299999963,
+              "bootMs": 37,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 330.3534160000054,
+              "bootMs": 35,
+              "execMs": 152,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 595.2333750000034,
+              "bootMs": 35,
+              "execMs": 431,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 207.22779099999752,
+              "bootMs": 35,
+              "execMs": 27,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 314.1891670000041,
+              "bootMs": 36,
+              "execMs": 154,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 616.9755000000005,
+              "bootMs": 36,
+              "execMs": 429,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 190.02204200000415,
+              "bootMs": 36,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 333.24241600000096,
+              "bootMs": 37,
+              "execMs": 153,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 595.9057499999981,
+              "bootMs": 36,
+              "execMs": 429,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 210.77520899999945,
+              "bootMs": 37,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 312.84691600000224,
+              "bootMs": 36,
+              "execMs": 153,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 601.2224169999972,
+              "bootMs": 34,
+              "execMs": 423,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 197.99425000000338,
+              "bootMs": 34,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 335.67975000000297,
+              "bootMs": 36,
+              "execMs": 152,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 596.617250000003,
+              "bootMs": 37,
+              "execMs": 430,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 208.30975000000035,
+              "bootMs": 36,
+              "execMs": 29,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 310.22858299999643,
+              "bootMs": 35,
+              "execMs": 152,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 605.0615830000024,
+              "bootMs": 35,
+              "execMs": 429,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 193.2999589999963,
+              "bootMs": 35,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 337.32624999999825,
+              "bootMs": 36,
+              "execMs": 149,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "fleet-2",
+              "backend": "wasm",
+              "ms": 655.931958000001,
+              "bootMs": 35,
+              "execMs": 482,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 230.0823339999988,
+              "bootMs": 35,
+              "execMs": 40,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 309.0827500000014,
+              "bootMs": 35,
+              "execMs": 151,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "fleet-1",
+              "backend": "wasm",
+              "ms": 621.8580000000002,
+              "bootMs": 36,
+              "execMs": 443,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    }
+  ],
+  "summary": [
+    {
+      "arm": "one",
+      "work": "24 independent jobs",
+      "ms": {
+        "values": [
+          9488.895583000001,
+          12292.313832999997,
+          9468.404292
+        ],
+        "count": 3,
+        "medianMs": 9488.895583000001
+      }
+    },
+    {
+      "arm": "all",
+      "work": "24 independent jobs",
+      "ms": {
+        "values": [
+          6859.662208,
+          4983.639166000001,
+          4943.2232499999955
+        ],
+        "count": 3,
+        "medianMs": 4983.639166000001
+      }
+    }
+  ]
+}

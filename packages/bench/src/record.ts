@@ -22,12 +22,12 @@ function isProvider(value: unknown): value is Provider {
 }
 
 function isJobRun(value: unknown): value is JobRun {
-  if (!object(value) || !isText(value.provider) || !isText(value.backend) || !ms(value.ms) ||
+  if (!object(value) || !(isText(value.provider) || value.provider === null) || !isText(value.backend) || !ms(value.ms) ||
       !optional(value.bootMs, ms) || !optional(value.execMs, ms) || !optional(value.sha256, isWorkDigest) ||
       !optional(value.error, isText)) return false;
   const { receipt, error, sha256 } = value;
   if (receipt === undefined) return error !== undefined && sha256 === undefined;
-  if (!object(receipt) || !isText(receipt.backend) || !isSha256(receipt.imageSha256) ||
+  if (value.provider === null || !object(receipt) || !isText(receipt.backend) || !isSha256(receipt.imageSha256) ||
       (receipt.exitCode !== null && !Number.isInteger(receipt.exitCode))) return false;
   const succeeded = value.backend === receipt.backend && receipt.exitCode === 0 && sha256 !== undefined;
   return succeeded ? error === undefined : error !== undefined && sha256 === undefined;
@@ -78,7 +78,7 @@ function readRuns(value: unknown, problems: string[]): Run[] | undefined {
   return runs.length === value.length ? runs : undefined;
 }
 
-function checkProofs(runs: readonly Run[], providers: readonly Provider[], problems: string[]): void {
+function checkProofs(runs: readonly Run[], providers: readonly Provider[], fleet: boolean, problems: string[]): void {
   const proofs = new Proofs();
   for (const [i, run] of runs.entries()) {
     if (run.status === "skipped") continue;
@@ -91,6 +91,7 @@ function checkProofs(runs: readonly Run[], providers: readonly Provider[], probl
     for (const [j, phase] of run.phases.entries()) {
       const path = `runs[${i}].phases[${j}]`;
       for (const job of phase.jobs) {
+        if (fleet && job.provider === null) continue;
         if (!providers.some(provider => provider.name === job.provider && provider.backends.includes(job.backend))) {
           problems.push(`${path} names an unlisted provider or backend: ${job.provider}/${job.backend}`);
         }
@@ -130,7 +131,7 @@ export function validateRecord(record: unknown): string[] {
   if (!array(record.summary)) problems.push("summary must be an array");
   const runs = readRuns(record.runs, problems);
   if (runs) {
-    checkProofs(runs, providers, problems);
+    checkProofs(runs, providers, mode === "fleet", problems);
     if (words(arms) && isCount(rounds)) {
       if (runs.length !== rounds * arms.length || runs.some(({ round, arm }, index) => {
         const expectedRound = Math.floor(index / arms.length) + 1;

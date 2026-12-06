@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parseProviderCapabilities } from "@fabric/contract";
+import { sampleFleetHost } from "@fabric/bench/fleet";
 import { membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire } from "@fabric/contract/membership";
 import type { Enrollment, GrantScope, ProviderAddress } from "@fabric/contract/membership";
 import { httpRequest, membershipReply, MembershipHttpError } from "@fabric/contract/membership-tls";
@@ -176,6 +177,7 @@ async function launch({ command, args, home }: Launch) {
     }
     const membership = computeMembership({
       id, authority, ...(localScopes && { localScopes }), verify, address: () => address, capabilities: () => verifiedCapabilities,
+      hostSample: sampleFleetHost,
       offer: () => ({ provider: id, freeCores: server?.freeCores() ?? 0, freeSlots: server?.freeSlots() ?? 0,
         freeMemoryMiB: server?.freeSlots() ? maxMemoryMiB : 0, at: Date.now() }),
     });

@@ -38,6 +38,8 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
   const runs = [];
   const gate = new EventEmitter();
   const membership = computeMembership({ id, authority, localScopes, verify, address: () => address,
+    hostSample: async () => ({ identity: { id: hash, platform: process.platform, architecture: process.arch,
+      hardwareModel: "fixture", cores: 1 }, loadAverage: [0, 0, 0] }),
     offer: () => ({ provider: id, freeCores: 1, freeSlots: 1, freeMemoryMiB: 64, at: Date.now() }),
     capabilities: () => ({
       schema: 1, id, name, platform: process.platform, workspaces: Object.keys(workspaces),
@@ -282,6 +284,20 @@ test("membership documents reject duplicate keys, malformed bytes, unknown field
   assert.throws(() => membershipWire.address(Buffer.from([0xff])));
   assert.throws(() => membershipWire.inviteRequest(text({ scopes: ["guest-jobs", "admin"] })), /scope/);
   assert.throws(() => membershipWire.inviteRequest(text({ scopes: ["guest-jobs", "guest-jobs"] })), /scopes/);
+});
+
+test("a fleet host sample needs an audience-bound discovery grant and carries a distinct host identity field", async t => {
+  const { seed, reader, member } = await enrollment(t);
+  const beta = await member("beta", ["guest-jobs"]);
+  const grant = await reader.grant(seed.address.id, "discovery");
+  await outcome(await request(beta.peer.address, "/v1/membership/host", grant), 401);
+  const batch = pool(reader);
+  await batch.registry.refresh();
+  const seedHost = await batch.sampleHost(seed.address.id);
+  const betaHost = await batch.sampleHost(beta.key.id);
+  assert.notEqual(seed.address.id, beta.key.id);
+  assert.deepEqual(seedHost, betaHost);
+  assert.equal(seedHost.identity.id, "a".repeat(64));
 });
 
 const guest = (command = "fixture", provider, resources = {}) => ({ isolation: "guest", command,

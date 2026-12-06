@@ -17,6 +17,10 @@
       "types": "./dist/src/cli.d.ts",
       "import": "./src/cli.ts"
     },
+    "./fleet": {
+      "types": "./dist/src/fleet.d.ts",
+      "import": "./src/fleet.ts"
+    },
     "./mount": {
       "types": "./dist/src/mount-cli.d.ts",
       "import": "./src/mount-cli.ts"

@@ -194,8 +194,23 @@ function view(value: unknown) {
   return { capabilities: parsed.value, offer: capacity.value };
 }
 
+function hostSample(value: unknown) {
+  const { identity, loadAverage } = object(value, "identity", "loadAverage");
+  const { platform, architecture, hardwareModel, cores, id } = object(identity, "platform", "architecture", "hardwareModel", "cores", "id");
+  if (typeof hardwareModel !== "string" || !hardwareModel.trim() || hardwareModel.length > 512) return invalid("hardwareModel");
+  if (!Array.isArray(loadAverage) || loadAverage.length !== 3) return invalid("loadAverage");
+  function average(item: unknown) {
+    if (typeof item !== "number" || !Number.isFinite(item) || item < 0) return invalid("loadAverage");
+    return item;
+  }
+  return { identity: { platform: membershipName(platform), architecture: membershipName(architecture), hardwareModel,
+    cores: integer(cores, "cores", 1), id: digest(id) },
+  loadAverage: [average(loadAverage[0]), average(loadAverage[1]), average(loadAverage[2])] as const };
+}
+
 export const membershipWire = {
   view: membershipDecoder(view),
+  hostSample: membershipDecoder(hostSample),
   access: membershipDecoder(memberAccess),
   authority: membershipDecoder(authority),
   enrollment: membershipDecoder(enrollment),

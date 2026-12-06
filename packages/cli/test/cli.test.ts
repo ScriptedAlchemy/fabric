@@ -44,7 +44,7 @@ test("unsupported invocations fail before running a workload", () => {
     [["open", "--not-a-flag"], /Unknown option/],
     [["share"], /Usage: fabric share/],
     [["share", join(missing, "fixtures")], /membership authorizer/],
-    [["bench", "fleet"], /fabric bench local/],
+    [["bench", "fleet", "--local-providers", "1"], /integer from 2 to 24/],
     [["bench", "portable", "--rounds", "0"], /positive integer/],
     [["bench", "portable", "stray"], /Unexpected argument/],
     [["bench", "local", "--not-a-flag"], /Unknown option/],
