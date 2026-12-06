@@ -18,7 +18,8 @@
     "node": ">=24"
   },
   "dependencies": {
-    "@fabric/contract": "0.0.0"
+    "@fabric/contract": "0.0.0",
+    "@module-federation/runtime": "2.9.5"
   },
   "files": [
     "dist/src",

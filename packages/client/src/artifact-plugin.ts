@@ -1,4 +1,4 @@
-import type { ModuleFederationRuntimePlugin as RuntimePlugin } from "@module-federation/enhanced/runtime";
+import type { ModuleFederationRuntimePlugin as RuntimePlugin } from "@module-federation/runtime";
 import { isRecord } from "./wire.ts";
 
 export interface ArtifactPluginOptions {

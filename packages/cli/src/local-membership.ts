@@ -4,11 +4,10 @@ import { once } from "node:events";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { membershipProviderId } from "@fabric/contract/membership";
+import { mainModule as main } from "./build-dir.ts";
 
-const cli = fileURLToPath(new URL("../../../node_modules/.bin/fabric", import.meta.url));
 const execute = promisify(execFile);
 type Claims = Readonly<Record<string, string>>;
 
@@ -16,13 +15,13 @@ export function localMembership(root: string) {
   const providers = new Map<string, { child: ChildProcess; closed: Promise<unknown> }>();
   const home = (name: string) => join(root, `member-${name}`);
   const env = (name: string) => ({ ...process.env, FABRIC_HOME: home(name) });
-  const call = (name: string, ...args: string[]) => execute(cli, args, { env: env(name), timeout: 15_000 });
+  const call = (name: string, ...args: string[]) => execute(process.execPath, [main, ...args], { env: env(name), timeout: 15_000 });
   const shell = (name: string, args: string[] = [], options: SpawnOptions = {}) =>
-    spawn(cli, ["shell", ...args], { stdio: "pipe", ...options, env: env(name) });
+    spawn(process.execPath, [main, "shell", ...args], { stdio: "pipe", ...options, env: env(name) });
 
   async function start(name: string, args: string[], claims: Claims) {
     const mounts = Object.entries(claims).flatMap(([workspace, directory]) => ["--workspace", `${workspace}=${directory}`]);
-    const child = spawn(cli, [...args, "--name", name, "--listen", "127.0.0.1:0", "--no-announce", ...mounts], {
+    const child = spawn(process.execPath, [main, ...args, "--name", name, "--listen", "127.0.0.1:0", "--no-announce", ...mounts], {
       env: env(name), stdio: ["ignore", "pipe", "pipe"],
     });
     const closed = once(child, "close");

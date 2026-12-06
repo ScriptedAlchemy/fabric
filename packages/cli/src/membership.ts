@@ -5,7 +5,6 @@ import { createServer } from "node:http";
 import { isIPv4 } from "node:net";
 import { hostname, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parseProviderCapabilities } from "@fabric/contract";
 import { sampleFleetHost } from "@fabric/bench/fleet";
@@ -20,6 +19,7 @@ import { computeMembership, membershipResponse, requestDocument } from "@fabric/
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
+import { nodeBuildDir } from "./build-dir.ts";
 import { prepareWasm } from "./local.ts";
 
 export const membershipCommands = ["up", "invite", "join", "ls", "approve", "revoke"] as const;
@@ -146,7 +146,7 @@ async function launch({ command, args, home }: Launch) {
     else localScopes = await LocalMemberScopes.open(join(home, "local-scopes.json"));
     const [{ machine, kernel, cpus, wasmKernel }, manifest] = await Promise.all([
       prepareWasm(),
-      readFile(resolve(fileURLToPath(new URL("../../../", import.meta.url)), process.env.UNKERNEL_BUILD_DIR ?? "dist", "node/mf-manifest.json")),
+      readFile(join(nodeBuildDir, "mf-manifest.json")),
     ]);
     const artifactManifest = createHash("sha256").update(manifest).digest("hex");
     const maxMemoryMiB = 2048;

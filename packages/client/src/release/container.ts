@@ -1,7 +1,7 @@
 import { createRequire, isBuiltin } from "node:module";
 import { join } from "node:path";
 import { compileFunction } from "node:vm";
-import type { ModuleFederationRuntimePlugin } from "@module-federation/enhanced/runtime";
+import type { ModuleFederationRuntimePlugin } from "@module-federation/runtime";
 import type { Sha256 } from "@fabric/contract";
 import { stampPath } from "./bytes.ts";
 import { manifestPathFor, readReleaseFile, recheckExecutables } from "./cache.ts";

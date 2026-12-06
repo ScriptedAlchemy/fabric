@@ -2,7 +2,7 @@ import { sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { negotiateContract, parseCapabilityDescriptor, parseSha256, validateAgainstSchema } from "@fabric/contract";
 import type { JsonValue } from "@fabric/contract";
-import type { ModuleFederation, ModuleFederationRuntimePlugin } from "@module-federation/enhanced/runtime";
+import type { ModuleFederation, ModuleFederationRuntimePlugin } from "@module-federation/runtime";
 import { artifactPlugin } from "../artifact-plugin.ts";
 import type { ArtifactPluginOptions } from "../artifact-plugin.ts";
 import { field } from "../wire.ts";

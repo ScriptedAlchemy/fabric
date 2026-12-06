@@ -26,6 +26,24 @@ npm run serve:federation
 
 A Node host can load a manifest from disk or HTTP using [the consumer example](demos/consumer/node.mjs). A browser remote uses ES modules and requires cross-origin isolation for shared Wasm memory. The included server sets the required headers.
 
+## Install from package tarballs
+
+Nothing is published to a registry yet. In a checkout with the kernel built, pack the tarballs. The script builds, writes them to `release/`, installs and runs them in an empty directory and in a `node:24-bookworm` container, and prints the `npm publish` command without running it.
+
+```sh
+node scripts/release-pack.mjs
+```
+
+A machine with only Node.js 24 or newer can then install them and run a command in the Wasm guest:
+
+```sh
+npm install /path/to/release/*.tgz
+npx fabric doctor
+npx fabric run --preset portable -- uname -sm
+```
+
+The tarballs do not contain the native VM helper or its Linux image. `fabric doctor` says how to build them in a checkout. [What each tarball contains and why](RELEASING.md)
+
 ## Spread jobs across machines
 
 Start a fabric with `fabric up`. Enroll other providers with `fabric join`, then check their readiness with `fabric ls`. Submit one job with `fabric run --preset fleet -- COMMAND` or a file with `fabric batch FILE --deadline 30s`. Each job runs on one provider, and its receipt names the provider and backend.

@@ -12,6 +12,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | Public kernel builds name no lab flavour or patch, and no file under `scripts/` or `packages/` names a machine model. | `test/public-surface.test.mjs`. |
 | The client and guest have no runtime dependency on each other or the provider. The provider may import the guest. Federation exposes, scripts, demos, and tests can compose packages. | `test/package-direction.test.mjs`. |
 | Every package export runs from source, so a fresh clone can run `npm test` before building. | `test/package-exports.test.mjs`. |
+| A packed package runs from `node_modules` as JavaScript: no tarball ships `.ts` that Node would have to strip, and the packed `fabric` bin passes `doctor`. | `test/packed-cli.test.mjs` packs with `scripts/pack.mjs` after a build. |
 | Removed public names stay out of code and docs. Historical benchmark sections and specific guards are allowed. | `test/removed-names.test.mjs` checks the inventory in `test/removed-names.json`. |
 | Contract wire values are parsed, not cast. | packages/contract/test/boundary-call-sites.test.ts checks the contract package and its consumers. |
 | A workspace receipt must match the submitted process and workspace. A process stopped at its deadline is not a successful exit. Workspace output waits for HTTP backpressure. | `test/workspace-stream.test.mjs` checks receipt mismatches, a handled SIGTERM, blocked output, and cancellation. |

@@ -1,0 +1,68 @@
+# Releasing Fabric
+
+Nothing is published yet. `node scripts/release-pack.mjs` builds the checkout, packs the tarballs into `release/`, proves they install and run, and prints the command that would publish them. It never runs that command.
+
+## What a release contains
+
+Every workspace package is published. The root `unkernel-runner-lab` package stays private. All versions stay `0.0.0` until a release number is chosen.
+
+| Package | Published | Contents | Packed / unpacked |
+| --- | --- | --- | --- |
+| `@fabric/contract` | yes | Compiled wire types and parsers | 30 KiB / 153 KiB |
+| `@fabric/guest` | yes | Compiled guest runtime: native VM jobs, kernel info, assets | 25 KiB / 90 KiB |
+| `@fabric/client` | yes | Compiled provider clients, pools, batches and remote loading | 30 KiB / 113 KiB |
+| `@fabric/provider` | yes | Compiled job admission, workspace, filesystem and membership servers | 23 KiB / 92 KiB |
+| `@fabric/bench` | yes | Compiled benchmark harness | 23 KiB / 87 KiB |
+| `@fabric/cli` | yes | The `fabric` bin, and the Node remote with its Wasm kernels in `remote/node` | 14.2 MiB / 40.2 MiB |
+
+The sizes come from one build of this tree; the kernels set the CLI's size. `remote/node` holds `unkernel.wasm` (12.1 MB), `unkernel-memory64.wasm` (21.0 MB) and `unkernel-smp.wasm.gz` (4.2 MB) from `build/` (built by `scripts/build-kernel.sh`), and the federation chunks (4.8 MB). Installing the six tarballs installs 13 packages, about 80 MB in `node_modules`: the six, `unkernel`, four `@module-federation` runtime packages, `playwright` and `playwright-core`. The `unkernel` dependency carries its own stock kernel, which Fabric does not load.
+
+Reasons:
+
+- **Compiled JavaScript, not source.** Node strips TypeScript types only outside `node_modules`, so an installed package cannot run the `.ts` exports the checkout uses. `scripts/pack.mjs` stages each package from the `dist/src` that `npm run build` emits and rewrites its `exports` and `bin` to that JavaScript. The workspace `package.json` files keep their source exports and `"private": true`, so a fresh clone still tests from source and `npm publish` from a workspace directory refuses to run. `test/packed-cli.test.mjs` checks that no tarball ships `.ts` that Node would strip and that the packed `fabric` passes `doctor` from `node_modules`.
+- **`@fabric/bench` is published** because the CLI imports it for `fabric bench`; keeping it private would mean bundling it into the CLI.
+- **`@fabric/cli` carries the Node remote.** `fabric run` loads the guest through Module Federation from `remote/node` beside the bin. The remote is CommonJS, so `remote/package.json` marks it as such inside the ES module package. The browser remote and app (`dist/web`, `dist/client`) are not shipped: they would repeat the kernels and add about 15 MB packed, and only `fabric open` uses them.
+
+## What runs from an installed package
+
+Proven on every release pack: `fabric doctor` and `fabric run --preset portable -- COMMAND` (Wasm, emulated), on this host and in a clean `node:24-bookworm` container.
+
+Not shipped, and how to get it today:
+
+- **The native VM helper (`unkernel-vz`, macOS ARM64).** It is built per host and signed ad hoc with the virtualization entitlement, so it is not in any tarball. Build it in a checkout with `npm run build`.
+- **The reference Linux image for the native VM.** Build it in a checkout with `scripts/build-native-vm-image.sh arm64` (Docker, a few minutes). On Linux the hypervisor is the system QEMU with KVM.
+
+To use them from an installed CLI, set `UNKERNEL_BUILD_DIR` to the checkout's `dist` (macOS, for the helper) and `FABRIC_NATIVE_IMAGE_DIR` to its `build/native-vm/arm64`. `fabric doctor` prints exactly this when the native VM is unavailable. The macOS path was run once from an installed CLI (`fabric run --preset local -- uname -sm` reported `native-vm` via `vz`); the Linux path was not run from an installed package.
+
+Checkout-only: `fabric open` needs `--build-dir` pointing at a checkout's `dist`, and `fabric bench` reads and writes checkout paths.
+
+## Make the tarballs
+
+```sh
+npm ci --ignore-scripts
+scripts/build-kernel.sh
+node scripts/release-pack.mjs
+```
+
+The script lists each tarball's files and sizes, then in a fresh empty directory on this host and in `node:24-bookworm` (skipped with a message when Docker is not running) runs `npm install` of the tarballs, `npx fabric doctor` and `npx fabric run --preset portable -- uname -sm`, and checks for a ready Wasm kernel, a `Linux <machine>` line and a receipt. `npm install` fetches the third-party dependencies from the registry.
+
+## Publish
+
+Not authorised yet. The script ends by printing, in dependency order:
+
+```sh
+npm publish --access public release/fabric-contract-0.0.0.tgz && \
+  npm publish --access public release/fabric-guest-0.0.0.tgz && \
+  npm publish --access public release/fabric-client-0.0.0.tgz && \
+  npm publish --access public release/fabric-provider-0.0.0.tgz && \
+  npm publish --access public release/fabric-bench-0.0.0.tgz && \
+  npm publish --access public release/fabric-cli-0.0.0.tgz
+```
+
+The script prints absolute paths. Open before anyone runs it:
+
+- Nobody has checked that the `@fabric` scope on npm belongs to this project.
+- The packages declare no licence. The kernels are Linux, which is GPL-2.0, so the release needs a licence field and a way to get the kernel source.
+- `0.0.0` would become `latest`. Choose a version and tag first.
+- The tarballs are not signed and no registry provenance is attached.
+- Only `arm64` hosts have run the tarballs.

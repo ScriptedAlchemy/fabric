@@ -10,6 +10,7 @@ import { parseReceipt } from "@fabric/contract";
 import { FabricUnavailableError } from "@fabric/guest";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { fleetBenchCommand } from "./bench-fleet.ts";
+import { installed, location, nativeImageArch } from "./build-dir.ts";
 import { batchCommand, runFleet } from "./fleet.ts";
 import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
 import { membershipCommand, membershipCommands, membershipUsage } from "./membership.ts";
@@ -166,13 +167,23 @@ async function run(args: string[], signal: AbortSignal) {
 async function doctor() {
   const [native, wasm] = await Promise.allSettled([checkNative(), prepareWasm()]);
   if (native.status === "rejected") throw native.reason;
-  process.stdout.write(`Node.js ${process.version}\n`);
+  process.stdout.write(`Node.js ${process.version}\n${location}\n`);
   process.stdout.write(wasm.status === "fulfilled"
     ? `wasm (emulated) ready. Kernel SHA-256 ${wasm.value.wasmKernel}\n`
     : `wasm (emulated) unavailable. ${wasm.reason instanceof Error ? wasm.reason.message : String(wasm.reason)}\n`);
   process.stdout.write(native.value.available
     ? `native-vm (native) ready via ${native.value.hypervisor}. Image SHA-256 ${native.value.imageDigest}\n`
     : `native-vm (native) unavailable. ${native.value.reason}\n`);
+  if (installed && !native.value.available) {
+    const image = `build/native-vm/${nativeImageArch}`;
+    process.stdout.write(process.platform === "darwin"
+      ? "native-vm needs the unkernel-vz helper and a Linux image, which this package does not ship. " +
+        `Build both in a Fabric checkout with npm run build and scripts/build-native-vm-image.sh ${nativeImageArch}, ` +
+        `then set UNKERNEL_BUILD_DIR to the checkout's dist and FABRIC_NATIVE_IMAGE_DIR to its ${image}.\n`
+      : "native-vm needs a Linux image, which this package does not ship. " +
+        `Build it in a Fabric checkout with scripts/build-native-vm-image.sh ${nativeImageArch}, ` +
+        `then set FABRIC_NATIVE_IMAGE_DIR to the checkout's ${image}.\n`);
+  }
   return wasm.status === "fulfilled" ? 0 : 1;
 }
 

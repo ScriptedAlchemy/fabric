@@ -1,17 +1,15 @@
 import { createHash } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
-import { resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { loadNodeRemote } from "@fabric/client/node";
 import { probeNativeJob, runNativeJob } from "@fabric/guest";
 import { guestProbe, kernelCpuLimit, parseGuestProbe } from "@fabric/guest/kernel-info";
+import { installed, nativeImageDir as imageDir, nodeBuildDir } from "./build-dir.ts";
 
-const root = fileURLToPath(new URL("../../../", import.meta.url));
-const assetBase = pathToFileURL(resolve(root, process.env.UNKERNEL_BUILD_DIR ?? "dist", "node") + sep);
-const arch = process.arch === "x64" ? "x86_64" : process.arch;
-const imageDir = resolve(root, process.env.FABRIC_NATIVE_IMAGE_DIR ?? `build/native-vm/${arch}`);
+const assetBase = pathToFileURL(nodeBuildDir + sep);
 const resources = { cpus: availableParallelism(), memoryMiB: 2048 };
 const nativeOptions = { assetBase, imageDir };
 const [shell, [, probeScript]] = guestProbe;
@@ -46,7 +44,8 @@ export async function prepareWasm() {
     }
     return { machine, kernel, cpus: Math.min(resources.cpus, kernelCpuLimit(kernel) ?? 1), wasmKernel: digest(image) };
   } catch (error) {
-    throw new Error(`${error instanceof Error ? error.message : String(error)}. Build the checkout with npm run build.`, { cause: error });
+    const action = installed ? "Reinstall @fabric/cli, or set UNKERNEL_BUILD_DIR to a checkout's dist" : "Build the checkout with npm run build";
+    throw new Error(`${error instanceof Error ? error.message : String(error)}. ${action}.`, { cause: error });
   }
 }
 
