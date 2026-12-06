@@ -27,7 +27,12 @@ export function selectProviders<T extends Offer>(offers: readonly T[], options: 
   if (cpus !== undefined && !positive(cpus)) throw new RangeError("Allow at least one vCPU");
   if (memoryMiB !== undefined && (!positive(memoryMiB) || memoryMiB < 64)) throw new RangeError("Allow at least 64 MiB of guest RAM");
   const ordered = offers.filter(offer => offer?.advert?.api === 1 && positive(offer.advert.freeCores) &&
-    positive(offer.advert.maxGuestMemoryMiB) && offer.advert.maxGuestMemoryMiB >= (memoryMiB ?? 64))
+    positive(offer.advert.maxGuestMemoryMiB) && offer.advert.maxGuestMemoryMiB >= (memoryMiB ?? 64) &&
+    // Missing aggregate memory is an older provider. Admission still decides;
+    // a present value must fit this job's explicit or actual default RAM.
+    (offer.advert.freeMemoryMiB === undefined ||
+      (Number.isSafeInteger(offer.advert.freeMemoryMiB) &&
+        offer.advert.freeMemoryMiB >= (memoryMiB ?? Math.min(2048, offer.advert.maxGuestMemoryMiB)))))
     .map(offer => ({ ...offer, origin: httpOrigin(offer.origin) }))
     .filter(offer => offer.origin !== undefined).sort(byOrigin);
   const seen = new Set<string>();

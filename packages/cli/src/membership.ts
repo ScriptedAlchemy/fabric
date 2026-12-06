@@ -22,15 +22,16 @@ import { computeMembership, membershipResponse, requestDocument } from "@fabric/
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
 import { nativeVmUnsupported } from "@fabric/provider/provider-http";
+import { providerMemoryLimits } from "@fabric/provider/memory-budget";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { nodeBuildDir } from "./build-dir.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 
 export const membershipCommands = ["up", "invite", "join", "ls", "approve", "revoke"] as const;
-export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--no-announce]
+export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--memory-budget-mib N] [--no-announce]
   fabric invite --out FILE [--workspace-commands]
-  fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--no-announce]
+  fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--memory-budget-mib N] [--no-announce]
   fabric ls
   fabric approve PROVIDER_ID --workspace-commands
   fabric revoke PROVIDER_ID [--workspace-commands]`;
@@ -109,7 +110,10 @@ async function launch({ command, args, home }: Launch) {
   const { values } = parseArgs({ args, options: {
     "fabric-name": { type: "string" }, name: { type: "string" }, listen: { type: "string" },
     workspace: { type: "string", multiple: true }, "no-announce": { type: "boolean" }, "invite-file": { type: "string" },
+    "memory-budget-mib": { type: "string" },
   } });
+  const memoryLimits = providerMemoryLimits(values["memory-budget-mib"] === undefined ? {}
+    : { memoryBudgetMiB: Number(values["memory-budget-mib"]) });
   if ((command === "up" && values["invite-file"]) || (command === "join" && values["fabric-name"])) throw new Error("Use an invite to choose the fabric when joining");
   const { host, port, advertise } = listenAddress(values.listen ?? "0.0.0.0:0");
   const name = membershipName(values.name ?? hostname().split(".")[0]);
@@ -213,7 +217,7 @@ async function launch({ command, args, home }: Launch) {
       checkNative(),
     ]);
     const artifactManifest = createHash("sha256").update(manifest).digest("hex");
-    const maxMemoryMiB = 2048;
+    const { maxMemoryMiB } = memoryLimits;
     const maxSeconds = 3600;
     const capabilities = parseProviderCapabilities({
       schema: 1, id, name, platform: process.platform,
@@ -266,10 +270,10 @@ async function launch({ command, args, home }: Launch) {
       id, authority, ...(localScopes && { localScopes }), verify, address: () => address, capabilities: () => verifiedCapabilities,
       hostSample: sampleFleetHost,
       offer: () => ({ provider: id, freeCores: server?.freeCores() ?? 0, freeSlots: server?.freeSlots() ?? 0,
-        freeMemoryMiB: server?.freeSlots() ? maxMemoryMiB : 0, at: Date.now() }),
+        freeMemoryMiB: server?.freeMemoryMiB() ?? 0, at: Date.now() }),
     });
     server = await createWorkspaceServer({
-      membership, providerId: id, name, cpus, workspaces, maxMemoryMiB, maxSeconds, guestBackends, files, startGuest,
+      membership, providerId: id, name, cpus, workspaces, ...memoryLimits, maxSeconds, guestBackends, files, startGuest,
       tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
     });
     if (stop.signal.aborted) return 0;

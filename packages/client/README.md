@@ -1,6 +1,14 @@
 # `@fabric/client`
 
-Provider connections, pools, batches, workspace and filesystem clients, and remote loading. The repository [README](../../README.md) covers the package as a whole. This file describes verified release loading.
+Provider connections, pools, batches, workspace and filesystem clients, and remote loading. The repository [README](../../README.md) covers the package as a whole.
+
+## Independent batches
+
+`runIndependent(providers, jobs, { signal })` checks supported job options before probing or dispatching. A completed batch returns one settled result per job in input order. It reserves each provider's advertised CPU capacity and slots while a job runs. When the provider advertises `freeMemoryMiB`, it also reserves the job's declared RAM, including the provider's default when `memoryMiB` is omitted. Older providers without this field retain their existing admission behavior.
+
+A provider can run out of capacity between its probe and the submission. The batch retries elsewhere only when `connect().run()` confirms a capacity refusal before acceptance. It retires that stale provider offer, so retries are bounded by the selected providers. A disconnected accepted run, an uncertain submission, or an unmarked error is returned as a failure without replaying the command. Providers discovered while other jobs run remain available for a refused job.
+
+The batch signal cancels discovery and active work. Each job can also supply its own signal; a queued job cancelled this way never starts. Cancellation of a running job still waits for that provider's run call to settle.
 
 ## Verified releases
 

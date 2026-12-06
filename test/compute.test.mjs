@@ -146,9 +146,11 @@ test("an execution provider authenticates and streams one job with its execution
   await assert.rejects(connect(url, { token: "x".repeat(32) }).run("hello"), { name: "Unauthorized", status: 401 });
   await assert.rejects(connect(url, { token }).run("hello", [], { cpus: 99 }), { name: "BadRequest", status: 400 });
   assert.deepEqual(await connect(url, { token }).capabilities(), { host: "test", limits: { maxCpus: 8, maxMemoryMiB: 2048,
-    concurrency: 1, maxSeconds: 3600, heartbeatMs: 20, hostCores: 8, kernelCpuLimit: 2 }, active: 0, freeCores: 2 });
+    concurrency: 1, maxSeconds: 3600, heartbeatMs: 20, hostCores: 8, kernelCpuLimit: 2, memoryBudgetMiB: 2048 },
+    active: 0, freeCores: 2, memoryBudgetMiB: 2048, reservedMemoryMiB: 0, freeMemoryMiB: 2048 });
   assert.deepEqual(await connect(url, { token }).advert(), { api: 1, host: "here", platform: process.platform, cores: 8,
-    maxGuestCpus: 2, freeCores: 2, maxGuestMemoryMiB: 2048, kernel, active: 0 });
+    maxGuestCpus: 2, freeCores: 2, maxGuestMemoryMiB: 2048, kernel, active: 0,
+    memoryBudgetMiB: 2048, reservedMemoryMiB: 0, freeMemoryMiB: 2048 });
   await assert.rejects(connect("http://127.0.0.1:9", { token }).run("x"), { name: "ProviderUnreachable" });
 });
 

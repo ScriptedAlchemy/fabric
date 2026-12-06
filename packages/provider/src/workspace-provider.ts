@@ -27,6 +27,9 @@ export type WorkspaceServerOptions = WorkspaceAccess & {
   tls?: TlsOptions;
   allowOrigins?: readonly string[];
   maxMemoryMiB?: number;
+  memoryBudgetMiB?: number;
+  memoryLimitMiB?: number;
+  memoryHeadroomMiB?: number;
   guestBackends?: ComputeServerOptions["guestBackends"];
   files?: ComputeServerOptions["files"];
 };
@@ -97,7 +100,8 @@ async function runInWorkspace(job: Pick<ComputeJob, "command"> & {
 }
 
 export async function createWorkspaceServer({ token, membership, startGuest, providerId, name = hostname(), workspaces, cpus = availableParallelism(),
-  concurrency = 1, maxSeconds = 3600, maxMemoryMiB = 2048, tls, allowOrigins, guestBackends, files }: WorkspaceServerOptions) {
+  concurrency = 1, maxSeconds = 3600, maxMemoryMiB = 2048, memoryBudgetMiB, memoryLimitMiB, memoryHeadroomMiB,
+  tls, allowOrigins, guestBackends, files }: WorkspaceServerOptions) {
   if (process.platform === "win32") throw new Error("Workspace members require POSIX process groups");
   if (![cpus, concurrency, maxSeconds].every(n => Number.isSafeInteger(n) && n > 0)) {
     throw new TypeError("cpus, concurrency and maxSeconds must be positive integers");
@@ -129,8 +133,11 @@ export async function createWorkspaceServer({ token, membership, startGuest, pro
 
   return createComputeServer({
     ...(membership ? { membership } : { token }), ...(files && { files }), tls, allowOrigins, host: { name, cores: cpus },
+    legacyIsolation: startGuest ? "guest" : "process",
     ...(guestBackends && { guestBackends }),
-    limits: { maxCpus: cpus, concurrency, maxSeconds, maxMemoryMiB },
+    limits: { maxCpus: cpus, concurrency, maxSeconds, maxMemoryMiB,
+      ...(memoryBudgetMiB !== undefined && { memoryBudgetMiB }), ...(memoryLimitMiB !== undefined && { memoryLimitMiB }),
+      ...(memoryHeadroomMiB !== undefined && { memoryHeadroomMiB }) },
     capabilities: async () => ({ backend: "workspace", host: name, workspaces: [...roots.keys()] }),
     startJob: startGuest ?? (async (job, { signal, onEvent }) => {
       if (job.user !== undefined) {

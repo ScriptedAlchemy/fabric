@@ -241,7 +241,9 @@ npm run fabric:serve -- serve --listen 127.0.0.1:7700 --token-file provider.toke
 FABRIC_PROVIDER=http://127.0.0.1:7700 FABRIC_TOKEN=$(cat provider.token) node demos/consumer/node.mjs
 ```
 
- To advertise a provider through Module Federation, see [provider discovery](demos/services/README.md#discover-a-provider).
+`--max-memory-mib` limits each guest, while `--memory-budget-mib` limits the sum of declared RAM reserved by active guests. The default aggregate budget leaves host headroom and honors Node's reported process memory limit. A cancelled guest retains its reservation until its worker stops. See [guest memory admission](demos/fabric/MEMBERSHIP.md#guest-memory-admission) for the policy and its limits.
+
+To advertise a provider through Module Federation, see [provider discovery](demos/services/README.md#discover-a-provider).
 
 ### Native Linux images and jobs
 

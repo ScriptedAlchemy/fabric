@@ -79,6 +79,10 @@ export interface SerializedError {
 export interface ProviderLimits {
   maxCpus: number;
   maxMemoryMiB: number;
+  /** Aggregate declared guest RAM; process jobs do not consume this budget. */
+  memoryBudgetMiB?: number;
+  memoryLimitMiB?: number;
+  memoryHeadroomMiB?: number;
   concurrency: number;
   maxSeconds: number;
   oneHostCpus?: number;
@@ -99,6 +103,7 @@ export interface LegacyCapabilities {
     hardwareModel?: string | undefined;
     cores: number;
     memoryMiB: number;
+    memoryLimitMiB?: number;
     sharedArrayBuffer: boolean;
     sharedMemory64LimitMiB: number;
   };
@@ -135,6 +140,8 @@ export type ComputeServerOptions = ComputeAccess & {
   workspaceStream?: WorkspaceStream;
   /** Guest backends this provider advertises. A job's result names the one that ran it; Wasm is the default. */
   guestBackends?: readonly GuestReceipt["backend"][];
+  /** The pre-contract run endpoint also supports a pure workspace-process adapter. */
+  legacyIsolation?: "guest" | "process";
   files?: { route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean> };
 }
 
@@ -260,7 +267,7 @@ export function nativeVmUnsupported(job: { readonly mounts?: readonly unknown[] 
 }
 
 export function createComputeServer({ token, membership, startJob, capabilities, limits, allowOrigins = [], tls, log = () => {},
-  host = {}, origin, workspaceStream, guestBackends, files }: ComputeServerOptions) {
+  host = {}, origin, workspaceStream, guestBackends, files, legacyIsolation = "guest" }: ComputeServerOptions) {
   if (membership ? !tls || token !== undefined : typeof token !== "string" || token.length < 16) {
     throw new TypeError("An enrolled provider needs TLS. A legacy provider needs a bearer token of at least 16 characters");
   }
@@ -274,8 +281,17 @@ export function createComputeServer({ token, membership, startJob, capabilities,
     origin = url.origin;
   }
   const guestBackend = guestBackends?.find(backend => backend.kind === "wasm") ?? guestBackends?.[0];
-  const active = new Map<string, { cpus: number; controller: AbortController; member?: ProviderId; cancelProof?: Buffer; scope: JobScope }>();
+  const active = new Map<string, { cpus: number; memoryMiB: number; controller: AbortController; member?: ProviderId; cancelProof?: Buffer; scope: JobScope }>();
   const config = { maxCpus: 4, maxMemoryMiB: 2048, concurrency: 1, maxSeconds: 3600, ...limits };
+  // Embedded callers have no OS probe. Keep their existing concurrency
+  // allowance finite; provider startup supplies a host-derived budget.
+  config.memoryBudgetMiB ??= config.maxMemoryMiB * config.concurrency;
+  if (!Number.isSafeInteger(config.memoryBudgetMiB) || config.memoryBudgetMiB < 64) {
+    throw new RangeError("memoryBudgetMiB must be a safe integer of at least 64 MiB");
+  }
+  // Legacy process adapters accept this old option without allocating guest RAM.
+  // Preserve their validation ceiling; guest defaults must fit an empty provider.
+  if (legacyIsolation === "guest") config.maxMemoryMiB = Math.min(config.maxMemoryMiB, config.memoryBudgetMiB);
   const hostName = host.name ?? config.hostName ?? "this host";
   const kernel = host.kernel ?? { digest: null, cpuLimit: config.kernelCpuLimit ?? config.maxCpus };
   const maxGuestCpus = Math.min(config.maxCpus, kernel.cpuLimit ?? config.maxCpus);
@@ -283,6 +299,10 @@ export function createComputeServer({ token, membership, startJob, capabilities,
   let closing = false;
   const busy = () => closing || active.size >= config.concurrency;
   const freeCores = () => busy() ? 0 : Math.max(0, usableCores - [...active.values()].reduce((sum, slot) => sum + slot.cpus, 0));
+  const reservedMemoryMiB = () => [...active.values()].reduce((sum, slot) => sum + slot.memoryMiB, 0);
+  const freeMemoryMiB = () => closing ? 0 : Math.max(0, config.memoryBudgetMiB! - reservedMemoryMiB());
+  const memoryCapacity = () => ({ memoryBudgetMiB: config.memoryBudgetMiB,
+    reservedMemoryMiB: reservedMemoryMiB(), freeMemoryMiB: freeMemoryMiB() });
 
   function ownOrigin() {
     if (membership) return membership.origin();
@@ -322,12 +342,14 @@ export function createComputeServer({ token, membership, startJob, capabilities,
       return reply(response, 401, { error: { name: "Unauthorized", message: "A valid bearer token is required" } });
     }
     if (!membership && request.method === "GET" && pathname === "/v1/capabilities") {
-      return reply(response, 200, { ...await capabilities(), limits: config, active: active.size, freeCores: freeCores() });
+      return reply(response, 200, { ...await capabilities(), limits: config, active: active.size, freeCores: freeCores(),
+        ...(legacyIsolation === "guest" && memoryCapacity()) });
     }
     if (!membership && request.method === "GET" && pathname === "/v1/advert") {
       return reply(response, 200, { api: 1, maxGuestCpus, host: hostName, platform: host.platform ?? process.platform,
         hardwareModel: host.hardwareModel, cores: host.cores ?? config.hostCores ?? usableCores,
-        freeCores: freeCores(), maxGuestMemoryMiB: config.maxMemoryMiB, kernel, active: active.size });
+        freeCores: freeCores(), maxGuestMemoryMiB: config.maxMemoryMiB, kernel, active: active.size,
+        ...(legacyIsolation === "guest" && memoryCapacity()) });
     }
     const typedPath = /^\/v1\/(jobs|guest-jobs)\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
     const typedId = typedPath && parseJobId(typedPath[3]);
@@ -359,7 +381,7 @@ export function createComputeServer({ token, membership, startJob, capabilities,
 
     if (membership) await membership.authorize(request, scope);
     const body = await readBody(request);
-    let run: { id?: JobId; cpus: number | undefined; timeoutMs?: number;
+    let run: { id?: JobId; cpus: number | undefined; memoryMiB: number; timeoutMs?: number;
       execute(cpus: number, context: ComputeContext, send: SendJobEvent): Promise<LegacyEvent | ContractOutcome> };
     if (workspace || guest) {
       let source;
@@ -370,6 +392,7 @@ export function createComputeServer({ token, membership, startJob, capabilities,
       const job = parsed.value;
       if (job.cpus !== undefined && job.cpus > usableCores) throw bad(`cpus must be 1 to ${usableCores}, or omitted for every available core`);
       run = { id: (workspace ?? guest)!.id, cpus: job.cpus,
+        memoryMiB: job.isolation === "guest" ? job.memoryMiB ?? Math.min(2048, config.maxMemoryMiB) : 0,
         ...(job.timeoutMs !== undefined && { timeoutMs: job.timeoutMs }),
         execute: workspace ? await prepareWorkspace() : prepareGuest() };
 
@@ -426,7 +449,7 @@ export function createComputeServer({ token, membership, startJob, capabilities,
       }
     } else {
       const job = validateJob(parseJson(body), { ...config, maxCpus: usableCores });
-      run = { cpus: job.cpus, async execute(cpus, context) {
+      run = { cpus: job.cpus, memoryMiB: legacyIsolation === "guest" ? job.memoryMiB : 0, async execute(cpus, context) {
         const started = Date.now();
         const limited = job.cpus === undefined && usableCores === config.kernelCpuLimit && (config.hostCores ?? 0) > usableCores
           ? ` This kernel brings up at most ${usableCores} CPUs on a host with ${config.hostCores} cores.` : "";
@@ -450,13 +473,20 @@ export function createComputeServer({ token, membership, startJob, capabilities,
     const available = freeCores();
     const cpus = run.cpus ?? available;
     if (cpus < 1 || cpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
+    const memory = freeMemoryMiB();
+    if (run.memoryMiB > memory) {
+      response.setHeader("retry-after", "5");
+      throw failure(429, "Busy", `This provider has ${memory} MiB of unreserved guest memory in its ${config.memoryBudgetMiB} MiB budget; the guest requires ${run.memoryMiB} MiB`);
+    }
     const id = run.id ?? randomUUID();
     if (active.has(id)) throw failure(409, "JobActive", "This job is already active");
     const controller = new AbortController();
     const { signal } = controller;
     const timeoutMs = Math.min(config.maxSeconds * 1000, run.timeoutMs ?? Infinity);
     const timer = setTimeout(() => controller.abort(new DOMException(`Job exceeded ${timeoutMs / 1000} s`, "TimeoutError")), timeoutMs);
-    active.set(id, { cpus, controller, scope, ...(member && { member, cancelProof: cancellationProof(request, scope) }) });
+    // No await separates the resource checks from this reservation. A second
+    // admission sees RAM held until execute finishes, including cancellation.
+    active.set(id, { cpus, memoryMiB: run.memoryMiB, controller, scope, ...(member && { member, cancelProof: cancellationProof(request, scope) }) });
     let heartbeat, outcome;
 
     const disconnect = () => {
@@ -514,5 +544,6 @@ export function createComputeServer({ token, membership, startJob, capabilities,
       controller.abort(new DOMException("Provider is shutting down", "AbortError"));
     }
   };
-  return Object.assign(server, { active, cancelJobs, freeCores, freeSlots: () => closing ? 0 : config.concurrency - active.size });
+  return Object.assign(server, { active, cancelJobs, freeCores, freeMemoryMiB, reservedMemoryMiB,
+    freeSlots: () => closing ? 0 : config.concurrency - active.size });
 }

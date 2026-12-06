@@ -28,12 +28,18 @@ export interface LegacyOutcome {
 export interface LegacyCapabilities {
   limits: {
     maxMemoryMiB: number;
+    memoryBudgetMiB?: number;
+    memoryLimitMiB?: number;
+    memoryHeadroomMiB?: number;
     maxCpus?: number;
     oneHostCpus?: number;
     concurrency: number;
   };
   active: number;
   freeCores?: number;
+  freeMemoryMiB?: number;
+  reservedMemoryMiB?: number;
+  memoryBudgetMiB?: number;
   backend?: string;
   workspaces?: string[];
   [field: string]: unknown;
@@ -42,6 +48,9 @@ export interface LegacyCapabilities {
 export interface ProviderAdvert {
   api: 1;
   freeCores: number;
+  freeMemoryMiB?: number;
+  reservedMemoryMiB?: number;
+  memoryBudgetMiB?: number;
   maxGuestMemoryMiB: number;
   maxGuestCpus?: number;
   kernel?: { cpuLimit?: number; digest?: string | null };
@@ -88,20 +97,27 @@ function optionalString(value: unknown): boolean {
   return value === undefined || typeof value === "string";
 }
 
+function optionalMemory(value: unknown): boolean {
+  return value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+}
+
 export function isCapabilities(value: unknown): value is LegacyCapabilities {
   if (!isRecord(value) || !isRecord(value.limits)) return false;
-  const { limits, active, freeCores, backend, workspaces } = value;
+  const { limits, active, freeCores, freeMemoryMiB, reservedMemoryMiB, memoryBudgetMiB, backend, workspaces } = value;
   return typeof active === "number" && typeof limits.concurrency === "number" &&
     typeof limits.maxMemoryMiB === "number" && optionalNumber(limits.maxCpus) &&
     optionalNumber(limits.oneHostCpus) && optionalNumber(freeCores) && optionalString(backend) &&
+    optionalMemory(freeMemoryMiB) && optionalMemory(reservedMemoryMiB) && optionalMemory(memoryBudgetMiB) &&
+    optionalMemory(limits.memoryBudgetMiB) && optionalMemory(limits.memoryLimitMiB) && optionalMemory(limits.memoryHeadroomMiB) &&
     (workspaces === undefined || isStringArray(workspaces));
 }
 
 export function isAdvert(value: unknown): value is ProviderAdvert {
   if (!isRecord(value)) return false;
-  const { api, freeCores, maxGuestMemoryMiB, maxGuestCpus, kernel, active, host, hardwareModel, cores, platform } = value;
+  const { api, freeCores, freeMemoryMiB, reservedMemoryMiB, memoryBudgetMiB, maxGuestMemoryMiB, maxGuestCpus, kernel, active, host, hardwareModel, cores, platform } = value;
   return api === 1 && typeof freeCores === "number" && typeof maxGuestMemoryMiB === "number" &&
     optionalNumber(maxGuestCpus) && optionalNumber(active) && optionalString(host) &&
+    optionalMemory(freeMemoryMiB) && optionalMemory(reservedMemoryMiB) && optionalMemory(memoryBudgetMiB) &&
     optionalString(hardwareModel) && optionalNumber(cores) && optionalString(platform) &&
     (kernel === undefined || isRecord(kernel) && optionalNumber(kernel.cpuLimit) &&
       (kernel.digest === null || optionalString(kernel.digest)));
