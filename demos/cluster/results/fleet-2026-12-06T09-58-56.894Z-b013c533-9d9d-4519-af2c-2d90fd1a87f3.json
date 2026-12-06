@@ -1,0 +1,2059 @@
+{
+  "schema": 2,
+  "mode": "fleet",
+  "startedAt": "2026-12-06T09:58:56.894Z",
+  "scope": "24 independent digest-checked Wasm jobs per arm on 2 distinct hosts over HTTPS, one guest and one kernel per job.",
+  "method": [
+    "fabric bench fleet --rounds 3",
+    "one pins every job to spark-a; all queues the same jobs on the benchmark's enrolled providers. Makespan includes placement, admission, boot, execution and teardown.",
+    "Jobs 1–24 alternate one and two requested vCPUs and cycle through 1, 8 and 24 MiB of zero bytes with a unique job header. Each guest requests 256 MiB RAM.",
+    "/bin/sh -ec (arguments are the job number and MiB):\nsum=$({ printf 'fabric fleet job %s\\n' \"$1\"; dd if=/dev/zero bs=1M count=\"$2\" 2>/dev/null; } | sha256sum)\nprintf '%s\\n' \"${sum%% *}\"",
+    "Each digest is compared to a host-computed expected SHA-256. Job digests are combined in submission order and checked across every arm and round.",
+    "Arm order: one, all, all, one, one, all"
+  ],
+  "doesNotShow": [
+    "Jobs that share files or memory.",
+    "Long-running jobs.",
+    "Effects of provider loss.",
+    "Native VM performance."
+  ],
+  "network": "hardware",
+  "providers": [
+    {
+      "name": "spark-a",
+      "identity": {
+        "platform": "linux",
+        "architecture": "arm64",
+        "hardwareModel": "GX10",
+        "cores": 20,
+        "id": "7fdb5b9d35319ae8fd17ef6112d0bf22e2f6fbd8ed90bda4f9b0637f0fa53634"
+      },
+      "load": {
+        "loadAverage": [
+          1.93,
+          1.28,
+          1.58
+        ]
+      },
+      "backends": [
+        "wasm",
+        "native-vm"
+      ]
+    },
+    {
+      "name": "spark-b",
+      "identity": {
+        "platform": "linux",
+        "architecture": "arm64",
+        "hardwareModel": "GX10",
+        "cores": 20,
+        "id": "310bfd93fa858b2420119c4cd5edd4d4f12b06608e2b6c14ff17cd3c149c6ac4"
+      },
+      "load": {
+        "loadAverage": [
+          1.26,
+          1.08,
+          1.68
+        ]
+      },
+      "backends": [
+        "wasm",
+        "native-vm"
+      ]
+    }
+  ],
+  "kernels": [
+    "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324"
+  ],
+  "rounds": 3,
+  "arms": [
+    "one",
+    "all"
+  ],
+  "runs": [
+    {
+      "round": 1,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 8866.991648,
+          "jobs": [
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 194.69907800000004,
+              "bootMs": 52,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 330.013633,
+              "bootMs": 35,
+              "execMs": 143,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 496.982531,
+              "bootMs": 38,
+              "execMs": 336,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 206.63263300000017,
+              "bootMs": 37,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 275.038327,
+              "bootMs": 37,
+              "execMs": 120,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 526.9311280000002,
+              "bootMs": 51,
+              "execMs": 338,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 193.537558,
+              "bootMs": 49,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 331.67424200000005,
+              "bootMs": 36,
+              "execMs": 143,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 498.498611,
+              "bootMs": 37,
+              "execMs": 339,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 230.18519800000013,
+              "bootMs": 38,
+              "execMs": 41,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 275.42191100000036,
+              "bootMs": 37,
+              "execMs": 120,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 570.5215850000004,
+              "bootMs": 51,
+              "execMs": 364,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 195.1013670000002,
+              "bootMs": 50,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 339.2335549999998,
+              "bootMs": 37,
+              "execMs": 148,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 494.3783229999999,
+              "bootMs": 38,
+              "execMs": 335,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 248.61251300000004,
+              "bootMs": 52,
+              "execMs": 42,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 297.94823499999984,
+              "bootMs": 52,
+              "execMs": 124,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 545.4699479999999,
+              "bootMs": 49,
+              "execMs": 336,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 182.90162000000055,
+              "bootMs": 36,
+              "execMs": 24,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 337.9187069999998,
+              "bootMs": 37,
+              "execMs": 148,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 498.43774699999994,
+              "bootMs": 39,
+              "execMs": 338,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 235.14761499999986,
+              "bootMs": 39,
+              "execMs": 42,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 279.1438309999994,
+              "bootMs": 38,
+              "execMs": 121,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 529.0319929999987,
+              "bootMs": 49,
+              "execMs": 338,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 4526.873810000001,
+          "jobs": [
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 183.66325300000062,
+              "bootMs": 38,
+              "execMs": 22,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 321.4959200000012,
+              "bootMs": 44,
+              "execMs": 121,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 511.3366619999997,
+              "bootMs": 50,
+              "execMs": 338,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 211.4587300000003,
+              "bootMs": 40,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 305.4729729999999,
+              "bootMs": 56,
+              "execMs": 121,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 552.9813099999992,
+              "bootMs": 37,
+              "execMs": 361,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 203.46461600000112,
+              "bootMs": 54,
+              "execMs": 24,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 314.4954379999999,
+              "bootMs": 43,
+              "execMs": 121,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 493.0069940000012,
+              "bootMs": 36,
+              "execMs": 337,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 232.80876700000044,
+              "bootMs": 57,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 313.1280139999999,
+              "bootMs": 62,
+              "execMs": 121,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 545.9351480000005,
+              "bootMs": 50,
+              "execMs": 342,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 209.21650600000066,
+              "bootMs": 58,
+              "execMs": 22,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 370.45224999999846,
+              "bootMs": 57,
+              "execMs": 143,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 504.96185999999943,
+              "bootMs": 49,
+              "execMs": 335,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 218.59436300000016,
+              "bootMs": 43,
+              "execMs": 24,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 311.3313420000013,
+              "bootMs": 58,
+              "execMs": 123,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 535.2473859999991,
+              "bootMs": 51,
+              "execMs": 343,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 192.43182999999954,
+              "bootMs": 41,
+              "execMs": 22,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 333.7962900000002,
+              "bootMs": 56,
+              "execMs": 122,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 494.62389000000076,
+              "bootMs": 38,
+              "execMs": 335,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 227.69590099999914,
+              "bootMs": 56,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 281.09740000000056,
+              "bootMs": 36,
+              "execMs": 122,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 544.2794359999989,
+              "bootMs": 40,
+              "execMs": 340,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 4579.727837,
+          "jobs": [
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 197.41323899999952,
+              "bootMs": 51,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 337.75366699999904,
+              "bootMs": 57,
+              "execMs": 126,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 509.7916210000003,
+              "bootMs": 51,
+              "execMs": 337,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 250.05969800000094,
+              "bootMs": 40,
+              "execMs": 42,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 304.6043009999994,
+              "bootMs": 57,
+              "execMs": 120,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 530.7651129999995,
+              "bootMs": 38,
+              "execMs": 349,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 189.790758000001,
+              "bootMs": 41,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 314.83185499999854,
+              "bootMs": 43,
+              "execMs": 120,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 509.1253649999999,
+              "bootMs": 52,
+              "execMs": 337,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 265.647253000001,
+              "bootMs": 59,
+              "execMs": 43,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 291.7986810000002,
+              "bootMs": 42,
+              "execMs": 122,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 516.9718470000007,
+              "bootMs": 36,
+              "execMs": 338,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 208.49583300000086,
+              "bootMs": 57,
+              "execMs": 24,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 369.6631290000005,
+              "bootMs": 56,
+              "execMs": 148,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 511.06944600000134,
+              "bootMs": 51,
+              "execMs": 337,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 246.37867299999925,
+              "bootMs": 56,
+              "execMs": 43,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 278.7946469999988,
+              "bootMs": 38,
+              "execMs": 120,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 546.819996000002,
+              "bootMs": 56,
+              "execMs": 340,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 196.8742790000033,
+              "bootMs": 51,
+              "execMs": 24,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 297.9891310000021,
+              "bootMs": 36,
+              "execMs": 121,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 506.2185639999989,
+              "bootMs": 41,
+              "execMs": 337,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 199.95661599999949,
+              "bootMs": 37,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 297.7107790000009,
+              "bootMs": 55,
+              "execMs": 121,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 582.8148830000027,
+              "bootMs": 56,
+              "execMs": 362,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 8573.184005000003,
+          "jobs": [
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 181.55945999999676,
+              "bootMs": 38,
+              "execMs": 24,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 347.63301299999875,
+              "bootMs": 50,
+              "execMs": 143,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 509.97835699999996,
+              "bootMs": 50,
+              "execMs": 336,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 218.82529200000135,
+              "bootMs": 37,
+              "execMs": 42,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 290.6968249999991,
+              "bootMs": 49,
+              "execMs": 120,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 556.9597590000012,
+              "bootMs": 38,
+              "execMs": 365,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 178.48849900000278,
+              "bootMs": 36,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 312.32743800000026,
+              "bootMs": 53,
+              "execMs": 120,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 492.92208200000096,
+              "bootMs": 37,
+              "execMs": 336,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 216.41780300000028,
+              "bootMs": 51,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 280.88773599999695,
+              "bootMs": 38,
+              "execMs": 122,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 558.2413899999992,
+              "bootMs": 37,
+              "execMs": 369,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 182.4958119999974,
+              "bootMs": 38,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 314.76226999999926,
+              "bootMs": 51,
+              "execMs": 122,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 494.41843399999925,
+              "bootMs": 36,
+              "execMs": 338,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 230.79838200000086,
+              "bootMs": 37,
+              "execMs": 41,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 299.3887959999993,
+              "bootMs": 39,
+              "execMs": 136,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 556.7403659999982,
+              "bootMs": 39,
+              "execMs": 361,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 182.05611599999975,
+              "bootMs": 37,
+              "execMs": 25,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 330.33566599999904,
+              "bootMs": 36,
+              "execMs": 141,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 511.6850769999983,
+              "bootMs": 53,
+              "execMs": 339,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 218.53263499999957,
+              "bootMs": 51,
+              "execMs": 24,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 290.8748420000011,
+              "bootMs": 52,
+              "execMs": 121,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 553.8531819999989,
+              "bootMs": 51,
+              "execMs": 364,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 8692.661709999997,
+          "jobs": [
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 195.03395799999998,
+              "bootMs": 54,
+              "execMs": 22,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 314.99979099999837,
+              "bootMs": 51,
+              "execMs": 123,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 502.63131599999906,
+              "bootMs": 50,
+              "execMs": 334,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 219.3911310000003,
+              "bootMs": 55,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 289.23764200000005,
+              "bootMs": 50,
+              "execMs": 120,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 526.2574490000006,
+              "bootMs": 50,
+              "execMs": 337,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 193.23296699999992,
+              "bootMs": 51,
+              "execMs": 24,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 333.1323380000031,
+              "bootMs": 37,
+              "execMs": 143,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 504.9531879999995,
+              "bootMs": 51,
+              "execMs": 334,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 213.55031400000007,
+              "bootMs": 50,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 291.19226600000184,
+              "bootMs": 50,
+              "execMs": 121,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 527.6538010000004,
+              "bootMs": 50,
+              "execMs": 337,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 193.5109339999981,
+              "bootMs": 50,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 299.4283319999995,
+              "bootMs": 37,
+              "execMs": 121,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 495.93077000000267,
+              "bootMs": 38,
+              "execMs": 335,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 222.62710000000152,
+              "bootMs": 36,
+              "execMs": 24,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 291.28041000000303,
+              "bootMs": 50,
+              "execMs": 120,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 510.69125400000485,
+              "bootMs": 35,
+              "execMs": 336,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 185.15096500000072,
+              "bootMs": 39,
+              "execMs": 22,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 319.05753600000025,
+              "bootMs": 53,
+              "execMs": 123,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 508.04106100000354,
+              "bootMs": 51,
+              "execMs": 336,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 235.11867099999654,
+              "bootMs": 38,
+              "execMs": 41,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 286.9778329999972,
+              "bootMs": 50,
+              "execMs": 118,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 512.0387570000021,
+              "bootMs": 37,
+              "execMs": 336,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 4517.719296000003,
+          "jobs": [
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 197.15962299999956,
+              "bootMs": 52,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 316.80695900000137,
+              "bootMs": 44,
+              "execMs": 121,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 504.31480400000146,
+              "bootMs": 49,
+              "execMs": 335,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 244.78510400000232,
+              "bootMs": 41,
+              "execMs": 41,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 286.9839129999964,
+              "bootMs": 41,
+              "execMs": 121,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 563.3083360000019,
+              "bootMs": 51,
+              "execMs": 360,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 190.42498100000375,
+              "bootMs": 42,
+              "execMs": 22,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 310.540141999998,
+              "bootMs": 42,
+              "execMs": 120,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 502.7839080000049,
+              "bootMs": 50,
+              "execMs": 334,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 222.27282800000103,
+              "bootMs": 45,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 289.87912900000083,
+              "bootMs": 44,
+              "execMs": 120,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 546.5280610000045,
+              "bootMs": 37,
+              "execMs": 358,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 204.10852100000193,
+              "bootMs": 55,
+              "execMs": 22,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 338.09627499999624,
+              "bootMs": 42,
+              "execMs": 135,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 507.9492370000007,
+              "bootMs": 53,
+              "execMs": 335,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 229.32215699999506,
+              "bootMs": 42,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 303.6092759999956,
+              "bootMs": 57,
+              "execMs": 120,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 512.7999090000012,
+              "bootMs": 36,
+              "execMs": 337,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 211.5550499999954,
+              "bootMs": 58,
+              "execMs": 24,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 346.4050439999992,
+              "bootMs": 40,
+              "execMs": 144,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 508.53688399999373,
+              "bootMs": 51,
+              "execMs": 338,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 227.7903010000009,
+              "bootMs": 54,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "wasm",
+              "ms": 291.0983140000026,
+              "bootMs": 41,
+              "execMs": 121,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "wasm",
+              "ms": 567.7443679999997,
+              "bootMs": 50,
+              "execMs": 364,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    }
+  ],
+  "summary": [
+    {
+      "arm": "one",
+      "work": "24 independent jobs",
+      "ms": {
+        "values": [
+          8866.991648,
+          8573.184005000003,
+          8692.661709999997
+        ],
+        "count": 3,
+        "medianMs": 8692.661709999997
+      }
+    },
+    {
+      "arm": "all",
+      "work": "24 independent jobs",
+      "ms": {
+        "values": [
+          4526.873810000001,
+          4579.727837,
+          4517.719296000003
+        ],
+        "count": 3,
+        "medianMs": 4526.873810000001
+      }
+    }
+  ]
+}

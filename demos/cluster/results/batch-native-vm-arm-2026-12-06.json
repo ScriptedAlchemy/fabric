@@ -1,0 +1,310 @@
+{
+  "scope": "Hardware. fabric batch over 24 independent guest jobs that hash a job header plus 64, 128 or 256 MiB of zeros, on one GX10 (spark-a), on two GX10s (spark-a, spark-b), and on two GX10s plus an Acer Veriton GN100 (spark-gn100), with native-VM (KVM) guests and with Wasm guests as a same-session control. Does not show: idle hosts (the Acer ran other work at load 3-5 with about 9 GiB of 121 GiB RAM free), cold caches, more than one guest per provider at a time, jobs sharing files or memory, provider loss. Wasm ran on two GX10s only.",
+  "method": [
+    "Fleet n2: spark-a ran fabric up, spark-b joined. Fleet n3: spark-a ran fabric up, spark-b and spark-gn100 joined. No --listen or --no-announce. Clients ran fabric batch FILE --deadline 10m on spark-a from ~/fabric-hw/repo4 (main 95ec4e6 tree plus dist and kernels), Node v24.23.0.",
+    "Job i (1-24): /bin/sh -c '(echo fabric batch job i; dd if=/dev/zero bs=1M count=[64,128,256][i%3] 2>/dev/null) | sha256sum'. The audit at 60d7f0f used the same jobs.",
+    "one.jsonl pins each job to spark-a with where.kind=provider and no backend; all.txt is the same 24 commands as plain lines, unpinned. one-wasm.jsonl and all-wasm.jsonl set backend wasm. Native arms therefore exercise the provider's own native-first choice.",
+    "Wall time is measured around the fabric batch process with date +%s.%N. The digest prefix is the SHA-256 of the sorted '#N digest' stdout lines; fc6bc5362ae81c78 matches the 60d7f0f audit.",
+    "Run order: one-native, two-native, three-native, one-wasm, two-wasm, two-wasm, one-wasm, three-native, two-native, one-native"
+  ],
+  "kernels": [
+    "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+    "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+  ],
+  "kernelNote": "771478db... is the SHA-256 of the native-VM image manifest (build/native-vm/arm64/manifest.json); 3ab309e0... is the Wasm kernel.",
+  "network": "hardware",
+  "hosts": {
+    "spark-a": "node-beta, GX10, 20 cores",
+    "spark-b": "node-alpha, GX10, 20 cores",
+    "spark-gn100": "node-gamma, Acer Veriton GN100, 20 cores"
+  },
+  "startedAt": "2026-12-06T10:01Z",
+  "runs": [
+    {
+      "order": 1,
+      "arm": "one",
+      "backend": "native",
+      "fabric": "n2",
+      "jobFile": "one.jsonl",
+      "exitCode": 0,
+      "wallSeconds": 15.792,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 15.53 s",
+      "jobsPerProvider": {
+        "spark-a": 24
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "hypervisors": [
+        "kvm"
+      ],
+      "fallbacks": 0,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "loadAverage1mAtStart": {
+        "spark-a": 1.41,
+        "spark-b": 1.06,
+        "spark-gn100": 3.28
+      }
+    },
+    {
+      "order": 2,
+      "arm": "two",
+      "backend": "native",
+      "fabric": "n2",
+      "jobFile": "all.txt",
+      "exitCode": 0,
+      "wallSeconds": 8.6597,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 8.38 s",
+      "jobsPerProvider": {
+        "spark-a": 15,
+        "spark-b": 9
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "hypervisors": [
+        "kvm"
+      ],
+      "fallbacks": 0,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "loadAverage1mAtStart": {
+        "spark-a": 1.45,
+        "spark-b": 0.9,
+        "spark-gn100": 2.92
+      }
+    },
+    {
+      "order": 3,
+      "arm": "three",
+      "backend": "native",
+      "fabric": "n3",
+      "jobFile": "all.txt",
+      "exitCode": 0,
+      "wallSeconds": 6.151,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 5.88 s",
+      "jobsPerProvider": {
+        "spark-a": 9,
+        "spark-b": 8,
+        "spark-gn100": 7
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "hypervisors": [
+        "kvm"
+      ],
+      "fallbacks": 0,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "loadAverage1mAtStart": {
+        "spark-a": 1.54,
+        "spark-b": 1.15,
+        "spark-gn100": 4.9
+      }
+    },
+    {
+      "order": 4,
+      "arm": "one",
+      "backend": "wasm",
+      "fabric": "n2",
+      "jobFile": "one-wasm.jsonl",
+      "exitCode": 0,
+      "wallSeconds": 48.625,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 48.33 s",
+      "jobsPerProvider": {
+        "spark-a": 24
+      },
+      "receiptBackends": {
+        "wasm": 24
+      },
+      "images": [
+        "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324"
+      ],
+      "fallbacks": 0,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "loadAverage1mAtStart": {
+        "spark-a": 1.5,
+        "spark-b": 1.13,
+        "spark-gn100": 4.83
+      }
+    },
+    {
+      "order": 5,
+      "arm": "two",
+      "backend": "wasm",
+      "fabric": "n2",
+      "jobFile": "all-wasm.jsonl",
+      "exitCode": 0,
+      "wallSeconds": 25.657,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 25.38 s",
+      "jobsPerProvider": {
+        "spark-a": 15,
+        "spark-b": 9
+      },
+      "receiptBackends": {
+        "wasm": 24
+      },
+      "images": [
+        "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324"
+      ],
+      "fallbacks": 0,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "loadAverage1mAtStart": {
+        "spark-a": 1.74,
+        "spark-b": 0.98,
+        "spark-gn100": 3.62
+      }
+    },
+    {
+      "order": 6,
+      "arm": "two",
+      "backend": "wasm",
+      "fabric": "n2",
+      "jobFile": "all-wasm.jsonl",
+      "exitCode": 0,
+      "wallSeconds": 25.504,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 25.24 s",
+      "jobsPerProvider": {
+        "spark-a": 14,
+        "spark-b": 10
+      },
+      "receiptBackends": {
+        "wasm": 24
+      },
+      "images": [
+        "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324"
+      ],
+      "fallbacks": 0,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "loadAverage1mAtStart": {
+        "spark-a": 1.84,
+        "spark-b": 1.33,
+        "spark-gn100": 3.54
+      }
+    },
+    {
+      "order": 7,
+      "arm": "one",
+      "backend": "wasm",
+      "fabric": "n2",
+      "jobFile": "one-wasm.jsonl",
+      "exitCode": 0,
+      "wallSeconds": 48.546,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 48.27 s",
+      "jobsPerProvider": {
+        "spark-a": 24
+      },
+      "receiptBackends": {
+        "wasm": 24
+      },
+      "images": [
+        "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324"
+      ],
+      "fallbacks": 0,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "loadAverage1mAtStart": {
+        "spark-a": 1.82,
+        "spark-b": 1.36,
+        "spark-gn100": 3.24
+      }
+    },
+    {
+      "order": 8,
+      "arm": "three",
+      "backend": "native",
+      "fabric": "n3",
+      "jobFile": "all.txt",
+      "exitCode": 0,
+      "wallSeconds": 6.3149,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 6.04 s",
+      "jobsPerProvider": {
+        "spark-a": 9,
+        "spark-b": 8,
+        "spark-gn100": 7
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "hypervisors": [
+        "kvm"
+      ],
+      "fallbacks": 0,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "loadAverage1mAtStart": {
+        "spark-a": 1.87,
+        "spark-b": 0.97,
+        "spark-gn100": 5.27
+      }
+    },
+    {
+      "order": 9,
+      "arm": "two",
+      "backend": "native",
+      "fabric": "n2",
+      "jobFile": "all.txt",
+      "exitCode": 0,
+      "wallSeconds": 8.551,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 8.27 s",
+      "jobsPerProvider": {
+        "spark-a": 16,
+        "spark-b": 8
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "hypervisors": [
+        "kvm"
+      ],
+      "fallbacks": 0,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "loadAverage1mAtStart": {
+        "spark-a": 1.89,
+        "spark-b": 0.98,
+        "spark-gn100": 5.09
+      }
+    },
+    {
+      "order": 10,
+      "arm": "one",
+      "backend": "native",
+      "fabric": "n2",
+      "jobFile": "one.jsonl",
+      "exitCode": 0,
+      "wallSeconds": 15.827,
+      "batchSummary": "24 done, 0 failed, 0 queued \u00b7 15.56 s",
+      "jobsPerProvider": {
+        "spark-a": 24
+      },
+      "receiptBackends": {
+        "native-vm": 24
+      },
+      "images": [
+        "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830"
+      ],
+      "hypervisors": [
+        "kvm"
+      ],
+      "fallbacks": 0,
+      "stdoutDigestSha256Prefix": "fc6bc5362ae81c78",
+      "loadAverage1mAtStart": {
+        "spark-a": 1.75,
+        "spark-b": 1.14,
+        "spark-gn100": 4.69
+      }
+    }
+  ]
+}
