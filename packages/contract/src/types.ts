@@ -291,8 +291,10 @@ export interface Offer {
   readonly provider: ProviderId;
   readonly freeCores: number;
   readonly freeSlots: number;
-  /** Aggregate memory available to new jobs. Admission remains provider-authoritative. */
+  /** The lower of the remaining guest budget and live host headroom. */
   readonly freeMemoryMiB: number;
+  /** Remaining declared guest RAM budget, when the provider reports live headroom separately. */
+  readonly freeGuestBudgetMiB?: number;
   readonly at: number;
 }
 

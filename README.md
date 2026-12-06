@@ -250,7 +250,7 @@ Remote jobs use enrolled providers. Start them with `fabric up` and `fabric join
 
 An enrolled provider runs guests concurrently while their requested CPUs and RAM fit. Use `--max-jobs N` with `fabric up` or `fabric join` to cap concurrent jobs. A cap of 1 runs them serially.
 
-`fabric up --memory-budget-mib N` and `fabric join --memory-budget-mib N` limit the sum of declared RAM reserved by active guests. The default aggregate budget leaves host headroom and honors Node's reported process memory limit. A cancelled guest retains its reservation until its worker stops. See [guest memory admission](demos/fabric/MEMBERSHIP.md#guest-memory-admission) for the policy and its limits.
+`fabric up` and `fabric join` accept `--memory-budget-mib N` to limit the sum of declared RAM reserved by active guests, and `--memory-floor-mib N` to reserve live headroom for other host work. The default floor is 1 GiB or 5% of physical RAM, whichever is larger. A cancelled guest retains its declared RAM reservation until its worker stops. See [guest memory admission](demos/fabric/MEMBERSHIP.md#guest-memory-admission).
 
 ### Native Linux images and jobs
 

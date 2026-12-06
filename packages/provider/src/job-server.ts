@@ -10,8 +10,9 @@ import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
 import { captureOutput, parseJobId, parseJobJson, parseMountGrant, parseProviderId, parseReceipt } from "@fabric/contract";
 import type { GuestJob, Mount, MountGrant } from "@fabric/contract";
-import { membershipWire } from "@fabric/contract/membership";
+import { guestWorkingSetMiB, membershipWire } from "@fabric/contract/membership";
 import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
+import { defaultMemoryFloorMiB, hostMemorySampler } from "./host-memory.ts";
 import { field } from "./wire.ts";
 
 /** A parsed guest job with admitted resources and verified mount grants, passed only to the local adapter. */
@@ -71,6 +72,7 @@ export interface ProviderLimits {
   maxMemoryMiB: number;
   /** Aggregate declared guest RAM; process jobs do not consume this budget. */
   memoryBudgetMiB?: number;
+  memoryFloorMiB?: number;
   memoryLimitMiB?: number;
   memoryHeadroomMiB?: number;
   concurrency: number;
@@ -96,6 +98,7 @@ export interface JobServerOptions {
   tls: TlsOptions;
   startGuest?(job: GuestExecutionJob, context: GuestExecutionContext): GuestExecutionResult | Promise<GuestExecutionResult>;
   limits?: Partial<ProviderLimits>;
+  readAvailableMemoryMiB?: () => number | undefined;
   allowOrigins?: readonly string[] | undefined;
   log?: (message: string) => void;
   host?: { name?: string; cores?: number; kernel?: { cpuLimit: number | undefined } };
@@ -195,21 +198,25 @@ export function nativeVmUnsupported(job: { readonly mounts?: readonly unknown[] 
 
 /** Serve only the current contract endpoints, authenticated by enrolled membership over TLS. */
 export function createJobServer({ membership, providerId, startGuest, limits, allowOrigins = [], tls, log = () => {},
-  host = {}, workspaceStream, guestBackends, files }: JobServerOptions) {
+  host = {}, workspaceStream, guestBackends, files, readAvailableMemoryMiB }: JobServerOptions) {
   if (!membership || !tls) throw new TypeError("A provider needs enrolled membership and TLS");
   const identity = parseProviderId(providerId);
   if (!identity.ok) throw new TypeError(`Invalid provider identity: ${identity.error.message}`);
   const self = identity.value;
   const guestBackend = guestBackends?.find(backend => backend.kind === "wasm") ?? guestBackends?.[0];
-  const active = new Map<string, { cpus: number; memoryMiB: number; controller: AbortController; member: ProviderId; cancelProof: Buffer; scope: JobScope }>();
+  const active = new Map<string, { cpus: number; memoryMiB: number; bootedAt?: number;
+    controller: AbortController; member: ProviderId; cancelProof: Buffer; scope: JobScope }>();
   const config = { maxCpus: 4, maxMemoryMiB: 2048, concurrency: 1, maxSeconds: 3600, ...limits };
-  // Embedded callers have no OS probe. Keep their existing concurrency
-  // allowance finite; provider startup supplies a host-derived budget.
   config.memoryBudgetMiB ??= config.maxMemoryMiB * config.concurrency;
   if (!Number.isSafeInteger(config.memoryBudgetMiB) || config.memoryBudgetMiB < 64) {
     throw new RangeError("memoryBudgetMiB must be a safe integer of at least 64 MiB");
   }
   config.maxMemoryMiB = Math.min(config.maxMemoryMiB, config.memoryBudgetMiB);
+  const memoryFloorMiB = config.memoryFloorMiB ?? defaultMemoryFloorMiB();
+  if (!Number.isSafeInteger(memoryFloorMiB) || memoryFloorMiB < 0) {
+    throw new RangeError("memoryFloorMiB must be a non-negative integer");
+  }
+  const sampleHostMemory = hostMemorySampler(readAvailableMemoryMiB);
   const hostName = host.name ?? "this host";
   const maxGuestCpus = Math.min(config.maxCpus, host.kernel?.cpuLimit ?? config.maxCpus);
   if (config.cpuBudget !== undefined && (!Number.isSafeInteger(config.cpuBudget) || config.cpuBudget < 1)) {
@@ -222,7 +229,19 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
   const busy = () => closing || active.size >= config.concurrency;
   const freeCores = () => busy() ? 0 : Math.max(0, usableCores - [...active.values()].reduce((sum, slot) => sum + slot.cpus, 0));
   const reservedMemoryMiB = () => [...active.values()].reduce((sum, slot) => sum + slot.memoryMiB, 0);
-  const freeMemoryMiB = () => closing ? 0 : Math.max(0, config.memoryBudgetMiB! - reservedMemoryMiB());
+  const freeGuestBudgetMiB = () => closing ? 0 : Math.max(0, config.memoryBudgetMiB! - reservedMemoryMiB());
+
+  function liveMemory() {
+    const { availableMiB, at } = sampleHostMemory();
+    let startingMiB = 0;
+    // A sample taken before boot may not account for the guest's resident pages yet.
+    for (const slot of active.values()) {
+      if (slot.bootedAt === undefined || slot.bootedAt >= at) startingMiB += guestWorkingSetMiB(slot.memoryMiB);
+    }
+    return { availableMiB, startingMiB, headroomMiB: Math.max(0, (availableMiB ?? 0) - memoryFloorMiB - startingMiB) };
+  }
+
+  const freeMemoryMiB = () => closing ? 0 : Math.min(freeGuestBudgetMiB(), liveMemory().headroomMiB);
   function cors(request: IncomingMessage, response: ServerResponse) {
     const origin = request.headers.origin;
     if (origin && (allowOrigins.includes("*") || allowOrigins.includes(origin))) {
@@ -322,6 +341,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
         const result = await startGuest!({ ...requestJob, cpus, ...(job.backend && { backend: job.backend }), ...(mounts && { mounts }) },
           { ...context, onEvent: event => {
             if (event.type !== "booted") return;
+            const slot = active.get(guest.id);
+            if (slot) slot.bootedAt ??= performance.now();
             send({ type: "booted", backend: guest.backends.find(backend => backend.kind === event.backend) ?? guest.backend });
           } });
         const observed = result.placement?.guest;
@@ -351,10 +372,19 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     const available = freeCores();
     const cpus = run.cpus ?? Math.min(available, maxJobCpus);
     if (cpus < 1 || cpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
-    const memory = freeMemoryMiB();
+    const memory = freeGuestBudgetMiB();
     if (run.memoryMiB > memory) {
       response.setHeader("retry-after", "5");
       throw failure(429, "Busy", `This provider has ${memory} MiB of unreserved guest memory in its ${config.memoryBudgetMiB} MiB budget; the guest requires ${run.memoryMiB} MiB`);
+    }
+    if (guest) {
+      const { availableMiB, startingMiB, headroomMiB } = liveMemory();
+      const workingSetMiB = guestWorkingSetMiB(run.memoryMiB);
+      if (headroomMiB < workingSetMiB) {
+        response.setHeader("retry-after", "5");
+        const hostAvailable = availableMiB === undefined ? "Unknown available host memory" : `${availableMiB} MiB available host memory`;
+        throw failure(429, "Busy", `${hostAvailable}, ${memoryFloorMiB} MiB floor, ${startingMiB} MiB reserved for starting guests; this guest needs ${workingSetMiB} MiB of live headroom`);
+      }
     }
     const id = run.id;
     if (active.has(id)) throw failure(409, "JobActive", "This job is already active");
@@ -420,6 +450,6 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       controller.abort(new DOMException("Provider is shutting down", "AbortError"));
     }
   };
-  return Object.assign(server, { active, cancelJobs, freeCores, freeMemoryMiB, reservedMemoryMiB,
+  return Object.assign(server, { active, cancelJobs, freeCores, freeMemoryMiB, freeGuestBudgetMiB, reservedMemoryMiB,
     freeSlots: () => closing ? 0 : config.concurrency - active.size });
 }

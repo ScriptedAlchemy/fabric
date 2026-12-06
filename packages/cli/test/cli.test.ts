@@ -125,6 +125,17 @@ test("provider commands expose and validate guest memory budgets before identity
   }
 });
 
+test("provider commands expose and validate the live host memory floor", () => {
+  for (const command of ["up", "join"]) {
+    assert.match(call(command, "--help").stdout, /--memory-floor-mib N/);
+    for (const floor of ["-1", "1.5", "NaN", "", "9007199254740992"]) {
+      const result = call(command, `--memory-floor-mib=${floor}`);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /--memory-floor-mib must be a non-negative integer/);
+    }
+  }
+});
+
 test("unsupported invocations fail before running a workload", () => {
   for (const [args, diagnostic] of [
     [["run", "uname", "-a"], /positionals|argument/i],

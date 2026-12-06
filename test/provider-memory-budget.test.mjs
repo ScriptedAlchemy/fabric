@@ -87,6 +87,36 @@ test("concurrent CPU-light guest jobs reserve aggregate RAM before acceptance", 
   assert.equal(provider.server.reservedMemoryMiB(), 0);
 });
 
+test("live headroom reserves startup working sets and refreshes before the next admission", { timeout: 10_000 }, async t => {
+  const allDone = Promise.withResolvers();
+  const floor = 1024;
+  let available = floor + 256 + 64;
+  const ran = [];
+  const provider = await providerFixture(t, {
+    limits: { memoryFloorMiB: floor, maxMemoryMiB: 2048, memoryBudgetMiB: 8192 },
+    readAvailableMemoryMiB: () => available,
+    cleanup: () => allDone.resolve(),
+    startGuest: async ({ command }) => { ran.push(command); await allDone.promise; return {}; },
+  });
+  assert.equal((await provider.view()).offer.freeMemoryMiB, 320);
+  const first = await provider.submit({ command: "big", memoryMiB: 1990 });
+  assert.equal(first.status, 200);
+  const small = await provider.submit({ command: "small", memoryMiB: 64 });
+  assert.equal(small.status, 200);
+  const refused = await provider.submit({ command: "refused", memoryMiB: 64 });
+  assert.equal(refused.status, 429);
+  assert.match((await refused.json()).reason.providers[0].why, /1344 MiB available.*1024 MiB floor.*64 MiB/);
+  assert.equal((await provider.view()).offer.freeMemoryMiB, 0);
+  assert.deepEqual(ran, ["big", "small"]);
+  allDone.resolve();
+  await Promise.all([events(first), events(small)]);
+  available = floor - 1;
+  await released(provider.server, 0);
+  const pressured = await provider.submit({ memoryMiB: 64 });
+  assert.equal(pressured.status, 429);
+  assert.match((await pressured.json()).reason.providers[0].why, /1023 MiB available.*1024 MiB floor/);
+});
+
 test("a per-guest CPU limit leaves the rest of the provider's cores available to other guests", { timeout: 10000 }, async t => {
   const allStarted = Promise.withResolvers(), stop = Promise.withResolvers();
   let started = 0;
@@ -114,6 +144,24 @@ test("a per-guest CPU limit leaves the rest of the provider's cores available to
     assert.equal(stream.at(-1).receipt.placement.onlineCpus, 1);
   }
   assert.equal((await provider.view()).offer.freeCores, 4);
+});
+
+test("live headroom allows 24 lightweight guests to fill all 24 cores", { timeout: 10_000 }, async t => {
+  const stop = Promise.withResolvers();
+  const provider = await providerFixture(t, {
+    limits: { maxCpus: 1, cpuBudget: 24, concurrency: 24, maxMemoryMiB: 2048, memoryBudgetMiB: 49_152, memoryFloorMiB: 1024 },
+    readAvailableMemoryMiB: () => 7168,
+    cleanup: () => stop.resolve(),
+    startGuest: async () => { await stop.promise; return {}; },
+  });
+  const jobs = await Promise.all(Array.from({ length: 24 }, () => provider.submit({ memoryMiB: 1990 })));
+  assert.ok(jobs.every(job => job.status === 200));
+  assert.equal(provider.server.reservedMemoryMiB(), 47_760);
+  const { offer } = await provider.view();
+  assert.deepEqual([offer.freeCores, offer.freeSlots, offer.freeMemoryMiB], [0, 0, 0]);
+  stop.resolve();
+  const receipts = await Promise.all(jobs.map(events));
+  assert.ok(receipts.every(stream => stream.at(-1).status === "done"));
 });
 
 test("disconnect cancellation retains guest RAM until the worker actually finishes", { timeout: 10000 }, async t => {
