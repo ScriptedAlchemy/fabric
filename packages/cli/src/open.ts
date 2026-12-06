@@ -6,10 +6,11 @@ import { serve } from "@fabric/provider/serve";
 import { UsageError } from "./usage.ts";
 
 export async function startBrowserUi(directory: string) {
-  await Promise.all(["client/index.html", "web/mf-manifest.json", "web/unkernel.wasm"].map(async file => {
+  // In order, so a build missing several files always names the same one.
+  for (const file of ["client/index.html", "web/mf-manifest.json", "web/unkernel.wasm"]) {
     const path = resolve(directory, file);
     await access(path).catch(() => { throw new Error(`Missing ${path}. Run npm run build or select a built directory with --build-dir.`); });
-  }));
+  }
   const server = await serve(directory);
   return { url: new URL("/?guest", server.origin), close: server.close };
 }
