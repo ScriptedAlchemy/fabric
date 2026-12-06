@@ -115,7 +115,7 @@ if (!isMainThread) {
       const [socket] = await connected;
       t.after(() => socket.destroy());
       const before = descriptors();
-      const worker = new Worker(import.meta.url, { workerData: { fd: socket._handle.fd }, execArgv: [] });
+      const worker = new Worker(new URL(import.meta.url), { workerData: { fd: socket._handle.fd }, execArgv: [] });
       t.after(() => worker.terminate());
       assert.equal((await once(worker, "message"))[0], "closing");
       assert.equal(await worker.terminate(), 1);
