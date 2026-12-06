@@ -22,6 +22,14 @@ fabric join --invite-file lab.invite
 
 Run `fabric ls` on either provider. Each ready entry has passed a TLS identity check and an authenticated capability and capacity probe. Create a fresh invite for each additional provider. Invites expire after ten minutes and can be used once.
 
+## Guest memory admission
+
+Each provider has one aggregate guest-RAM budget. By default it uses the smaller of physical RAM and Node's reported process or cgroup memory limit, then leaves 10% (at least 128 MiB) for the host and worker overhead. `fabric up --memory-budget-mib N` and `fabric join --memory-budget-mib N` set an explicit budget in MiB. A budget above that effective memory limit is rejected during startup. The per-guest limit is capped by the total budget, so a default guest fits when the provider is empty.
+
+Admission reserves each guest's declared RAM before it starts, for both Wasm and native VMs. Concurrent admissions see the reservation immediately, and cancellation keeps it reserved until the job has stopped. The provider's capacity offer reports the unreserved RAM so fleet placement can avoid a provider whose remaining budget is too small. A stale capacity offer can still receive a refusal at admission.
+
+This accounts for declared guest RAM. It does not measure resident memory or enforce a process memory limit. Workspace commands run as native processes and do not consume the guest-RAM budget; CPU and concurrency limits still apply. Multiple provider processes on one host have separate budgets, so their operator must divide that host's available RAM between them.
+
 ## Grants and provider identity
 
 An invite permits guest jobs across the fabric. Each destination's operator grants permission to run workspace commands as that provider's OS user and selects the exported working directories with `--workspace NAME=DIR`. Run these commands against the running destination's `FABRIC_HOME`. Use the caller's ID from `fabric ls`.
@@ -46,3 +54,4 @@ Job admission checks the current grant with the authority and fails closed when 
 ## Local verification
 
 Run `node demos/fabric/membership.mjs` after building. The demo runs the membership CLI entry points in three separate loopback processes, checks late enrollment and restart, and executes a guest job, in the native VM where the provider has one and in Wasm otherwise. It also checks receipt identity across four local guest runs, which requires the native VM backend. Each provider uses temporary state and an ephemeral HTTPS port.
+

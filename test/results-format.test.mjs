@@ -34,3 +34,20 @@ test("the rule rejects the comparison that prompted it", () => {
   const record = JSON.parse(readFileSync(new URL("hot-pages-local.json", directory), "utf8"));
   assert.match(recordProblem(record), /kernelSha256/);
 });
+
+test("the README checkpoint medians come from the linked record's motion intervals", () => {
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  const row = readme.split("\n").find(line => line.startsWith("| [Pause a guest,"));
+  assert.ok(row, "README checkpoint benchmark row");
+  const path = /\]\(([^)]+)\)/.exec(row)?.[1];
+  assert.ok(path, "linked checkpoint measurement");
+  const record = JSON.parse(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"));
+  const times = [...row.matchAll(/([\d.]+) s(?: at|,)/g)].map(match => Number(match[1]));
+  assert.equal(times.length, record.arms.length);
+  for (const [index, arm] of record.arms.entries()) {
+    const measurements = record.runs.filter(run => run.arm === arm).map(run => run.motion.totalMs).sort((a, b) => a - b);
+    const middle = Math.floor(measurements.length / 2);
+    const median = measurements.length % 2 ? measurements[middle] : (measurements[middle - 1] + measurements[middle]) / 2;
+    assert.equal(times[index], Number((median / 1000).toFixed(2)), `${arm} checkpoint median`);
+  }
+});

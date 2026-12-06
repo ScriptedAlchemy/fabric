@@ -19,13 +19,30 @@ export function remoteBase(base: string | URL | undefined = undefined) {
 }
 
 export async function readAsset(name: string, base?: string | URL, signal?: AbortSignal) {
-  const url = new URL(name, remoteBase(base));
-  if (url.protocol === "file:") return new Uint8Array(await readFile(url, { signal }));
-  const response = await fetch(url, { signal: signal ?? null });
-  if (!response.ok) throw new Error(`Failed to fetch ${url.href} (HTTP ${response.status})`);
-  return new Uint8Array(await response.arrayBuffer());
+  signal?.throwIfAborted();
+  try {
+    const url = new URL(name, remoteBase(base));
+    let bytes: Uint8Array | ArrayBuffer;
+    if (url.protocol === "file:") bytes = await readFile(url, { signal });
+    else {
+      const response = await fetch(url, { signal: signal ?? null });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error(`Failed to fetch ${url.href} (HTTP ${response.status})`);
+      }
+      bytes = await response.arrayBuffer();
+    }
+    signal?.throwIfAborted();
+    return new Uint8Array(bytes);
+  } catch (error) {
+    // File reads and response bodies may report their own AbortError. Keep
+    // the caller's reason through the entire artifact acquisition.
+    signal?.throwIfAborted();
+    throw error;
+  }
 }
 
-export async function readTextAsset(name: string, base?: string | URL) {
-  return new TextDecoder().decode(await readAsset(name, base));
+export async function readTextAsset(name: string, base?: string | URL, signal?: AbortSignal) {
+  return new TextDecoder().decode(await readAsset(name, base, signal));
 }
+

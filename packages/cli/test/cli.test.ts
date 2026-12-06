@@ -86,6 +86,32 @@ test("bench help and invalid-mode usage cover all benchmark modes and flags", ()
   }
 });
 
+test("provider commands expose and validate guest memory budgets before identity or build work", () => {
+  const home = join(missing, "unwritable-memory-budget");
+  writeFileSync(home, "", { mode: 0o600 });
+  for (const command of ["up", "join"]) {
+    assert.match(call(command, "--help").stdout, /--memory-budget-mib N/);
+    for (const budget of ["63", "NaN", "9007199254740991", "64"]) {
+      const result = spawnSync(process.execPath, [bin, command, "--memory-budget-mib", budget, "--listen", "127.0.0.1:0"], {
+        encoding: "utf8", env: { ...process.env, FABRIC_HOME: home,
+          UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
+      });
+      assert.ifError(result.error);
+      assert.equal(result.signal, null);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, "");
+      if (budget === "64") {
+        assert.ok(result.stderr.includes(home), result.stderr);
+        assert.match(result.stderr, /mkdir/);
+      } else {
+        assert.match(result.stderr, /memoryBudgetMiB/);
+        assert.ok(!result.stderr.includes(home), result.stderr);
+      }
+      assert.doesNotMatch(result.stderr, /Unknown option|mf-manifest|npm run build/);
+    }
+  }
+});
+
 test("unsupported invocations fail before running a workload", () => {
   for (const [args, diagnostic] of [
     [["run", "uname", "-a"], /positionals|argument/i],
@@ -153,6 +179,20 @@ test("open reports a missing build before serving", () => {
   assert.doesNotMatch(result.stderr, /127\.0\.0\.1/);
 });
 
+test("a failed across-mount publication exits promptly with the share process diagnostic", () => {
+  const home = join(missing, "mount-bench-home");
+  writeFileSync(home, "not a provider directory");
+  const result = spawnSync(process.execPath, [bin, "bench", "mount", "--across", "--rounds", "1"], {
+    encoding: "utf8", timeout: 8000, killSignal: "SIGKILL",
+    env: { ...process.env, FABRIC_HOME: home },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /fabric share exited .* before publishing/);
+  assert.ok(result.stderr.includes(home), result.stderr);
+});
+
 test("doctor names missing build inputs and portable refuses to run without them", () => {
   const doctor = call("doctor");
   assert.equal(doctor.status, 1);
@@ -203,3 +243,4 @@ for (const preset of ["local", "portable"]) {
     assert.ok(result.stderr.includes(home));
   });
 }
+

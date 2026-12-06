@@ -14,6 +14,7 @@ import { hardwareModel } from "@fabric/guest/hardware-model";
 import { kernelCpuLimit } from "@fabric/guest/kernel-info";
 import { hostKey } from "@fabric/guest/native";
 import { createComputeServer, serialize, validateJob } from "./provider-http.ts";
+import { providerMemoryLimits } from "./memory-budget.ts";
 import * as machine from "@fabric/guest/machine";
 
 import type { ComputeContext, ComputeJob, LegacyEvent, LegacyOutcome, ProviderLimits, SerializedError } from "./provider-http.ts";
@@ -31,7 +32,7 @@ export interface ProviderOptions {
   listen?: ListenAddress;
   token: string;
   allowOrigins?: readonly string[] | undefined;
-  limits?: Partial<Pick<ProviderLimits, "maxCpus" | "maxMemoryMiB" | "concurrency" | "maxSeconds">>;
+  limits?: Partial<Pick<ProviderLimits, "maxCpus" | "maxMemoryMiB" | "memoryBudgetMiB" | "concurrency" | "maxSeconds">>;
   tls?: TlsOptions | undefined;
   origin?: string | undefined;
 }
@@ -163,14 +164,15 @@ async function startProvider({ remote, listen = { host: "127.0.0.1", port: 7700 
   const kernel = { digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`, cpuLimit };
   const maxCpus = Math.min(limits.maxCpus ?? cpuLimit ?? NaN, cpuLimit ?? NaN);
   const canBank = memoryLimit >= 16384 && (moduleIsMemory64(await WebAssembly.compile(bytes)) || __UNKERNEL_BANKED_IMAGE__ !== null);
-  const maxMemoryMiB = Math.min(limits.maxMemoryMiB ?? 2048, memoryMiB, canBank ? Infinity : memoryLimit);
+  const memoryLimits = providerMemoryLimits(limits, { engineMemoryLimitMiB: canBank ? Infinity : memoryLimit });
   const server = createComputeServer({
     token, log, allowOrigins, tls, origin,
     host: { name: host, platform, cores, kernel, hardwareModel: model },
     limits: { oneHostCpus: Math.min(cores, maxCpus), hostCores: cores, ...(cpuLimit !== undefined && { kernelCpuLimit: cpuLimit }), hostName: host,
-      maxCpus, maxMemoryMiB, concurrency: limits.concurrency ?? 1, maxSeconds: limits.maxSeconds ?? 3600 },
+      maxCpus, ...memoryLimits, concurrency: limits.concurrency ?? 1, maxSeconds: limits.maxSeconds ?? 3600 },
     capabilities: () => ({ provider: { name: "unkernel-fabric", remote }, host, platform,
-      capabilities: { host: platform, hardwareModel: model, cores, memoryMiB, sharedArrayBuffer: typeof SharedArrayBuffer === "function",
+      capabilities: { host: platform, hardwareModel: model, cores, memoryMiB, memoryLimitMiB: memoryLimits.memoryLimitMiB,
+        sharedArrayBuffer: typeof SharedArrayBuffer === "function",
         sharedMemory64LimitMiB: memoryLimit } }),
     startJob: (job, context) => spawnSession(entry, remote, job, context),
   });
@@ -193,13 +195,16 @@ export async function main(argv: string[], { remote, entry }: { remote: string |
   const { values } = parseArgs({ args: rest, options: {
     remote: { type: "string" }, listen: { type: "string" }, "token-file": { type: "string" },
     "allow-origin": { type: "string", multiple: true }, "max-cpus": { type: "string" }, "max-memory-mib": { type: "string" },
+    "memory-budget-mib": { type: "string" },
     concurrency: { type: "string" }, "max-seconds": { type: "string" }, "tls-key": { type: "string" }, "tls-cert": { type: "string" },
     origin: { type: "string" } } });
-  const numeric = (name: "max-cpus" | "max-memory-mib" | "concurrency" | "max-seconds") =>
+  const numeric = (name: "max-cpus" | "max-memory-mib" | "memory-budget-mib" | "concurrency" | "max-seconds") =>
     values[name] === undefined ? undefined : Number(values[name]);
   const maxCpus = numeric("max-cpus"), maxMemoryMiB = numeric("max-memory-mib");
+  const memoryBudgetMiB = numeric("memory-budget-mib");
   const concurrency = numeric("concurrency"), maxSeconds = numeric("max-seconds");
   const limits = { ...(maxCpus !== undefined && { maxCpus }), ...(maxMemoryMiB !== undefined && { maxMemoryMiB }),
+    ...(memoryBudgetMiB !== undefined && { memoryBudgetMiB }),
     ...(concurrency !== undefined && { concurrency }), ...(maxSeconds !== undefined && { maxSeconds }) };
   if (mode !== "serve") throw new Error(`Unknown mode ${mode}; expected serve`);
   const token = await secret(values["token-file"] ?? "", "Token file");
@@ -220,3 +225,4 @@ export async function main(argv: string[], { remote, entry }: { remote: string |
   process.once("SIGINT", shutdown);
   process.stdout.write(`LISTENING ${JSON.stringify({ host: address.address, port: address.port })}\n`);
 }
+

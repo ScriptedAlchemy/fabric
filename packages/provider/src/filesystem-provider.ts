@@ -156,6 +156,7 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
   const allowedHeaders = ["authorization", "content-type", ...(access?.credentialHeaders ?? [])].join(", ");
   const origins = new Set(allowOrigins);
   const handles = new Map<string, OpenHandle>();
+  let stopping = false;
   let opening = 0;
   let namespaceTail: Promise<unknown> = Promise.resolve();
   const namespaceReaders = new Set<Promise<unknown>>();
@@ -281,6 +282,7 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
   };
 
   function checkAccess(permission: FilesystemAccess | undefined, op: string) {
+    if (stopping) throw new RequestError("ESHUTDOWN", "The filesystem provider is shutting down", 503);
     if (!permission) return;
     if (permission.expiresAt <= Date.now()) throw new RequestError("EACCES", "Mount grant has expired", 403);
     if (permission.mode === "ro" && !readOnlyOperations.has(op)) throw new RequestError("EROFS", "Mount grant is read-only", 403);
@@ -371,11 +373,23 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
     }
   }, 60 * 1000);
   timer.unref();
-  server.once("close", () => {
+  let disposed: Promise<void> | undefined;
+  function disposeFiles() {
+    stopping = true;
     clearInterval(timer);
-    for (const handle of handles.keys()) void closeFile(handle).catch(() => {});
-  });
+    // Namespace operations can still be opening handles. Wait before taking the final handle list.
+    return disposed ??= Promise.all([namespaceTail, ...namespaceReaders]).then(async () => {
+      await Promise.allSettled([...handles.keys()].map(closeFile));
+    });
+  }
+  server.once("close", () => { void disposeFiles(); });
+  const disposeServer = server[Symbol.asyncDispose].bind(server);
+  let closed: Promise<void> | undefined;
   return Object.assign(server, {
+    [Symbol.asyncDispose]() {
+      // Exports embed this handler in their provider's server and never listen on this server itself.
+      return closed ??= Promise.all([disposeFiles(), ...(server.listening ? [disposeServer()] : [])]).then(() => {});
+    },
     handleRequest(request: IncomingMessage, response: ServerResponse) {
       return handle(request, response);
     },
