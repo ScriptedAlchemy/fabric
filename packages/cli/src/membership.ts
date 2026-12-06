@@ -228,6 +228,20 @@ async function launch({ command, args, home }: Launch) {
   }
 }
 
+function local<T>(home: string, method: string, path: string, decode: (bytes: Uint8Array) => T, body?: unknown) {
+  return httpRequest({ socketPath: join(home, "control.sock"), method, path,
+    signal: AbortSignal.timeout(4_000), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+    .then(response => membershipReply(response, decode, membershipBodyLimit));
+}
+
+export async function discoverMembership(home = fabricHome()) {
+  const { origin, enrollment } = await local(home, "GET", "/", membershipWire.local);
+  const client = membershipClient(enrollment, locator(new URL(origin).hostname));
+  const registry = new ProviderRegistry({ client, selfId: enrollment.access.id });
+  await registry.refresh();
+  return { registry, client, enrollment };
+}
+
 export async function membershipCommand(command: string, args: string[]) {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
     process.stdout.write(`Usage\n${membershipUsage}\n`);
@@ -235,17 +249,12 @@ export async function membershipCommand(command: string, args: string[]) {
   }
   const home = fabricHome();
   if (command === "up" || command === "join") return launch({ command, args, home });
-  function local<T>(method: string, path: string, decode: (bytes: Uint8Array) => T, body?: unknown) {
-    return httpRequest({ socketPath: join(home, "control.sock"), method, path,
-      signal: AbortSignal.timeout(4_000), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
-      .then(response => membershipReply(response, decode, membershipBodyLimit));
-  }
 
   if (command === "invite") {
     const { values } = parseArgs({ args, options: { out: { type: "string" }, "workspace-commands": { type: "boolean" } } });
     if (!values.out) throw new Error("fabric invite requires --out FILE");
     const scopes = values["workspace-commands"] ? ["guest-jobs", "workspace-commands"] : ["guest-jobs"];
-    const invite = await local("POST", "/invite", membershipWire.invite, { scopes });
+    const invite = await local(home, "POST", "/invite", membershipWire.invite, { scopes });
     await privateWrite(resolve(values.out), JSON.stringify({ schema: 1, ...invite }), true);
     process.stdout.write(`Wrote a one-use invite to ${values.out}\n`);
   } else if (command === "approve" || command === "revoke") {
@@ -255,17 +264,14 @@ export async function membershipCommand(command: string, args: string[]) {
       throw new Error(command === "approve" ? "fabric approve requires PROVIDER_ID --workspace-commands" : "fabric revoke requires PROVIDER_ID");
     }
     const id = membershipProviderId(positionals[0]);
-    if (!await local(command === "approve" ? "PUT" : "DELETE", workspace ? `/workspace-access/${id}` : `/members/${id}`,
+    if (!await local(home, command === "approve" ? "PUT" : "DELETE", workspace ? `/workspace-access/${id}` : `/members/${id}`,
       workspace ? membershipWire.workspaceAccessChanged : membershipWire.revoked)) {
       throw new Error(`No ${workspace ? "matching workspace member" : "enrolled member"} ${id}`);
     }
     process.stdout.write(`${command === "approve" ? "Approved" : "Revoked"} ${id}${workspace ? " for workspace commands on this provider" : ""}\n`);
   } else if (command === "ls") {
     if (args.length) throw new Error("fabric ls takes no arguments");
-    const { origin, enrollment } = await local("GET", "/", membershipWire.local);
-    const client = membershipClient(enrollment, locator(new URL(origin).hostname));
-    const registry = new ProviderRegistry({ client, selfId: enrollment.access.id });
-    await registry.refresh();
+    const { registry } = await discoverMembership(home);
     process.stdout.write("PROVIDER  STATE  ID\n");
     for (const view of registry.list()) {
       if (view.state === "ready") process.stdout.write(`${view.capabilities.name}  ready  ${view.capabilities.id}\n`);

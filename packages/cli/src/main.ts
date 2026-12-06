@@ -13,6 +13,7 @@ import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
 import { membershipCommand, membershipCommands, membershipUsage } from "./membership.ts";
 import { openCommand, startBrowserUi } from "./open.ts";
 import { shareCommand } from "./share.ts";
+import { shellCommand, shellUsage } from "./shell.ts";
 import { UsageError } from "./usage.ts";
 
 const usage = `Usage
@@ -21,6 +22,7 @@ const usage = `Usage
   fabric open [--build-dir DIR] [--no-browser]
   fabric share DIR [--as NAME]
   fabric bench local|portable|browser|mount [--rounds N] [--out DIR] [--json]
+${shellUsage}
 ${membershipUsage}
   fabric --help
 
@@ -218,6 +220,7 @@ async function main([command, ...args]: string[]) {
   }
   if (command === "open") return open(args);
   if (command === "share") return share(args);
+  if (command === "shell") return shellCommand(args);
   if (command === "bench") return bench(args);
   if (membershipCommands.some(entry => entry === command)) return membershipCommand(command, args);
   throw new UsageError(`Unknown command "${command}". See fabric --help.`);
