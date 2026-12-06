@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { access, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { isIPv4 } from "node:net";
-import { hostname, networkInterfaces, userInfo } from "node:os";
+import { availableParallelism, hostname, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parseProviderCapabilities, parseSha256 } from "@fabric/contract";
@@ -30,9 +30,9 @@ import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 
 export const membershipCommands = ["up", "invite", "join", "ls", "approve", "revoke"] as const;
-export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--memory-budget-mib N] [--no-announce]
+export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--memory-budget-mib N] [--max-jobs N] [--no-announce]
   fabric invite --out FILE [--workspace-commands]
-  fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--memory-budget-mib N] [--no-announce]
+  fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--memory-budget-mib N] [--max-jobs N] [--no-announce]
   fabric ls
   fabric approve PROVIDER_ID --workspace-commands
   fabric revoke PROVIDER_ID [--workspace-commands]`;
@@ -136,8 +136,15 @@ async function launch({ command, args, home }: Launch) {
   const { values } = parseArgs({ args, options: {
     "fabric-name": { type: "string" }, name: { type: "string" }, listen: { type: "string" },
     workspace: { type: "string", multiple: true }, "no-announce": { type: "boolean" }, "invite-file": { type: "string" },
-    "memory-budget-mib": { type: "string" },
+    "memory-budget-mib": { type: "string" }, "max-jobs": { type: "string" },
   } });
+  const cpus = availableParallelism();
+  const cap = values["max-jobs"];
+  const maxJobs = cap === undefined ? cpus : Number(cap);
+  if (cap !== undefined && (!/^\d+$/.test(cap) || !Number.isSafeInteger(maxJobs) || maxJobs < 1)) {
+    throw new Error("--max-jobs must be a positive integer");
+  }
+  const concurrency = Math.min(cpus, maxJobs);
   const memoryLimits = providerMemoryLimits(values["memory-budget-mib"] === undefined ? {}
     : { memoryBudgetMiB: Number(values["memory-budget-mib"]) });
   if ((command === "up" && values["invite-file"]) || (command === "join" && values["fabric-name"])) throw new Error("Use an invite to choose the fabric when joining");
@@ -237,7 +244,7 @@ async function launch({ command, args, home }: Launch) {
   try {
     if (command === "up") authority = await MemberStore.open(authorityPath, id, name, values["fabric-name"] === undefined ? undefined : membershipName(values["fabric-name"]));
     else localScopes = await LocalMemberScopes.open(join(home, "local-scopes.json"));
-    const [{ machine, kernel, cpus, wasmKernel }, manifest, native] = await Promise.all([
+    const [{ machine, kernel, cpus: maxJobCpus, wasmKernel }, manifest, native] = await Promise.all([
       prepareWasm(),
       readFile(join(nodeBuildDir, "mf-manifest.json")),
       checkNative(),
@@ -253,7 +260,7 @@ async function launch({ command, args, home }: Launch) {
         ...(native.available ? [{ kind: "native-vm", cost: "native", hypervisor: native.hypervisor, nativeLinuxImage: native.imageDigest }] : []),
         ...(Object.keys(workspaces).length ? [{ kind: "process", cost: "host-user", user: userInfo().username }] : [])],
       unavailable: native.available ? [] : [{ kind: "native-vm", why: native.reason }],
-      limits: { cores: cpus, capacitySlots: 1, maxGuestMemoryMiB: maxMemoryMiB, maxSeconds },
+      limits: { cores: maxJobCpus, capacitySlots: concurrency, maxGuestMemoryMiB: maxMemoryMiB, maxSeconds },
       workspaces: Object.keys(workspaces),
     });
     if (!capabilities.ok) throw new Error(capabilities.error.message);
@@ -299,7 +306,7 @@ async function launch({ command, args, home }: Launch) {
         freeMemoryMiB: server?.freeMemoryMiB() ?? 0, at: Date.now() }),
     });
     server = await createWorkspaceServer({
-      membership, providerId: id, name, cpus, workspaces, ...memoryLimits, maxSeconds, guestBackends, files, startGuest,
+      membership, providerId: id, name, cpus, maxJobCpus, concurrency, workspaces, ...memoryLimits, maxSeconds, guestBackends, files, startGuest,
       tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
     });
     if (stop.signal.aborted) return 0;

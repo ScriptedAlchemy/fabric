@@ -8,14 +8,14 @@ import { mainModule as bin } from "./build-dir.ts";
 const execute = promisify(execFile);
 const seed = "fleet-1";
 
-export async function startLoopbackFleet(signal: AbortSignal) {
+export async function startLoopbackFleet(signal: AbortSignal, providerArgs: string[] = []) {
   const directory = await mkdtemp(join(tmpdir(), "fabric-fleet-"));
   const home = (name: string) => join(directory, name);
   const env = (name: string) => ({ ...process.env, FABRIC_HOME: home(name) });
   const children = new Map<string, { stop(): Promise<void> }>();
   const launch = async (name: string, args: string[]) => {
     signal.throwIfAborted();
-    const child = spawn(process.execPath, [bin, ...args, "--name", name, "--listen", "127.0.0.1:0", "--no-announce"], {
+    const child = spawn(process.execPath, [bin, ...args, ...providerArgs, "--name", name, "--listen", "127.0.0.1:0", "--no-announce"], {
       stdio: ["ignore", "pipe", "pipe"], env: env(name),
     });
     const ready = Promise.withResolvers<void>();

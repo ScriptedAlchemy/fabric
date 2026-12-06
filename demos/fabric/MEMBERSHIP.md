@@ -24,6 +24,8 @@ Run `fabric ls` on either provider. Each ready entry has passed a TLS identity c
 
 ## Guest memory admission
 
+An enrolled provider can admit one single-vCPU job per available core when its guest-RAM budget permits. Jobs that request more vCPUs reserve that many cores. `fabric up --max-jobs N` and `fabric join --max-jobs N` cap the total number of active guest and workspace jobs.
+
 Each provider has one aggregate guest-RAM budget. By default it uses the smaller of physical RAM and Node's reported process or cgroup memory limit, then leaves 10% (at least 128 MiB) for the host and worker overhead. `fabric up --memory-budget-mib N` and `fabric join --memory-budget-mib N` set an explicit budget in MiB. A budget above that effective memory limit is rejected during startup. The per-guest limit is capped by the total budget, so a default guest fits when the provider is empty.
 
 Admission reserves each guest's declared RAM before it starts, for both Wasm and native VMs. Concurrent admissions see the reservation immediately, and cancellation keeps it reserved until the job has stopped. The provider's capacity offer reports the unreserved RAM so fleet placement can avoid a provider whose remaining budget is too small. A stale capacity offer can still receive a refusal at admission.

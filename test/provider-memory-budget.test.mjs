@@ -87,6 +87,35 @@ test("concurrent CPU-light guest jobs reserve aggregate RAM before acceptance", 
   assert.equal(provider.server.reservedMemoryMiB(), 0);
 });
 
+test("a per-guest CPU limit leaves the rest of the provider's cores available to other guests", { timeout: 10000 }, async t => {
+  const allStarted = Promise.withResolvers(), stop = Promise.withResolvers();
+  let started = 0;
+  const provider = await providerFixture(t, {
+    limits: { maxCpus: 1, cpuBudget: 4, concurrency: 4, memoryBudgetMiB: 512 },
+    cleanup: () => stop.resolve(),
+    startGuest: async () => {
+      if (++started === 4) allStarted.resolve();
+      await stop.promise;
+      return {};
+    },
+  });
+  const tooWide = await provider.submit({ cpus: 2, memoryMiB: 64 });
+  assert.equal(tooWide.status, 400);
+  await tooWide.json();
+  const guests = await Promise.all(Array.from({ length: 4 }, () => provider.submit({ memoryMiB: 64 })));
+  const streams = guests.map(events);
+  assert.deepEqual(guests.map(response => response.status), [200, 200, 200, 200]);
+  await allStarted.promise;
+  const { offer } = await provider.view();
+  assert.deepEqual([offer.freeCores, offer.freeSlots, offer.freeMemoryMiB], [0, 0, 256]);
+  stop.resolve();
+  for (const stream of await Promise.all(streams)) {
+    assert.deepEqual(stream.slice(0, -1).map(event => event.type), ["accepted", "stopped"]);
+    assert.equal(stream.at(-1).receipt.placement.onlineCpus, 1);
+  }
+  assert.equal((await provider.view()).offer.freeCores, 4);
+});
+
 test("disconnect cancellation retains guest RAM until the worker actually finishes", { timeout: 10000 }, async t => {
   const cancelled = Promise.withResolvers(), stopped = Promise.withResolvers();
   const provider = await providerFixture(t, {

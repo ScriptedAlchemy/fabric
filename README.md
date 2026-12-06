@@ -239,6 +239,8 @@ For Chromium, run `npm run serve:federation`, open `http://127.0.0.1:4173/`, ent
 
 Remote jobs use enrolled providers. Start them with `fabric up` and `fabric join`, then submit with `fabric run --preset fleet`, `fabric batch` or `fabric shell`. The [membership guide](demos/fabric/MEMBERSHIP.md) covers discovery, grants and revocation.
 
+An enrolled provider runs guests concurrently while their requested CPUs and RAM fit. Use `--max-jobs N` with `fabric up` or `fabric join` to cap concurrent jobs. A cap of 1 runs them serially.
+
 `fabric up --memory-budget-mib N` and `fabric join --memory-budget-mib N` limit the sum of declared RAM reserved by active guests. The default aggregate budget leaves host headroom and honors Node's reported process memory limit. A cancelled guest retains its reservation until its worker stops. See [guest memory admission](demos/fabric/MEMBERSHIP.md#guest-memory-admission) for the policy and its limits.
 
 ### Native Linux images and jobs

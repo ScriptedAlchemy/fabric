@@ -20,6 +20,7 @@ export interface WorkspaceServerOptions {
   name?: string;
   workspaces: Readonly<Record<string, string>>;
   cpus?: number;
+  maxJobCpus?: number;
   concurrency?: number;
   maxSeconds?: number;
   allowOrigins?: readonly string[];
@@ -88,11 +89,11 @@ async function runInWorkspace(job: ProcessJob, { cwd, signal, env, output, start
 }
 
 export async function createWorkspaceServer({ membership, startGuest, providerId, name = hostname(), workspaces, cpus = availableParallelism(),
-  concurrency = 1, maxSeconds = 3600, maxMemoryMiB = 2048, memoryBudgetMiB, memoryLimitMiB, memoryHeadroomMiB,
+  maxJobCpus = cpus, concurrency = 1, maxSeconds = 3600, maxMemoryMiB = 2048, memoryBudgetMiB, memoryLimitMiB, memoryHeadroomMiB,
   tls, allowOrigins, guestBackends, files }: WorkspaceServerOptions) {
   if (process.platform === "win32") throw new Error("Workspace members require POSIX process groups");
-  if (![cpus, concurrency, maxSeconds].every(n => Number.isSafeInteger(n) && n > 0)) {
-    throw new TypeError("cpus, concurrency and maxSeconds must be positive integers");
+  if (![cpus, maxJobCpus, concurrency, maxSeconds].every(n => Number.isSafeInteger(n) && n > 0)) {
+    throw new TypeError("cpus, maxJobCpus, concurrency and maxSeconds must be positive integers");
   }
   if (!workspaces || typeof workspaces !== "object" || Array.isArray(workspaces)) {
     throw new TypeError("Configure named workspace mounts");
@@ -122,7 +123,7 @@ export async function createWorkspaceServer({ membership, startGuest, providerId
   return createJobServer({
     membership, providerId, ...(files && { files }), tls, allowOrigins, host: { name, cores: cpus },
     ...(guestBackends && { guestBackends }),
-    limits: { maxCpus: cpus, concurrency, maxSeconds, maxMemoryMiB,
+    limits: { maxCpus: maxJobCpus, cpuBudget: cpus, concurrency, maxSeconds, maxMemoryMiB,
       ...(memoryBudgetMiB !== undefined && { memoryBudgetMiB }), ...(memoryLimitMiB !== undefined && { memoryLimitMiB }),
       ...(memoryHeadroomMiB !== undefined && { memoryHeadroomMiB }) },
     ...(startGuest && { startGuest }),

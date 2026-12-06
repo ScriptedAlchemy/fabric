@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -21,11 +21,11 @@ async function temporary(t, prefix) {
 }
 
 /** One loopback provider. `env` applies to the provider process only. */
-async function fleet(t, env = {}) {
+async function fleet(t, env = {}, providerArgs = []) {
   const saved = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
   let fabric;
-  try { fabric = await startLoopbackFleet(AbortSignal.timeout(90_000)); }
+  try { fabric = await startLoopbackFleet(AbortSignal.timeout(90_000), providerArgs); }
   finally {
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
@@ -45,6 +45,84 @@ function receipt(stderr) {
   assert.ok(line, stderr);
   return JSON.parse(line.slice("fabric: receipt ".length));
 }
+
+function guest(backend, memoryMiB, where, seconds = 3) {
+  return { isolation: "guest", where, backend, cpus: 1, memoryMiB, command: "sleep", args: [String(seconds)] };
+}
+
+async function scheduleObserved(pool, jobs) {
+  const events = jobs.map(() => ({}));
+  const outcomes = await pool.schedule(jobs, {
+    deadlineMs: 20_000,
+    onEvent(index, event) { events[index][event.type] = performance.now(); },
+  });
+  return { events, outcomes };
+}
+
+function assertOverlap(events) {
+  assert.ok(events.every(event => event.booted && event.stopped), JSON.stringify(events));
+  assert.ok(Math.max(...events.map(event => event.booted)) < Math.min(...events.map(event => event.stopped)),
+    JSON.stringify(events));
+}
+
+const threeCores = availableParallelism() >= 3 ? false : "needs three available cores";
+
+test("an enrolled Wasm provider runs three guests together and queues a guest that needs their RAM", {
+  skip: built || threeCores, timeout: 90_000,
+}, async t => {
+  const { pool, capabilities } = await fleet(t, {}, ["--memory-budget-mib", "192"]);
+  const where = { kind: "provider", id: capabilities.id };
+  const jobs = Array.from({ length: 3 }, () => guest("wasm", 64, where));
+  jobs.push(guest("wasm", 128, where, 0));
+  const { events, outcomes } = await scheduleObserved(pool, jobs);
+  assert.deepEqual(outcomes.map(run => [run.provider?.id, run.outcome.status, run.outcome.exitCode]),
+    jobs.map(() => [capabilities.id, "done", 0]));
+  assertOverlap(events.slice(0, 3));
+  const stops = events.slice(0, 3).map(event => event.stopped).sort((a, b) => a - b);
+  assert.ok(events[3].accepted > stops[1], JSON.stringify(events));
+  assert.ok(outcomes.every(run => run.refusals.length === 0), JSON.stringify(outcomes.map(run => run.refusals)));
+  await pool.registry.refresh();
+  const [{ offer }] = pool.registry.list();
+  assert.equal(capabilities.limits.capacitySlots, availableParallelism());
+  assert.deepEqual([offer.freeSlots, offer.freeCores, offer.freeMemoryMiB], [availableParallelism(), availableParallelism(), 192]);
+});
+
+test("--max-jobs 1 advertises and restores serial admission on both up and join", { skip: built, timeout: 90_000 }, async t => {
+  const { fabric, pool } = await fleet(t, {}, ["--max-jobs", "1", "--memory-budget-mib", "256"]);
+  for (const invalid of ["0", "-1", "1.5", "9007199254740992"]) {
+    await assert.rejects(fabric.run(["up", `--max-jobs=${invalid}`]), /--max-jobs must be a positive integer/);
+  }
+  await fabric.join("fleet-2");
+  await pool.registry.refresh();
+  const views = pool.registry.list();
+  assert.deepEqual(views.map(view => view.capabilities.limits.capacitySlots), [1, 1]);
+  const [seed, joined] = views;
+  assert.deepEqual([seed.capabilities.name, joined.capabilities.name], ["fleet-1", "fleet-2"]);
+  const where = { kind: "provider", id: joined.capabilities.id };
+  const { events, outcomes } = await scheduleObserved(pool, Array.from({ length: 2 }, () => guest("wasm", 64, where, 0)));
+  assert.deepEqual(outcomes.map(run => [run.provider.id, run.outcome.exitCode]), [[where.id, 0], [where.id, 0]]);
+  assert.ok(events[0].stopped > events[0].booted && events[1].accepted > events[0].stopped, JSON.stringify(events));
+});
+
+test("an enrolled native provider runs several guests with independent deadlines", {
+  skip: built || threeCores || (native.available ? false : native.reason), timeout: 90_000,
+}, async t => {
+  const { pool, capabilities } = await fleet(t);
+  const where = { kind: "provider", id: capabilities.id };
+  const jobs = [guest("native-vm", 256, where, 5), guest("native-vm", 256, where, 5),
+    { ...guest("native-vm", 256, where, 60), timeoutMs: 4_000 }];
+  const { events, outcomes } = await scheduleObserved(pool, jobs);
+  assert.deepEqual(outcomes.slice(0, 2).map(run => [run.outcome.exitCode, run.outcome.receipt?.backend.kind]),
+    [[0, "native-vm"], [0, "native-vm"]]);
+  assertOverlap(events.slice(0, 2));
+  assert.equal(outcomes[2].outcome.status, "lost");
+  assert.match(outcomes[2].outcome.reason, /Job exceeded 4 s/);
+  assert.ok(events[2].booted < Math.min(events[0].stopped, events[1].stopped), JSON.stringify(events));
+  await pool.registry.refresh();
+  const [{ offer }] = pool.registry.list();
+  assert.equal(offer.freeSlots, capabilities.limits.capacitySlots);
+  assert.equal(offer.freeCores, availableParallelism());
+});
 
 test("a fleet job runs in Wasm and the receipt says why when the provider's native probe fails", { skip: built, timeout: 120_000 }, async t => {
   const empty = await temporary(t, "fabric-no-native-image-");
@@ -130,8 +208,8 @@ test("a fleet job runs in the provider's native VM, and jobs native-vm cannot ru
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   };
-  await until(0, "The native job was not admitted");
+  await until(capabilities.limits.capacitySlots - 1, "The native job was not admitted");
   client.kill("SIGINT");
   assert.equal(await exited, 130);
-  await until(1, "The provider did not free its slot after cancellation");
+  await until(capabilities.limits.capacitySlots, "The provider did not free its slot after cancellation");
 });

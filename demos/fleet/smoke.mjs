@@ -10,7 +10,8 @@ import { enrolledPool } from "../../packages/cli/src/membership.ts";
 const signal = AbortSignal.timeout(60_000);
 // Every loopback provider shares this host, so each applies the same native-vm rule.
 const backend = (await checkNative()).available ? "native-vm" : "wasm";
-await using fabric = await startLoopbackFleet(signal);
+// A small queue leaves work for the late provider when each fixture runs one guest at a time.
+await using fabric = await startLoopbackFleet(signal, ["--max-jobs", "1"]);
 await fabric.join("fleet-2");
 const pool = await enrolledPool(fabric.home);
 await using registry = pool.registry.start(125);

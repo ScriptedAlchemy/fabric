@@ -66,6 +66,8 @@ interface SerializedError {
 
 export interface ProviderLimits {
   maxCpus: number;
+  /** Aggregate CPU allowance when it differs from the per-job limit. */
+  cpuBudget?: number;
   maxMemoryMiB: number;
   /** Aggregate declared guest RAM; process jobs do not consume this budget. */
   memoryBudgetMiB?: number;
@@ -210,7 +212,12 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
   config.maxMemoryMiB = Math.min(config.maxMemoryMiB, config.memoryBudgetMiB);
   const hostName = host.name ?? "this host";
   const maxGuestCpus = Math.min(config.maxCpus, host.kernel?.cpuLimit ?? config.maxCpus);
-  const usableCores = Math.min(host.cores ?? maxGuestCpus, maxGuestCpus);
+  if (config.cpuBudget !== undefined && (!Number.isSafeInteger(config.cpuBudget) || config.cpuBudget < 1)) {
+    throw new RangeError("cpuBudget must be a positive integer");
+  }
+  const cpuBudget = config.cpuBudget ?? maxGuestCpus;
+  const usableCores = Math.min(host.cores ?? cpuBudget, cpuBudget);
+  const maxJobCpus = Math.min(maxGuestCpus, usableCores);
   let closing = false;
   const busy = () => closing || active.size >= config.concurrency;
   const freeCores = () => busy() ? 0 : Math.max(0, usableCores - [...active.values()].reduce((sum, slot) => sum + slot.cpus, 0));
@@ -276,7 +283,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     const parsed = parseJobJson(source);
     if (!parsed.ok) throw bad(`${parsed.error.path}: ${parsed.error.message}`);
     const job = parsed.value;
-    if (job.cpus !== undefined && job.cpus > usableCores) throw bad(`cpus must be 1 to ${usableCores}, or omitted for every available core`);
+    if (job.cpus !== undefined && job.cpus > maxJobCpus) throw bad(`cpus must be 1 to ${maxJobCpus}`);
     run = { id: (workspace ?? guest)!.id, cpus: job.cpus,
       memoryMiB: job.isolation === "guest" ? job.memoryMiB ?? Math.min(2048, config.maxMemoryMiB) : 0,
       ...(job.timeoutMs !== undefined && { timeoutMs: job.timeoutMs }),
@@ -342,7 +349,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     }
 
     const available = freeCores();
-    const cpus = run.cpus ?? available;
+    const cpus = run.cpus ?? Math.min(available, maxJobCpus);
     if (cpus < 1 || cpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
     const memory = freeMemoryMiB();
     if (run.memoryMiB > memory) {

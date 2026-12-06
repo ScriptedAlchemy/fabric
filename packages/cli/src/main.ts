@@ -58,7 +58,7 @@ ${membershipUsage}
 
 local prefers a native VM and reports when it falls back to Wasm.
 portable always uses Wasm.
-fleet picks a ready enrolled provider with room for one guest. That provider runs it in its native VM
+fleet picks a ready enrolled provider with room for the guest. That provider runs it in its native VM
 when it can, otherwise in Wasm, and the receipt says why it fell back.
 Batch files accept guest shell commands or JSON objects, one job per line.
 The batch queue deadline defaults to 60s. In input order, each job's status line is followed by its output,
