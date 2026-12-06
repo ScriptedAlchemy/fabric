@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -124,4 +124,47 @@ test("an untrusted publisher, a digest mismatch, and an unsupported contract are
     (error) => error instanceof ReleaseRefused && error.kind === "unsupported-contract",
   );
   assert.deepEqual(await readdir(cache), []);
+});
+
+test("sealing refuses a symlink instead of leaving it out of the manifest", async (t) => {
+  for (const [name, target] of [["linked.js", "remoteEntry.js"], ["linked-dir", "."]]) {
+    const { directory } = await tree(t);
+    await symlink(target, join(directory, name));
+    await assert.rejects(
+      () => seal(directory),
+      (error) => error instanceof ReleaseRefused && error.kind === "invalid-manifest" && error.path === name,
+    );
+  }
+});
+
+test("adoption refuses a release with a shared-module chunk the artifact manifest does not list", async (t) => {
+  const { directory } = await tree(t);
+  const sealed = await seal(directory);
+  const manifest = JSON.parse(await readFile(join(directory, "mf-manifest.json"), "utf8"));
+  manifest.shared = [{ name: "dep", version: "1.0.0", assets: { js: { sync: ["unlisted.js"], async: [] }, css: { sync: [], async: [] } } }];
+  await writeFile(join(directory, "mf-manifest.json"), JSON.stringify(manifest));
+  const resealed = await seal(directory);
+  assert.notEqual(resealed.digest, sealed.digest);
+  const cache = await mkdtemp(join(tmpdir(), "fabric-shared-"));
+  t.after(() => rm(cache, { recursive: true, force: true }));
+  await assert.rejects(
+    () => cacheRelease(directory, { cache, pins: [{ publisher, artifactManifest: resealed.digest }] }),
+    (error) => error instanceof ReleaseRefused && error.kind === "invalid-manifest" && error.path === "unlisted.js",
+  );
+});
+
+test("adopting without a capability still refuses a release whose contracts the consumer does not support", async (t) => {
+  const { directory } = await tree(t);
+  const sealed = await sealRelease(directory, {
+    publisher,
+    capabilities: { "fabric.run": { expose: "./run", contracts: [9] } },
+    kernels: ["e".repeat(64)],
+  });
+  const cache = await mkdtemp(join(tmpdir(), "fabric-contract-"));
+  t.after(() => rm(cache, { recursive: true, force: true }));
+  const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: sealed.digest }], contracts: { "fabric.run": [1] } });
+  const host = createInstance({ name: "refuse_contract_bare", remotes: [], plugins: [gate] });
+  await assert.rejects(() => gate.adopt(directory), (error) => error instanceof ReleaseRefused && error.kind === "unsupported-contract");
+  assert.deepEqual(await readdir(cache), []);
+  assert.deepEqual(host.options.remotes, []);
 });

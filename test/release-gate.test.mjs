@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -140,4 +141,32 @@ test("two gates in one process share the release's container and both load it", 
     loaded.push(await (await host.loadRemote(`${release.name}/lazy`)).value());
   }
   assert.deepEqual(loaded, [{ late: "late-L", equal: true }]);
+});
+
+test("an ordinary HTTP manifest remote still loads on a host with the gate", async (t) => {
+  // The release's build, published as a plain remote: absolute public path, no seal, no pin.
+  const served = await mkdtemp(join(tmpdir(), "fabric-gate-http-"));
+  t.after(() => rm(served, { recursive: true, force: true }));
+  await cp(built, served, { recursive: true });
+  const server = createServer(async (request, response) => {
+    const body = await readFile(join(served, new URL(request.url, "http://x").pathname)).catch(() => undefined);
+    response.writeHead(body === undefined ? 404 : 200).end(body);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}/`;
+  const manifest = JSON.parse(await readFile(join(served, "mf-manifest.json"), "utf8"));
+  manifest.metaData.publicPath = origin;
+  await writeFile(join(served, "mf-manifest.json"), JSON.stringify(manifest));
+
+  const cache = await mkdtemp(join(tmpdir(), "fabric-gate-cache-"));
+  t.after(() => rm(cache, { recursive: true, force: true }));
+  const gate = fabricRemotes({ cache, pins: [] });
+  const host = createInstance({
+    name: `fabric_gate_host_${hosts++}`,
+    remotes: [{ name: manifest.name, entry: `${origin}mf-manifest.json`, type: "script" }],
+    plugins: [gate],
+  });
+  const run = await host.loadRemote(`${manifest.name}/run`);
+  assert.equal(run.descriptor.id, "fabric.run");
 });

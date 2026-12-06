@@ -252,20 +252,20 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
     apply(instance) {
       host = instance;
     },
+    // Only requests for an adopted release are answered here. Other remotes
+    // on the host load as they would without the gate; a release's own
+    // container is gated separately, by containerGate().
     fetch(url, init) {
       const parsed = new URL(url);
-      if (parsed.protocol === "file:" && !parsed.pathname.endsWith(".json")) {
-        const hit = located(fileURLToPath(parsed));
-        if (hit === undefined) return;
-        return readReleaseFile(hit.release, manifestPathFor(hit.release, hit.relative)).then((bytes) => new Response(Buffer.from(bytes)));
-      }
-      return base.fetch?.(url, init);
+      const hit = parsed.protocol === "file:" ? located(fileURLToPath(parsed)) : undefined;
+      if (hit === undefined) return;
+      if (parsed.pathname.endsWith(".json")) return base.fetch?.(url, init);
+      return readReleaseFile(hit.release, manifestPathFor(hit.release, hit.relative)).then((bytes) => new Response(Buffer.from(bytes)));
     },
     loadEntry,
     beforeInitContainer(args) {
       const release = byName.get(args.remoteInfo.name);
-      if (release !== undefined) return isolate(release, args);
-      return base.beforeInitContainer ? base.beforeInitContainer(args) : args;
+      return release === undefined ? args : isolate(release, args);
     },
     afterLoadSnapshot(args) {
       const release = byName.get(args.moduleInfo.name);
@@ -287,16 +287,19 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
         const admitted = await cacheRelease(directory, {
           cache: options.cache,
           pins,
+          // Once adopted, any expose of the release can be loaded, so every
+          // capability it offers must share a contract version with ours.
           prepare(manifest) {
+            for (const [id, listed] of Object.entries(manifest.capabilities)) {
+              if (listed !== undefined) agree(id, [ours(id), listed.contracts]);
+            }
             const capability = adoptOptions?.capability;
             if (capability === undefined) return;
             const listed = manifest.capabilities[capability];
             if (listed === undefined) {
               throw new ReleaseRefused("unknown-capability", { capability, message: `${capability} is not in this release` });
             }
-            const lists = [ours(capability), listed.contracts];
-            if (adoptOptions?.providerContracts !== undefined) lists.push(adoptOptions.providerContracts);
-            agree(capability, lists);
+            if (adoptOptions?.providerContracts !== undefined) agree(capability, [ours(capability), listed.contracts, adoptOptions.providerContracts]);
           },
         });
         byDigest.set(admitted.digest, admitted);

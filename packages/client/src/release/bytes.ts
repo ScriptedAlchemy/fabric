@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
+import { ReleaseRefused } from "./refusal.ts";
 
 // Same width as `fabric_` plus a 64-digit digest, so a cache stamp does not move any other byte.
 export const RELEASE_NAME_PLACEHOLDER = `fabric_${"0".repeat(64)}`;
@@ -52,8 +53,10 @@ export async function releaseFiles(directory: string): Promise<readonly string[]
   const entries = await readdir(directory, { recursive: true, withFileTypes: true });
   const paths: string[] = [];
   for (const entry of entries) {
-    if (!entry.isFile()) continue;
+    if (entry.isDirectory()) continue;
     const path = relative(directory, join(entry.parentPath, entry.name)).split(sep).join("/");
+    // A link would let the sealed bytes differ from what a reader of the directory sees.
+    if (!entry.isFile()) throw new ReleaseRefused("invalid-manifest", { path, message: `${path} is not a regular file` });
     if (path === "artifact-manifest.json") continue;
     paths.push(path);
   }

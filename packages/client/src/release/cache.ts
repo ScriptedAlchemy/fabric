@@ -166,14 +166,12 @@ export async function cacheRelease(source: string, options: CacheReleaseOptions)
       });
     }
   }
-  for (const expose of federation.exposes) {
-    for (const script of expose.scripts) {
-      if (!listed.has(script) && ![...listed].some((path) => path.endsWith(`/${script}`))) {
-        throw new ReleaseRefused("invalid-manifest", {
-          path: script,
-          message: "A federation chunk is missing from the artifact manifest",
-        });
-      }
+  for (const script of [...federation.exposes.flatMap((expose) => expose.scripts), ...federation.sharedScripts]) {
+    if (!listed.has(script) && ![...listed].some((path) => path.endsWith(`/${script}`))) {
+      throw new ReleaseRefused("invalid-manifest", {
+        path: script,
+        message: "A federation chunk is missing from the artifact manifest",
+      });
     }
   }
 

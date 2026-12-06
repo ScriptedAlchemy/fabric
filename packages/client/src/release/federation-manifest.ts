@@ -11,6 +11,8 @@ export interface FederationManifest {
   readonly metaName: string;
   readonly globalName: string;
   readonly exposes: readonly FederationExpose[];
+  /** Chunks of the modules the release shares, which its container loads like any other. */
+  readonly sharedScripts: readonly string[];
 }
 
 function scripts(value: unknown): readonly string[] | undefined {
@@ -44,5 +46,13 @@ export function readFederationManifest(bytes: Uint8Array): FederationManifest | 
     if (assets === undefined) return undefined;
     exposes.push({ path: expose.path, scripts: assets });
   }
-  return { name: value.name, id: value.id, metaName, globalName, exposes };
+  const sharedScripts: string[] = [];
+  const shared = value.shared ?? [];
+  if (!Array.isArray(shared)) return undefined;
+  for (const module of shared) {
+    const assets = scripts(field(module, "assets"));
+    if (assets === undefined) return undefined;
+    sharedScripts.push(...assets);
+  }
+  return { name: value.name, id: value.id, metaName, globalName, exposes, sharedScripts };
 }
