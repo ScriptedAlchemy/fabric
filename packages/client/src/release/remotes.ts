@@ -165,7 +165,7 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
     return entry;
   }
 
-  function gateContainerRuntime(release: CachedRelease) {
+  function gateContainerRuntime(release: CachedRelease, { required = true } = {}) {
     const federation: unknown = Reflect.get(globalThis, "__FEDERATION__");
     const instances: unknown = typeof federation === "object" && federation !== null ? Reflect.get(federation, "__INSTANCES__") : undefined;
     const runtime = Array.isArray(instances)
@@ -173,6 +173,7 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
           Reflect.get(instance, "name") === release.name && typeof Reflect.get(instance, "registerPlugins") === "function")
       : undefined;
     if (runtime === undefined) {
+      if (!required) return;
       throw new ReleaseRefused("unverified-load", {
         path: release.name,
         message: `${release.name} started without a runtime the gate can reach, so its chunks would not be verified`,
@@ -281,7 +282,11 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
     loadEntry,
     beforeInitContainer(args) {
       const release = byName.get(args.remoteInfo.name);
-      return release === undefined ? args : isolate(release, args);
+      if (release === undefined) return args;
+      // Gate the container's runtime before init() too, when it already exists, so nothing init()
+      // might load runs ungated; initContainer below is the check that refuses a missing runtime.
+      gateContainerRuntime(release, { required: false });
+      return isolate(release, args);
     },
     // A container built without `shared` never initialises sharing, so it never registers the plugins
     // passed in its init options. Register the gate on the container's own runtime here, before any of
