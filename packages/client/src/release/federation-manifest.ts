@@ -47,7 +47,7 @@ export function readFederationManifest(bytes: Uint8Array): FederationManifest | 
     exposes.push({ path: expose.path, scripts: assets });
   }
   const sharedScripts: string[] = [];
-  const shared = value.shared ?? [];
+  const shared = value.shared;
   if (!Array.isArray(shared)) return undefined;
   for (const module of shared) {
     const assets = scripts(field(module, "assets"));

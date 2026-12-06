@@ -43,11 +43,6 @@ interface PlannedFile {
   readonly bytes: Uint8Array;
 }
 
-function cachedLocation(path: string, digest: string): { readonly path: string; readonly bytes: (bytes: Uint8Array) => Uint8Array } {
-  if (path === "artifact-manifest.json") return { path, bytes: (bytes) => bytes };
-  return { path: stampPath(path, digest), bytes: (bytes) => stampBytes(bytes, digest) };
-}
-
 const STICKY = 0o1000;
 
 // Anyone who can rename entries in a directory above the cache can swap the
@@ -182,8 +177,7 @@ export async function cacheRelease(source: string, options: CacheReleaseOptions)
     if (sha256(sourceBytes) !== file.sha256 || sourceBytes.byteLength !== file.bytes) {
       throw new ReleaseRefused("digest-mismatch", { path: file.path, message: `${file.path} does not match the artifact manifest` });
     }
-    const location = cachedLocation(file.path, digest);
-    planned.push({ path: location.path, bytes: location.bytes(sourceBytes) });
+    planned.push({ path: stampPath(file.path, digest), bytes: stampBytes(sourceBytes, digest) });
   }
 
   const directory = join(options.cache, digest);
@@ -215,8 +209,7 @@ export async function readReleaseFile(release: CachedRelease, manifestPath: stri
   if (entry === undefined) {
     throw new ReleaseRefused("invalid-manifest", { path: manifestPath, message: "The artifact manifest does not list this file" });
   }
-  const location = cachedLocation(manifestPath, release.digest);
-  const cachedPath = join(release.directory, location.path);
+  const cachedPath = join(release.directory, stampPath(manifestPath, release.digest));
   const cached = await readFile(cachedPath).catch((error: unknown) => {
     if (field(error, "code") !== "ENOENT") throw error;
     return undefined;
@@ -235,7 +228,7 @@ export async function readReleaseFile(release: CachedRelease, manifestPath: stri
   if (sha256(sourceBytes) !== entry.sha256 || sourceBytes.byteLength !== entry.bytes) {
     throw new ReleaseRefused("digest-mismatch", { path: manifestPath, message: `${manifestPath} does not match the artifact manifest` });
   }
-  const stamped = location.bytes(sourceBytes);
+  const stamped = stampBytes(sourceBytes, release.digest);
   await mkdir(dirname(cachedPath), { recursive: true, mode: 0o700 });
   await writeImmutable(cachedPath, stamped);
   return stamped;
@@ -261,5 +254,5 @@ export function releaseRoot(release: CachedRelease): string {
 }
 
 export function manifestPathFor(release: CachedRelease, cachedRelative: string): string {
-  return cachedRelative === "artifact-manifest.json" ? cachedRelative : normalizePath(cachedRelative, release.digest);
+  return normalizePath(cachedRelative, release.digest);
 }

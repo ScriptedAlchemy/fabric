@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { fabricRemotes, ReleaseRefused } from "@fabric/client";
-import { RELEASE_NAME_PLACEHOLDER, releaseName } from "@fabric/client/release/bytes";
+import { RELEASE_NAME_PLACEHOLDER } from "@fabric/client/release/bytes";
 import { cacheRelease, readReleaseFile } from "@fabric/client/release/cache";
 import { sealRelease } from "@fabric/client/release/seal";
 
@@ -67,8 +67,8 @@ test("sealing is stable and the cache stamps the digest into executable bytes", 
   const cache = await mkdtemp(join(tmpdir(), "fabric-cache-"));
   t.after(() => rm(cache, { recursive: true, force: true }));
   const cached = await cacheRelease(directory, { cache, pins: [{ publisher, artifactManifest: first.digest }] });
-  const stamped = await readFile(join(cached.directory, chunk.replaceAll(RELEASE_NAME_PLACEHOLDER, releaseName(first.digest))));
-  assert.match(stamped.toString(), new RegExp(releaseName(first.digest)));
+  const stamped = await readFile(join(cached.directory, chunk.replaceAll(RELEASE_NAME_PLACEHOLDER, first.name)));
+  assert.match(stamped.toString(), new RegExp(first.name));
   assert.equal(stamped.includes(RELEASE_NAME_PLACEHOLDER), false);
   assert.equal((await readdir(cached.directory)).includes("marker.bin"), false);
   const marker = await readReleaseFile(cached, "marker.bin");
@@ -137,16 +137,22 @@ test("sealing refuses a symlink instead of leaving it out of the manifest", asyn
   }
 });
 
-test("adoption refuses a release with a shared-module chunk the artifact manifest does not list", async (t) => {
+test("sealing requires a shared-module list and adoption verifies its chunks", async (t) => {
   const { directory } = await tree(t);
   const sealed = await seal(directory);
   const manifest = JSON.parse(await readFile(join(directory, "mf-manifest.json"), "utf8"));
+  const cache = await mkdtemp(join(tmpdir(), "fabric-shared-"));
+  t.after(() => rm(cache, { recursive: true, force: true }));
+  delete manifest.shared;
+  await writeFile(join(directory, "mf-manifest.json"), JSON.stringify(manifest));
+  await assert.rejects(
+    () => seal(directory),
+    (error) => error instanceof ReleaseRefused && error.kind === "invalid-manifest" && error.path === "mf-manifest.json",
+  );
   manifest.shared = [{ name: "dep", version: "1.0.0", assets: { js: { sync: ["unlisted.js"], async: [] }, css: { sync: [], async: [] } } }];
   await writeFile(join(directory, "mf-manifest.json"), JSON.stringify(manifest));
   const resealed = await seal(directory);
   assert.notEqual(resealed.digest, sealed.digest);
-  const cache = await mkdtemp(join(tmpdir(), "fabric-shared-"));
-  t.after(() => rm(cache, { recursive: true, force: true }));
   await assert.rejects(
     () => cacheRelease(directory, { cache, pins: [{ publisher, artifactManifest: resealed.digest }] }),
     (error) => error instanceof ReleaseRefused && error.kind === "invalid-manifest" && error.path === "unlisted.js",

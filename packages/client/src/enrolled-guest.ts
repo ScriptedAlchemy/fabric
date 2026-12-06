@@ -14,15 +14,14 @@ async function* bytes(response: IncomingMessage) {
 
 export async function runEnrolledGuest(target: ProviderAddress, grant: string, job: GuestJob,
   signal: AbortSignal, onEvent: (event: JobEvent) => void,
-  submission?: { readonly id: JobId; readonly grants: readonly MountGrant[] }): Promise<JobOutcome> {
+  { id, grants }: { readonly id: JobId; readonly grants: readonly MountGrant[] }): Promise<JobOutcome> {
   const provider = target.id;
-  const id = submission?.id ?? crypto.randomUUID();
   let accepted = false;
   let response;
   try {
     response = await pinnedRequest(target, `/v1/guest-jobs/${provider}/${id}`, { method: "POST", signal, idleMs: 45_000,
       headers: { authorization: `Bearer ${grant}`, "content-type": "application/json",
-        ...(submission?.grants.length ? { "x-fabric-mount-grants": JSON.stringify(submission.grants) } : {}) },
+        ...(grants.length ? { "x-fabric-mount-grants": JSON.stringify(grants) } : {}) },
       body: JSON.stringify(job) });
     if (response.statusCode !== 200) {
       const body = await readMembershipBody(response, membershipBodyLimit);

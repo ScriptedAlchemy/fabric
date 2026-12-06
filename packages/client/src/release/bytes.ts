@@ -1,14 +1,12 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
+import { releaseNameFor } from "@fabric/contract";
+import type { Sha256 } from "@fabric/contract";
 import { ReleaseRefused } from "./refusal.ts";
 
 // Same width as `fabric_` plus a 64-digit digest, so a cache stamp does not move any other byte.
 export const RELEASE_NAME_PLACEHOLDER = `fabric_${"0".repeat(64)}`;
-
-export function releaseName(digest: string): string {
-  return `fabric_${digest}`;
-}
 
 export function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -29,20 +27,20 @@ function replaceAscii(bytes: Uint8Array, from: string, to: string): Uint8Array {
   return out;
 }
 
-export function stampBytes(bytes: Uint8Array, digest: string): Uint8Array {
-  return replaceAscii(bytes, RELEASE_NAME_PLACEHOLDER, releaseName(digest));
+export function stampBytes(bytes: Uint8Array, digest: Sha256): Uint8Array {
+  return replaceAscii(bytes, RELEASE_NAME_PLACEHOLDER, releaseNameFor(digest));
 }
 
-export function normalizeBytes(bytes: Uint8Array, digest: string): Uint8Array {
-  return replaceAscii(bytes, releaseName(digest), RELEASE_NAME_PLACEHOLDER);
+export function normalizeBytes(bytes: Uint8Array, digest: Sha256): Uint8Array {
+  return replaceAscii(bytes, releaseNameFor(digest), RELEASE_NAME_PLACEHOLDER);
 }
 
-export function stampPath(path: string, digest: string): string {
-  return path.split(RELEASE_NAME_PLACEHOLDER).join(releaseName(digest));
+export function stampPath(path: string, digest: Sha256): string {
+  return path.split(RELEASE_NAME_PLACEHOLDER).join(releaseNameFor(digest));
 }
 
-export function normalizePath(path: string, digest: string): string {
-  return path.split(releaseName(digest)).join(RELEASE_NAME_PLACEHOLDER);
+export function normalizePath(path: string, digest: Sha256): string {
+  return path.split(releaseNameFor(digest)).join(RELEASE_NAME_PLACEHOLDER);
 }
 
 export function isExecutable(path: string): boolean {

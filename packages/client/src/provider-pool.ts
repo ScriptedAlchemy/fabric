@@ -241,15 +241,15 @@ export class EnrolledProviderPool {
         retry("pre-dispatch", message(error));
         return;
       }
-      let submission: { readonly id: JobId; readonly grants: readonly MountGrant[] } | undefined;
+      const id = parseJobId(randomUUID());
+      if (!id.ok) throw new Error(id.error.message);
+      let grants: readonly MountGrant[] = [];
       const requested = work.job.mounts;
       if (requested?.length) {
         const named = requested[0];
         if (!named) throw new Error("A mount is missing its export");
-        const id = parseJobId(randomUUID());
-        if (!id.ok) throw new Error(id.error.message);
         try {
-          submission = { id: id.value, grants: await this.mountGrants(requested, provider.id, id.value) };
+          grants = await this.mountGrants(requested, provider.id, id.value);
         } catch (error) {
           const why = message(error);
           results[work.index] = { index: work.index, provider, refusals: [...work.refusals.values()], elapsedMs: performance.now() - started,
@@ -260,7 +260,7 @@ export class EnrolledProviderPool {
       const outcome = await runEnrolledGuest(target, grant, { ...work.job, cpus: reserved.cpus, memoryMiB: reserved.memoryMiB }, stopRun, event => {
         if (event.type === "accepted") reserved.accepted = true;
         try { onEvent?.(work.index, event); } catch { /* Observers do not control admission. */ }
-      }, submission);
+      }, { id: id.value, grants });
       if (outcome.status === "refused") {
         const why = outcome.reason.kind === "no-fit" ? outcome.reason.providers.map(entry => entry.why).join("; ") : outcome.reason.kind;
         retry("refused", why);
