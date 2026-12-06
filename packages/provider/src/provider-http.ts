@@ -131,7 +131,7 @@ export type ComputeServerOptions = ComputeAccess & {
   guestBackend?: GuestReceipt["backend"];
   nativeGuest?: {
     backend: NativeVmBackend;
-    run(job: GuestJob & { cpus: number; memoryMiB: number }, context: JobContext): Promise<JobOutcome & { backend: NativeVmBackend }>;
+    run(job: GuestJob & { cpus: number; memoryMiB: number }, context: ComputeContext): Promise<LegacyOutcome & { backend: NativeVmBackend }>;
   };
   files?: { route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean> };
 }
@@ -385,7 +385,7 @@ export function createComputeServer({ token, membership, startJob, capabilities,
         const mounts = job.mounts?.length ? grantedMounts(requestHeader(grants), job.mounts, guest.id) : undefined;
         return async (cpus, context, send) => {
           send({ type: "accepted", job: guest.id, provider: guest.provider });
-          const runContext = { ...context, onEvent: (event: JobEvent) => {
+          const runContext = { ...context, onEvent: (event: LegacyEvent) => {
             if (event.type === "booted") send({ type: "booted", backend });
           } };
           const native = backend === nativeGuest?.backend
