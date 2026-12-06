@@ -494,8 +494,12 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
   await writeFile(path, 'echo fixture\n{"command":"fixture"}\n');
   const successful = await call("batch", path);
   assert.equal(successful.code, 0, successful.stderr);
-  assert.match(successful.stdout, /#1 exit 0 · seed · wasm.*receipt/);
-  assert.match(successful.stdout, /2 done, 0 failed, 0 queued/);
+  assert.equal(successful.stdout, "guest fixtureguest fixture");
+  const reports = successful.stderr.trimEnd().split("\n");
+  assert.equal(reports.length, 3, successful.stderr);
+  assert.match(reports[0], /^#1 exit 0 · seed · wasm · receipt \{/);
+  assert.match(reports[1], /^#2 exit 0 · seed · wasm · receipt \{/);
+  assert.match(reports[2], /^2 done, 0 failed, 0 queued · /);
 
   const run = await call("run", "--preset", "fleet", "--", "fixture", "fail");
   assert.equal(run.code, 7, run.stderr);

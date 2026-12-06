@@ -23,4 +23,4 @@ uname -sm
 {"command":"/bin/sh","args":["-c","printf '%s\\n' \"$LABEL\""],"env":{"LABEL":"second job"},"cwd":"/tmp","cpus":2,"memoryMiB":256}
 ```
 
-The batch deadline stops new submissions. It defaults to 60 seconds and accepts `ms`, `s`, or `m` units. Admitted jobs run under the provider's runtime limit or the job's shorter `timeoutMs`. Results stay in input order. `--json` writes one job object per line with a zero-based `index`, followed by the summary. Lost and unknown jobs are final outcomes. Later jobs can use a new provider while the batch is still running.
+The batch deadline stops new submissions. It defaults to 60 seconds and accepts `ms`, `s`, or `m` units. Admitted jobs run under the provider's runtime limit or the job's shorter `timeoutMs`. Results stay in input order. As with `fabric run`, each job's stdout goes to stdout and its stderr to stderr, and the per-job status lines with receipts and the summary go to stderr. `--json` instead writes one job object per line with a zero-based `index`, followed by the summary. Lost and unknown jobs are final outcomes. Later jobs can use a new provider while the batch is still running.

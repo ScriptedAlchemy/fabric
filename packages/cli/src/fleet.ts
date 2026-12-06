@@ -67,27 +67,38 @@ export async function batchCommand(args: string[], signal: AbortSignal) {
   const started = performance.now();
   const results = await pool.schedule(jobs, { deadlineMs, signal });
   const elapsedMs = performance.now() - started;
+  // As with fabric run, job output goes to stdout and stderr and reports go to stderr, starting on a fresh line.
+  let stderrEndsMidLine = false;
+  const report = (line: string) => {
+    process.stderr.write(`${stderrEndsMidLine ? "\n" : ""}${line}\n`);
+    stderrEndsMidLine = false;
+  };
   for (const job of results) {
     if (values.json) {
       process.stdout.write(`${JSON.stringify({ type: "job", ...job })}\n`);
     } else {
       const { outcome, provider, refusals } = job;
       const finished = outcome.status === "done" || outcome.status === "killed" ? outcome : undefined;
+      if (finished) {
+        process.stdout.write(finished.stdout);
+        process.stderr.write(finished.stderr);
+        if (finished.stderr) stderrEndsMidLine = !finished.stderr.endsWith("\n");
+      }
       const receipt = finished?.receipt;
       const digest = finished?.stdout.replace(/\r?\n$/, "").split(/\r?\n/).at(-1);
       const proof = digest && /^[a-f0-9]{64}$/.test(digest) ? ` · sha256 ${digest}` : "";
       const ranOn = provider ? ` · ${provider.name}${receipt ? ` · ${receipt.backend.kind}` : ""}` : "";
-      process.stdout.write(`#${job.index + 1} ${describe(job)}${ranOn}${proof}${receipt ? ` · receipt ${JSON.stringify(receipt)}` : ""}\n`);
-      for (const refusal of refusals) process.stdout.write(`  ${refusal.name} (${refusal.state}): ${refusal.why}\n`);
+      report(`#${job.index + 1} ${describe(job)}${ranOn}${proof}${receipt ? ` · receipt ${JSON.stringify(receipt)}` : ""}`);
+      if (finished && (finished.truncated.stdout || finished.truncated.stderr)) report("  The provider truncated the captured output.");
+      for (const refusal of refusals) report(`  ${refusal.name} (${refusal.state}): ${refusal.why}`);
     }
   }
   const queued = results.filter(job => job.outcome.status === "queued").map(job => job.index);
   const done = results.filter(job => job.outcome.status === "done" && job.outcome.exitCode === 0).length;
   const failed = results.length - done - queued.length;
-  process.stdout.write(values.json
-    ? `${JSON.stringify({ type: "summary", done, failed, queued, deadlineMs, elapsedMs })}\n`
-    : `${done} done, ${failed} failed, ${queued.length} queued · ${(elapsedMs / 1000).toFixed(2)} s` +
-      (queued.length ? ` · queue deadline ${values.deadline}, still queued ${queued.map(index => `#${index + 1}`).join(", ")}` : "") + "\n");
+  if (values.json) process.stdout.write(`${JSON.stringify({ type: "summary", done, failed, queued, deadlineMs, elapsedMs })}\n`);
+  else report(`${done} done, ${failed} failed, ${queued.length} queued · ${(elapsedMs / 1000).toFixed(2)} s` +
+    (queued.length ? ` · queue deadline ${values.deadline}, still queued ${queued.map(index => `#${index + 1}`).join(", ")}` : ""));
   return done === jobs.length ? 0 : 1;
 }
 

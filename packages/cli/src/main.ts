@@ -39,7 +39,8 @@ local prefers a native VM and reports when it falls back to Wasm.
 portable always uses Wasm.
 fleet picks a ready enrolled provider with room for one guest.
 Batch files accept guest shell commands or JSON objects, one job per line.
-The batch queue deadline defaults to 60s. --json emits job records and a summary as JSON Lines.
+The batch queue deadline defaults to 60s. Job output goes to stdout and stderr in input order,
+and per-job status lines and the summary go to stderr. --json emits job records and a summary as JSON Lines.
 Run reports go to stderr by default. Use --report-fd with an open writable descriptor
 of 3 or higher to get separate workload stdout, workload stderr, and reports.
 fabric open serves the browser guest on loopback.
