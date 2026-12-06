@@ -18,6 +18,11 @@ export interface AuthorityState {
 }
 export const membershipBodyLimit = 64 * 1024;
 export const membershipProtocol = 1;
+export const guestMemoryOfferHeader = "x-fabric-guest-memory-offer";
+
+export function guestWorkingSetMiB(declaredMiB: number) {
+  return Math.min(256, declaredMiB);
+}
 
 function invalid(field: string): never {
   throw new TypeError(`Invalid membership field ${field}`);

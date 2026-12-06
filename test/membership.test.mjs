@@ -33,17 +33,21 @@ async function directory(t) {
   return path;
 }
 
-async function provider(t, name, key, workspaces, verify, authority, localScopes) {
+async function provider(t, name, key, workspaces, verify, authority, localScopes, {
+  readAvailableMemoryMiB = () => 8192, staleGuestOffer = false,
+} = {}) {
   const { id } = key;
   let address;
   const hash = "a".repeat(64);
   const guestBackend = { kind: "wasm", cost: "emulated", wasmKernel: hash, jit: false };
   const runs = [];
   const gate = new EventEmitter();
+  let server;
   const membership = computeMembership({ id, authority, localScopes, verify, address: () => address,
     hostSample: async () => ({ identity: { id: hash, platform: process.platform, architecture: process.arch,
       hardwareModel: "fixture", cores: 1 }, loadAverage: [0, 0, 0] }),
-    offer: () => ({ provider: id, freeCores: 1, freeSlots: 1, freeMemoryMiB: 64, at: Date.now() }),
+    offer: () => ({ provider: id, freeCores: 1, freeSlots: 1, freeMemoryMiB: staleGuestOffer ? 128 : 64,
+      freeGuestBudgetMiB: server.freeGuestBudgetMiB(), at: Date.now() }),
     capabilities: () => ({
       schema: 1, id, name, platform: process.platform, workspaces: Object.keys(workspaces),
       release: { name: `fabric_${hash}`, publisher: id, version: "0.0.0", artifactManifest: hash },
@@ -51,7 +55,8 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
       unavailable: [], limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 64, maxSeconds: 10 },
     }),
   });
-  const server = await createWorkspaceServer({ membership, providerId: id, name, workspaces, cpus: 1, guestBackends: [guestBackend],
+  server = await createWorkspaceServer({ membership, providerId: id, name, workspaces, cpus: 1, guestBackends: [guestBackend],
+    memoryFloorMiB: 1024, readAvailableMemoryMiB,
     tls: { cert: key.cert, key: key.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
     async startGuest({ command, args }, { signal, onEvent }) {
       assert.ok(["fixture", "wait", "hold", "/bin/sh"].includes(command));
@@ -81,11 +86,12 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
   return { address, server, close, runs, release: () => gate.emit("release") };
 }
 
-async function enrollment(t) {
+async function enrollment(t, seedMemory) {
   const dir = await directory(t);
   const seedKey = await providerIdentity(join(dir, "seed"));
   const authority = await MemberStore.open(join(dir, "authority.json"), seedKey.id, "fixture");
-  const seed = await provider(t, "seed", seedKey, { work: dir }, (token, scope) => authority.verify(token, seedKey.id, scope), authority);
+  const seed = await provider(t, "seed", seedKey, { work: dir }, (token, scope) => authority.verify(token, seedKey.id, scope),
+    authority, undefined, seedMemory);
   const reader = membershipClient({ fabricName: "fixture", seed: seed.address, access: authority.self }, direct);
 
   async function member(name, scopes, workspaces = {}) {
@@ -373,6 +379,15 @@ test("fleet placement uses slots, cores, aggregate memory, per-guest limits and 
   assert.equal(placeFleetJob(guest("fixture", "small", { memoryMiB: 256 }), views), undefined);
   assert.equal(placeFleetJob(guest("fixture", "large"), views).view, large);
   assert.equal(placeFleetJob({ ...job, backend: "native-vm" }, views), undefined);
+  const pressured = make("pressured", 8, 8, 1024);
+  pressured.offer.freeGuestBudgetMiB = 8192;
+  const big = guest("fixture", undefined, { cpus: 1, memoryMiB: 1990 });
+  const pending = Array.from({ length: 3 }, () => ({ provider: "pressured", cpus: 1, memoryMiB: 1990 }));
+  assert.equal(placeFleetJob(big, [pressured], pending)?.view, pressured);
+  assert.equal(placeFleetJob(big, [pressured], [...pending, pending[0]]), undefined);
+  const roomier = make("roomier", 8, 8, 1536);
+  roomier.offer.freeGuestBudgetMiB = 8192;
+  assert.equal(placeFleetJob(big, [pressured, roomier])?.view, roomier);
 });
 
 test("fleet dispatches queued work to a provider that joins mid-run and records admission refusal", { timeout: 10_000 }, async t => {
@@ -401,6 +416,28 @@ test("fleet dispatches queued work to a provider that joins mid-run and records 
   assert.equal(results[1].outcome.receipt.backend.kind, "wasm");
   assert.ok(results[1].refusals.some(item => item.state === "refused" && item.provider === seed.address.id && /at a time/.test(item.why)));
   assert.deepEqual(beta.peer.runs, ["fixture"]);
+});
+
+test("local-socket fleet retries a confirmed low-memory refusal on a healthy provider", { timeout: 10_000 }, async t => {
+  const { seed, reader, member } = await enrollment(t, { readAvailableMemoryMiB: () => 1056, staleGuestOffer: true });
+  const beta = await member("beta", ["guest-jobs"]);
+  const accepted = [];
+  const results = await pool(reader).schedule([guest(), guest()], { deadlineMs: 4000,
+    onEvent(index, event) { if (event.type === "accepted") accepted.push([index, event.provider]); },
+  });
+  assert.equal(seed.server.freeMemoryMiB(), 32);
+  assert.deepEqual(seed.runs, []);
+  assert.deepEqual(beta.peer.runs, ["fixture", "fixture"]);
+  assert.deepEqual(results.map(run => [run.provider.id, run.outcome.status]), [[beta.key.id, "done"], [beta.key.id, "done"]]);
+  assert.deepEqual(accepted.sort(([a], [b]) => a - b), [[0, beta.key.id], [1, beta.key.id]]);
+  const refusals = results.flatMap(run => run.refusals);
+  assert.ok(refusals.length > 0);
+  for (const refusal of refusals) {
+    assert.equal(refusal.provider, seed.address.id);
+    assert.equal(refusal.state, "refused");
+    assert.match(refusal.why, /1056 MiB available host memory, 1024 MiB floor/);
+  }
+  t.diagnostic(`local-socket: seed recorded ${refusals.length} confirmed refusal(s), executed 0 jobs; beta accepted and completed 2 jobs`);
 });
 
 for (const accepted of [false, true]) {

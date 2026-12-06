@@ -131,6 +131,10 @@ test("parsers keep __proto__ keys as data instead of changing prototypes", () =>
 
 test("parseOffer includes aggregate free memory", () => {
   assert.deepEqual(parseOffer(offer), { ok: true, value: offer });
+  const live = { ...offer, freeMemoryMiB: 256, freeGuestBudgetMiB: 4096 };
+  assert.deepEqual(parseOffer(live), { ok: true, value: live });
+  errorAt(parseOffer({ ...live, freeGuestBudgetMiB: null }), "$.freeGuestBudgetMiB");
+  errorAt(parseOffer({ ...live, freeGuestBudgetMiB: 255 }), "$.freeGuestBudgetMiB");
   errorAt(parseOffer({ ...offer, freeMemoryMiB: -1 }), "$.freeMemoryMiB");
   errorAt(parseOffer({ provider: offer.provider, freeCores: 1, freeSlots: 1, at: 1 }), "$.freeMemoryMiB");
 });

@@ -26,6 +26,8 @@ export interface WorkspaceServerOptions {
   allowOrigins?: readonly string[];
   maxMemoryMiB?: number;
   memoryBudgetMiB?: number;
+  memoryFloorMiB?: number;
+  readAvailableMemoryMiB?: JobServerOptions["readAvailableMemoryMiB"];
   memoryLimitMiB?: number;
   memoryHeadroomMiB?: number;
   guestBackends?: JobServerOptions["guestBackends"];
@@ -90,7 +92,7 @@ async function runInWorkspace(job: ProcessJob, { cwd, signal, env, output, start
 
 export async function createWorkspaceServer({ membership, startGuest, providerId, name = hostname(), workspaces, cpus = availableParallelism(),
   maxJobCpus = cpus, concurrency = 1, maxSeconds = 3600, maxMemoryMiB = 2048, memoryBudgetMiB, memoryLimitMiB, memoryHeadroomMiB,
-  tls, allowOrigins, guestBackends, files }: WorkspaceServerOptions) {
+  tls, allowOrigins, guestBackends, files, memoryFloorMiB, readAvailableMemoryMiB }: WorkspaceServerOptions) {
   if (process.platform === "win32") throw new Error("Workspace members require POSIX process groups");
   if (![cpus, maxJobCpus, concurrency, maxSeconds].every(n => Number.isSafeInteger(n) && n > 0)) {
     throw new TypeError("cpus, maxJobCpus, concurrency and maxSeconds must be positive integers");
@@ -123,8 +125,10 @@ export async function createWorkspaceServer({ membership, startGuest, providerId
   return createJobServer({
     membership, providerId, ...(files && { files }), tls, allowOrigins, host: { name, cores: cpus },
     ...(guestBackends && { guestBackends }),
+    ...(readAvailableMemoryMiB && { readAvailableMemoryMiB }),
     limits: { maxCpus: maxJobCpus, cpuBudget: cpus, concurrency, maxSeconds, maxMemoryMiB,
       ...(memoryBudgetMiB !== undefined && { memoryBudgetMiB }), ...(memoryLimitMiB !== undefined && { memoryLimitMiB }),
+      ...(memoryFloorMiB !== undefined && { memoryFloorMiB }),
       ...(memoryHeadroomMiB !== undefined && { memoryHeadroomMiB }) },
     ...(startGuest && { startGuest }),
     workspaceStream: { async prepare(job, id, provider) {

@@ -277,7 +277,7 @@ export function parseOffer(value: unknown): ParseResult<Offer> {
   if (!data.ok) return data;
   const record = recordAt(data.value, path);
   if (!record.ok) return record;
-  const unexpected = onlyFields(record.value, ["provider", "freeCores", "freeSlots", "freeMemoryMiB", "at"], path);
+  const unexpected = onlyFields(record.value, ["provider", "freeCores", "freeSlots", "freeMemoryMiB", "freeGuestBudgetMiB", "at"], path);
   if (unexpected) return unexpected;
   const providerField = fieldAt(record.value, "provider", path);
   if (!providerField.ok) return providerField;
@@ -295,11 +295,16 @@ export function parseOffer(value: unknown): ParseResult<Offer> {
   if (!atField.ok) return atField;
   const at = numberAt(atField.value, child(path, "at"), { minimum: 0 });
   if (!at.ok) return at;
+  const budgetPath = child(path, "freeGuestBudgetMiB");
+  const budget = Object.hasOwn(record.value, "freeGuestBudgetMiB")
+    ? numberAt(record.value.freeGuestBudgetMiB, budgetPath, { integer: true, minimum: values.freeMemoryMiB! }) : undefined;
+  if (budget && !budget.ok) return budget;
   return ok({
     provider: provider.value,
     freeCores: values.freeCores!,
     freeSlots: values.freeSlots!,
     freeMemoryMiB: values.freeMemoryMiB!,
+    ...(budget && { freeGuestBudgetMiB: budget.value }),
     at: at.value,
   });
 }

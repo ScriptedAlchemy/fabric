@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseJob, parseJobId } from "@fabric/contract";
 import type { ExportName, GuestJob, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
-import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
+import { guestWorkingSetMiB, membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
@@ -62,7 +62,12 @@ function fit(job: GuestJob, view: ReadyProviderView, offer: Offer) {
   }
   if (memoryMiB > capabilities.limits.maxGuestMemoryMiB) return { why: `Admits up to ${capabilities.limits.maxGuestMemoryMiB} MiB per guest` };
   if (cpus > capabilities.limits.cores) return { why: `Admits up to ${capabilities.limits.cores} vCPUs per guest` };
-  if (offer.freeSlots < 1 || cpus > offer.freeCores || memoryMiB > offer.freeMemoryMiB) {
+  const declaredBudget = offer.freeGuestBudgetMiB;
+  const workingSet = declaredBudget === undefined ? memoryMiB : guestWorkingSetMiB(memoryMiB);
+  if (declaredBudget !== undefined && memoryMiB > declaredBudget) {
+    return { why: `${Math.max(0, declaredBudget)} MiB unreserved in the declared guest RAM budget` };
+  }
+  if (offer.freeSlots < 1 || cpus > offer.freeCores || workingSet > offer.freeMemoryMiB) {
     return { why: `${Math.max(0, offer.freeSlots)} free slots, ${Math.max(0, offer.freeCores)} free cores, ${Math.max(0, offer.freeMemoryMiB)} MiB free` };
   }
   return { cpus, memoryMiB };
@@ -73,9 +78,15 @@ export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderVi
   return providers.flatMap(view => {
     const { id } = view.capabilities;
     if (excluded.has(id) || (job.where.kind === "provider" && job.where.id !== id) || job.where.kind === "here") return [];
-    const offer = reserved.filter(reservation => reservation.provider === id).reduce((offer, job) => ({ ...offer,
-      freeSlots: offer.freeSlots - 1, freeCores: offer.freeCores - job.cpus, freeMemoryMiB: offer.freeMemoryMiB - job.memoryMiB,
-    }), view.offer);
+    const offer = reserved.filter(reservation => reservation.provider === id).reduce((offer, job) => {
+      const budget = offer.freeGuestBudgetMiB;
+      const freeGuestBudgetMiB = budget === undefined ? undefined : budget - job.memoryMiB;
+      const workingSet = budget === undefined ? job.memoryMiB : guestWorkingSetMiB(job.memoryMiB);
+      return { ...offer, freeSlots: offer.freeSlots - 1, freeCores: offer.freeCores - job.cpus,
+        freeMemoryMiB: Math.min(freeGuestBudgetMiB ?? Infinity, offer.freeMemoryMiB - workingSet),
+        ...(freeGuestBudgetMiB !== undefined && { freeGuestBudgetMiB }),
+      };
+    }, view.offer);
     const resources = fit(job, view, offer);
     return resources.why === undefined ? [{ view, offer, ...resources }] : [];
   }).sort((a, b) => b.offer.freeSlots - a.offer.freeSlots || b.offer.freeCores - a.offer.freeCores ||

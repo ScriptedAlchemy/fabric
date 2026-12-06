@@ -113,7 +113,7 @@ A Wasm guest receipt carries `fallback: { from: "native-vm", why }` when the pro
 
 A `lost` outcome means that the provider confirmed the start and then vanished. An `unknown` outcome means that the job may have started. Fabric never replays either outcome automatically.
 
-`Offer.freeMemoryMiB` is aggregate available memory. The provider still decides admission for each job.
+`Offer.freeMemoryMiB` is the smaller of remaining declared guest RAM and live host memory headroom. A membership view requested with `x-fabric-guest-memory-offer: 1` can also include `Offer.freeGuestBudgetMiB`, the unreserved portion of the declared budget. The provider decides admission for each job.
 
 ### JSON value and output limits
 

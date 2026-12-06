@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { availableParallelism, tmpdir } from "node:os";
+import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -66,6 +66,14 @@ function assertOverlap(events) {
 }
 
 const threeCores = availableParallelism() >= 3 ? false : "needs three available cores";
+
+test("up and join advertise zero guest headroom with a floor above physical RAM", { skip: built, timeout: 90_000 }, async t => {
+  const { fabric, pool } = await fleet(t, {}, ["--memory-floor-mib", String(Math.ceil(totalmem() / 1048576) + 1)]);
+  await fabric.join("fleet-2");
+  await pool.registry.refresh();
+  assert.deepEqual(pool.registry.list().map(view => [view.capabilities.name, view.offer.freeMemoryMiB, view.offer.freeGuestBudgetMiB > 0]),
+    [["fleet-1", 0, true], ["fleet-2", 0, true]]);
+});
 
 test("an enrolled Wasm provider runs three guests together and queues a guest that needs their RAM", {
   skip: built || threeCores, timeout: 90_000,
