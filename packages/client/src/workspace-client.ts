@@ -7,11 +7,10 @@ import { field, isRecord } from "@fabric/contract/wire";
 export interface WorkspaceClientOptions {
   token: string;
   providerId: string;
-  fetch?: typeof globalThis.fetch;
+  fetch: typeof globalThis.fetch;
 }
 
 export interface WorkspaceClient {
-  url: string;
   runJob(job: ProcessJob, options?: { signal?: AbortSignal; onEvent?: (event: JobEvent) => void }): Promise<JobOutcome>;
 }
 
@@ -68,10 +67,10 @@ async function* responseBytes(stream: ReadableStream<Uint8Array>) {
 }
 
 /** Submit typed process jobs to one identified workspace provider. */
-export function createWorkspaceClient(url: string | URL, options: WorkspaceClientOptions): WorkspaceClient;
 export function createWorkspaceClient(url: string | URL,
-  { token, providerId, fetch: fetcher = globalThis.fetch }: Partial<WorkspaceClientOptions> = {}): WorkspaceClient {
+  { token, providerId, fetch: fetcher }: WorkspaceClientOptions): WorkspaceClient {
   if (typeof token !== "string" || !token) throw new TypeError("createWorkspaceClient() needs a workspace grant");
+  if (typeof fetcher !== "function") throw new TypeError("createWorkspaceClient() needs an enrolled fetch transport");
   const identity = parseProviderId(providerId);
   if (!identity.ok) throw new TypeError(identity.error.message);
   const provider = identity.value;
@@ -97,7 +96,6 @@ export function createWorkspaceClient(url: string | URL,
   }
 
   return {
-    url: base.href,
     async runJob(job, { signal, onEvent } = {}) {
       signal?.throwIfAborted();
       const cwd = job.where.cwd;

@@ -307,7 +307,7 @@ test("discovered workspace routes to one owner, refuses missing approval and nev
   const { dir, seed, seedKey, reader, member } = await enrollment(t);
   const beta = await member("beta", ["guest-jobs"], { build: dir });
   const registry = new ProviderRegistry({ client: reader });
-  const session = discoveredWorkspace({ registry, client: reader, identity: seedKey, caller: seed.address.id });
+  const session = discoveredWorkspace({ registry, client: reader, identity: seedKey });
   await registry.refresh();
   await assert.rejects(session.run("/tmp", "pwd", []), /belongs to no workspace/);
   await assert.rejects(session.run("/workspace/build", "pwd", []), error => {

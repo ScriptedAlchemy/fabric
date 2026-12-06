@@ -39,7 +39,7 @@ async function listen(t, server, identity) {
   server.prependListener("request", ({ method, url, headers }) => {
     if (url.startsWith("/v1/jobs/")) requests.push({ method, url, authorization: headers.authorization });
   });
-  const clientOptions = { token, providerId: id, ...(identity && { async fetch(input, init) {
+  const clientOptions = { token, providerId: id, fetch, ...(identity && { async fetch(input, init) {
     const url = new URL(input);
     assert.equal(url.origin, origin);
     const response = await pinnedRequest({ id, url: origin }, url.pathname, {

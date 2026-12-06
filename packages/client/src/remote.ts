@@ -1,7 +1,6 @@
 import { createInstance } from "@module-federation/runtime";
+import type { ModuleFederation, ModuleFederationRuntimePlugin } from "@module-federation/runtime";
 import type { CreateKernelOptions, KernelHandle } from "unkernel";
-import { artifactPlugin } from "./artifact-plugin.ts";
-import type { ArtifactPluginOptions } from "./artifact-plugin.ts";
 import { untilAbort } from "./abort.ts";
 
 const remoteName = "unkernel_remote";
@@ -12,20 +11,23 @@ export interface RemoteLoader {
   load<T = unknown>(expose: string): Promise<T | null>;
 }
 
-export function createRemoteLoader(name: string, options?: ArtifactPluginOptions) {
+export function createRemoteLoader(name: string, plugin: ModuleFederationRuntimePlugin) {
+  let federation: ModuleFederation | undefined;
   let registered: string | undefined;
   let pending: Promise<unknown> = Promise.resolve();
-  const federation = createInstance({ name, remotes: [], plugins: [artifactPlugin(options)] });
-  return (manifestUrl: string | URL): RemoteLoader => {
-    const entry = new URL(manifestUrl).href;
+  return (manifestUrl: string | URL, signal?: AbortSignal): RemoteLoader => {
+    const source = String(manifestUrl);
     return { load<T>(expose: string) {
       // A remote handle keeps its source even when another handle uses the same alias.
       const task = pending.then(() => {
+        signal?.throwIfAborted();
+        const entry = new URL(source).href;
+        const runtime = federation ??= createInstance({ name, remotes: [], plugins: [plugin] });
         if (registered !== entry) {
-          federation.registerRemotes([{ name: remoteName, entry, type: "script" }], { force: Boolean(registered) });
+          runtime.registerRemotes([{ name: remoteName, entry, type: "script" }], { force: Boolean(registered) });
           registered = entry;
         }
-        return federation.loadRemote<T>(`${remoteName}/${expose}`);
+        return runtime.loadRemote<T>(`${remoteName}/${expose}`);
       });
       pending = task.then(() => {}, () => {});
       return task;

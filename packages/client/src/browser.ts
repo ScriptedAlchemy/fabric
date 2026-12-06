@@ -1,18 +1,19 @@
 import { bootRemote, createRemoteLoader } from "./remote.ts";
 import type { MachineBootOptions, RemoteLoader } from "./remote.ts";
+import { artifactPlugin } from "./artifact-plugin.ts";
 import { isRecord } from "@fabric/contract/wire";
 import { untilAbort } from "./abort.ts";
 
 export type BrowserRemoteSource = string | URL | FileList | readonly File[];
 
-const createRemote = createRemoteLoader("unkernel_browser", {
+const createRemote = createRemoteLoader("unkernel_browser", artifactPlugin({
   createScript({ url }) {
     const script = document.createElement("script");
     script.crossOrigin = "anonymous";
     if (!new URL(url).pathname.endsWith("/remoteEntry.js")) script.type = "module";
     return script;
   },
-});
+}));
 
 async function mountDirectory(files: FileList | readonly File[], signal: AbortSignal | undefined) {
   signal?.throwIfAborted();

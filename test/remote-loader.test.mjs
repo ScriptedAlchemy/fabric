@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { artifactPlugin } from "../packages/client/src/artifact-plugin.ts";
 import { bootRemote, createRemoteLoader } from "../packages/client/src/remote.ts";
 
 test("a cancellation during remote loading prevents a late module from booting a guest", async () => {
@@ -77,7 +78,7 @@ test("cancellation at boot completion either returns or stops the guest", async 
 test("remote handles retain their manifest across interleaved loads and recover after a failed load", async () => {
   const id = randomUUID();
   const attempts = [];
-  const createRemote = createRemoteLoader("loader_" + id, {
+  const createRemote = createRemoteLoader("loader_" + id, artifactPlugin({
     read: async url => {
       const name = url.pathname.split("/")[1];
       return Response.json({ metaData: { globalName: name + id, buildInfo: { buildVersion: "1" },
@@ -93,8 +94,10 @@ test("remote handles retain their manifest across interleaved loads and recover 
         return () => ({ name });
       } };
     },
-  });
-  const a = createRemote(`https://remote.test/a/${id}/mf-manifest.json`);
+  }));
+  const source = new URL(`https://remote.test/a/${id}/mf-manifest.json`);
+  const a = createRemote(source);
+  source.pathname = `/changed/${id}/mf-manifest.json`;
   const b = createRemote(`https://remote.test/b/${id}/mf-manifest.json`);
   assert.deepEqual(await Promise.all([a.load("example"), b.load("example"), a.load("example")]),
     [{ name: "a" }, { name: "b" }, { name: "a" }]);

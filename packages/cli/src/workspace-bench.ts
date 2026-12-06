@@ -5,23 +5,14 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { exitStatusFor, formatReport, writeRecord } from "@fabric/bench";
 import { runWorkspaceBenchmark } from "@fabric/bench/workspace";
-import { discoveredWorkspace } from "@fabric/client/discovered-workspace";
 import { parseWorkspaceName } from "@fabric/contract";
-import { providerIdentity } from "@fabric/provider/provider-identity";
 import { localMembership } from "./local-membership.ts";
-import { discoverMembership } from "./membership.ts";
+import { enrolledWorkspaces } from "./shell.ts";
 import { UsageError } from "./usage.ts";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const script = "packages/bench/src/workspace-build.ts";
 export const workspaceBenchUsage = "fabric bench workspace (--workspace NAME ... | --local-providers N) [--rounds N] [--out DIR] [--json]";
-
-async function openWorkspaceSession(home?: string) {
-  const { registry, client, enrollment } = await discoverMembership(home);
-  const identity = await providerIdentity(home);
-  if (identity.id !== enrollment.access.id) throw new Error("Local TLS identity does not match enrollment");
-  return discoveredWorkspace({ registry, client, identity, caller: identity.id });
-}
 
 export async function workspaceBenchmarkCommand(args: string[]) {
   const { values } = parseArgs({ args, options: {
@@ -79,7 +70,8 @@ export async function workspaceBenchmarkCommand(args: string[]) {
       }
     }
     stop.signal.throwIfAborted();
-    const record = await runWorkspaceBenchmark(await openWorkspaceSession(home), mounts, rounds, stop.signal);
+    const { session } = await enrolledWorkspaces(home);
+    const record = await runWorkspaceBenchmark(session, mounts, rounds, stop.signal);
     const path = await writeRecord(record, values.out === undefined ? join(root, "demos/cluster/results") : resolve(values.out));
     console.log(values.json ? JSON.stringify(record, null, 2) : formatReport(record));
     (values.json ? console.error : console.log)(`Record written to ${path}`);

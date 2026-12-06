@@ -33,7 +33,7 @@ export async function enrolledWorkspaces(home?: string) {
   const { registry, client, enrollment } = await discoverMembership(home);
   const identity = await providerIdentity(home);
   if (identity.id !== enrollment.access.id) throw new Error("Local TLS identity does not match enrollment");
-  return { registry, enrollment, session: discoveredWorkspace({ registry, client, identity, caller: identity.id }) };
+  return { registry, enrollment, session: discoveredWorkspace({ registry, client, identity }) };
 }
 
 type ShellResult ={ code: number; receipt?: ProcessReceipt };

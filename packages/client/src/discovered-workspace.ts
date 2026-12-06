@@ -37,11 +37,10 @@ function workspaceFetch(target: ProviderAddress, identity: IdentityKey): typeof 
   };
 }
 
-export function discoveredWorkspace({ registry, client, identity, caller }: {
+export function discoveredWorkspace({ registry, client, identity }: {
   registry: ProviderRegistry;
   client: ReturnType<typeof membershipClient>;
-  identity: IdentityKey;
-  caller: ProviderId;
+  identity: IdentityKey & { id: ProviderId };
 }) {
   function describe(id: ProviderId) {
     const view = registry.list().find(view => (view.state === "unreachable" ? view.id : view.capabilities.id) === id);
@@ -81,7 +80,7 @@ export function discoveredWorkspace({ registry, client, identity, caller }: {
     signal?.throwIfAborted();
     const selected = owner(cwd);
     const { target } = selected;
-    const refused = () => new Error(`${describe(target.id)} denied workspace commands. Run \`fabric approve ${caller} --workspace-commands\` on ${selected.name}.`);
+    const refused = () => new Error(`${describe(target.id)} denied workspace commands. Run \`fabric approve ${identity.id} --workspace-commands\` on ${selected.name}.`);
     let token;
     try { token = await client.grant(target.id, "workspace-commands"); }
     catch (error) {
