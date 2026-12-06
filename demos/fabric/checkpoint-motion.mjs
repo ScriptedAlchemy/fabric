@@ -3,6 +3,8 @@
 // MOTION_MOVER names an executable called with SNAPSHOT_PATH KERNEL_PATH.
 // It copies the snapshot, runs --restore SNAPSHOT_PATH KERNEL_PATH --report-host
 // at the destination, and prints the resulting JSON with a numeric copyMs.
+// The shipped checkpoint-motion-ssh.sh reads MOTION_SSH_HOST, MOTION_SSH_NODE,
+// and MOTION_SSH_CHECKOUT. Install identical kernel builds on both hosts.
 // MOTION_SMOKE=1 runs one 256 MiB trial and prints the result to stdout.
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -254,7 +256,11 @@ async function pauseAndMove(arm, signal, mover) {
       writeMs,
       readMs: restored.readMs,
       transferMs: writeMs + restored.readMs + (mover ? restored.copyMs : 0),
-      ...(mover && { copyMs: restored.copyMs, destination: restored.host }),
+      ...(mover && {
+        copyMs: restored.copyMs,
+        destination: restored.host,
+        destinationKernelSha256: restored.kernelSha256,
+      }),
       restoreMs: restored.restoreMs,
       finishMs: restored.finishMs,
       totalMs,
@@ -300,9 +306,10 @@ async function restoreMain(snapPath, kernelPath, reportHost) {
   const readMs = performance.now() - readStart;
   const signal = AbortSignal.timeout(600_000);
   const restoreStart = performance.now();
+  const kernel = reportHost ? await readFile(kernelPath) : kernelPath;
   const vm = await createKernel({
     worker: true,
-    kernel: kernelPath,
+    kernel,
     cpus: 1,
     log: () => {},
     signal,
@@ -321,7 +328,7 @@ async function restoreMain(snapPath, kernelPath, reportHost) {
       finishMs: performance.now() - finishStart,
       digest,
       memTotalKiB: memory,
-      ...(host && { host }),
+      ...(host && { host, kernelSha256: fileSha256(kernel) }),
     }));
   } finally {
     await release(vm);
@@ -402,11 +409,14 @@ async function measureMain() {
     for (const name of armOrder(names, round)) {
       const arm = selected.find((item) => item.name === name);
       console.error(`round ${round} ${arm.name}`);
-      const { destination: host, ...motion } = await pauseAndMove(arm, signal, mover);
+      const { destination: host, destinationKernelSha256, ...motion } = await pauseAndMove(arm, signal, mover);
       if (motion.digest !== expected) {
         throw new Error(`round ${round} ${arm.name} digest ${motion.digest} differs from uninterrupted ${expected}`);
       }
       if (mover) {
+        if (destinationKernelSha256 !== imageSha256.get(arm.kernel)) {
+          throw new Error(`round ${round} ${arm.name} destination kernel differs from the source image`);
+        }
         const provider = { name: "destination", identity: host?.identity, load: host?.load, backends };
         if (!isProvider(provider)) throw new Error("checkpoint mover returned an invalid destination host");
         if (destination && destination.identity.id !== provider.identity.id) {
@@ -453,12 +463,25 @@ async function measureMain() {
     runs,
   };
   if (destination) {
-    record.scope = "Checkpoint motion of a running one-vCPU Wasm guest through an executable mover.";
+    const placement = record.network === "hardware" ? "between two hosts with distinct machine identities" : "between two processes on one host";
+    const images = selected.map((arm) => `${arm.name} (${arm.backend})`).join(", ");
+    record.scope = `Checkpoint motion of a running one-vCPU Wasm guest ${placement}, using ${images}. The guest hashes 24 blocks, pauses after block 12, and resumes from a copy of the encoded snapshot.`;
     record.method = [
-      "Run the digest workload uninterrupted first. Pause after block 12 and create an encoded snapshot. Write the snapshot to a staging file and have the mover copy it and run --restore at the destination. Check the final digest against the uninterrupted run.",
-      "motion.transferMs adds the source file write, mover copy, and destination file read.",
+      "Run the 24-block digest workload uninterrupted on the source for each memory size. Compare every restored digest with the uninterrupted reference.",
+      "Boot one vCPU on the source, wait for the workload to reach block 12, and park the guest with snapshot({ commit, dropCaches: false }). Encode the snapshot inside commit and write it to a temporary file.",
+      "Invoke the configured mover with the snapshot and kernel paths. The mover copies the snapshot and runs --restore at the destination. The destination reads and decodes the snapshot, restores the guest, creates /tmp/go, and returns its digest, kernel SHA-256, machine identity and load. Verify the kernel SHA-256 against the source image and require the same destination identity for every trial.",
+      `Rotate the arm order (${names.join(", ")}) across ${rounds} ${rounds === 1 ? "round" : "rounds"}.`,
+      "motion.transferMs adds the source file write, the mover's copy time, and the destination file read. For the SSH mover, copyMs measures the full scp command including connection setup.",
+      "motion.pauseMs ends when commit receives the snapshot. motion.restoreMs runs from the destination kernel load through the first command after restore. motion.totalMs runs from snapshot invocation until the mover returns. phase.ms also includes the source guest startup and the wait to reach the checkpoint.",
+      `guest script:\n${workload}`,
     ];
-    record.doesNotShow = record.doesNotShow.slice(1);
+    record.doesNotShow = [
+      "The cost of a densely dirtied guest. encodeSnapshot stores only non-zero 64 KiB chunks.",
+      "The multi-bank memory64 layout used by guests above 16 GiB.",
+      "Application, compiler, or multi-vCPU behavior. The workload is twenty-four BusyBox SHA-256 invocations.",
+      "Live page trading.",
+      "Link performance beyond the snapshot copies in this run.",
+    ];
   }
   record.kernels = kernelsFor(runs);
   record.summary = summarize(names, runs);

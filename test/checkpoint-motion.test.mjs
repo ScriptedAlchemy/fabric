@@ -24,6 +24,10 @@ test("checkpoint motion restores through the loopback mover and records one mach
   assert.equal(record.network, "none");
   assert.deepEqual(record.providers.map(({ name }) => name), ["source", "destination"]);
   assert.deepEqual(record.providers[0].identity, record.providers[1].identity);
+  assert.ok(validateRecord({ ...record, network: "hardware" }).includes("network does not match the provider identities"));
+  const [source, destination] = record.providers;
+  const differentHost = { ...destination, identity: { ...destination.identity, id: "another-host" } };
+  assert.deepEqual(validateRecord({ ...record, network: "hardware", providers: [source, differentHost] }), []);
   assert.equal(record.reference.length, 1);
   assert.equal(record.runs.length, 1);
   const [reference] = record.reference;
