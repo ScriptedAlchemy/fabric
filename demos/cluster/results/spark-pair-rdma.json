@@ -649,7 +649,7 @@
   ]
  },
  "reading": [
-  "With the switches and the 200 us hold, forty jobs over both Sparks took 3.8-5.7 s (six arms, median 4.2 s) against 6.5-8.1 s on one Spark (twelve arms): two Sparks finished the work about 1.6 times faster than one.",
+  "With the same locality switches and 200 us hold in both arms, forty jobs took 3.77-5.66 s free across both Sparks (six runs, median 4.17 s), against 6.48-7.19 s pinned to the primary (six runs, median 6.615 s): about 1.59 times faster for this workload. Both arms booted the two-Spark guest. Controls with different switches or hold settings are excluded from this comparison.",
   "The hold is the larger part: with the switches off and the hold on the two arms took 4.3 and 6.2 s; with the switches on and no hold, 13.6 and 16.0 s; with neither, 17.6 and 48.2 s.",
   "The switches cut fetches further and steady them: 43-49 thousand with both against 63-108 thousand with the hold alone.",
   "One workload, built to be independent and CPU-bound. A build shares far more kernel state and has not been run in this configuration."
