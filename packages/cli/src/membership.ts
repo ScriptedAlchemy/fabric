@@ -294,10 +294,6 @@ export async function discoverMembership(home = fabricHome()) {
 }
 
 export async function membershipCommand(command: string, args: string[]) {
-  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    process.stdout.write(`Usage\n${membershipUsage}\n`);
-    return 0;
-  }
   const home = fabricHome();
   if (command === "up" || command === "join") return launch({ command, args, home });
   function local<T>(method: string, path: string, decode: (bytes: Uint8Array) => T, body?: unknown) {
