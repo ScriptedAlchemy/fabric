@@ -11,10 +11,11 @@ import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-t
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { computeMembership } from "@fabric/provider/membership-service";
-import { MemberStore, MembershipError } from "@fabric/provider/membership-store";
+import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 
+const workspaceJob = { isolation: "process", command: "/bin/pwd", args: [], where: { kind: "workspace", cwd: "/workspace/work" } };
 const direct = async address => address;
 const auth = token => ({ authorization: `Bearer ${token}` });
 
@@ -24,11 +25,11 @@ async function directory(t) {
   return path;
 }
 
-async function provider(t, name, key, workspaces, verify, authority) {
+async function provider(t, name, key, workspaces, verify, authority, localScopes) {
   const { id } = key;
   let address;
   const hash = "a".repeat(64);
-  const membership = computeMembership({ id, authority, verify, address: () => address,
+  const membership = computeMembership({ id, authority, localScopes, verify, address: () => address,
     offer: () => ({ provider: id, freeCores: 1, freeSlots: 1, freeMemoryMiB: 64, at: Date.now() }),
     capabilities: () => ({
       schema: 1, id, name, platform: process.platform, workspaces: Object.keys(workspaces),
@@ -69,24 +70,25 @@ async function enrollment(t) {
 
   async function member(name, scopes, workspaces = {}) {
     const key = await providerIdentity(join(dir, name));
+    const localScopes = await LocalMemberScopes.open(join(dir, name, "local-scopes.json"));
     let client;
     const peer = await provider(t, name, key, workspaces, (token, scope) => {
       if (!token) throw new MembershipError(401, "A grant is required");
       return client.check(token, scope).catch(error => { throw new MembershipError(error.status ?? 503, "Authority refused grant"); });
-    });
+    }, undefined, localScopes);
     const invite = { seed: seed.address, fabricName: "fixture", code: await authority.invite(scopes) };
     const access = await redeemInvite(invite, seed.address, peer.address, name, key);
     client = membershipClient(access, direct, key);
-    return { client, peer, key, invite, access };
+    return { client, peer, key, invite, access, localScopes };
   }
   return { dir, seed, seedKey, authority, reader, member };
 }
 
-function request(target, path, token, method = "GET", body) {
+function request(target, path, token, method = "GET", body, key) {
   return pinnedRequest(target, path, {
     method, headers: { ...auth(token), ...(body && { "content-type": "application/json" }) },
     ...(body && { body: JSON.stringify(body) }),
-  });
+  }, key);
 }
 
 async function outcome(response, status) {
@@ -127,10 +129,11 @@ test("real job handlers enforce grant scope, audience and ownership and check pr
   await assert.rejects(beta.client.grant(seed.address.id, "workspace-commands"), { status: 403 });
   await assert.rejects(redeemInvite(beta.invite, seed.address, beta.peer.address, "beta", beta.key), { status: 403 });
   const path = `/v1/jobs/${seed.address.id}/${randomUUID()}`;
-  const job = { isolation: "process", command: "/bin/pwd", args: [], where: { kind: "workspace", cwd: "/workspace/work" } };
-  await outcome(await request(seed.address, path, guest, "POST", job), 401);
+  await outcome(await request(seed.address, path, guest, "POST", workspaceJob), 401);
   await outcome(await request(seed.address, path, guest, "DELETE"), 401);
-  assert.match(await outcome(await request(seed.address, path, workspace, "POST", job), 200), /"status":"done","exitCode":0/);
+  assert.match(await outcome(await request(seed.address, path, workspace, "POST", workspaceJob), 200), /"status":"done","exitCode":0/);
+  const peerPath = `/v1/jobs/${gamma.key.id}/${randomUUID()}`;
+  await outcome(await request(gamma.peer.address, peerPath, workspace, "POST", workspaceJob, gamma.key), 403);
   await outcome(await request(seed.address, "/v1/runs", workspace, "POST", { command: "fixture" }), 401);
   await outcome(await request(seed.address, "/v1/runs", peerGuest, "POST", { command: "fixture" }), 401);
   await outcome(await request(seed.address, "/v1/runs", beta.access.access.credential, "POST", { command: "fixture" }), 401);
@@ -158,6 +161,38 @@ test("real job handlers enforce grant scope, audience and ownership and check pr
   gamma.peer.server.cancelJobs();
   await previousDone;
   assert.match(await outcome(await request(seed.address, "/v1/runs", gammaGuest, "POST", { command: "fixture" }), 200), /guest fixture/);
+});
+
+for (const method of ["POST", "DELETE"]) {
+  test(`a seed workspace invite does not authorize ${method} on a joined provider`, async t => {
+    const { dir, member } = await enrollment(t);
+    const destination = await member("destination", ["guest-jobs"], { work: dir });
+    const caller = await member("caller", ["guest-jobs", "workspace-commands"]);
+    const token = await caller.client.grant(destination.key.id, "workspace-commands");
+    const path = `/v1/jobs/${destination.key.id}/${randomUUID()}`;
+    const job = method === "POST" ? workspaceJob : undefined;
+    await outcome(await request(destination.peer.address, path, token, method, job, caller.key), 403);
+  });
+}
+
+test("joined workspace admission requires local approval and the approved member's TLS key", async t => {
+  const { dir, seed, member } = await enrollment(t);
+  const destination = await member("destination", ["guest-jobs"], { work: dir });
+  const caller = await member("caller", ["guest-jobs"]);
+  const other = await member("other", ["guest-jobs"]);
+  const token = await caller.client.grant(destination.key.id, "workspace-commands");
+  const path = `/v1/jobs/${destination.key.id}/${randomUUID()}`;
+  await outcome(await request(seed.address, "/v1/membership/grants", caller.access.access.credential, "POST",
+    { audience: destination.key.id, scope: "workspace-commands" }), 403);
+  await outcome(await request(destination.peer.address, path, token, "POST", workspaceJob, caller.key), 403);
+  assert.equal(await destination.localScopes.setWorkspaceAccess(caller.key.id, true), true);
+  assert.equal(await destination.localScopes.setWorkspaceAccess(other.key.id, true), true);
+  await outcome(await request(destination.peer.address, path, token, "POST", workspaceJob, other.key), 403);
+  await outcome(await request(destination.peer.address, path, token, "POST", workspaceJob), 401);
+  assert.match(await outcome(await request(destination.peer.address, path, token, "POST", workspaceJob, caller.key), 200),
+    /"status":"done","exitCode":0/);
+  assert.equal(await destination.localScopes.setWorkspaceAccess(caller.key.id, false), true);
+  await outcome(await request(destination.peer.address, path, token, "POST", workspaceJob, caller.key), 403);
 });
 
 test("registry adds late peers and retains unreachable owners and conflicts", async t => {

@@ -15,17 +15,18 @@ import { announceProvider, browseProviders } from "@fabric/client/discovery-anno
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { computeMembership, membershipResponse, requestDocument } from "@fabric/provider/membership-service";
-import { MemberStore, MembershipError } from "@fabric/provider/membership-store";
+import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { prepareWasm } from "./local.ts";
 
-export const membershipCommands = ["up", "invite", "join", "ls", "revoke"] as const;
+export const membershipCommands = ["up", "invite", "join", "ls", "approve", "revoke"] as const;
 export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--no-announce]
   fabric invite --out FILE [--workspace-commands]
   fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--no-announce]
   fabric ls
-  fabric revoke PROVIDER_ID`;
+  fabric approve PROVIDER_ID --workspace-commands
+  fabric revoke PROVIDER_ID [--workspace-commands]`;
 
 type Launch = { command: "up" | "join"; args: string[]; home: string };
 
@@ -94,6 +95,7 @@ async function launch({ command, args, home }: Launch) {
   let enrollment: Enrollment | undefined;
   let address: ProviderAddress;
   let authority: MemberStore | undefined;
+  let localScopes: LocalMemberScopes | undefined;
   let client: ReturnType<typeof membershipClient> | undefined;
   const control = createServer(async (request, response) => {
     try {
@@ -103,6 +105,11 @@ async function launch({ command, args, home }: Launch) {
       } else if (authority && request.method === "POST" && request.url === "/invite") {
         const scopes = await requestDocument(request, membershipWire.inviteRequest);
         membershipResponse(response, 200, { schema: 1, fabricName: authority.fabricName, seed: address, code: await authority.invite(scopes) });
+      } else if (request.url?.startsWith("/workspace-access/") && (request.method === "PUT" || request.method === "DELETE")) {
+        const member = membershipProviderId(request.url.slice("/workspace-access/".length));
+        const allowed = request.method === "PUT";
+        const changed = await (authority ?? localScopes)?.setWorkspaceAccess(member, allowed);
+        membershipResponse(response, 200, { changed: changed ?? false });
       } else if (authority && request.method === "DELETE" && request.url?.startsWith("/members/")) {
         const revoked = await authority.revoke(membershipProviderId(request.url.slice("/members/".length)));
         membershipResponse(response, 200, { revoked });
@@ -123,7 +130,7 @@ async function launch({ command, args, home }: Launch) {
     server?.cancelJobs();
     try {
       if (server?.listening) await server[Symbol.asyncDispose]();
-      await authority?.settled();
+      await (authority ?? localScopes)?.settled();
     } finally {
       control.closeAllConnections();
       await control[Symbol.asyncDispose]();
@@ -134,6 +141,7 @@ async function launch({ command, args, home }: Launch) {
   process.once("SIGTERM", shutdown);
   try {
     if (command === "up") authority = await MemberStore.open(authorityPath, id, name, values["fabric-name"] === undefined ? undefined : membershipName(values["fabric-name"]));
+    else localScopes = await LocalMemberScopes.open(join(home, "local-scopes.json"));
     const [{ machine, kernel, cpus, wasmKernel }, manifest] = await Promise.all([
       prepareWasm(),
       readFile(resolve(fileURLToPath(new URL("../../../", import.meta.url)), process.env.UNKERNEL_BUILD_DIR ?? "dist", "node/mf-manifest.json")),
@@ -164,7 +172,7 @@ async function launch({ command, args, home }: Launch) {
       });
     }
     const membership = computeMembership({
-      id, authority, verify, address: () => address, capabilities: () => verifiedCapabilities,
+      id, authority, ...(localScopes && { localScopes }), verify, address: () => address, capabilities: () => verifiedCapabilities,
       offer: () => ({ provider: id, freeCores: server?.freeCores() ?? 0, freeSlots: server?.freeSlots() ?? 0,
         freeMemoryMiB: server?.freeSlots() ? maxMemoryMiB : 0, at: Date.now() }),
     });
@@ -240,11 +248,18 @@ export async function membershipCommand(command: string, args: string[]) {
     const invite = await local("POST", "/invite", membershipWire.invite, { scopes });
     await privateWrite(resolve(values.out), JSON.stringify({ schema: 1, ...invite }), true);
     process.stdout.write(`Wrote a one-use invite to ${values.out}\n`);
-  } else if (command === "revoke") {
-    if (args.length !== 1) throw new Error("fabric revoke requires PROVIDER_ID");
-    const id = membershipProviderId(args[0]);
-    if (!await local("DELETE", `/members/${id}`, membershipWire.revoked)) throw new Error(`No enrolled member ${id}`);
-    process.stdout.write(`Revoked ${id}\n`);
+  } else if (command === "approve" || command === "revoke") {
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { "workspace-commands": { type: "boolean" } } });
+    const workspace = values["workspace-commands"];
+    if (positionals.length !== 1 || (command === "approve" && !workspace)) {
+      throw new Error(command === "approve" ? "fabric approve requires PROVIDER_ID --workspace-commands" : "fabric revoke requires PROVIDER_ID");
+    }
+    const id = membershipProviderId(positionals[0]);
+    if (!await local(command === "approve" ? "PUT" : "DELETE", workspace ? `/workspace-access/${id}` : `/members/${id}`,
+      workspace ? membershipWire.workspaceAccessChanged : membershipWire.revoked)) {
+      throw new Error(`No ${workspace ? "matching workspace member" : "enrolled member"} ${id}`);
+    }
+    process.stdout.write(`${command === "approve" ? "Approved" : "Revoked"} ${id}${workspace ? " for workspace commands on this provider" : ""}\n`);
   } else if (command === "ls") {
     if (args.length) throw new Error("fabric ls takes no arguments");
     const { origin, enrollment } = await local("GET", "/", membershipWire.local);

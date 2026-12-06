@@ -116,6 +116,19 @@ export class MemberStore {
     });
   }
 
+  setWorkspaceAccess(id: ProviderId, allowed: boolean) {
+    return this.#change(state => {
+      if (!state.accepted.some(entry => entry.id === id)) return { state, value: false };
+      const accepted = state.accepted.map(entry => {
+        if (entry.id !== id) return entry;
+        const scopes: JobScope[] = entry.scopes.filter(scope => scope !== "workspace-commands");
+        if (allowed) scopes.push("workspace-commands");
+        return { ...entry, scopes };
+      });
+      return { state: { ...state, accepted }, value: true };
+    });
+  }
+
   #grant(member: { id: ProviderId; digest: string }, audience: ProviderId, scope: GrantScope) {
     return createHmac("sha256", this.self.credential)
       .update(JSON.stringify([member.id, member.digest, audience, scope])).digest();
@@ -123,6 +136,9 @@ export class MemberStore {
 
   issue(credential: string, audience: ProviderId, scope: GrantScope) {
     const member = this.authenticate(credential);
+    if (scope === "workspace-commands" && audience !== this.self.id) {
+      throw new MembershipError(403, "Only the destination can grant workspace access");
+    }
     if (scope !== "discovery" && !member.scopes.includes(scope)) throw new MembershipError(403, `Member lacks ${scope}`);
     if (audience !== this.self.id && !this.#state.accepted.some(entry => entry.id === audience)) {
       throw new MembershipError(404, "Unknown grant audience");
@@ -131,10 +147,54 @@ export class MemberStore {
   }
 
   verify(token: string, audience: ProviderId, scope: GrantScope) {
+    if (scope === "workspace-commands" && audience !== this.self.id) {
+      throw new MembershipError(403, "Only the destination can grant workspace access");
+    }
     const bytes = Buffer.from(token, "base64url");
     const member = bytes.length === 32 && bytes.toString("base64url") === token && this.#principals().find(entry =>
       (scope === "discovery" || entry.scopes.includes(scope)) && timingSafeEqual(this.#grant(entry, audience, scope), bytes));
     if (!member) throw new MembershipError(401, "A current grant for this provider and scope is required");
     return member.id;
+  }
+}
+
+export class LocalMemberScopes {
+  readonly #file: string;
+  #accepted: ReturnType<typeof membershipWire.localScopes>;
+  #writing: Promise<unknown> = Promise.resolve();
+
+  private constructor(file: string, accepted: ReturnType<typeof membershipWire.localScopes>) {
+    this.#file = file;
+    this.#accepted = accepted;
+  }
+
+  static async open(file: string) {
+    try { return new LocalMemberScopes(file, membershipWire.localScopes(await privateRead(file))); }
+    catch (error) {
+      if (field(error, "code") !== "ENOENT") throw error;
+      return new LocalMemberScopes(file, []);
+    }
+  }
+
+  settled() { return this.#writing; }
+
+  allows(id: ProviderId, scope: JobScope) {
+    return this.#accepted.some(member => member.id === id && member.scopes.includes(scope));
+  }
+
+  setWorkspaceAccess(id: ProviderId, allowed: boolean) {
+    const operation = this.#writing.then(async () => {
+      const existing = this.#accepted.find(member => member.id === id);
+      if (!allowed && !existing?.scopes.includes("workspace-commands")) return false;
+      const scopes: JobScope[] = existing?.scopes.filter(scope => scope !== "workspace-commands") ?? [];
+      if (allowed) scopes.push("workspace-commands");
+      const accepted = this.#accepted.filter(member => member.id !== id);
+      if (scopes.length) accepted.push({ id, scopes });
+      await privateWrite(this.#file, JSON.stringify({ schema: 1, accepted }));
+      this.#accepted = accepted;
+      return true;
+    });
+    this.#writing = operation.catch(() => {});
+    return operation;
   }
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";
 import { once } from "node:events";
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -11,15 +12,9 @@ import { httpRequest, membershipReply, pinnedRequest, readMembershipBody } from 
 import { browseProviders } from "@fabric/client/discovery-announcement";
 import { membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
+import { providerIdentity } from "@fabric/provider/provider-identity";
 
 const cli = new URL("../../packages/cli/src/main.ts", import.meta.url).pathname;
-const command = new URL("../../packages/cli/src/membership.ts", import.meta.url);
-const entry = `
-  import { membershipCommand } from ${JSON.stringify(command.href)};
-  try { process.exitCode = await membershipCommand(process.argv[1], process.argv.slice(2)); }
-  catch (error) { console.error(error.message); process.exitCode = 1; }
-`;
-const execution = ["--input-type=module", "-e", entry, "--"];
 const run = promisify(execFile);
 const root = await mkdtemp("/tmp/fabric-journey-");
 const children = new Map();
@@ -27,12 +22,12 @@ const home = name => join(root, name);
 const env = name => ({ ...process.env, FABRIC_HOME: home(name) });
 
 async function call(name, ...args) {
-  return (await run(process.execPath, [...execution, ...args], { env: env(name), timeout: 15_000 })).stdout;
+  return (await run(process.execPath, [cli, ...args], { env: env(name), timeout: 15_000 })).stdout;
 }
 
 async function start(name, ...args) {
   const { listen, workspace } = { listen: "127.0.0.1:0", workspace: join(root, "workspace") };
-  const child = spawn(process.execPath, [...execution, ...args, "--name", name, "--listen", listen,
+  const child = spawn(process.execPath, [cli, ...args, "--name", name, "--listen", listen,
     "--workspace", `${name === "alpha" ? "alpha" : "shared"}=${workspace}`], {
     env: env(name), stdio: ["ignore", "pipe", "inherit"],
   });
@@ -79,6 +74,15 @@ async function guest(target, token) {
   });
   const text = (await readMembershipBody(response, 65536)).toString();
   return { status: response.statusCode, text };
+}
+
+async function workspaceJob(target, token, key) {
+  const response = await pinnedRequest(target, `/v1/jobs/${target.id}/${randomUUID()}`, { method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ isolation: "process", command: "/bin/pwd", args: [],
+      where: { kind: "workspace", cwd: "/workspace/shared" } }),
+  }, key);
+  return { status: response.statusCode, text: (await readMembershipBody(response, 65536)).toString() };
 }
 
 async function localReceipts(id) {
@@ -148,6 +152,22 @@ try {
   await assert.rejects(membershipClient(betaAfter, async seed => seed).grant(gamma.id, "guest-jobs"), { status: 401 });
   checkList(await call("gamma", "ls"), ["alpha", "gamma"]);
   console.log("compute: real Wasm guest ran on the late member; rotation and revocation preserved other members");
+
+  const alphaKey = await providerIdentity(home("alpha"));
+  const alphaClient = membershipClient(enrollment, async seed => seed);
+  const workspaceGrant = await alphaClient.grant(gamma.id, "workspace-commands");
+  assert.equal((await workspaceJob(gamma, workspaceGrant, alphaKey)).status, 403);
+  await call("gamma", "approve", alpha.id, "--workspace-commands");
+  const native = await workspaceJob(gamma, workspaceGrant, alphaKey);
+  assert.equal(native.status, 200, native.text);
+  assert.match(native.text, /"status":"done","exitCode":0/);
+  await stop("gamma");
+  const gammaAgain = await start("gamma", "join");
+  assert.equal(gammaAgain.id, gamma.id);
+  assert.equal((await workspaceJob(gammaAgain, workspaceGrant, alphaKey)).status, 200);
+  await call("gamma", "revoke", alpha.id, "--workspace-commands");
+  assert.equal((await workspaceJob(gammaAgain, workspaceGrant, alphaKey)).status, 403);
+  console.log("workspace: destination approved the seed locally, retained the approval across restart and revoked it");
 
   await stop("alpha");
   const alphaAgain = await start("alpha", "up");

@@ -130,6 +130,17 @@ function authority(value: unknown): AuthorityState {
   }) };
 }
 
+function localScopes(value: unknown) {
+  const { schema, accepted } = object(value, "schema", "accepted");
+  if (schema !== membershipProtocol) return invalid("schema");
+  const entries = list(accepted, entry => {
+    const member = object(entry, "id", "scopes");
+    return { id: membershipProviderId(member.id), scopes: scopes(member.scopes) };
+  });
+  if (new Set(entries.map(entry => entry.id)).size !== entries.length) return invalid("accepted");
+  return entries;
+}
+
 function join(value: unknown) {
   const { code, name, url, fabricName } = object(value, "code", "name", "url", "fabricName");
   return { code: membershipCredential(code), name: membershipName(name), url: membershipOrigin(url), fabricName: membershipName(fabricName) };
@@ -199,7 +210,13 @@ export const membershipWire = {
   principal: membershipDecoder(value => membershipProviderId(object(value, "id").id)),
   snapshot: membershipDecoder(snapshot),
   local: membershipDecoder(local),
+  localScopes: membershipDecoder(localScopes),
   revoked: membershipDecoder(revoked),
+  workspaceAccessChanged: membershipDecoder(value => {
+    const { changed } = object(value, "changed");
+    if (typeof changed !== "boolean") return invalid("changed");
+    return changed;
+  }),
 };
 
 export type GrantScope = ReturnType<typeof grantRequest>["scope"];

@@ -39,7 +39,9 @@ export function membershipClient(enrollment: Enrollment, locate: (seed: Provider
       return [snapshot.self, ...snapshot.providers];
     },
     grant(audience: ProviderId, scope: GrantScope) {
-      return send("grants", membershipWire.grant, { audience, scope });
+      // A joined destination uses the guest grant as enrollment proof and authorizes workspace access itself.
+      const seedScope = audience !== seed.id && scope === "workspace-commands" ? "guest-jobs" : scope;
+      return send("grants", membershipWire.grant, { audience, scope: seedScope });
     },
     check(token: string, scope: GrantScope) {
       return send("check", membershipWire.principal, { token, scope });

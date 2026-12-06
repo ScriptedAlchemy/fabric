@@ -5,7 +5,7 @@ import type { GrantScope, ProviderAddress } from "@fabric/contract/membership";
 import { tlsPeerId, readMembershipBody } from "@fabric/contract/membership-tls";
 import type { Offer, ProviderCapabilities, ProviderId } from "@fabric/contract";
 import type { ComputeMembership } from "./provider-http.ts";
-import { MemberStore, MembershipError } from "./membership-store.ts";
+import { LocalMemberScopes, MemberStore, MembershipError } from "./membership-store.ts";
 
 function bearer(request: IncomingMessage) {
   return /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? "")?.[1] ?? "";
@@ -33,13 +33,23 @@ interface MembershipOptions {
   readonly capabilities: () => ProviderCapabilities;
   readonly offer: () => Offer;
   readonly authority: MemberStore | undefined;
+  readonly localScopes?: LocalMemberScopes;
   readonly verify: (token: string, scope: GrantScope) => ProviderId | Promise<ProviderId>;
 }
 
-export function computeMembership({ id, address, capabilities, offer, authority, verify }: MembershipOptions): ComputeMembership {
+export function computeMembership({ id, address, capabilities, offer, authority, localScopes, verify }: MembershipOptions): ComputeMembership {
   return {
     origin() { return address().url; },
-    authorize(request, scope) { return verify(bearer(request), scope); },
+    async authorize(request, scope) {
+      const token = bearer(request);
+      if (authority || scope !== "workspace-commands") return verify(token, scope);
+      if (!token) throw new MembershipError(401, "A grant is required");
+      const peer = identity(request);
+      if (!localScopes?.allows(peer, scope)) throw new MembershipError(403, "This provider has not approved the member for workspace commands");
+      const member = await verify(token, "guest-jobs");
+      if (member !== peer) throw new MembershipError(403, "Workspace access requires the member's TLS key");
+      return member;
+    },
 
     async route(request, response, path) {
       const method = request.method;

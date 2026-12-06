@@ -24,11 +24,18 @@ Run `fabric ls` on either provider. Each ready entry has passed a TLS identity c
 
 ## Grants and provider identity
 
-A default invite permits guest jobs. Create the invite with `--workspace-commands` to allow host processes under the provider's user. The provider operator selects exported working directories with `--workspace NAME=DIR`. Grant workspace access only to operators trusted to run commands as that user.
+An invite permits guest jobs across the fabric. Each destination's operator grants permission to run workspace commands as that provider's OS user and selects the exported working directories with `--workspace NAME=DIR`. Run these commands against the running destination's `FABRIC_HOME`. Use the caller's ID from `fabric ls`.
+
+```sh
+fabric approve PROVIDER_ID --workspace-commands
+fabric revoke PROVIDER_ID --workspace-commands
+```
+
+A joined destination requires the caller's TLS certificate, a current membership grant for that destination, and an approval for that certificate's key. Approvals survive destination restarts. On the seed, `fabric invite --out FILE --workspace-commands` combines enrollment with workspace approval for the seed itself.
 
 Run `fabric revoke PROVIDER_ID` on the first provider. Revocation invalidates the member's previously issued grants for subsequent submissions and cancellations. Requests admitted before revocation may finish. Other members keep their grants. Redeeming a new invite from the same provider replaces its member credential and preserves its provider ID.
 
-The ID is the SHA-256 digest of the TLS public key in SPKI format. The key stays in the provider's state directory. The authority stores member credential digests. Only the operating system user with access to the authority's local Unix socket can issue invites or revoke members.
+The ID is the SHA-256 digest of the TLS public key in SPKI format. The key stays in the provider's state directory. The authority stores member credential digests. The seed operator can issue invites and revoke fabric membership through the seed's local Unix socket. Each provider operator can approve and revoke workspace access on their own provider through its local Unix socket. Administrative privileges are limited to those sockets.
 
 ## Restart and routed seeds
 

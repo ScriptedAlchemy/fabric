@@ -7,10 +7,12 @@ import { parseReceipt } from "@fabric/contract";
 import { FabricUnavailableError } from "@fabric/guest";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
+import { membershipCommand, membershipCommands, membershipUsage } from "./membership.ts";
 
 const usage = `Usage
   fabric run [--preset local|portable] [--report-fd FD] -- COMMAND [ARG ...]
   fabric doctor
+${membershipUsage}
   fabric --help
 
 local prefers a native VM and reports when it falls back to Wasm.
@@ -145,6 +147,7 @@ async function main([command, ...args]: string[]) {
     if (args.length) throw new UsageError("fabric doctor takes no arguments.");
     return doctor();
   }
+  if (membershipCommands.some(entry => entry === command)) return membershipCommand(command, args);
   throw new UsageError(`Unknown command "${command}". See fabric --help.`);
 }
 
