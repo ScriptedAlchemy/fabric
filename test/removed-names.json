@@ -321,7 +321,13 @@
     {"name": "How the guest keeps work on one host", "pattern": "^#{1,6}\\s+How the guest keeps work on one host\\s*#*\\s*$", "kind": "document section", "commit": "567edf1", "why": "Removed the obsolete public feature section."},
     {"name": "Lend a quiesced region", "pattern": "^#{1,6}\\s+Lend a quiesced region\\s*#*\\s*$", "kind": "document section", "commit": "567edf1", "why": "Removed the obsolete public feature section."},
     {"name": "Online page ownership learning", "pattern": "^#{1,6}\\s+Online page ownership learning\\s*#*\\s*$", "kind": "document section", "commit": "468fec3", "why": "Removed the obsolete public feature section."},
-    {"name": "GiantVM", "pattern": "(?<![\\w-])GiantVM(?![\\w-])", "kind": "document section", "commit": "a5c372e", "why": "The nested alternative VMM pilot did not boot either inner guest."}
+    {"name": "GiantVM", "pattern": "(?<![\\w-])GiantVM(?![\\w-])", "kind": "document section", "commit": "a5c372e", "why": "The nested alternative VMM pilot did not boot either inner guest."},
+    {"name": "packages/guest/src/page-model.ts", "pattern": "(?<![\\w.-])packages/guest/src/page-model\\.ts(?![\\w.-])", "kind": "script", "commit": "284b0ea", "why": "Deleted the two-host page model. Checkpoint motion does not need it, and only the pager called it."},
+    {"name": "packages/guest/src/member-model.ts", "pattern": "(?<![\\w.-])packages/guest/src/member-model\\.ts(?![\\w.-])", "kind": "script", "commit": "284b0ea", "why": "Deleted the two-host page model. Checkpoint motion does not need it, and only the pager called it."},
+    {"name": "openPageModel", "pattern": "(?<![\\w-])openPageModel(?![\\w-])", "kind": "export", "commit": "284b0ea", "why": "Deleted the two-host page model. Checkpoint motion does not need it, and only the pager called it."},
+    {"name": "decodePageModel", "pattern": "(?<![\\w-])decodePageModel(?![\\w-])", "kind": "export", "commit": "284b0ea", "why": "Deleted the two-host page model. Checkpoint motion does not need it, and only the pager called it."},
+    {"name": "packMemberModels", "pattern": "(?<![\\w-])packMemberModels(?![\\w-])", "kind": "export", "commit": "284b0ea", "why": "Deleted the two-host page model. Checkpoint motion does not need it, and only the pager called it."},
+    {"name": "unpackMemberModels", "pattern": "(?<![\\w-])unpackMemberModels(?![\\w-])", "kind": "export", "commit": "284b0ea", "why": "Deleted the two-host page model. Checkpoint motion does not need it, and only the pager called it."}
   ],
   "exceptions": [
     {"path": "packages/cli/package.json", "name": "options.fabric", "reason": "Registers the fabric executable with npm.", "line": "^\\s*\"fabric\": \"\\./src/main\\.ts\"$"},
