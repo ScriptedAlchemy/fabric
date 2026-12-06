@@ -19,6 +19,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | Contract wire values are parsed, not cast. | packages/contract/test/boundary-call-sites.test.ts checks the contract package and its consumers. |
 | A workspace receipt must match the submitted process and workspace. A process stopped at its deadline is not a successful exit. Workspace output waits for HTTP backpressure. | `test/workspace-stream.test.mjs` checks receipt mismatches, a handled SIGTERM, blocked output, and cancellation. |
 | A joined provider admits workspace commands only for locally approved TLS identities backed by current membership. | `test/membership.test.mjs` exercises submission, cancellation and identity matching. |
+| An admitted job can be cancelled by its submitting credential during a seed outage. New admissions still fail closed. | `test/membership.test.mjs` stops the seed during guest and workspace jobs. |
 
 Judgment calls, which nothing enforces:
 

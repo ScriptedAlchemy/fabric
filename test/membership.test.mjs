@@ -117,7 +117,7 @@ test("a wrong TLS identity aborts before sending any HTTP request", async t => {
   assert.equal(received, 0);
 });
 
-test("real job handlers enforce grant scope, audience and ownership and check prior grants after revocation", async t => {
+test("real job handlers enforce grant scope, audience and ownership and deny revoked grants on admission", async t => {
   const { seed, authority, member } = await enrollment(t);
   const beta = await member("beta", ["guest-jobs"]);
   const gamma = await member("gamma", ["guest-jobs", "workspace-commands"]);
@@ -152,15 +152,49 @@ test("real job handlers enforce grant scope, audience and ownership and check pr
   const [peerJob] = gamma.peer.server.active.keys();
   const previousDone = outcome(previous, 200);
   assert.equal(await authority.revoke(beta.key.id), true);
-  await outcome(await request(gamma.peer.address, `/v1/runs/${peerJob}`, peerGuest, "DELETE"), 401);
+  await outcome(await request(gamma.peer.address, `/v1/runs/${randomUUID()}`, peerGuest, "DELETE"), 401);
   await outcome(await request(gamma.peer.address, "/v1/runs", peerGuest, "POST", { command: "fixture" }), 401);
   await outcome(await request(seed.address, "/v1/runs", guest, "POST", { command: "fixture" }), 401);
   await assert.rejects(beta.client.grant(seed.address.id, "guest-jobs"), { status: 401 });
   const otherPeer = await gamma.client.grant(gamma.peer.address.id, "guest-jobs");
   await outcome(await request(gamma.peer.address, `/v1/runs/${peerJob}`, otherPeer, "DELETE"), 403);
-  gamma.peer.server.cancelJobs();
-  await previousDone;
+  await outcome(await request(gamma.peer.address, `/v1/runs/${peerJob}`, peerGuest, "DELETE"), 204);
+  assert.match(await previousDone, /"type":"error","error":\{"name":"AbortError"/);
   assert.match(await outcome(await request(seed.address, "/v1/runs", gammaGuest, "POST", { command: "fixture" }), 200), /guest fixture/);
+});
+
+test("an admitted guest job can be cancelled at a joined provider while the seed is down", async t => {
+  const { seed, member } = await enrollment(t);
+  const destination = await member("destination", ["guest-jobs"]);
+  const caller = await member("caller", ["guest-jobs"]);
+  const token = await caller.client.grant(destination.key.id, "guest-jobs");
+  const active = await request(destination.peer.address, "/v1/runs", token, "POST", { command: "wait" });
+  const [job] = destination.peer.server.active.keys();
+  assert.ok(job);
+  await seed.close();
+  await outcome(await request(destination.peer.address, "/v1/runs", token, "POST", { command: "fixture" }), 503);
+  await outcome(await request(destination.peer.address, `/v1/runs/${job}`, token, "DELETE"), 204);
+  assert.match(await outcome(active, 200), /"type":"error","error":\{"name":"AbortError"/);
+  assert.equal(destination.peer.server.active.size, 0);
+});
+
+test("only the admitted workspace credential and TLS key can cancel while the seed is down", async t => {
+  const { dir, seed, member } = await enrollment(t);
+  const destination = await member("destination", ["guest-jobs"], { work: dir });
+  const caller = await member("caller", ["guest-jobs"]);
+  const other = await member("other", ["guest-jobs"]);
+  await destination.localScopes.setWorkspaceAccess(caller.key.id, true);
+  await destination.localScopes.setWorkspaceAccess(other.key.id, true);
+  const token = await caller.client.grant(destination.key.id, "workspace-commands");
+  const path = `/v1/jobs/${destination.key.id}/${randomUUID()}`;
+  const active = await request(destination.peer.address, path, token, "POST",
+    { ...workspaceJob, command: "/bin/sleep", args: ["30"] }, caller.key);
+  await seed.close();
+  await outcome(await request(destination.peer.address, path, token, "DELETE"), 401);
+  await outcome(await request(destination.peer.address, path, token, "DELETE", undefined, other.key), 503);
+  await outcome(await request(destination.peer.address, path, token, "DELETE", undefined, caller.key), 204);
+  assert.match(await outcome(active, 200), /"status":"killed","signal":"SIGTERM"/);
+  assert.equal(destination.peer.server.active.size, 0);
 });
 
 for (const method of ["POST", "DELETE"]) {

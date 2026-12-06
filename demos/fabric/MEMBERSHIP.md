@@ -33,7 +33,7 @@ fabric revoke PROVIDER_ID --workspace-commands
 
 A joined destination requires the caller's TLS certificate, a current membership grant for that destination, and an approval for that certificate's key. Approvals survive destination restarts. On the seed, `fabric invite --out FILE --workspace-commands` combines enrollment with workspace approval for the seed itself.
 
-Run `fabric revoke PROVIDER_ID` on the first provider. Revocation invalidates the member's previously issued grants for subsequent submissions and cancellations. Requests admitted before revocation may finish. Other members keep their grants. Redeeming a new invite from the same provider replaces its member credential and preserves its provider ID.
+Run `fabric revoke PROVIDER_ID` on the first provider. Revocation invalidates the member's previously issued grants for subsequent submissions. A job admitted before revocation can finish or be cancelled with its original credential. Other members keep their grants. Redeeming a new invite from the same provider replaces its member credential and preserves its provider ID.
 
 The ID is the SHA-256 digest of the TLS public key in SPKI format. The key stays in the provider's state directory. The authority stores member credential digests. The seed operator can issue invites and revoke fabric membership through the seed's local Unix socket. Each provider operator can approve and revoke workspace access on their own provider through its local Unix socket. Administrative privileges are limited to those sockets.
 
@@ -41,7 +41,7 @@ The ID is the SHA-256 digest of the TLS public key in SPKI format. The key stays
 
 Use `fabric up` to restart the authority and `fabric join` to restart an enrolled provider. Pass its workspace options again. Providers publish their HTTPS addresses by IPv4 multicast on the local network. Multicast addresses are hints. The client checks the pinned key before sending a credential. For a routed network, give the authority a reachable fixed endpoint with `--listen IPv4:PORT --no-announce` before issuing invites. The invite carries the pinned address and identity together.
 
-The authority checks member grants on every job admission and cancellation, including on joined providers. New requests fail closed when the authority is unavailable. A live registry keeps a previously verified workspace claim when its owner stops responding. A second claim makes the workspace ambiguous.
+Job admission checks the current grant with the authority and fails closed when the authority is unavailable. An active job's submitting credential can cancel that job during an authority outage. Joined workspace jobs also require the same TLS key for cancellation. A live registry keeps a previously verified workspace claim when its owner stops responding. A second claim makes the workspace ambiguous.
 
 ## Local verification
 

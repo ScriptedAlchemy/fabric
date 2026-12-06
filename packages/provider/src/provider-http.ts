@@ -4,8 +4,10 @@ import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ServerOptions as TlsOptions } from "node:https";
 import { createServer as createHttpsServer } from "node:https";
+import { TLSSocket } from "node:tls";
 
 import type { JobScope } from "@fabric/contract/membership";
+import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
 import { parseJobId, parseJobJson, parseProviderId } from "@fabric/contract";
 import type { JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
@@ -60,6 +62,13 @@ class RequestError extends Error {
 
 function digest(value: string) {
   return createHash("sha256").update(value).digest();
+}
+
+function cancellationProof(request: IncomingMessage, scope: JobScope) {
+  const peer = scope === "workspace-commands" && request.socket instanceof TLSSocket
+    ? tlsPeerId(request.socket)
+    : undefined;
+  return digest(JSON.stringify([request.headers.authorization, peer]));
 }
 
 export function serialize(error: unknown): JobError {
@@ -137,7 +146,7 @@ export function createComputeServer({ token, membership, startJob, capabilities,
         url.pathname !== "/" || url.search || url.hash) throw new TypeError("Expected an HTTP(S) provider origin");
     origin = url.origin;
   }
-  const active = new Map<string, { cpus: number; controller: AbortController; member?: ProviderId; scope: JobScope }>();
+  const active = new Map<string, { cpus: number; controller: AbortController; member?: ProviderId; cancelProof?: Buffer; scope: JobScope }>();
   const config = { maxCpus: 4, maxMemoryMiB: 2048, concurrency: 1, maxSeconds: 3600, ...limits };
   const hostName = host.name ?? config.hostName ?? "this host";
   const kernel = host.kernel ?? { digest: null, cpuLimit: config.kernelCpuLimit ?? config.maxCpus };
@@ -198,10 +207,14 @@ export function createComputeServer({ token, membership, startJob, capabilities,
     const cancellationId = workspace?.id ?? /^\/v1\/runs\/([\da-f-]{36})$/i.exec(pathname)?.[1];
     const scope: JobScope = workspace ? "workspace-commands" : "guest-jobs";
     if (request.method === "DELETE" && cancellationId) {
-      const member = await membership?.authorize(request, scope);
       const job = active.get(cancellationId);
-      if (job && membership && (job.member !== member || job.scope !== scope)) {
-        throw failure(403, "Forbidden", "This grant does not own the job");
+      const matchesAdmission = job?.scope === scope && job.cancelProof &&
+        timingSafeEqual(job.cancelProof, cancellationProof(request, scope));
+      if (membership && !matchesAdmission) {
+        const member = await membership.authorize(request, scope);
+        if (job && (job.member !== member || job.scope !== scope)) {
+          throw failure(403, "Forbidden", "This grant does not own the job");
+        }
       }
       job?.controller.abort(new DOMException("The client cancelled the job", "AbortError"));
       response.writeHead(204).end();
@@ -266,7 +279,7 @@ export function createComputeServer({ token, membership, startJob, capabilities,
     const { signal } = controller;
     const timeoutMs = Math.min(config.maxSeconds * 1000, run.timeoutMs ?? Infinity);
     const timer = setTimeout(() => controller.abort(new DOMException(`Job exceeded ${timeoutMs / 1000} s`, "TimeoutError")), timeoutMs);
-    active.set(id, { cpus, controller, scope, ...(member && { member }) });
+    active.set(id, { cpus, controller, scope, ...(member && { member, cancelProof: cancellationProof(request, scope) }) });
     let heartbeat, outcome;
 
     const disconnect = () => {
