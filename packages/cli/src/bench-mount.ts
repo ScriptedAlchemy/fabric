@@ -33,22 +33,28 @@ export async function mountAcrossCommand(args: string[], signal: AbortSignal) {
   const child = spawn(process.execPath, [bin, "share", root, "--as", "mount-bench", "--allow-all-members", "--mode", "rw", "--ttl", "30m"], {
     env, stdio: ["ignore", "pipe", "pipe"],
   });
-  let published = "";
-  const exporter = new Promise<string>((resolveId, reject) => {
-    const timer = setTimeout(() => reject(new UsageError(`fabric share did not publish. ${published}`)), 20_000);
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      published += chunk;
-      const id = /from (SHA256:[a-f0-9]{64})/.exec(published)?.[1];
-      if (id) {
-        clearTimeout(timer);
-        resolveId(id);
-      }
-    });
-    child.once("exit", code => reject(new UsageError(`fabric share exited ${code} before publishing. ${published}`)));
+  let published = "", stderr = "";
+  const exporter = Promise.withResolvers<string>();
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    published = (published + chunk).slice(-8192);
+    const id = /from (SHA256:[a-f0-9]{64})/.exec(published)?.[1];
+    if (id) exporter.resolve(id);
   });
-  const stopShare = () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM"); };
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-8192); });
+  child.once("error", error => exporter.reject(error));
+  const closed = new Promise<void>(done => child.once("close", (code, reason) => {
+    exporter.reject(new UsageError(`fabric share exited ${reason ?? code} before publishing. ${published}${stderr}`));
+    done();
+  }));
+  const deadline = setTimeout(() => exporter.reject(new UsageError(`fabric share did not publish. ${published}${stderr}`)), 20_000);
+  const abort = () => exporter.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  if (signal.aborted) abort();
   try {
-    const exporterId = await exporter;
+    const exporterId = await exporter.promise.finally(() => {
+      clearTimeout(deadline);
+      signal.removeEventListener("abort", abort);
+    });
     const pool = await enrolledPool(home);
     const method = `fabric bench mount --across${fixture ? " --local-providers 2" : ""} --rounds ${rounds}`;
     const record = await runAcrossMountBenchmark(pool, root, exporterId, rounds, method, signal);
@@ -62,7 +68,12 @@ export async function mountAcrossCommand(args: string[], signal: AbortSignal) {
     }
     return exitStatusFor(record);
   } finally {
-    stopShare();
-    await rm(root, { recursive: true, force: true });
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    const escalation = setTimeout(() => child.kill("SIGKILL"), 5000);
+    try { await closed; }
+    finally {
+      clearTimeout(escalation);
+      await rm(root, { recursive: true, force: true });
+    }
   }
 }

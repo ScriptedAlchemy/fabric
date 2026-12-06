@@ -110,6 +110,11 @@ export async function runCommand(boot: (options: BootOptions) => Promise<RunGues
   if (!Array.isArray(args) || !args.every(arg => typeof arg === "string")) throw new TypeError("run() arguments must be strings");
   const { cpus, onlineCpus, memoryMiB, kernel, input, env, cwd, user, signal, onEvent = () => {} } = options;
   signal?.throwIfAborted();
+  const environment = Array.isArray(env) ? Object.fromEntries(env.map(entry => {
+    const separator = typeof entry === "string" ? entry.indexOf("=") : -1;
+    if (separator < 1) throw new TypeError("run() environment entries must be NAME=value strings");
+    return [entry.slice(0, separator), entry.slice(separator + 1)];
+  })) : env;
   const emit = (type: string, value: Record<string, unknown> = {}) => { try { onEvent({ type, ...value }); } catch {} };
   const started = performance.now();
   const ms = (from: number) => Math.round(performance.now() - from);
@@ -138,7 +143,7 @@ export async function runCommand(boot: (options: BootOptions) => Promise<RunGues
     emit("exec", { command, args });
     const execStarted = performance.now();
     const result = await exec(command, args, {
-      ...(input !== undefined && { input }), ...(env !== undefined && { env: Array.isArray(env) ? Object.fromEntries(Object.entries<string>(env)) : env }),
+      ...(input !== undefined && { input }), ...(environment !== undefined && { env: environment }),
       ...(cwd !== undefined && { cwd }), ...(user !== undefined && { user }),
     });
     const execMs = ms(execStarted);

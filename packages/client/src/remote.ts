@@ -2,6 +2,7 @@ import { createInstance } from "@module-federation/runtime";
 import type { CreateKernelOptions, KernelHandle } from "unkernel";
 import { artifactPlugin } from "./artifact-plugin.ts";
 import type { ArtifactPluginOptions } from "./artifact-plugin.ts";
+import { untilAbort } from "./abort.ts";
 
 const remoteName = "unkernel_remote";
 
@@ -35,9 +36,9 @@ export function createRemoteLoader(name: string, options?: ArtifactPluginOptions
 }
 
 export async function bootRemote(remote: RemoteLoader, options?: MachineBootOptions): Promise<KernelHandle> {
-  options?.signal?.throwIfAborted();
-  const machine = await remote.load<{ boot(options?: MachineBootOptions): Promise<KernelHandle> }>("machine");
+  const signal = options?.signal;
+  const machine = await untilAbort(() => remote.load<{ boot(options?: MachineBootOptions): Promise<KernelHandle> }>("machine"), signal);
   if (typeof machine?.boot !== "function") throw new TypeError("The machine expose has no boot() method");
-  options?.signal?.throwIfAborted();
-  return machine.boot(options);
+  // A remote may finish booting after cancellation even if it ignores the signal.
+  return untilAbort(() => machine.boot(options), signal, vm => vm.stop());
 }

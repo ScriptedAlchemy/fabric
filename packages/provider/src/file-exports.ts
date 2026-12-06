@@ -136,8 +136,11 @@ export function createFileExports(options: {
     close(): Promise<void>;
   };
   const published = new Map<ExportName, LiveExport>();
+  const publishing = new Map<ExportName, Promise<PublishedExport>>();
+  const retiring = new Set<Promise<void>>();
   const grants = new Map<string, Issued>();
   const holders = new Map<ExportName, ServerResponse>();
+  let closing = false;
 
   function forgetExpired(now: number) {
     for (const [scope, grant] of grants) if (grant.expiresAt <= now) grants.delete(scope);
@@ -162,29 +165,43 @@ export function createFileExports(options: {
     },
 
     async publish(value: unknown, hold?: ServerResponse): Promise<PublishedExport> {
+      if (closing) throw new MembershipError(503, "The file exports are shutting down");
       const parsed = parseFilePublication(value);
       const publication: FilePublication = parsed.allow.kind === "enrolled" ? parsed
         : { ...parsed, allow: { kind: "providers", ids: [...new Set([options.exporter, ...parsed.allow.ids])] } };
-      if (published.has(publication.name)) throw new MembershipError(409, `Export ${publication.name} is already published`);
-      const url = new URL(`/v1/files/${publication.name}/`, options.origin()).href;
-      const server = await createFilesystemServer({
-        root: publication.directory,
-        access: {
-          route: `/v1/files/${publication.name}/v1/filesystem`,
-          authorize: request => authorize(publication.name, request),
-        },
+      if (published.has(publication.name) || publishing.has(publication.name)) {
+        throw new MembershipError(409, `Export ${publication.name} is already published`);
+      }
+      // Reserve the name before filesystem initialization yields to another publication or shutdown.
+      const pending = Promise.resolve().then(async () => {
+        if (closing) throw new MembershipError(503, "The file exports are shutting down");
+        const url = new URL(`/v1/files/${publication.name}/`, options.origin()).href;
+        const server = await createFilesystemServer({
+          root: publication.directory,
+          access: {
+            route: `/v1/files/${publication.name}/v1/filesystem`,
+            authorize: request => authorize(publication.name, request),
+          },
+        });
+        if (closing) {
+          await server[Symbol.asyncDispose]();
+          throw new MembershipError(503, "The file exports are shutting down");
+        }
+        const entry: LiveExport = {
+          ...publication, url,
+          handleRequest: async (incoming, outgoing) => { await server.handleRequest(incoming, outgoing); },
+          close: () => server[Symbol.asyncDispose](),
+        };
+        published.set(publication.name, entry);
+        if (hold) holders.set(publication.name, hold);
+        return {
+          name: entry.name, directory: entry.directory, mode: entry.mode, allow: entry.allow,
+          ttlMs: entry.ttlMs, exporter: options.exporter, url,
+        };
       });
-      const entry: LiveExport = {
-        ...publication, url,
-        handleRequest: async (incoming, outgoing) => { await server.handleRequest(incoming, outgoing); },
-        close: () => server[Symbol.asyncDispose](),
-      };
-      published.set(publication.name, entry);
-      if (hold) holders.set(publication.name, hold);
-      return {
-        name: entry.name, directory: entry.directory, mode: entry.mode, allow: entry.allow,
-        ttlMs: entry.ttlMs, exporter: options.exporter, url,
-      };
+      publishing.set(publication.name, pending);
+      try { return await pending; }
+      finally { publishing.delete(publication.name); }
     },
 
     unpublish(name: string) {
@@ -196,14 +213,18 @@ export function createFileExports(options: {
       const held = holders.get(parsed.value);
       holders.delete(parsed.value);
       held?.end();
-      void entry.close().catch(() => {});
+      const closed = entry.close().catch(() => {});
+      retiring.add(closed);
+      void closed.then(() => retiring.delete(closed));
       return true;
     },
 
     async close() {
+      closing = true;
       const names = [...published.keys()];
       for (const name of names) this.unpublish(name);
-      await Promise.all([...published.values()].map(entry => entry.close().catch(() => {})));
+      await Promise.allSettled(publishing.values());
+      await Promise.all(retiring);
     },
 
     async route(request: IncomingMessage, response: ServerResponse, pathname: string) {

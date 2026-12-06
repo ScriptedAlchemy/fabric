@@ -51,6 +51,8 @@ export async function runAcrossMountBenchmark(pool: EnrolledProviderPool, direct
   const exporter = ready.find(view => view.capabilities.id === exporterId);
   const other = ready.find(view => view.capabilities.id !== exporterId && view.capabilities.backends.some(backend => backend.kind === "wasm"));
   if (!exporter || !other) throw new Error("The across mount benchmark needs the exporting provider and another enrolled Wasm provider.");
+  const byName = new Map([[exporter.capabilities.name, exporter.capabilities.id], [other.capabilities.name, other.capabilities.id]]);
+  if (byName.size !== 2) throw new Error("The across mount benchmark needs unique provider names.");
   const sample = async (view: ReadyProviderView): Promise<Provider> => {
     const { identity, loadAverage } = await pool.sampleHost(view.capabilities.id);
     return { name: view.capabilities.name, identity, load: { loadAverage }, backends: guestBackendKinds(view.capabilities.backends) };
@@ -61,7 +63,6 @@ export async function runAcrossMountBenchmark(pool: EnrolledProviderPool, direct
   const where = distinct === providers.length
     ? `on ${distinct} distinct hosts over HTTPS`
     : `over HTTPS between two providers on ${distinct} host. This is a local-socket measurement, not a hardware result`;
-  const byName = new Map([[exporter.capabilities.name, exporter.capabilities.id], [other.capabilities.name, other.capabilities.id]]);
   const adapter: Fabric = {
     async listProviders() { return providers; },
     async runJob(job) {
@@ -74,23 +75,31 @@ export async function runAcrossMountBenchmark(pool: EnrolledProviderPool, direct
         isolation: "guest", command: job.command, args: job.args ?? [], backend: "wasm", memoryMiB: job.memoryMiB ?? 128,
         where: { kind: "provider", id }, mounts: [{ export: exportName.value, at: "/work", mode: "rw" }], timeoutMs: 120_000,
       };
-      const [outcome] = await pool.schedule([request], { deadlineMs: 120_000, signal });
-      if (!outcome) throw new Error("The scheduler returned no mount job");
-      const result = outcome.outcome;
-      if (result.status === "queued") throw new Error(`Queue deadline: ${result.reason.map(item => item.why).join(", ")}`);
-      if (result.status === "lost" || result.status === "unknown") throw new Error(`${result.status}: ${result.reason}`);
-      if (result.status === "refused") {
-        const why = result.reason.kind === "mount-denied" ? result.reason.why : result.reason.kind;
-        throw new Error(`Refused: ${why}`);
+      const output = join(directory, payload);
+      try {
+        const [outcome] = await pool.schedule([request], { deadlineMs: 120_000, signal });
+        if (!outcome) throw new Error("The scheduler returned no mount job");
+        const result = outcome.outcome;
+        if (result.status === "queued") throw new Error(`Queue deadline: ${result.reason.map(item => item.why).join(", ")}`);
+        if (result.status === "lost" || result.status === "unknown") throw new Error(`${result.status}: ${result.reason}`);
+        if (result.status === "refused") {
+          const why = result.reason.kind === "mount-denied" ? result.reason.why : result.reason.kind;
+          throw new Error(`Refused: ${why}`);
+        }
+        if (result.status !== "done" || result.receipt.backend.kind !== "wasm") throw new Error("The mount job did not finish on the Wasm guest");
+        if (outcome.provider?.id !== id || result.receipt.provider.id !== id) {
+          throw new Error(`The mount job did not run on the requested provider ${job.provider}`);
+        }
+        if (result.truncated.stdout) throw new Error("The mount job stdout was truncated");
+        const hostDigest = hash(await readFile(output));
+        const guestDigest = result.stdout.trim().split(/\r?\n/).at(-1);
+        if (hostDigest !== expected || guestDigest !== expected) {
+          throw new Error(`Host digest ${hostDigest} and guest digest ${guestDigest ?? "missing"} must both be ${expected}`);
+        }
+        return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode, backend: "wasm", imageSha256: result.receipt.backend.wasmKernel };
+      } finally {
+        await rm(output, { force: true });
       }
-      if (result.status !== "done" || result.receipt.backend.kind !== "wasm") throw new Error("The mount job did not finish on the Wasm guest");
-      const hostDigest = hash(await readFile(join(directory, payload)));
-      const guestDigest = result.stdout.trim().split(/\r?\n/).at(-1);
-      if (hostDigest !== expected || guestDigest !== expected) {
-        throw new Error(`Host digest ${hostDigest} and guest digest ${guestDigest ?? "missing"} must both be ${expected}`);
-      }
-      await rm(join(directory, payload), { force: true });
-      return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode, backend: "wasm", imageSha256: result.receipt.backend.wasmKernel };
     },
   };
   const record = await runBenchmark(acrossMountBenchmark(exporter.capabilities.name, other.capabilities.name, where, command), adapter, rounds);

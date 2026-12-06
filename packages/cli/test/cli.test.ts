@@ -153,6 +153,20 @@ test("open reports a missing build before serving", () => {
   assert.doesNotMatch(result.stderr, /127\.0\.0\.1/);
 });
 
+test("a failed across-mount publication exits promptly with the share process diagnostic", () => {
+  const home = join(missing, "mount-bench-home");
+  writeFileSync(home, "not a provider directory");
+  const result = spawnSync(process.execPath, [bin, "bench", "mount", "--across", "--rounds", "1"], {
+    encoding: "utf8", timeout: 8000, killSignal: "SIGKILL",
+    env: { ...process.env, FABRIC_HOME: home },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /fabric share exited .* before publishing/);
+  assert.ok(result.stderr.includes(home), result.stderr);
+});
+
 test("doctor names missing build inputs and portable refuses to run without them", () => {
   const doctor = call("doctor");
   assert.equal(doctor.status, 1);

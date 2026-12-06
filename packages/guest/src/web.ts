@@ -22,6 +22,7 @@ export async function runNativeJob() {
 }
 
 export async function boot(kernel: KernelSource | undefined, { cpus, onlineCpus, signal, memoryMiB: requestedMemory, kernel: _optionKernel, restore, ...options }: PlatformBootOptions & { onlineCpus?: never } = {}): Promise<KernelHandle> {
+  signal?.throwIfAborted();
   if (onlineCpus !== undefined) throw new FabricUnavailableError("late-cpu-online", "this slice adds CPUs on Node hosts only");
   if (restore === undefined) {
     cpus ??= globalThis.navigator?.hardwareConcurrency ?? 1;
@@ -37,10 +38,14 @@ export async function boot(kernel: KernelSource | undefined, { cpus, onlineCpus,
 
 export function remoteBase() { return new URL(__webpack_public_path__); }
 
-export async function readAsset(name: string) {
-  const url = new URL(name, remoteBase());
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Failed to fetch ${url.href} (HTTP ${response.status})`);
+export async function readAsset(name: string, base?: string | URL, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const url = new URL(name, base ?? remoteBase());
+  const response = await fetch(url, { signal: signal ?? null });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Failed to fetch ${url.href} (HTTP ${response.status})`);
+  }
   return new Uint8Array(await response.arrayBuffer());
 }
 

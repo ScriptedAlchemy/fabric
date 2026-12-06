@@ -19,13 +19,17 @@ export function remoteBase(base: string | URL | undefined = undefined) {
 }
 
 export async function readAsset(name: string, base?: string | URL, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const url = new URL(name, remoteBase(base));
   if (url.protocol === "file:") return new Uint8Array(await readFile(url, { signal }));
   const response = await fetch(url, { signal: signal ?? null });
-  if (!response.ok) throw new Error(`Failed to fetch ${url.href} (HTTP ${response.status})`);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Failed to fetch ${url.href} (HTTP ${response.status})`);
+  }
   return new Uint8Array(await response.arrayBuffer());
 }
 
-export async function readTextAsset(name: string, base?: string | URL) {
-  return new TextDecoder().decode(await readAsset(name, base));
+export async function readTextAsset(name: string, base?: string | URL, signal?: AbortSignal) {
+  return new TextDecoder().decode(await readAsset(name, base, signal));
 }

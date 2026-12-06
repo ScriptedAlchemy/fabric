@@ -10,8 +10,9 @@ const remoteName = "unkernel_remote";
 let federation: ModuleFederation | undefined, registered: string | undefined, pending = Promise.resolve();
 
 // One registration at a time: a remote name maps to one manifest per runtime.
-function useRemote<T>(manifestUrl: string | URL, use: (load: RemoteLoader["load"]) => Promise<T>) {
+function useRemote<T>(manifestUrl: string | URL, use: (load: RemoteLoader["load"]) => Promise<T>, signal?: AbortSignal) {
   const task = pending.then(() => {
+    signal?.throwIfAborted();
     const runtime = federation ??= createInstance({ name: "unkernel_server", remotes: [], plugins: [nodeRemotes()] });
     const entry = new URL(manifestUrl).href;
     if (registered !== entry) {
@@ -29,5 +30,5 @@ export function loadNodeRemote<T = unknown>(manifestUrl: string | URL, expose: s
 }
 
 export function bootNodeMachine(manifestUrl: string | URL, options: MachineBootOptions = {}) {
-  return bootRemote({ load: expose => loadNodeRemote(manifestUrl, expose) }, options);
+  return bootRemote({ load: expose => useRemote(manifestUrl, load => load(expose), options.signal) }, options);
 }

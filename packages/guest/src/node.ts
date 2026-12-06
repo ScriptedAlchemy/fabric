@@ -19,6 +19,7 @@ export const hostName = hostname();
 
 /** A guest on this host, with optional local CPU-online support. */
 export async function boot(kernel: KernelSource | undefined, { cpus, onlineCpus, signal, memoryMiB: requestedMemory, kernel: _optionKernel, restore, ...options }: PlatformBootOptions = {}): Promise<KernelHandle & { onlineCpu?: (cpu: number) => Promise<CpuOnlineResult> }> {
+  signal?.throwIfAborted();
   if (restore === undefined) {
     cpus ??= availableParallelism();
     if (kernel === undefined && __UNKERNEL_BUNDLED_CPU_LIMIT__) cpus = Math.min(cpus, __UNKERNEL_BUNDLED_CPU_LIMIT__);
@@ -28,10 +29,10 @@ export async function boot(kernel: KernelSource | undefined, { cpus, onlineCpus,
     ...(cpus !== undefined && { cpus }), ...(signal !== undefined && { signal }),
     ...(requestedMemory !== undefined && { memoryMiB: requestedMemory }), ...(restore !== undefined && { restore }) };
   const createKernel = needsBanks(memoryMiB) ? (await import("#unkernel-banked")).createKernel : createSingleMemoryKernel;
-  kernel ??= await readAsset(kernelAsset(memoryMiB, (cpus ?? 0) > 1 && onlineCpus === undefined && !restore ? __UNKERNEL_BUNDLED_SMP_ASSET__ : "unkernel.wasm"));
+  kernel ??= await readAsset(kernelAsset(memoryMiB, (cpus ?? 0) > 1 && onlineCpus === undefined && !restore ? __UNKERNEL_BUNDLED_SMP_ASSET__ : "unkernel.wasm"), undefined, signal);
   if (onlineCpus === undefined) {
     if (!restore) return createKernel({ ...workerOptions, kernel });
-    if (!(kernel instanceof WebAssembly.Module)) kernel = await loadBytes(kernel);
+    if (!(kernel instanceof WebAssembly.Module)) kernel = await loadBytes(kernel, signal ? { signal } : {});
     const supportsColdStart = kernelSupportsCpuOnline(kernel, { afterRestore: true });
     const vm = await createKernel({ ...workerOptions, kernel });
     return Object.assign(vm, { async onlineCpu(cpu: number) {
@@ -39,7 +40,7 @@ export async function boot(kernel: KernelSource | undefined, { cpus, onlineCpus,
       return onlineCpu(vm, cpu);
     } });
   }
-  if (!(kernel instanceof WebAssembly.Module)) kernel = await loadBytes(kernel);
+  if (!(kernel instanceof WebAssembly.Module)) kernel = await loadBytes(kernel, signal ? { signal } : {});
   const cmdline = onlineCpusCmdline({ cpus, onlineCpus, cmdline: options.cmdline, restore: restore }, kernel);
   const vm = await createKernel({ ...workerOptions, kernel, ...(cmdline !== undefined && { cmdline }) });
   return Object.assign(vm, { onlineCpu: (cpu: number) => onlineCpu(vm, cpu) });
