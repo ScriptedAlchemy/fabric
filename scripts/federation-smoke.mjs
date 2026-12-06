@@ -38,7 +38,7 @@ try {
   const browserManifest = JSON.parse(await readFile(join(directory, "web/mf-manifest.json"), "utf8"));
   assert.deepEqual(browserManifest.exposes.map(expose => expose.path).sort(), ["./filesystem", "./machine"]);
   const nodeManifest = JSON.parse(await readFile(join(directory, "node/mf-manifest.json"), "utf8"));
-  assert.deepEqual(nodeManifest.exposes.map(expose => expose.path).sort(), ["./filesystem", "./machine", "./sharedMemory"]);
+  assert.deepEqual(nodeManifest.exposes.map(expose => expose.path).sort(), ["./filesystem", "./machine", "./run", "./sharedMemory"]);
   await checkSharedFilesystem(directory, { nodeOnly: process.argv.includes("--node-only") });
 
   const fetched = [];
