@@ -43,7 +43,7 @@ test("unsupported invocations fail before running a workload", () => {
     [["batch", "jobs.txt", "--deadline", "0"], /positive duration/],
     [["open", "--not-a-flag"], /Unknown option/],
     [["share"], /Usage: fabric share/],
-    [["share", join(missing, "fixtures")], /membership authorizer/],
+    [["share", join(missing, "fixtures")], /No such directory/],
     [["bench", "fleet", "--local-providers", "1"], /integer from 2 to 24/],
     [["bench", "portable", "--rounds", "0"], /positive integer/],
     [["bench", "portable", "stray"], /Unexpected argument/],

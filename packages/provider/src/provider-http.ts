@@ -44,6 +44,7 @@ export type ComputeServerOptions = ComputeAccess & {
   origin?: string | undefined;
   workspaceStream?: WorkspaceStream;
   guestBackend?: GuestReceipt["backend"];
+  files?: { route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean> };
 }
 
 const jobFields = ["cpus", "memoryMiB", "input", "env", "cwd", "user"];
@@ -134,7 +135,7 @@ export function validateJob(body: unknown, limits: Pick<ProviderLimits, "maxMemo
 const failure = (status: number, name: string, message: string) => new RequestError(status, { name, message });
 
 export function createComputeServer({ token, membership, startJob, capabilities, limits, allowOrigins = [], tls, log = () => {},
-  host = {}, origin, workspaceStream, guestBackend }: ComputeServerOptions) {
+  host = {}, origin, workspaceStream, guestBackend, files }: ComputeServerOptions) {
   if (membership ? !tls || token !== undefined : typeof token !== "string" || token.length < 16) {
     throw new TypeError("An enrolled provider needs TLS. A legacy provider needs a bearer token of at least 16 characters");
   }
@@ -187,6 +188,7 @@ export function createComputeServer({ token, membership, startJob, capabilities,
     cors(request, response);
     if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
     const { pathname } = new URL(String(request.url), "http://provider");
+    if (files && await files.route(request, response, pathname)) return;
     if (membership && await membership.route(request, response, pathname)) return;
     const supplied = digest(String(request.headers.authorization ?? ""));
     if (expected && !timingSafeEqual(supplied, expected)) {

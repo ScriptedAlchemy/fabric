@@ -227,6 +227,7 @@ export const membershipWire = {
   local: membershipDecoder(local),
   localScopes: membershipDecoder(localScopes),
   revoked: membershipDecoder(revoked),
+  document: membershipDecoder(value => value),
   workspaceAccessChanged: membershipDecoder(value => {
     const { changed } = object(value, "changed");
     if (typeof changed !== "boolean") return invalid("changed");

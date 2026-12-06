@@ -28,6 +28,7 @@ export type WorkspaceServerOptions = WorkspaceAccess & {
   allowOrigins?: readonly string[];
   maxMemoryMiB?: number;
   guestBackend?: ComputeServerOptions["guestBackend"];
+  files?: ComputeServerOptions["files"];
 };
 
 const workspaceName = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
@@ -96,7 +97,7 @@ async function runInWorkspace(job: Pick<Job, "command"> & {
 }
 
 export async function createWorkspaceServer({ token, membership, startGuest, providerId, name = hostname(), workspaces, cpus = availableParallelism(),
-  concurrency = 1, maxSeconds = 3600, maxMemoryMiB = 2048, tls, allowOrigins, guestBackend }: WorkspaceServerOptions) {
+  concurrency = 1, maxSeconds = 3600, maxMemoryMiB = 2048, tls, allowOrigins, guestBackend, files }: WorkspaceServerOptions) {
   if (process.platform === "win32") throw new Error("Workspace members require POSIX process groups");
   if (![cpus, concurrency, maxSeconds].every(n => Number.isSafeInteger(n) && n > 0)) {
     throw new TypeError("cpus, concurrency and maxSeconds must be positive integers");
@@ -127,7 +128,7 @@ export async function createWorkspaceServer({ token, membership, startGuest, pro
   }
 
   return createComputeServer({
-    ...(membership ? { membership } : { token }), tls, allowOrigins, host: { name, cores: cpus },
+    ...(membership ? { membership } : { token }), ...(files && { files }), tls, allowOrigins, host: { name, cores: cpus },
     ...(guestBackend && { guestBackend }),
     limits: { maxCpus: cpus, concurrency, maxSeconds, maxMemoryMiB },
     capabilities: async () => ({ backend: "workspace", host: name, workspaces: [...roots.keys()] }),

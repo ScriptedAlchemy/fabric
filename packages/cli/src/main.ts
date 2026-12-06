@@ -14,7 +14,7 @@ import { batchCommand, runFleet } from "./fleet.ts";
 import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
 import { membershipCommand, membershipCommands, membershipUsage } from "./membership.ts";
 import { openCommand, startBrowserUi } from "./open.ts";
-import { shareCommand } from "./share.ts";
+import { shareCommand, unshareCommand } from "./share.ts";
 import { shellCommand, shellUsage } from "./shell.ts";
 import { UsageError } from "./usage.ts";
 import { workspaceBenchmarkCommand, workspaceBenchUsage } from "./workspace-bench.ts";
@@ -24,7 +24,8 @@ const usage = `Usage
   fabric batch FILE [--deadline DURATION] [--json]
   fabric doctor
   fabric open [--build-dir DIR] [--no-browser]
-  fabric share DIR [--as NAME]
+  fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--ttl DURATION]
+  fabric unshare NAME
   fabric bench local|portable|browser|mount|fleet|workspace [--rounds N] [--out DIR] [--json]
   fabric bench fleet [--local-providers N] [--rounds N] [--out DIR] [--json]
   ${workspaceBenchUsage}
@@ -41,7 +42,10 @@ Run reports go to stderr by default. Use --report-fd with an open writable descr
 of 3 or higher to get separate workload stdout, workload stderr, and reports.
 fabric open serves the browser guest on loopback.
 Pass --no-browser to print the URL and leave the server running.
-fabric share checks DIR and stops. Mount approval needs a membership authorizer, which this command does not have.
+fabric share exports DIR from the running provider on this machine until interrupted or fabric unshare.
+--allow names a recipient provider. Repeat it to name several. --allow-all-members issues grants to any current member.
+With neither flag, only this provider receives grants. Membership does not grant file access.
+--mode is rw unless set to ro. --ttl limits each job grant. The default is 10m, and the maximum is 24h.
 fabric bench local runs the native and Wasm arms on this host.
 fabric bench portable runs the Wasm arm only.
 fabric bench browser and fabric bench mount write a schema-2 record.
@@ -203,7 +207,15 @@ async function share(args: string[]) {
     process.stdout.write(usage);
     return 0;
   }
-  await shareCommand(args);
+  return shareCommand(args);
+}
+
+async function unshare(args: string[]) {
+  if (helpRequested(args)) {
+    process.stdout.write(usage);
+    return 0;
+  }
+  return unshareCommand(args);
 }
 
 async function bench(args: string[]) {
@@ -247,6 +259,7 @@ async function main([command, ...args]: string[]) {
   }
   if (command === "open") return open(args);
   if (command === "share") return share(args);
+  if (command === "unshare") return unshare(args);
   if (command === "shell") return shellCommand(args);
   if (command === "bench") return bench(args);
   if (membershipCommands.some(entry => entry === command)) return membershipCommand(command, args);
