@@ -397,7 +397,7 @@ function parseReceiptCommon(record: Record<string, unknown>, path: string) {
   const decidedPath = child(path, "decided");
   const decidedRecord = recordAt(decidedField.value, decidedPath);
   if (!decidedRecord.ok) return decidedRecord;
-  const unexpectedDecisions = onlyFields(decidedRecord.value, ["provider", "backend"], decidedPath);
+  const unexpectedDecisions = onlyFields(decidedRecord.value, ["provider", "backend", "backendReason"], decidedPath);
   if (unexpectedDecisions) return unexpectedDecisions;
   const providerDecisionField = fieldAt(decidedRecord.value, "provider", decidedPath);
   if (!providerDecisionField.ok) return providerDecisionField;
@@ -415,6 +415,9 @@ function parseReceiptCommon(record: Record<string, unknown>, path: string) {
     child(decidedPath, "backend"),
   );
   if (!backendDecision.ok) return backendDecision;
+  const backendReason = Object.hasOwn(decidedRecord.value, "backendReason")
+    ? stringAt(decidedRecord.value.backendReason, child(decidedPath, "backendReason"), true) : undefined;
+  if (backendReason && !backendReason.ok) return backendReason;
 
   return ok({
     job: job.value,
@@ -425,7 +428,8 @@ function parseReceiptCommon(record: Record<string, unknown>, path: string) {
       execMs: timingValues.execMs!,
       stopMs: timingValues.stopMs!,
     },
-    decided: { provider: providerDecision.value, backend: backendDecision.value },
+    decided: { provider: providerDecision.value, backend: backendDecision.value,
+      ...(backendReason && { backendReason: backendReason.value }) },
   });
 }
 

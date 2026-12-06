@@ -155,6 +155,7 @@ export interface JobTimings {
 export interface JobDecisions {
   readonly provider: "pinned" | "workspace-owner" | "first-fit";
   readonly backend: "pinned" | "provider-rule";
+  readonly backendReason?: string;
 }
 
 interface ReceiptCommon {

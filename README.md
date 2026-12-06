@@ -7,7 +7,7 @@ Fabric runs whole Linux jobs on machines that find each other. Each job runs on 
 | Preset | Where a job runs | Backend | Chosen by |
 | --- | --- | --- | --- |
 | `local` | This machine | The native VM when this machine has a usable hypervisor, helper and image, otherwise the Wasm guest | `fabric run` |
-| `fleet` | One ready enrolled provider with room, one provider per job | The Wasm guest on that provider. Providers do not offer the native VM to fleet jobs yet. | `fabric batch`, `fabric run --preset fleet` |
+| `fleet` | One ready enrolled provider with room, one provider per job | The native VM when that provider has a usable hypervisor, helper and image, otherwise Wasm. Fabric mounts require Wasm, and the receipt records why. | `fabric batch`, `fabric run --preset fleet` |
 | `workspace` | The provider that owns the worktree of the current directory | A native process as that provider's OS user | `fabric shell` |
 | `portable` | This machine or this browser tab | The Wasm guest, always | `fabric run --preset portable`, `fabric open` |
 

@@ -66,9 +66,11 @@ function fit(job: GuestJob, view: ReadyProviderView, offer: Offer) {
   const { capabilities } = view;
   const cpus = job.cpus ?? 1;
   const memoryMiB = job.memoryMiB ?? defaultMemory(capabilities.limits.maxGuestMemoryMiB);
+  if (job.mounts?.length && job.backend === "native-vm") return { why: "Fabric exports require Wasm" };
+  const requiredBackend = job.mounts?.length ? "wasm" : job.backend;
   const backends = capabilities.backends.filter(backend => backend.kind !== "process");
-  if (!backends.some(backend => job.backend === undefined || job.backend === backend.kind)) {
-    return { why: `No ${job.backend ?? "guest"} backend` };
+  if (!backends.some(backend => requiredBackend === undefined || requiredBackend === backend.kind)) {
+    return { why: `No ${requiredBackend ?? "guest"} backend` };
   }
   if (memoryMiB > capabilities.limits.maxGuestMemoryMiB) return { why: `Admits up to ${capabilities.limits.maxGuestMemoryMiB} MiB per guest` };
   if (cpus > capabilities.limits.cores) return { why: `Admits up to ${capabilities.limits.cores} vCPUs per guest` };

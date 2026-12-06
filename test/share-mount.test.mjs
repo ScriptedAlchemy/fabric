@@ -18,6 +18,7 @@ import { MemberStore, MembershipError } from "@fabric/provider/membership-store"
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { localMembership } from "../packages/cli/src/local-membership.ts";
+import { checkNative } from "../packages/cli/src/local.ts";
 
 const built = existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url));
 
@@ -151,7 +152,7 @@ test("fleet places mounts on an eligible provider and explains when none has roo
   assert.deepEqual(runs, ["cat"]);
 });
 
-test("installed fabric share exports to the enrolled provider and a pinned guest reads and writes it", { timeout: 90_000, skip: built ? false : "needs a built checkout: run npm run build" }, async t => {
+test("installed fabric selects the provider's available backend and mounts only on eligible Wasm guests", { timeout: 90_000, skip: built ? false : "needs a built checkout: run npm run build" }, async t => {
   const stage = await mkdtemp(join(tmpdir(), "fabric-share-cli-"));
   const shared = join(stage, "shared");
   const work = join(stage, "work");
@@ -171,6 +172,15 @@ test("installed fabric share exports to the enrolled provider and a pinned guest
   await mkdir(otherWork);
   await membership.up("a", { work });
   const other = await membership.join("a", "b", { work: otherWork });
+  const native = await checkNative();
+  const guest = await membership.call("a", "run", "--preset", "fleet", "--", "uname", "-s");
+  assert.equal(guest.stdout, "Linux\n");
+  const receipt = line => JSON.parse(line.match(/^fabric: receipt (.+)$/m)[1]);
+  const fleetReceipt = receipt(guest.stderr);
+  assert.equal(fleetReceipt.backend.kind, native.available ? "native-vm" : "wasm", guest.stderr);
+  if (native.available) assert.equal(fleetReceipt.backend.nativeLinuxImage, native.imageDigest);
+  t.diagnostic(guest.stderr.trim());
+
   const child = spawn(process.execPath, [bin, "share", shared, "--as", "fixtures", "--allow", other, "--mode", "rw", "--ttl", "10m"], {
     env: { ...process.env, FABRIC_HOME: membership.home("a") }, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -188,10 +198,16 @@ test("installed fabric share exports to the enrolled provider and a pinned guest
     child.once("exit", code => reject(new Error(`fabric share exited ${code}. ${output}`)));
   });
   await ready;
+  const mountedRun = await membership.call("a", "run", "--preset", "fleet", "--mount", "fixtures:/work:ro", "--", "sha256sum", "/work/hello");
+  assert.match(mountedRun.stdout, /^2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\s+\/work\/hello$/m);
+  assert.equal(receipt(mountedRun.stderr).provider.id, other);
+  assert.equal(receipt(mountedRun.stderr).backend.kind, "wasm");
+  assert.match(receipt(mountedRun.stderr).decided.backendReason, /exports require Wasm/);
+  t.diagnostic(`fabric run --preset fleet --mount fixtures:/work:ro -- sha256sum /work/hello\n${mountedRun.stdout}${mountedRun.stderr.trim()}`);
   const jobs = join(stage, "jobs");
   await writeFile(jobs, `${JSON.stringify({
     command: "/bin/sh", args: ["-ec", "sha256sum /work/hello && printf guest > /work/from-guest"],
-    memoryMiB: 128, where: { kind: "provider", id: other },
+    memoryMiB: 128,
     mounts: [{ export: "fixtures", at: "/work", mode: "rw" }],
   })}\n`);
   const batch = await membership.call("a", "batch", jobs, "--deadline", "60s", "--json");
