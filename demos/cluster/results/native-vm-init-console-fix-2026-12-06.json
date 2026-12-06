@@ -1,0 +1,123 @@
+{
+  "scope": "Hardware. Native arm64 guests under KVM with a 20-vCPU admission budget, 256 MiB per guest and the original mixed 1-vCPU and 2-vCPU workload. The run counts report boot and command completion on the three named hosts under their observed load. They do not establish a failure rate for other kernels, hypervisors, resource budgets or hosts.",
+  "method": [
+    "Before counts come from native-vm-init-exit-2026-12-06.json at 54ef17a. Its sequential Acer control lost 0 of 1,500 guests.",
+    "After counts use the same ~/fabric-hw/n5/repro.mjs and repo5 guest code on Node v24.23.0. Run node repro.mjs 3000 20 failures.jsonl with the candidate selected through build/native-vm/arm64. The harness alternates 1 and 2 vCPUs, rotates 1, 8 and 24 MiB hash jobs, caps active vCPUs at 20 and records thrown jobs or nonzero exits. Each 3,000-job arm ran 1,500 one-vCPU guests.",
+    "The two Spark validation runs began together at 11:16:12 UTC. The Acer validation ran at 11:18:51 UTC after its console diagnostics. The Acer console-only image and the fixed image use the same kernel and unmodified Go 1.26.4 agent. The earlier fleet baseline used Go 1.25.5.",
+    "The controlled Acer reproduction selected the same KVM kernel and made /dev/console a dangling link in both diagnostic initramfs images. In the arm without /dev/null, temporary Go instrumentation opened /dev/hvc0 only after checkfds found a closed standard descriptor and failed its normal /dev/null open. This allowed the original print and throw to reach the console. The arm with /dev/null used the unmodified Go runtime. The deployed image has the real console node and neither diagnostic change.",
+    "After validation, on each host the staged image was exchanged into ~/fabric-hw/repo5/build/native-vm/arm64. Both manifest digests and their file digests were verified. A one-vCPU KVM job launched from the active path printed native-vm-image-ok on each host."
+  ],
+  "network": "hardware",
+  "kernelSha256": "0d5ff880d12281630955766296527c430bd1169151907061b2a0732d9b528ee7",
+  "kernelNote": "SHA-256 of the Linux 6.12.120 arm64 Image. It is byte-identical across these image builds. Image digests below are SHA-256 of manifest.json.",
+  "consoleOnlyAndFixedAgentSha256": "3011e707f60a587fb4ceaa0c842d4c5471c5ec1fd27eeacca09698c8d37f0dae",
+  "images": {
+    "before": "771478dbf3e7810a395b5f713628cc695c37bf51c3228a3669d5c59111c2a830",
+    "consoleOnly": "8796de434b6909e42cae561a466a3d208b5288097887757d2c959d137dde8732",
+    "after": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9"
+  },
+  "hosts": {
+    "spark-a": "node-beta, ASUS GX10, 20 cores",
+    "spark-b": "node-alpha, ASUS GX10, 20 cores",
+    "spark-gn100": "node-gamma, Acer Veriton GN100, 20 cores"
+  },
+  "runs": [
+    {
+      "host": "spark-a",
+      "before": {"guests": 3000, "failures": 0, "seconds": 78.6},
+      "after": {"guests": 3000, "failures": 0, "seconds": 77.955, "memAvailableKiBStart": 12523072, "memAvailableKiBEnd": 11590528}
+    },
+    {
+      "host": "spark-b",
+      "before": {"guests": 3000, "failures": 2, "seconds": 225.6},
+      "after": {"guests": 3000, "failures": 0, "seconds": 150.612, "memAvailableKiBStart": 11122924, "memAvailableKiBEnd": 10262268}
+    },
+    {
+      "host": "spark-gn100",
+      "before": {"guests": 3000, "failures": 49, "seconds": 214.3},
+      "after": {"guests": 3000, "failures": 0, "seconds": 190.205, "memAvailableKiBStart": 11123092, "memAvailableKiBEnd": 9959736}
+    }
+  ],
+  "acerDiagnosticRuns": [
+    {
+      "arm": "Explicit /dev/console, no /dev/null, unmodified Go 1.26.4 and normal virtio console",
+      "image": "8796de434b6909e42cae561a466a3d208b5288097887757d2c959d137dde8732",
+      "guests": 3000,
+      "failures": 54,
+      "seconds": 234.387,
+      "observation": "All 54 were one-vCPU guests whose console began with Attempted to kill init! exitcode=0x00000200. The last 38 seconds overlapped the start of the UART diagnostic arm.",
+      "exampleConsole": "[    0.074460] Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000200"
+    },
+    {
+      "arm": "Original Go 1.25.5 agent byte-for-byte, explicit /dev/console, QEMU PL011 console selected at boot",
+      "image": "38492485d4c9964630df4a68eab2fef50340bddf3820fface3e0031b8e0d264e",
+      "guests": 3000,
+      "failures": 0,
+      "seconds": 282.434,
+      "observation": "This experimental launcher made the console available early. The Python launcher also changed host scheduling, and its first 38 seconds overlapped the console-only diagnostic."
+    },
+    {
+      "arm": "Go 1.25.5 checkfds diagnostic to /dev/kmsg, normal launcher",
+      "image": "1a2cbe1b1382a081df672a31a044d110f08e5cef8a960ecd826cc77ae7411ff4",
+      "guests": 1000,
+      "failures": 1,
+      "seconds": 61.571,
+      "observation": "The console captured the kernel panic."
+    },
+    {
+      "arm": "Same /dev/kmsg diagnostic, panic_print=32 and host waits for console replay",
+      "image": "1a2cbe1b1382a081df672a31a044d110f08e5cef8a960ecd826cc77ae7411ff4",
+      "guests": 1000,
+      "failures": 1,
+      "seconds": 65.911,
+      "observation": "Captured the kernel panic and the start of the replayed kernel boot log."
+    },
+    {
+      "arm": "Go 1.26.4 checkfds diagnostic through a separate PL011 UART",
+      "image": "f4892f3de06b7fffe0d7ffd23bc65613d195d3d2505c8d4f041dba2335764af9",
+      "guests": 1000,
+      "failures": 0,
+      "seconds": 61.151
+    },
+    {
+      "arm": "Go 1.26.4 checkfds diagnostic that reopens the console only on the existing failure branch",
+      "image": "de59eba9882433b2fed07ce03e0aefb0686d0f463a06c725dc230cd3f9532989",
+      "guests": 1000,
+      "failures": 0,
+      "seconds": 65.924
+    },
+    {
+      "arm": "Deployed image with workload also sampling PID 1 stderr and the Linux boot log",
+      "image": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+      "guests": 1500,
+      "failures": 0,
+      "seconds": 87.150,
+      "observation": "These guests all started with a console."
+    },
+    {
+      "arm": "Late-console checkfds diagnostic under nice -n 10 with the normal KVM launcher",
+      "image": "de59eba9882433b2fed07ce03e0aefb0686d0f463a06c725dc230cd3f9532989",
+      "guests": 1500,
+      "failures": 0,
+      "seconds": 128.453
+    }
+  ],
+  "controlledAcerReproduction": {
+    "beforeImage": "8b9e190b4d7918468854181d6dc03e3d2942823810a5825b4a2fe58128a9df2d",
+    "beforeEvents": ["boot", "stop"],
+    "beforeConsole": [
+      "[    0.066757] Warning: unable to open an initial console.",
+      "runtime: standard file descriptor 0 closed, unable to open /dev/null, errno=9",
+      "fatal error: cannot open standard fds",
+      "[    0.091511] Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000200"
+    ],
+    "afterImage": "92333f194dc74ef3f187f1b34c2b3e0cd27476a5cfffce73ff042cdaf4f82157",
+    "afterEvents": ["boot", "booted", "exec", "started", "stop"],
+    "afterOutput": [
+      "/dev/null",
+      "[    0.045796] Warning: unable to open an initial console."
+    ],
+    "afterExitCode": 0
+  },
+  "reading": "Linux opens /dev/console and supplies PID 1's three standard descriptors before executing /init. If the virtio console is still registering, that open can fail. Go then tries to fill the closed descriptors with /dev/null before main. When the initramfs lacks that device, Go exits 2 before the hello frame. A console node alone left the Acer failure reproducible. The controlled failure exposes the runtime error and the /dev/null recovery. The concurrent fails captured the matching kernel panic, without a runtime line in their console logs."
+}
