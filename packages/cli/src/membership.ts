@@ -332,9 +332,10 @@ export async function membershipCommand(command: string, args: string[]) {
     }
     const id = membershipProviderId(positionals[0]);
     if (command === "approve") {
+      // Every provider admits its own workspace commands, so approving itself changes nothing.
       const { enrollment } = await local("GET", "/", membershipWire.local);
-      if (enrollment.access.id === id && enrollment.seed.id === id) {
-        process.stdout.write("The seed provider already has access to its own workspaces. No approval is needed.\n");
+      if (enrollment.access.id === id) {
+        process.stdout.write("This provider already has access to its own workspaces. No approval is needed.\n");
         return 0;
       }
       if (!workspace) throw new Error("fabric approve requires PROVIDER_ID --workspace-commands");
