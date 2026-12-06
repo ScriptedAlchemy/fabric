@@ -9,13 +9,15 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test 'test/**/*.test.*' 'packages/*/test/**/*.test.*'",
     "build": "npm run typecheck && npm run build:federation && npm run build:native",
     "typecheck": "tsc -b",
     "build:federation": "rsbuild build",
     "build:native": "node scripts/build-native.mjs",
     "serve:federation": "node scripts/serve-federation.mjs",
     "test:federation": "node scripts/federation-smoke.mjs",
+    "demo:hello": "fabric run -- uname -a",
+    "test:hello": "node --test demos/hello/smoke.test.mjs",
     "demo:shared-memory": "python3 demos/shared-memory/python_owner.py",
     "fabric:workspace": "node scripts/fabric-workspace.mjs",
     "test:services": "node demos/services/smoke.mjs",

@@ -37,7 +37,7 @@ async function sysctl(name: string): Promise<string> {
   return (await execute("sysctl", ["-n", name], { timeout: 2000 })).stdout.trim();
 }
 
-async function identity(): Promise<MachineIdentity> {
+export async function readLocalMachineIdentity(): Promise<MachineIdentity> {
   const host = { architecture: arch(), platform: platform(), cores: cpus().length };
   if (host.platform === "darwin") {
     const [bootId, model, cpu] = await Promise.all([sysctl("kern.bootsessionuuid"), sysctl("hw.model"), sysctl("machdep.cpu.brand_string")]);
@@ -55,7 +55,7 @@ async function identity(): Promise<MachineIdentity> {
   throw new Error(`Cannot read hardware identity for ${host.platform}`);
 }
 
-async function hostLoad(): Promise<HostLoad> {
+export async function sampleLocalHostLoad(): Promise<HostLoad> {
   const [one, five, fifteen] = loadavg();
   if (one === undefined || five === undefined || fifteen === undefined) throw new Error("Missing host load averages");
   const loadAverage = [one, five, fifteen] as const;
@@ -77,7 +77,7 @@ export async function localAdapter(): Promise<{ adapter: Fabric; nativeUnavailab
   const [remote, kernel, machineIdentity] = await Promise.all([
     loadNodeRemote(new URL("mf-manifest.json", nodeDist), "machine"),
     readFile(new URL("unkernel.wasm", nodeDist)),
-    identity(),
+    readLocalMachineIdentity(),
   ]);
   const machine = remote as MachineRuntime;
   const wasmSha256 = hash(kernel);
@@ -86,7 +86,7 @@ export async function localAdapter(): Promise<{ adapter: Fabric; nativeUnavailab
   const backends = probe.available ? ["wasm", "native-vm"] : ["wasm"];
   const adapter: Fabric = {
     async listProviders() {
-      return [{ name: "local", identity: machineIdentity, backends, load: await hostLoad() }];
+      return [{ name: "local", identity: machineIdentity, backends, load: await sampleLocalHostLoad() }];
     },
     async runJob({ provider, backend, command, args = [], cpus, memoryMiB }: Job, observe) {
       if (provider !== "local" || !backends.includes(backend)) throw new Error(`Unavailable target ${provider}/${backend}`);
