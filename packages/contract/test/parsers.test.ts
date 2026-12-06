@@ -174,6 +174,15 @@ test("parseReceipt separates guest and process observations", () => {
   const guestWithoutDigest = copy(guestReceipt);
   guestWithoutDigest.backend.wasmKernel = "sha256:unknown";
   errorAt(parseReceipt(guestWithoutDigest), "$.backend.wasmKernel");
+
+  const fellBack = { ...guestReceipt, fallback: { from: "native-vm", why: "No image is installed." } };
+  assert.deepEqual(parseReceipt(fellBack), { ok: true, value: fellBack });
+  errorAt(parseReceipt({ ...fellBack, fallback: { ...fellBack.fallback, fix: "build" } }), "$.fallback.fix");
+  errorAt(parseReceipt({ ...fellBack, fallback: { from: "wasm", why: "x" } }), "$.fallback.from");
+  errorAt(parseReceipt({ ...fellBack, fallback: { from: "native-vm", why: "" } }), "$.fallback.why");
+  errorAt(parseReceipt({ ...processReceipt, fallback: fellBack.fallback }), "$.fallback");
+  const nativeBackend = { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: guestReceipt.backend.wasmKernel };
+  errorAt(parseReceipt({ ...fellBack, backend: nativeBackend }), "$.fallback");
 });
 
 test("parseJobOutcome handles every terminal state", () => {

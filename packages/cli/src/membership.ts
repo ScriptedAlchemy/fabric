@@ -6,8 +6,10 @@ import { isIPv4 } from "node:net";
 import { hostname, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { parseProviderCapabilities } from "@fabric/contract";
+import { parseProviderCapabilities, parseSha256 } from "@fabric/contract";
 import { sampleFleetHost } from "@fabric/bench/fleet";
+import { FabricUnavailableError } from "@fabric/guest";
+import type { Job, JobContext, JobOutcome } from "@fabric/provider/contract-pending";
 import { membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire } from "@fabric/contract/membership";
 import type { Enrollment, GrantScope, ProviderAddress } from "@fabric/contract/membership";
 import { httpRequest, membershipReply, MembershipHttpError, readMembershipBody } from "@fabric/contract/membership-tls";
@@ -19,9 +21,10 @@ import { createFileExports } from "@fabric/provider/file-exports";
 import { computeMembership, membershipResponse, requestDocument } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
+import { nativeVmUnsupported } from "@fabric/provider/provider-http";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { nodeBuildDir } from "./build-dir.ts";
-import { checkNative, fleetNative, prepareWasm } from "./local.ts";
+import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 
 export const membershipCommands = ["up", "invite", "join", "ls", "approve", "revoke"] as const;
@@ -72,6 +75,35 @@ async function storedEnrollment(path: string) {
 }
 
 const schema = (enrollment: Enrollment) => ({ schema: 1, ...enrollment });
+
+/** One admitted guest job in this host's native VM. The provider's signal carries its deadline and cancellation. */
+async function nativeJob(job: Job & { cpus: number }, { signal, onEvent }: JobContext, maxSeconds: number): Promise<JobOutcome> {
+  const env = Array.isArray(job.env) ? Object.fromEntries(job.env.map(entry => {
+    const separator = entry.indexOf("=");
+    return [entry.slice(0, separator), entry.slice(separator + 1)];
+  })) : job.env;
+  const result = await nativeGuest([job.command, ...job.args], {
+    cpus: job.cpus, memoryMiB: job.memoryMiB, signal, timeoutMs: maxSeconds * 1000,
+    // Events name the job's command, not the wrapper that reads what the guest observed first.
+    onEvent: event => {
+      void onEvent(event.type === "booted" ? { ...event, backend: "native-vm" }
+        : event.type === "exec" ? { type: "exec", command: job.command, args: job.args } : event);
+    },
+    ...(job.input !== undefined && { input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input }),
+    ...(env !== undefined && { env }), ...(job.cwd !== undefined && { cwd: job.cwd }), ...(job.user !== undefined && { user: job.user }),
+  });
+  const image = parseSha256(result.backend.nativeLinuxImage);
+  if (!image.ok) throw new Error(`Invalid native image digest. ${image.error.message}`);
+  const { observed, timings: { bootMs, execMs, stopMs } } = result;
+  return {
+    // Text like the Wasm guest's, which the legacy run endpoint returns as is.
+    exitCode: result.exitCode, signal: result.signal, stdout: result.stdout.toString(), stderr: result.stderr.toString(),
+    backend: { ...result.backend, nativeLinuxImage: image.value },
+    placement: { mode: "local", guest: { onlineCpus: observed.onlineCpus, online: observed.online,
+      ...(observed.linuxMemTotalMiB !== undefined && { linuxMemTotalMiB: observed.linuxMemTotalMiB }) } },
+    timing: { bootMs, execMs, stopMs },
+  };
+}
 
 async function launch({ command, args, home }: Launch) {
   const { values } = parseArgs({ args, options: {
@@ -196,9 +228,29 @@ async function launch({ command, args, home }: Launch) {
     });
     if (!capabilities.ok) throw new Error(capabilities.error.message);
     const verifiedCapabilities = capabilities.value;
-    const guestBackend = verifiedCapabilities.backends.find(backend => backend.kind === "wasm");
-    if (!guestBackend) throw new Error("The enrolled provider needs its Wasm backend");
-    const nativeBackend = verifiedCapabilities.backends.find(backend => backend.kind === "native-vm");
+    const guestBackends = verifiedCapabilities.backends.flatMap(backend => backend.kind === "process" ? [] : [backend]);
+    const wasmBackend = guestBackends.find(backend => backend.kind === "wasm");
+    if (!wasmBackend) throw new Error("The enrolled provider needs its Wasm backend");
+    // The provider rule: native-vm when this host's probe passed and the job needs nothing only Wasm does, else Wasm.
+    // Admission already refused a job pinned to a backend this provider lacks or that native-vm cannot run.
+    const startGuest = async (job: Job & { cpus: number }, context: JobContext): Promise<JobOutcome> => {
+      let why = nativeVmUnsupported(job) ?? (native.available ? undefined : native.reason);
+      if (job.backend !== "wasm" && why === undefined) {
+        try { return await nativeJob(job, context, maxSeconds); }
+        catch (error) {
+          if (!(error instanceof FabricUnavailableError) || error.capability !== "native-vm" || job.backend === "native-vm") throw error;
+          why = error.reason;
+        }
+      }
+      const result = job.mounts?.length
+        ? await runMountedGuest(machine, kernel, identity, job, context)
+        : await machine.run(job.command, job.args, {
+          kernel, cpus: job.cpus, memoryMiB: job.memoryMiB, signal: context.signal, onEvent: context.onEvent,
+          input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input,
+          env: job.env, cwd: job.cwd, user: job.user,
+        });
+      return { ...result, backend: wasmBackend, ...(job.backend === undefined && why !== undefined && { fallback: { from: "native-vm", why } }) };
+    };
     function verify(token: string, scope: GrantScope) {
       if (!token) throw new MembershipError(401, "A grant is required");
       if (authority) return authority.verify(token, id, scope);
@@ -217,17 +269,8 @@ async function launch({ command, args, home }: Launch) {
         freeMemoryMiB: server?.freeSlots() ? maxMemoryMiB : 0, at: Date.now() }),
     });
     server = await createWorkspaceServer({
-      membership, providerId: id, name, cpus, workspaces, maxMemoryMiB, maxSeconds, guestBackend, files,
-      nativeGuest: nativeBackend && { backend: nativeBackend, run: (job, { signal, onEvent }) =>
-        fleetNative(job, signal, maxSeconds * 1000, () => { void onEvent({ type: "booted" }); }) },
+      membership, providerId: id, name, cpus, workspaces, maxMemoryMiB, maxSeconds, guestBackends, files, startGuest,
       tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
-      startGuest: (job, context) => job.mounts?.length
-        ? runMountedGuest(machine, kernel, identity, job, context)
-        : machine.run(job.command, job.args, {
-          kernel, cpus: job.cpus, memoryMiB: job.memoryMiB, signal: context.signal, onEvent: context.onEvent,
-          input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input,
-          env: job.env, cwd: job.cwd, user: job.user,
-        }),
     });
     if (stop.signal.aborted) return 0;
     server.listen(port, host);
@@ -299,11 +342,14 @@ export async function discoverMembership(home = fabricHome()) {
   return { registry, client, enrollment };
 }
 
+/** The rows fabric ls prints. */
+export function providerRows(registry: ProviderRegistry) {
+  return registry.list().map(view => view.state === "ready"
+    ? { name: view.capabilities.name, state: "ready", id: view.capabilities.id, backends: view.capabilities.backends.map(backend => backend.kind) }
+    : { name: view.name, state: "unreachable", id: view.id, backends: [] });
+}
+
 export async function membershipCommand(command: string, args: string[]) {
-  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    process.stdout.write(`Usage\n${membershipUsage}\n`);
-    return 0;
-  }
   const home = fabricHome();
   if (command === "up" || command === "join") return launch({ command, args, home });
   function local<T>(method: string, path: string, decode: (bytes: Uint8Array) => T, body?: unknown) {
@@ -325,9 +371,10 @@ export async function membershipCommand(command: string, args: string[]) {
     }
     const id = membershipProviderId(positionals[0]);
     if (command === "approve") {
+      // Every provider admits its own workspace commands, so approving itself changes nothing.
       const { enrollment } = await local("GET", "/", membershipWire.local);
-      if (enrollment.access.id === id && enrollment.seed.id === id) {
-        process.stdout.write("The seed provider already has access to its own workspaces. No approval is needed.\n");
+      if (id === enrollment.access.id) {
+        process.stdout.write(`${id} is this provider. It runs its own workspace commands without approval.\n`);
         return 0;
       }
       if (!workspace) throw new Error("fabric approve requires PROVIDER_ID --workspace-commands");
@@ -340,10 +387,9 @@ export async function membershipCommand(command: string, args: string[]) {
   } else if (command === "ls") {
     if (args.length) throw new Error("fabric ls takes no arguments");
     const { registry } = await discoverMembership(home);
-    process.stdout.write("PROVIDER  STATE  ID\n");
-    for (const view of registry.list()) {
-      if (view.state === "ready") process.stdout.write(`${view.capabilities.name}  ready  ${view.capabilities.id}\n`);
-      else process.stdout.write(`${view.name}  unreachable  ${view.id}\n`);
+    process.stdout.write("PROVIDER  STATE  ID  BACKENDS\n");
+    for (const { name, state, id, backends } of providerRows(registry)) {
+      process.stdout.write(`${name}  ${state}  ${id}  ${backends.join(",") || "-"}\n`);
     }
   } else {
     throw new Error(`Unknown membership command ${command}`);

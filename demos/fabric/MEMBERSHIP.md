@@ -31,7 +31,7 @@ fabric approve PROVIDER_ID --workspace-commands
 fabric revoke PROVIDER_ID --workspace-commands
 ```
 
-A joined destination requires the caller's TLS certificate, a current membership grant for that destination, and an approval for that certificate's key. Approvals survive destination restarts. On the seed, `fabric invite --out FILE --workspace-commands` combines enrollment with workspace approval for the seed itself.
+A joined destination requires the caller's TLS certificate, a current membership grant for that destination, and an approval for that certificate's key. Each provider runs its own workspace commands without an approval, so `fabric approve` with its own ID changes nothing and succeeds. Approvals survive destination restarts. On the seed, `fabric invite --out FILE --workspace-commands` combines enrollment with workspace approval for the seed itself.
 
 Run `fabric revoke PROVIDER_ID` on the first provider. Revocation invalidates the member's previously issued grants for subsequent submissions. A job admitted before revocation can finish or be cancelled with its original credential. Other members keep their grants. Redeeming a new invite from the same provider replaces its member credential and preserves its provider ID.
 
@@ -45,4 +45,4 @@ Job admission checks the current grant with the authority and fails closed when 
 
 ## Local verification
 
-Run `node demos/fabric/membership.mjs` after building. The demo runs the membership CLI entry points in three separate loopback processes, checks late enrollment and restart, and executes a Wasm guest job. It also checks receipt identity across four local guest runs, which requires the native VM backend. Each provider uses temporary state and an ephemeral HTTPS port.
+Run `node demos/fabric/membership.mjs` after building. The demo runs the membership CLI entry points in three separate loopback processes, checks late enrollment and restart, and executes a guest job, in the native VM where the provider has one and in Wasm otherwise. It also checks receipt identity across four local guest runs, which requires the native VM backend. Each provider uses temporary state and an ephemeral HTTPS port.

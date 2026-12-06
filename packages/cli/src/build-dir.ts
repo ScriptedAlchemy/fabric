@@ -28,6 +28,9 @@ export const nodeBuildDir = process.env.UNKERNEL_BUILD_DIR
   ? resolve(base, process.env.UNKERNEL_BUILD_DIR, "node")
   : installed ? packagedRemote : resolve(base, "dist/node");
 
+/** The browser app and remotes that fabric open serves. */
+export const browserBuildDir = resolve(base, process.env.UNKERNEL_BUILD_DIR ?? "dist");
+
 export const nativeImageDir = resolve(base, process.env.FABRIC_NATIVE_IMAGE_DIR ?? `build/native-vm/${nativeImageArch}`);
 
 const { version } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };

@@ -1,10 +1,15 @@
 import { createHash } from "node:crypto";
 import type { EnrolledProviderPool } from "@fabric/client/provider-pool";
-import type { GuestJob, ReadyProviderView } from "@fabric/contract";
+import type { Backend, GuestJob, ReadyProviderView } from "@fabric/contract";
 import { localLoadAverage, readLocalMachineIdentity } from "./local-adapter.ts";
 import { formatReport } from "./report.ts";
 import { runBenchmark } from "./runner.ts";
 import type { Benchmark, BenchmarkRecord, Fabric, FleetJob, NonEmpty, Provider } from "./types.ts";
+
+/** The guest backends a provider advertises, as a benchmark record lists them. */
+export function guestBackendKinds(backends: readonly Backend[]) {
+  return backends.flatMap(backend => backend.kind === "process" ? [] : [backend.kind]);
+}
 
 export async function sampleFleetHost() {
   return { identity: await readLocalMachineIdentity(), loadAverage: localLoadAverage() };
@@ -65,9 +70,9 @@ export async function runFleetBenchmark(pool: EnrolledProviderPool, rounds: numb
   const byName = new Map(views.map(view => [view.capabilities.name, view.capabilities.id]));
   if (byName.size !== views.length) throw new Error("Fleet benchmark needs unique enrolled provider names.");
   const providers = new Set(byName.values());
-  const sample = async ({ capabilities: { id, name } }: ReadyProviderView): Promise<Provider> => {
+  const sample = async ({ capabilities: { id, name, backends } }: ReadyProviderView): Promise<Provider> => {
     const { identity, loadAverage } = await pool.sampleHost(id);
-    return { name, identity, load: { loadAverage }, backends: ["wasm"] };
+    return { name, identity, load: { loadAverage }, backends: guestBackendKinds(backends) };
   };
   const [head, ...tail] = await Promise.all([sample(first), ...rest.map(sample)] as const);
   const cohort: NonEmpty<Provider> = [head, ...tail];

@@ -10,16 +10,6 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const { entries, exceptions } = JSON.parse(readFileSync(new URL("./removed-names.json", import.meta.url), "utf8"));
 const retired = entries.map(entry => ({ ...entry, matcher: new RegExp(entry.pattern) }));
 
-test("the removed fabric boot option is distinct from CLI diagnostics", () => {
-  const { matcher } = retired.find(entry => entry.name === "options.fabric");
-  assert.doesNotMatch("fabric: receipt", matcher);
-  assert.doesNotMatch('  fabric: queued · alpha (ready): 0 free slots', matcher);
-  assert.match("boot(kernel, { fabric: distributed })", matcher);
-  assert.match("  fabric: { transport },", matcher);
-  assert.match('  "fabric": { "transport": {} },', matcher);
-  assert.match("options?.fabric", matcher);
-});
-
 function publicFiles() {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
   // Use repository files, including new unignored files, so local builds and downloaded dependencies stay out.
@@ -30,6 +20,21 @@ function publicFiles() {
       /^(?:scripts|demos|packages)\//.test(path)) &&
     existsSync(resolve(root, path)));
 }
+
+test("removed boot options match object keys, not quoted CLI output", () => {
+  const matcher = name => retired.find(entry => entry.name === name).matcher;
+  for (const word of ["fabric", "cluster"]) {
+    const removed = matcher(`options.${word}`);
+    for (const line of [`${word}: receipt {"job":"a","provider":{"id":"SHA256:x"}}`, `${word}: refused · mount-denied`,
+      `  ${word}: queued · alpha (ready): 0 free slots`]) {
+      assert.doesNotMatch(line, removed);
+    }
+    for (const line of [`boot(kernel, { ${word}: peers })`, `  ${word}: peers,`, `  ${word}: { transport },`, `  "${word}": { "transport": {} },`,
+      `{"${word}":1}`, `'${word}': peers`, `options?.${word}`]) {
+      assert.match(line, removed);
+    }
+  }
+});
 
 test("removed public names stay removed", () => {
   const hits = [];

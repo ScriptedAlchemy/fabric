@@ -18,10 +18,20 @@ function refusal(document: unknown, status: number | undefined) {
   return new Error(typeof error === "string" ? error : `The exporter answered HTTP ${status ?? 0}`);
 }
 
-export async function listFileExports(target: ProviderAddress, key: IdentityKey, signal?: AbortSignal) {
-  const response = await pinnedRequest(target, "/v1/files/exports", { signal }, key);
+function parseAudience(allow: unknown): "enrolled" | ProviderId[] | undefined {
+  if (allow === null || typeof allow !== "object" || !("kind" in allow)) return undefined;
+  if (allow.kind === "enrolled") return "enrolled";
+  if (allow.kind !== "providers" || !("ids" in allow) || !Array.isArray(allow.ids)) return undefined;
+  const ids = allow.ids.flatMap(id => {
+    const parsed = parseProviderId(id);
+    return parsed.ok ? [parsed.value] : [];
+  });
+  return ids.length === allow.ids.length ? ids : undefined;
+}
+
+export async function listFileExports(target: ProviderAddress, key: IdentityKey) {
+  const response = await pinnedRequest(target, "/v1/files/exports", {}, key);
   const document = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
-  if (response.statusCode === 404) return [];
   if (response.statusCode !== 200) throw refusal(document, response.statusCode);
   if (document === null || typeof document !== "object" || !("exports" in document) || !Array.isArray(document.exports)) {
     throw new Error("The exporter returned an unreadable export list");
@@ -30,19 +40,7 @@ export async function listFileExports(target: ProviderAddress, key: IdentityKey,
     if (item === null || typeof item !== "object" || !("name" in item) || !("mode" in item)) return [];
     const name = parseExportName(item.name);
     if (!name.ok || (item.mode !== "ro" && item.mode !== "rw")) return [];
-    const allow = "allow" in item ? item.allow : undefined;
-    let recipients: ProviderId[] | undefined;
-    if (allow !== undefined) {
-      if (allow === null || typeof allow !== "object" || !("kind" in allow)) throw new Error("Invalid export audience");
-      if (allow.kind === "providers" && "ids" in allow && Array.isArray(allow.ids)) {
-        recipients = allow.ids.map((value: unknown) => {
-          const id = parseProviderId(value);
-          if (!id.ok) throw new Error(id.error.message);
-          return id.value;
-        });
-      } else if (allow.kind !== "enrolled") throw new Error("Invalid export audience");
-    }
-    return [{ name: name.value, mode: item.mode, recipients }];
+    return [{ name: name.value, mode: item.mode, allow: "allow" in item ? parseAudience(item.allow) : undefined }];
   });
 }
 
@@ -51,9 +49,9 @@ export async function requestFileGrant(target: ProviderAddress, key: IdentityKey
   readonly audience: ProviderId;
   readonly job: JobId;
   readonly mode: "ro" | "rw";
-}, signal?: AbortSignal) {
+}) {
   const response = await pinnedRequest(target, "/v1/files/grants", {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request), signal,
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),
   }, key);
   const document = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
   if (response.statusCode !== 200) throw refusal(document, response.statusCode);

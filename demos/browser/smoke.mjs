@@ -1,11 +1,104 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { chromium } from "playwright";
 import { startBrowserUi } from "@fabric/cli/open";
+import { mainModule } from "../../packages/cli/src/build-dir.ts";
+import { localMembership } from "../../packages/cli/src/local-membership.ts";
 
 const directory = process.env.UNKERNEL_BUILD_DIR ?? "dist";
+
+// Two loopback providers: alpha is the seed and this machine, beta owns /workspace/beta and approves alpha.
+// fabric open runs with alpha's FABRIC_HOME, so the page submits as alpha.
+async function fleetChecks(browser) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "fabric-open-smoke-")));
+  const membership = localMembership(root);
+  let open;
+  try {
+    const unenrolled = await startBrowserUi(directory, { home: join(root, "unenrolled") });
+    try {
+      const page = await browser.newPage();
+      await page.goto(unenrolled.url.href);
+      await page.locator('#fabric-status[data-fabric="unavailable"]').waitFor();
+      assert.match(await page.locator("#fabric-status").textContent(), /fleet is unavailable\. No running Fabric provider at .*This tab can still run its own guest\./);
+      assert.equal(await page.getByRole("button", { name: "Run command" }).isDisabled(), false);
+      await page.close();
+    } finally { await unenrolled.close(); }
+
+    await mkdir(join(root, "beta"));
+    await writeFile(join(root, "beta", "marker"), "workspace-marker\n");
+    const alpha = await membership.up("alpha", {});
+    const beta = await membership.join("alpha", "beta", { beta: join(root, "beta") });
+    await membership.call("beta", "approve", alpha, "--workspace-commands");
+
+    open = spawn(process.execPath, [mainModule, "open", "--no-browser", "--build-dir", directory], {
+      env: { ...process.env, FABRIC_HOME: membership.home("alpha") }, stdio: ["ignore", "pipe", "inherit"],
+    });
+    const [line] = await once(createInterface({ input: open.stdout }), "line", { signal: AbortSignal.timeout(15_000) });
+    const url = new URL(line);
+    assert.equal(url.hostname, "127.0.0.1");
+    const token = new URLSearchParams(url.hash.slice(1)).get("session");
+    assert.ok(token, `fabric open printed no session token: ${line}`);
+
+    const api = new URL("/api/providers", url);
+    assert.equal((await fetch(api, { method: "POST", headers: { origin: url.origin } })).status, 401);
+    assert.equal((await fetch(api, { method: "POST", headers: { authorization: `Bearer ${token}`, origin: "http://evil.test" } })).status, 403);
+
+    const page = await browser.newPage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(url.href);
+    await page.locator('#fabric-status[data-fabric="available"]').waitFor({ timeout: 30_000 });
+    const providers = await page.getByRole("list", { name: "Providers" }).getByRole("listitem").allTextContents();
+    assert.deepEqual(providers.map(item => item.split(" · ")[0]).sort(), ["alpha", "beta"]);
+    assert.ok(providers.some(item => item === `alpha · ready · ${alpha}`), providers.join("\n"));
+    assert.ok(providers.some(item => item === `beta · ready · ${beta}`), providers.join("\n"));
+
+    const status = page.getByRole("status");
+    const where = page.getByRole("combobox", { name: "Run on" });
+    const command = page.getByRole("textbox", { name: "Linux shell command" });
+    const run = page.getByRole("button", { name: "Run command" });
+    const result = page.getByRole("region", { name: "Command result" });
+    const read = name => result.locator(`pre[aria-labelledby="guest-${name}"]`).textContent();
+    const finish = async () => {
+      await page.locator('[role="status"]:is([data-state="finished"], [data-state="failed"])').waitFor({ timeout: 95_000 });
+      return status.textContent();
+    };
+
+    await where.selectOption("fleet");
+    await command.fill("uname -sm");
+    await run.click();
+    assert.match(await finish(), /^Command exited with code 0 on (alpha|beta) \((?:native-vm|wasm)\)\.$/);
+    assert.equal(await read("stdout"), "Linux aarch64\n");
+    const fleetReceipt = JSON.parse(await read("receipt"));
+    assert.equal(fleetReceipt.kind, "guest");
+    assert.ok([alpha, beta].includes(fleetReceipt.provider.id), JSON.stringify(fleetReceipt));
+    console.log(`Fleet job from the page: ${(await read("stdout")).trim()} on ${fleetReceipt.provider.name} (${fleetReceipt.backend.kind})`);
+
+    await where.selectOption("/workspace/beta");
+    await command.fill("cat marker; pwd; echo to-stderr >&2; exit 3");
+    await run.click();
+    assert.equal(await finish(), "Command exited with code 3 on beta (process).");
+    assert.equal(await read("stdout"), `workspace-marker\n${join(root, "beta")}\n`);
+    assert.equal(await read("stderr"), "to-stderr\n");
+    const workspaceReceipt = JSON.parse(await read("receipt"));
+    assert.equal(workspaceReceipt.kind, "process");
+    assert.equal(workspaceReceipt.provider.id, beta);
+    assert.equal(workspaceReceipt.cwd, "/workspace/beta");
+    console.log(`Workspace command from the page: exit 3 on ${workspaceReceipt.provider.name} (${workspaceReceipt.backend.kind}) in ${workspaceReceipt.cwd}`);
+    assert.deepEqual(errors, []);
+    await page.close();
+  } finally {
+    open?.kill("SIGTERM");
+    try { await membership.close(); }
+    finally { await rm(root, { recursive: true, force: true }); }
+  }
+}
 const ui = await startBrowserUi(directory);
 try {
   assert.equal(ui.url.hostname, "127.0.0.1");
@@ -66,7 +159,11 @@ try {
     assert.equal(await blocked.getByRole("button", { name: "Run command" }).isDisabled(), true);
     assert.equal(await blocked.getByRole("region", { name: "Command result" }).count(), 0);
     assert.deepEqual(guestRequests, []);
-    console.log("Browser smoke passed. Chromium ran Linux commands, reported their exits, and blocked guest boot without isolation headers.");
+    assert.equal(await blocked.locator("#fabric-status").getAttribute("data-fabric"), "unavailable");
+    assert.match(await blocked.locator("#fabric-status").textContent(), /fleet is unavailable\. This page was not opened by fabric open/);
+
+    await fleetChecks(browser);
+    console.log("Browser smoke passed. Chromium ran Linux commands in the tab, on the fleet and in a workspace, reported their exits and receipts, refused API calls without the session token, and blocked guest boot without isolation headers.");
   } finally {
     await browser.close();
   }
