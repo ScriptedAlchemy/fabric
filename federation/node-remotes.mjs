@@ -13,12 +13,13 @@ const require = createRequire(import.meta.url);
 export function nodeRemotes() {
   return artifactPlugin({
     read: async (url, init) => url.protocol === "file:" ? new Response(await readFile(url)) : fetch(url, init),
-    // The runtime derives remoteInfo.entry from the public path and treats a
-    // file: path as protocol-relative, so resolve from the registered manifest.
+    // The runtime prefixes non-HTTP entries with https:. Remove that prefix
+    // without dropping the manifest's nested entry path or URL escaping.
     loadEntry({ origin, remoteInfo }) {
       const registered = origin.options.remotes.find(remote => remote.name === remoteInfo.name)?.entry;
       if (!registered || !registered.startsWith("file:")) return;
-      return require(fileURLToPath(new URL(remoteInfo.entry.split("/").pop(), registered)));
+      const entry = new URL(remoteInfo.entry.replace(/^https:(?=file:)/, ""), registered);
+      if (entry.protocol === "file:") return require(fileURLToPath(entry));
     },
   });
 }

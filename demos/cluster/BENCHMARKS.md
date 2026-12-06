@@ -4,6 +4,22 @@ Run two-Spark guest workloads at **40 vCPUs, 20 per Spark**, using a kernel that
 
 Both hosts used NVIDIA GB10, AArch64 Linux with 64 KiB host pages and Node v26.13.1. The initial cold-read tests used a private SSH-forwarded paging stream over the direct link. The later RDMA tests identify their transport in each section. Timings include existing machine activity. Payload counts cover page contents and the compressed length prefix. SSH, control frames and packet headers add overhead.
 
+## Reading the results
+
+These are separate experiments with different kernel images, CPU counts, transports, cache states and host load. Compare the matched arms within a record. A result from two local processes measures that setup, even when it exercises the same coherence protocol as the physical hosts. Ranges below are observed minima and maxima, not confidence intervals; overlapping ranges alone do not establish equivalence.
+
+The more recent workload records help distinguish demonstrated gains from unresolved questions:
+
+| Comparison | Recorded observation | What it establishes |
+| --- | --- | --- |
+| [Forty independent CPU jobs](results/spark-pair-rdma.json), same locality switches and 200 µs hold in both arms | Six runs per arm: median 4.17 s free across both Sparks, 6.62 s pinned to the primary | About 1.59× throughput for this workload. Both arms boot a two-host guest; this is not a full-build benchmark. |
+| [Small cold Cargo build](results/spark-pair-cargo.json) | The thread-locality kernel's four free runs took 12.68, 13.77, 12.93 and 40.01 s; its two pinned controls took 9.63 and 9.25 s | This package remained faster pinned to one host, with a large outlier in the free arm. |
+| [Separate build roots](results/spark-pair-builds-own-roots.json), 24 simultaneous builds | Separate mounts made 2.1–2.6 million fetches versus 5.4–5.7 million on one shared mount | Less observed page traffic in that run. Competing disk load invalidates elapsed-time comparisons, and both images were still served by the primary. |
+
+The scenario harness, [`demos/fabric/scenarios.mjs`](../fabric/scenarios.mjs), runs each arm in a fresh guest, reverses the arm order on alternate rounds, checks every worker's exit status and hashes each build's libraries. `SCENARIOS=builds`, `ARMS="one split roots"` and `ROUNDS=2` compare primary-only placement, alternating pinned builds on one mount, and the same placement on two mounts. `BUILD_DISK_B` is required for `roots`; both images must contain the same prepared checkout and toolchain. `WARM=1` first runs and verifies each build arm, removes its target outputs, and checks that the timed rebuild produces the same digest. The file cache remains warm. Without `PAIR_REMOTE` and the corresponding connection settings described in [`local-pair.mjs`](../fabric/local-pair.mjs), both endpoints run on the local host.
+
+Pager wait seconds sum concurrent waits and can exceed elapsed time. Guest busy jiffies also include time when a vCPU waits for a remote page or its host thread is not scheduled; they are not a measurement of physical host CPU consumption. Separating file caches can reduce fetches without proving that disk I/O is local to each host or that a workload finishes sooner.
+
 ## Cold reads
 
 Each of 64 trials used two fresh processes and a new 16 MiB Wasm memory. The primary seeded 256 pages. The secondary faulted them in and hashed every byte in sequential or seeded shuffled order. Every SHA-256 digest matched. Four paired repetitions rotated the policies through all four positions. The table gives median useful MiB/s as seen by the reader, including SHA-256. [Per-trial results](results/cold-reads.csv)
@@ -191,7 +207,7 @@ Past 200 µs the waits stop falling while each one lengthens: the mean wait was 
 | adaptive, 400 µs ceiling | 58.0 (50.3–61.7) | 797 k | 1.11 (0.90–1.40) | 47 k |
 | adaptive, 1,000 µs ceiling | 48.5 (41.0–59.2) | 406 k | 1.25 (1.11–1.43) | 40 k |
 
-The adaptive rule made fewer page waits but was not measurably faster than a fixed 200 µs: its ranges overlap the fixed arm's on shared writes, and it was slower on the pipelines. Without a hold the pipelines varied from 86 s to 700 s between runs. The hold stays off by default. The cold Cargo build below benefited from it, while XZ showed overlapping times.
+The adaptive rule made fewer page waits, but these trials did not establish a speed advantage over a fixed 200 µs: the shared-write times varied across runs, and its pipeline medians were higher. Without a hold the pipelines varied from 86 s to 700 s between runs. The low-level hold default is off; the current compute pool can automatically select a 200 µs hold for compatible direct-RDMA pairs when no policy is supplied ([pool defaults](../../README.md#automatic-placement-across-federated-providers)). The cold Cargo build below benefited from a hold, while XZ showed overlapping times.
 
 An unmodified XZ Utils 5.4.5 binary from the Spark, sent into the guest with its libraries through `run()`'s input, compressed 122 MB of text with its automatic thread count (five threads under its default memory limit) in an 8-vCPU, 4 GiB guest. Peers were named per job. Three runs per arm, rotated, with both hosts at a load of 9–25 from other work; all twelve outputs were identical. [All rows](results/xz-hold.csv)
 
@@ -202,13 +218,13 @@ An unmodified XZ Utils 5.4.5 binary from the Spark, sent into the guest with its
 | Two Sparks, fixed 200 µs | 222.0 (206.4–230.0) | 1.5–3.8 M | 88–131 |
 | Two Sparks, adaptive, 400 µs ceiling | 223.4 (175.7–256.8) | 0.65–2.0 M | 156–185 |
 
-The hold made no measurable difference to XZ. It cut the number of waits three to five times, and each wait grew by about as much, so the time threads spent blocked stayed near 330 s summed across threads with and without it. One Spark ran XZ 2.6 times faster than two. The older cluster harness takes it as `PAGER_HOLD_US=200` (and `PAGER_HOLD=adaptive`, `PAGER_POLL_US`) on both hosts; that harness pages through bridge sockets, so it measures the hold without direct RDMA.
+These XZ trials did not show a repeatable speedup from the hold. It cut the number of waits three to five times, and each wait grew by about as much, so the time threads spent blocked stayed near 330 s summed across threads with and without it. One Spark ran XZ 2.6 times faster than two by the recorded medians. The older cluster harness takes it as `PAGER_HOLD_US=200` (and `PAGER_HOLD=adaptive`, `PAGER_POLL_US`) on both hosts; that harness pages through bridge sockets, so it measures the hold without direct RDMA.
 
 ## Placement through run()
 
 These runs use the public compute path end to end, from a Mac client. The client imported `unkernel_remote/machine` through Module Federation and called `run()` for the Mac rows. For the Spark rows it called `connect(...).run()` against `scripts/fabric-serve.mjs` on `node-beta` over HTTPS. Two-host rows paired the provider with the peer daemon on `node-alpha`, and every one negotiated RDMA (`rocep1s0f1`, GID 5) with its route check passed. Each job booted a fresh 4-vCPU, 512 MiB guest with the stock 16-CPU kernel and the default page policy (window 2, no compression, no ownership prediction). The two-host guests placed vCPUs 0–1 on `node-beta` and 2–3 on `node-alpha`. Linux scheduled freely, with no pinning. Another agent's four-vCPU distributed Rspack build ran on both Sparks throughout, and its 40-vCPU boot overlapped the third two-host independent row. [All rows](results/run-placement.csv)
 
-- **independent:** `for i in 1 2 3 4; do (seq 1 2000000 | sha256sum) & done; wait`. Four pipelines share nothing.
+- **independent:** `for i in 1 2 3 4; do (seq 1 2000000 | sha256sum) & done; wait`. Each pipeline has its own application data; the processes still share kernel state.
 - **shared-write:** four shells each rewrite the same 4 MiB file 40 times with `dd`, then `md5sum` it.
 
 | Workload | Mac M1 Ultra, local guest | Spark, one host | Spark, 2+2 over RDMA | Two hosts vs one |
@@ -219,7 +235,7 @@ These runs use the public compute path end to end, from a Mac client. The client
 
 Every run in a workload produced the same output hash in all three places. On two hosts, the independent workload moved a median of 675,158 pages from the primary and 85 GB of page traffic, and accumulated 691 s of summed page wait. Shared writes moved 54,297 pages and 6.7 GB. Unpinned, Linux puts a pipeline's producer and consumer on different hosts, so pipe buffers, page cache and kernel data bounce between Sparks with every write. One host keeps all of that local. This is why the provider places a job on one host whenever it fits, and explains the cost before a two-host guest boots.
 
-With the lab kernel (CPU limit 256) and no CPU count, the same provider gave a one-host job all 20 cores of `node-beta`; Linux reported `0-19`. With `hosts: 2`, it gave 40, split 0–19 and 20–39 over RDMA, and Linux reported `0-39`. Boot took 0.18 s and 25.4 s. The 2,048 MiB guests showed 1,821 and 1,638 MiB of `MemTotal`, which includes about 9–10 MiB per online CPU of emulator state.
+With the lab kernel (CPU limit 256) and no CPU count, the same provider gave a one-host job all 20 cores of `node-beta`; Linux reported `0-19`. With `hosts: 2`, it gave 40, split 0–19 and 20–39 over RDMA, and Linux reported `0-39`. Boot took 0.18 s and 25.4 s. The 2,048 MiB guests showed 1,821 and 1,638 MiB of `MemTotal`. The difference from configured RAM includes kernel reservations and about 9–10 MiB of emulator state per present CPU; those reservations are excluded from `MemTotal`.
 
 ## Non-RDMA transports
 
@@ -233,7 +249,7 @@ When RDMA is unavailable, `transport.kind: "auto"` falls back to a conventional 
 | TLS 1.2 PSK + pager relay (fallback default) | 164–168 | 262–273 | 365–372 | 443–451 |
 | UNIX socket | 77–97 | 217–234 | 591–688 | 695–738 |
 
-The native pager reads a kernel socket, so the TLS fallback relays paging through a UNIX socket. That relay, not the cipher, costs most: about 55 µs per page and 2.4 times the bulk throughput of TLS alone. When both hosts set `encryption: "off"` for a link they trust, negotiation selects authenticated TCP instead. Each host proves the session key with HMAC-SHA256 over a nonce, then the pager reads the TCP socket directly. That path matches the TCP row after one handshake per stream, without confidentiality. TLS remains the default until the two Sparks measure both fallbacks across the physical link.
+The native pager reads a kernel socket, so the TLS fallback relays paging through a UNIX socket. Adding that relay increased the measured page round trip by about 55 µs and reduced bulk throughput to roughly 42% of the TLS socket-only path. These are comparisons of complete stacks, including their copying and scheduling costs; they do not isolate cipher overhead. When both hosts set `encryption: "off"` for a link they trust, negotiation selects authenticated TCP instead. Each host proves the session key with HMAC-SHA256 over a nonce, then the pager reads the TCP socket directly. That path matches the TCP row after one handshake per stream, without confidentiality. TLS remains the fallback unless encryption is explicitly disabled. The later [physical-link page measurements](#direct-rdma-paging) compare both fallbacks on the Sparks.
 
 QUIC was not measured. Neither Homebrew's Node 26.12.1 nor the official Node 26.13.1 build on the Sparks includes `node:quic` or ngtcp2, even with `--experimental-quic`. Using QUIC would require a Node built with QUIC or a native QUIC library. A raw UDP protocol would need its own retransmission, ordering and congestion control to carry the pager's reliable byte stream. On the dedicated link, RDMA already moves those into the NIC. QUIC's distinguishing features, multiplexed streams without head-of-line blocking and connection migration, add little here. The fabric already uses one connection per stream between two fixed addresses.
 
@@ -421,7 +437,7 @@ A pool or named provider can compare scheduler decisions with `policy: { placeme
 
 For a local differential with identical synthetic page owners and waits, run `node demos/fabric/placement-capacity.mjs <kernel.wasm> 3 shadow`, then repeat with `learned`. Append `--restore` to the shadow command to check that a running guest resumes with fresh comparisons. To run over local federated peers with real page ownership and waits, set `PLACEMENT=shadow` when invoking `demos/fabric/placement-local.mjs`. A four-vCPU public provider run priced 93 wakes and proposed 10 moves. The guest recorded zero policy and residency redirects. [Local, restored and public-provider trials](results/placement-shadow-local.json)
 
-The residency kernel moves a waking task toward the member that holds most of its memory. A member is one host of the guest: the primary or one leaf of a member group. `placement: "learned"` replaces the fixed threshold with prices. This option is experimental and this section reports no measurements. It needs `numa: true`, `residencyAffinity: true`, and a kernel that exports `kw_fabric_policy`, `kw_fabric_decisions` and `kw_fabric_members` (`scripts/build-kernel.sh --fabric-group` or `--numa-residency`). Without the option the same kernel applies the fixed threshold.
+The residency kernel moves a waking task toward the member that holds most of its memory. A member is one host of the guest: the primary or one leaf of a member group. `placement: "learned"` replaces the fixed threshold with prices. This option is experimental; the sections below describe its mechanism, and the [physical-host comparisons](#linux-shadow-and-active-placement-on-the-same-two-sparks) report its measured effects. It needs `numa: true`, `residencyAffinity: true`, and a kernel that exports `kw_fabric_policy`, `kw_fabric_decisions` and `kw_fabric_members` (`scripts/build-kernel.sh --fabric-group` or `--numa-residency`). With residency affinity enabled but learned placement omitted, the same kernel applies the fixed threshold.
 
 #### Topology
 
@@ -551,7 +567,7 @@ Total user and system CPU time across both Node processes and their bridges, inc
 
 Run `scripts/fabric-launch.mjs` with two Linux stages and `--program demos/fabric/page-latency.mjs`. Select `transport.kind: "rdma"` and the interface and peer addresses in the spec. Set `payload` to `"compressible"` or `"random"`. [Benchmark program](../fabric/page-latency.mjs)
 
-### Two Sparks: no placement policy beat Linux alone
+### Two Sparks: placement gains were not established
 
 An 8-vCPU guest (four vCPUs on each Spark, 2 GiB) ran three unpinned shell workloads on direct RDMA under four policies, three runs each in rotated order. Every arm used one residency kernel (`feed29df3467dc89…`, built without the group waiter buckets) and the same page policy, including a 200 µs page hold: without the hold one smoke run spent 530 s in 15 million page waits on eight processes that share no data, which would have hidden any placement effect. Another project's Ray worker and Rust build held Spark A at a load near 21 throughout. Output hashes matched in all twelve runs. Medians with ranges. [All rows](results/placement-arms.csv)
 
@@ -562,9 +578,9 @@ An 8-vCPU guest (four vCPUs on each Spark, 2 GiB) ran three unpinned shell workl
 | Independent CPU jobs (s) | 26.0 (22.2–30.3) | 18.7 (14.0–32.9) | 20.5 (19.2–22.2) | 28.7 (27.3–30.7) |
 | Placements changed per run | 0 | 115–210 | 13–14, all exploration | 15–17, 0–3 not exploration |
 
-No arm differs measurably from Linux alone. The two cost-based arms run the same policy and still differ by 8 s on the CPU jobs, which bounds the noise, and every other difference is inside it. The cost-based policy made 187–376 priced decisions per run and almost never moved a task by price: page waits were 45–133 µs, far below the default 1,200 µs migration price. The restored runs loaded the saved calibration and continued it (16, 30, then 39 logged outcomes). Each run logged only 9–16 outcomes, too few for any stratum to override the prices.
+These three runs per arm do not establish a consistent speed advantage over Linux alone. The cold and restored cost-based arms differ by 8 s in median CPU-job time; they also differ in saved calibration, so that gap cannot serve as a bound on measurement noise. The cost-based policy made 187–376 priced decisions per run and almost never moved a task by price: page waits were 45–133 µs, far below the default 1,200 µs migration price. The restored runs loaded the saved calibration and continued it (16, 30, then 39 logged outcomes). Each run logged only 9–16 outcomes, too few for any stratum to override the prices.
 
-Both residency policies stay opt-in. The next series tests the same workloads over the slower link.
+Both residency policies were explicitly selected for these trials. Learned placement remains opt-in; the current pool can select fixed residency for a compatible direct-RDMA pair when the caller omits its policy. The next series tests the same workloads over the slower link.
 
 ### Two Sparks over TLS: the cost-based policy acts, the comparison is inconclusive
 
@@ -577,7 +593,7 @@ The same guest, kernel, workloads and page policy ran with RDMA switched off, so
 | Independent CPU jobs (s) | 87.3 (30.3–92.6) | 43.2 (33.6–68.2) | 39.3 (22.9–98.0) |
 | Placements changed per run | 0 | 174–285 | 140–207, 125–192 by price |
 
-No arm can be separated. Every range overlaps, and conditions drifted through the series: the cost-based arm's measured mean page wait was 294 µs in its first run, 633 µs in its second and 973 µs in its third, and each arm's first run was its fastest. Run order explains more of the spread than the policy does. The medians of both moving policies are lower than Linux alone on shared writes and CPU jobs, which three runs under drifting load cannot establish.
+The small sample and drifting conditions leave the policy effect unresolved. The cost-based arm's measured mean page wait was 294 µs in its first run, 633 µs in its second and 973 µs in its third, and each arm's first run was its fastest. That drift confounds the policy comparison. The medians of both moving policies are lower than Linux alone on shared writes and CPU jobs, but three runs per arm under changing load do not establish a repeatable advantage.
 
 What the series does show is that the prices act where a page is slow: the cost-based policy moved 125–192 tasks per run by price and held 34–55 recent movers with the dwell, against 0–3 priced moves on direct RDMA. A conclusive comparison needs runs paired in time (one of each arm back to back, repeated) on hosts without other work.
 
@@ -632,7 +648,7 @@ With three hosts requested and CPU count omitted, the Federation pool selected S
 
 ### Wake-up placement across two Sparks and a Mac
 
-Two sequential jobs used the same kernel, three HTTP compute providers, 60 online vCPUs and 2 GiB of guest memory. Spark A ran CPUs 0–19, Spark B ran 20–39 over RDMA, and the Mac ran 40–59 over TCP. Nine unpinned writers replaced their tmpfs files eight times. Each run returned nine SHA-256 digests that matched the host's independently generated reference bytes, then released all three leases. [Physical receipt](./results/physical-numa-placement.json)
+An initial pair of sequential jobs and a later NUMA-only control used the same kernel, three HTTP compute providers, 60 online vCPUs and 2 GiB of guest memory. Spark A ran CPUs 0–19, Spark B ran 20–39 over RDMA, and the Mac ran 40–59 over TCP. Nine unpinned writers replaced their tmpfs files eight times. Each run returned nine SHA-256 digests that matched the host's independently generated reference bytes, then released all three leases. [Initial pair](./results/physical-numa-placement.json) · [NUMA-only control](./results/physical-numa-control.json)
 
 | Run order | Public placement policy | Linux NUMA nodes | Boot (s) | Command (s) | Command pager payload (MiB) |
 | --- | --- | ---: | ---: | ---: | ---: |

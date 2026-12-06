@@ -14,14 +14,18 @@ export function int32View({ buffer, byteOffset, byteLength }) {
 // the lender stops touching the memory until the borrower closes.
 export { serveQuiescentMemory };
 
+// For socket transports `paging` is the stream itself, not a paging-path option.
+const streamTransport = transport => transport?.kind === "sockets" ? transport : { ...transport, paging: "bridge" };
+
 /**
  * Lend `memory` over a fabric transport (the paging stream carries the pages).
  * Resolves after the borrower closes, with page statistics and transport receipts.
  */
 export async function lendRegion(memory, { transport, codec, pageSize, signal, assetBase: base } = {}) {
+  signal?.throwIfAborted();
   if (transport?.kind === "rdma") requireCapabilities(await probeCapabilities({ base, rdma: transport }), ["rdma"]);
   // The lender serves pages from JavaScript, so both ends keep a stream.
-  const peer = await openPeer("primary", { ...transport, paging: "bridge" }, { base, signal });
+  const peer = await openPeer("primary", streamTransport(transport), { base, signal });
   let stats, receipts;
   try {
     peer.control.end();
@@ -38,23 +42,39 @@ export async function lendRegion(memory, { transport, codec, pageSize, signal, a
  * every page the borrower wrote and resolves with this side's counters.
  */
 export async function borrowRegion(memory, { transport, policy: requested, signal, assetBase: base, onListening } = {}) {
+  signal?.throwIfAborted();
   const policy = normalizePolicy(requested);
   const capabilities = await probeCapabilities({ base, rdma: transport?.kind === "rdma" ? transport : undefined });
   requireCapabilities(capabilities, [...requiredCapabilities(policy, capabilities), ...(transport?.kind === "rdma" ? ["rdma"] : [])]);
   const pager = await loadAddon("pager", { base });
-  const peer = await openPeer("secondary", { ...transport, paging: "bridge" }, { base, signal, onListening });
-  peer.control.destroy();
-  peer.paging.pause();
-  peer.paging._handle.readStop();
-  const attached = pager.exports.attach(memory, peer.paging._handle.fd, false, ...pagerArguments(policy));
+  const peer = await openPeer("secondary", streamTransport(transport), { base, signal, onListening });
+  let attached, closing;
+  try {
+    signal?.throwIfAborted();
+    peer.control.destroy();
+    peer.paging.pause();
+    peer.paging._handle.readStop();
+    attached = pager.exports.attach(memory, peer.paging._handle.fd, false, ...pagerArguments(policy));
+  } catch (error) {
+    peer.paging.destroy();
+    await peer.close();
+    throw error;
+  }
   return {
     transport: { kind: peer.kind, reason: peer.reason },
     stats: () => attached.stats(),
-    async close() {
-      await attached.close();
-      const stats = attached.stats();
-      peer.paging.destroy();
-      return { stats, receipts: await peer.close() };
+    close() {
+      return closing ??= (async () => {
+        let stats, receipts;
+        try {
+          await attached.close();
+          stats = attached.stats();
+        } finally {
+          peer.paging.destroy();
+          receipts = await peer.close();
+        }
+        return { stats, receipts };
+      })();
     },
   };
 }

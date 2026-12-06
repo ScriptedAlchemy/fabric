@@ -16,8 +16,8 @@
   { "arm": "roots", "seconds": 217.82, "fetches": 2121699, "waitSeconds": 102.9, "cpuSeconds": 1806 }
  ],
  "findings": [
-  "With a mount of its own per member the pair made 2.1 to 2.6 million fetches against 5.4 to 5.7 million on one shared mount, waited 103 to 126 CPU-seconds against 312 to 331, and used about 1,800 CPU-seconds against 2,170 to 2,290; one member alone used about 1,600.",
-  "So most of what the hand-split layout paid over one member was shared file state, not the rest of the kernel: separate mounts bring the pair's CPU cost to within about 12 percent of one member's.",
-  "Whether that shows up as elapsed time is not known. It needs a run without the other disk load, with each copy on storage local to its Spark and read there."
+  "With a mount of its own per member the pair made 2.1 to 2.6 million fetches against 5.4 to 5.7 million on one shared mount. Summed page waits were 103 to 126 seconds against 312 to 331. Guest busy jiffies divided by 100 were about 1,800 against 2,170 to 2,290; the primary-only arm recorded about 1,600. These guest-accounting values include remote-page waits and host descheduling, so they do not measure physical host CPU consumption.",
+  "The separate-root arm's median guest busy-jiffy total was about 12 percent above the primary-only arm, with fewer page fetches than the shared-root split. Uncontrolled disk load and scheduling prevent attributing the difference solely to shared file state or establishing an elapsed-time improvement.",
+  "A follow-up needs runs without the competing disk load, the same placement in each arm, and separate checks for guest file-cache isolation and genuinely host-local image reads. Both images in this record were served by the primary, so the record does not demonstrate local I/O on the second Spark."
  ]
 }

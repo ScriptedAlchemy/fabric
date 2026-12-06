@@ -44,7 +44,7 @@ export async function joinGroup({ transport, members, reserve = [], assetBase: b
   stop.addEventListener("abort", abortLinks, { once: true });
   const open = async (role, transport) => {
     stop.throwIfAborted();
-    const link = await openPeer(role, { ...transport, paging: "bridge" }, { base, signal: stop });
+    const link = await openPeer(role, transport.kind === "sockets" ? transport : { ...transport, paging: "bridge" }, { base, signal: stop });
     links.push(link);
     if (stop.aborted) { destroy(link); throw stop.reason; }
     return link;
@@ -120,7 +120,7 @@ export async function joinGroup({ transport, members, reserve = [], assetBase: b
       }
       try {
         joining.throwIfAborted();
-        link = await openPeer("primary", { ...transport, paging: "bridge" }, { base, signal: joining });
+        link = await openPeer("primary", transport.kind === "sockets" ? transport : { ...transport, paging: "bridge" }, { base, signal: joining });
         joining.addEventListener("abort", cancel, { once: true });
         joining.throwIfAborted();
         for (const socket of [link.control, link.paging]) socket.once("close", disconnected).once("error", disconnected);
@@ -196,7 +196,7 @@ export async function joinGroup({ transport, members, reserve = [], assetBase: b
           } else {
             check(m.type === "stop", "Unsupported group control request");
             stopping = true;
-            await Promise.all([...preparing.keys()].map(abortLeaf));
+            await Promise.all([...preparing.keys()].map(slot => abortLeaf(slot)));
             if (train) memberModels.set("page-model-final", census());
           }
           for (const i of active()) children[i].send(m);

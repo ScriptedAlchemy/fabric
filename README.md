@@ -15,7 +15,7 @@ npm test
 
 The tests boot both the bundled base system and a pinned Alpine image, inline and in a Node worker thread. They verify the guest OS and architecture, a guest filesystem write, stdout, stderr, and a nonzero exit status. The first Alpine run downloads a release image on the host and verifies its checksum. The guests run with networking disabled and no host directory mounts.
 
-The [GitHub Actions workflow](.github/workflows/unkernel.yml) runs the same tests on `ubuntu-24.04` (x86-64) and `ubuntu-24.04-arm` (ARM64) with Node.js 24, on pushes to `main` and on manual dispatch. Both hosts boot the same pinned Alpine ARM64 guest image through Unkernel's ARM64 emulator.
+The [GitHub Actions workflow](.github/workflows/unkernel.yml) runs the same tests on `ubuntu-24.04` (x86-64) and `ubuntu-24.04-arm` (ARM64) with Node.js 24, on pull requests targeting `main`, pushes to `main`, and manual dispatch. A newer run cancels an unfinished run for the same workflow and branch. Both hosts boot the same pinned Alpine ARM64 guest image through Unkernel's ARM64 emulator.
 
 ## Move a persistent guest disk
 
@@ -30,9 +30,9 @@ npm run build:native      # optional: this host's native artifacts, see below
 npm run serve:federation
 ```
 
-Open `http://127.0.0.1:4173`. Enter `http://127.0.0.1:4173/web/mf-manifest.json` to boot the HTTP remote, or select the built `dist/web` directory. In directory mode a service worker serves the selected files to the page for that boot.
+Open `http://127.0.0.1:4173`. Enter `http://127.0.0.1:4173/web/mf-manifest.json` to boot the HTTP remote, or select the built `dist/web` directory. In directory mode a service worker serves the selected files until the guest exits, including assets requested after boot. A raw module loaded with `loadBrowserRemote(directory, expose, { signal })` keeps its files available until that signal aborts; without a signal, its mount lasts for the page's lifetime.
 
-A Node host imports the machine with the standard Module Federation runtime. [`nodeRemotes()`](federation/node.mjs) is a runtime plugin that loads `file:` remotes and tells each container where its host registered it. HTTP remotes need nothing more than an explicit `script` type.
+A Node host imports the machine with the standard Module Federation runtime. [`nodeRemotes()`](federation/node.mjs) is a runtime plugin that loads `file:` remotes and tells each container its resolved manifest directory, including after HTTP redirects. HTTP remotes need nothing more than an explicit `script` type.
 
 ```js
 import { createInstance } from "@module-federation/enhanced/runtime";
@@ -131,7 +131,7 @@ const provider = connect("https://compute-a.example:7700", { token });
 const there = await provider.run("sh", ["-c", "uname -m; nproc"], { hosts: 1, signal });
 ```
 
-With two hosts, one guest Linux kernel schedules the program's existing threads and child processes across both machines. The program uses normal Linux memory, locks and process APIs. For example, a multithreaded compressor can use both hosts without a Fabric client inside the guest. A single runnable thread uses one vCPU at a time. The executable and its dependencies must run on the guest's Linux/AArch64 userland.
+With two hosts, one guest Linux kernel exposes vCPUs on both machines. Programs use normal Linux memory, locks and process APIs without a Fabric client inside the guest. The current NUMA fabric kernels keep a process's threads on one host by default to reduce shared-page traffic; independent child processes can use both hosts. `fabric.bootArgs: ["kw.fabric_threads=0"]` disables that thread-locality rule, while CPU affinity and the other placement policies still apply. A single runnable thread uses one vCPU at a time. The executable and its dependencies must run on the guest's Linux/AArch64 userland. [Current placement defaults](#how-the-guest-keeps-work-on-one-host)
 
 **Guest size.** A guest gets the available cores unless you ask for fewer. A two-host guest also gets the secondary's grant. The kernel's CPU limit caps the total. `run()` asks Linux which CPUs came online and reports them in `placement.guest`.
 - **CPUs.** The online list from `/sys/devices/system/cpu/online` and the kernel's built CPU limit, with `limitedBy` when Linux brought up fewer than asked. A stock 16-CPU kernel offered 20 cores reports `0-15`; the lab kernel reports `0-19`, or `0-39` across both Sparks.
@@ -141,7 +141,7 @@ Guest memory defaults to the SDK's: 2,048 MiB on Node, sized to the device in a 
 
 Registration is ordinary Module Federation configuration:
 - **Browser.** Point the alias at `web/mf-manifest.json`; no runtime plugin is needed. The browser remote is an ES module container, so the runtime `import()`s it and resolves its chunks from its own URL on any origin.
-- **Node.** Use `node/mf-manifest.json` with `remoteType: "script"`, plus [`federation/node-remotes.mjs`](federation/node-remotes.mjs) as a build-time runtime plugin. That plugin loads `file:` remotes and gives the container the directory it was registered from:
+- **Node.** Use `node/mf-manifest.json` with `remoteType: "script"`, plus [`federation/node-remotes.mjs`](federation/node-remotes.mjs) as a build-time runtime plugin. That plugin loads `file:` remotes and gives the container its resolved manifest directory:
 
 ```js
 // rsbuild.config.mjs, Node environment
@@ -387,7 +387,7 @@ Hosts trade guest memory in 64 KiB units, and a unit can be written on one host 
 
 Pass a kernel argument through the fabric option `bootArgs: ["kw.fabric_units=0"]`. `/proc/kw_what` names what a page frame holds, `demos/fabric/hot-pages.mjs` and `demos/fabric/what-is-hot.mjs` list the units two hosts fetch from each other most, and `/proc/kwmove` counts `fork_spills`, `thread_kept`, `balance_kept`, `wake_kept`, `member_left`, `spill_holds`, `drained`, `unit_refills` and `unit_fallbacks`. To watch any job run through `demos/fabric/local-pair.mjs`, set `PAIR_LIVE=<file>`: every `PAIR_LIVE_SECONDS` (default 5) it appends one JSON line with the interval's fetches, waits, wire traffic, CPU per member, the measured phase, `/proc/kwmove` changes and what the ten hottest units hold. `node demos/fabric/watch-pair.mjs <file>` follows it.
 
-On two DGX Sparks at 20+20 vCPUs over direct RDMA with the 200 µs hold, forty independent CPU-bound jobs finished in a median 4.2 s against 6.5 to 8.1 s on one Spark ([record](demos/cluster/results/spark-pair-rdma.json)). A cold Cargo build of one Rspack crate, which is mostly serial, took 12 to 16 s left free in most runs against 9.3 to 9.6 s pinned to one Spark, and 38 to 40 s before these changes ([record](demos/cluster/results/spark-pair-cargo.json), [defaults](demos/cluster/results/spark-pair-defaults.json)). A job that fits one host is still fastest on one host.
+On two DGX Sparks at 20+20 vCPUs over direct RDMA, forty independent CPU-bound jobs finished in a median 4.17 s across both hosts versus 6.62 s pinned to one host, about 1.59× faster. Those medians use the six runs of each arm with the same locality switches and 200 µs hold enabled; they exclude the experiments with those settings disabled ([record](demos/cluster/results/spark-pair-rdma.json)). The pinned arm still boots the two-host guest. A cold Cargo build of one Rspack crate, which is mostly serial, took 12 to 16 s left free in most runs against 9.3 to 9.6 s pinned to one Spark, and 38 to 40 s before these changes ([record](demos/cluster/results/spark-pair-cargo.json), [defaults](demos/cluster/results/spark-pair-defaults.json)). These results favor one host for this small build and demonstrate a benefit from two hosts for the independent CPU workload; they do not establish a general speedup for builds. [Measurement guide and limits](demos/cluster/BENCHMARKS.md#reading-the-results)
 
 ### Lend a quiesced region
 

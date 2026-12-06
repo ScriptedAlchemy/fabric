@@ -60,7 +60,12 @@ export async function runCommand(boot, hostName, command, args = [], options = {
   emit("boot", { cpus, memoryMiB, hosts: fabric ? 1 + (fabric.members?.length ?? 1) : 1 });
   const vm = await boot({ kernel, cpus, memoryMiB, signal, ...(onlineCpus !== undefined && { onlineCpus }), ...(fabric && { fabric }) });
   const bootMs = ms(started);
-  let stopping;
+  let stopping, closeMembership;
+  const finishMembership = async () => {
+    const close = closeMembership;
+    closeMembership = undefined;
+    await close?.();
+  };
   const stop = () => stopping ??= (async () => {
     const from = performance.now();
     emit("stop");
@@ -71,6 +76,7 @@ export async function runCommand(boot, hostName, command, args = [], options = {
   const onAbort = () => { stop().catch(() => {}); };
   signal?.addEventListener("abort", onAbort, { once: true });
   try {
+    signal?.throwIfAborted();
     const exec = async (file, list, options) => {
       try { return await vm.exec(file, list, { ...options, signal }); }
       catch (error) { throw signal?.aborted ? abortReason(signal) : error; }
@@ -80,7 +86,7 @@ export async function runCommand(boot, hostName, command, args = [], options = {
     const probe = async () => placement(vm, { hostName, cpus, onlineCpus, memoryMiB,
       guest: parseGuestProbe((await exec(...guestProbe)).stdout), kernelCpuLimit: cpuLimit });
     let where = await probe();
-    const closeMembership = options.onVm?.(vm);
+    closeMembership = options.onVm?.(vm);
     emit("booted", { bootMs, placement: where });
     signal?.throwIfAborted();
     emit("exec", { command, args });
@@ -88,7 +94,7 @@ export async function runCommand(boot, hostName, command, args = [], options = {
     const execStarted = performance.now();
     const result = await exec(command, args, { input, env, cwd, user });
     const execMs = ms(execStarted);
-    await closeMembership?.();
+    await finishMembership();
     const fabricInfo = vm.fabric && { policy: vm.fabric.policy, ...(beforeExec && { beforeExec }),
       stats: await vm.fabric.stats().catch(() => undefined) };
     if (vm.fabric?.placement || ["residency", "shadow"].includes(vm.fabric?.policy?.placement)) {
@@ -105,6 +111,8 @@ export async function runCommand(boot, hostName, command, args = [], options = {
       ...(fabricInfo && { fabric: { ...fabricInfo, receipts: vm.fabric.receipts } }) };
   } finally {
     signal?.removeEventListener("abort", onAbort);
-    await stop().catch(() => {});
+    // A failed command may leave admission waiting on the guest. Closing the
+    // registration and stopping the guest together lets those waiters settle.
+    await Promise.all([finishMembership().catch(() => {}), stop().catch(() => {})]);
   }
 }

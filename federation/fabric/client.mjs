@@ -57,8 +57,17 @@ function iterate(stream) {
   if (stream[Symbol.asyncIterator]) return stream;
   return { async *[Symbol.asyncIterator]() {
     const reader = stream.getReader();
-    try { for (;;) { const { done, value } = await reader.read(); if (done) return; yield value; } }
-    finally { reader.releaseLock(); }
+    let finished = false;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) { finished = true; return; }
+        yield value;
+      }
+    } finally {
+      try { if (!finished) await reader.cancel(); }
+      finally { reader.releaseLock(); }
+    }
   } };
 }
 

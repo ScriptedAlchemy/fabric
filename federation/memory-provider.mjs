@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { lstat } from "node:fs/promises";
 import { connect } from "node:net";
 import { dirname, isAbsolute } from "node:path";
+import { addAbortSignal } from "node:stream";
 import { types } from "node:util";
 
 // native/pager.cc sends big-endian (op, page) headers and one optional page per frame.
@@ -68,6 +69,7 @@ function send(stream, op, page, payload) {
  * (for example the paging stream of an RDMA fabric transport).
  */
 export async function serveQuiescentMemory(memory, { socketPath, stream: connected, pageSize = 65536, codec, signal }) {
+  signal?.throwIfAborted();
   check(memory instanceof WebAssembly.Memory && types.isSharedArrayBuffer(memory.buffer), "Expected shared Wasm memory");
   check([4096, 16384, 65536].includes(pageSize), "Unsupported peer page size");
   const bytes = Buffer.from(memory.buffer);
@@ -79,7 +81,10 @@ export async function serveQuiescentMemory(memory, { socketPath, stream: connect
   let stream;
   try {
     stream = connected ?? await privateSocket(socketPath, signal);
-    if (connected) stream.on("error", () => {});
+    if (connected) {
+      stream.on("error", () => {});
+      if (signal) addAbortSignal(signal, stream);
+    }
     const read = reader(stream);
     const hello = Buffer.alloc(24);
     hello.writeBigUInt64BE(BigInt(pageSize), 0);
@@ -155,6 +160,7 @@ export async function serveQuiescentMemory(memory, { socketPath, stream: connect
     }
     check(memory.buffer.byteLength === bytes.length, "Local memory grew during the lease");
     await send(stream, QUIESCED, 0);
+    signal?.throwIfAborted();
     for (const [page, data] of dirty) data.copy(bytes, page * pageSize);
     return stats;
   } finally {

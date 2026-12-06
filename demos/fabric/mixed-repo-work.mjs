@@ -100,7 +100,7 @@ stamp >../mf.end`;
 async function workspace(sh, nativeRoot) {
   const root = nativeRoot ?? "/buildroot";
   assert.ok(root.startsWith("/"), "expected a dedicated build root");
-  const run = script => root === "/" ? `sh -ec ${quote(script)}` : inBuildRoot(script).replace("chroot /buildroot ", () => `chroot ${quote(root)} `);
+  const run = script => root === "/" ? `sh -ec ${quote(script)}` : inBuildRoot(script, "", root);
   const dir = quote(resolve(root, "." + work));
   if (!nativeRoot) {
     await sh(`mkdir -p /buildroot
