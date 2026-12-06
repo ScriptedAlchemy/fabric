@@ -15,7 +15,9 @@ import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
 import { membershipCommand, membershipCommands, membershipUsage } from "./membership.ts";
 import { openCommand, startBrowserUi } from "./open.ts";
 import { shareCommand } from "./share.ts";
+import { shellCommand, shellUsage } from "./shell.ts";
 import { UsageError } from "./usage.ts";
+import { workspaceBenchmarkCommand, workspaceBenchUsage } from "./workspace-bench.ts";
 
 const usage = `Usage
   fabric run [--preset local|portable|fleet] [--report-fd FD] -- COMMAND [ARG ...]
@@ -23,8 +25,10 @@ const usage = `Usage
   fabric doctor
   fabric open [--build-dir DIR] [--no-browser]
   fabric share DIR [--as NAME]
-  fabric bench local|portable|browser|mount|fleet [--rounds N] [--out DIR] [--json]
+  fabric bench local|portable|browser|mount|fleet|workspace [--rounds N] [--out DIR] [--json]
   fabric bench fleet [--local-providers N] [--rounds N] [--out DIR] [--json]
+  ${workspaceBenchUsage}
+${shellUsage}
 ${membershipUsage}
   fabric --help
 
@@ -213,10 +217,11 @@ async function bench(args: string[]) {
     if (mode === "browser") return await browserBenchmarkCommand(rest, startBrowserUi);
     if (mode === "mount") return await runMountCommand(rest);
     if (mode === "fleet") return await withJobSignals(signal => fleetBenchCommand(rest, signal));
+    if (mode === "workspace") return await workspaceBenchmarkCommand(rest);
   } catch (error) {
     usageFromArguments(error);
   }
-  throw new UsageError("Usage: fabric bench local|portable|browser|mount|fleet [--rounds N] [--out DIR] [--json]");
+  throw new UsageError("Usage: fabric bench local|portable|browser|mount|fleet|workspace [--rounds N] [--out DIR] [--json]");
 }
 
 async function main([command, ...args]: string[]) {
@@ -242,6 +247,7 @@ async function main([command, ...args]: string[]) {
   }
   if (command === "open") return open(args);
   if (command === "share") return share(args);
+  if (command === "shell") return shellCommand(args);
   if (command === "bench") return bench(args);
   if (membershipCommands.some(entry => entry === command)) return membershipCommand(command, args);
   throw new UsageError(`Unknown command "${command}". See fabric --help.`);

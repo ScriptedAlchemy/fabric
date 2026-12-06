@@ -248,6 +248,17 @@ export async function enrolledPool(home = fabricHome()) {
   return new EnrolledProviderPool(new ProviderRegistry({ client, selfId: enrollment.access.id }), client);
 }
 
+export async function discoverMembership(home = fabricHome()) {
+  const { origin, enrollment } = await localControl(home, "GET", "/", membershipWire.local).catch(error => {
+    if (["ENOENT", "ECONNREFUSED"].includes(error?.code)) throw new Error(`No running Fabric provider at ${home}. Start fabric up or fabric join.`, { cause: error });
+    throw error;
+  });
+  const client = membershipClient(enrollment, locator(new URL(origin).hostname));
+  const registry = new ProviderRegistry({ client, selfId: enrollment.access.id });
+  await registry.refresh();
+  return { registry, client, enrollment };
+}
+
 export async function membershipCommand(command: string, args: string[]) {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
     process.stdout.write(`Usage\n${membershipUsage}\n`);
@@ -280,8 +291,7 @@ export async function membershipCommand(command: string, args: string[]) {
     process.stdout.write(`${command === "approve" ? "Approved" : "Revoked"} ${id}${workspace ? " for workspace commands on this provider" : ""}\n`);
   } else if (command === "ls") {
     if (args.length) throw new Error("fabric ls takes no arguments");
-    const { registry } = await enrolledPool(home);
-    await registry.refresh();
+    const { registry } = await discoverMembership(home);
     process.stdout.write("PROVIDER  STATE  ID\n");
     for (const view of registry.list()) {
       if (view.state === "ready") process.stdout.write(`${view.capabilities.name}  ready  ${view.capabilities.id}\n`);

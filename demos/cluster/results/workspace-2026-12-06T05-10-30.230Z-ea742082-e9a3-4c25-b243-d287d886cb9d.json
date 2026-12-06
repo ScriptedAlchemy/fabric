@@ -1,0 +1,3432 @@
+{
+  "schema": 2,
+  "mode": "workspace",
+  "startedAt": "2026-12-06T05:10:30.230Z",
+  "scope": "Native TypeScript processes, 24 jobs, authenticated HTTPS, one workspace per provider.",
+  "method": [
+    "Workspaces in selection order (first is the one arm): /workspace/local-1 on local-1, /workspace/local-2 on local-2.",
+    "The queue cycles eight times through Fabric contract, membership wire, and membership TLS builds. Jobs use the installed compiler and local dependencies.",
+    "One runs the same queue on the first workspace owner. All assigns jobs round-robin to the selected owners. Each owner runs one process at a time.",
+    "Cold compiles with fresh job directories. Warm edits a generated entry, reuses the TypeScript build state, and verifies changed output.",
+    "Each job hashes emitted JavaScript and declarations. The harness compares the ordered digests for each phase across arms and rounds.",
+    "Wall time covers the full queue, TLS admission, compilation and proof hashing. Host probes, directory preparation and cleanup are outside the timed phases.",
+    "Arm order: one, all, all, one, one, all"
+  ],
+  "doesNotShow": [
+    "Cold host filesystem caches, hardware scaling from loopback runs, or performance of the Rspack, T3 and TraceDecay workloads.",
+    "Synchronized worktrees, shared filesystems, or persistent shell state."
+  ],
+  "network": "local-socket",
+  "providers": [
+    {
+      "name": "local-1",
+      "backends": [
+        "process"
+      ],
+      "identity": {
+        "architecture": "arm64",
+        "platform": "darwin",
+        "cores": 20,
+        "hardwareModel": "Mac13,2 (Apple M1 Ultra)",
+        "id": "05b5c96c1afce21e5fc6405e8dd208ee26c5fb61ca474fddd6cdf8526270b457"
+      },
+      "load": {
+        "loadAverage": [
+          16.9033203125,
+          20.93701171875,
+          18.26708984375
+        ],
+        "busiest": [
+          "tracedecay",
+          "bird",
+          "mds",
+          "Safari",
+          "node"
+        ]
+      }
+    },
+    {
+      "name": "local-2",
+      "backends": [
+        "process"
+      ],
+      "identity": {
+        "architecture": "arm64",
+        "platform": "darwin",
+        "cores": 20,
+        "hardwareModel": "Mac13,2 (Apple M1 Ultra)",
+        "id": "05b5c96c1afce21e5fc6405e8dd208ee26c5fb61ca474fddd6cdf8526270b457"
+      },
+      "load": {
+        "loadAverage": [
+          16.9033203125,
+          20.93701171875,
+          18.26708984375
+        ],
+        "busiest": [
+          "tracedecay",
+          "bird",
+          "mds",
+          "Safari",
+          "node"
+        ]
+      }
+    }
+  ],
+  "kernels": [],
+  "rounds": 3,
+  "arms": [
+    "one",
+    "all"
+  ],
+  "runs": [
+    {
+      "round": 1,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "cold",
+          "ms": 9519.285916,
+          "jobs": [
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 388.5274169999998,
+              "execMs": 381.35183300000017,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 777.1897080000003,
+              "execMs": 381.88549999999987,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1168.1999579999997,
+              "execMs": 382.9315840000004,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1555.48,
+              "execMs": 380.2171250000001,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1941.9379579999995,
+              "execMs": 379.91308300000037,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2329.7782919999995,
+              "execMs": 380.94520900000043,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2721.8831250000003,
+              "execMs": 384.8937500000002,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3107.0589580000005,
+              "execMs": 378.159541,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3498.0617500000003,
+              "execMs": 384.2925409999998,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3894.574375,
+              "execMs": 389.80504199999996,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4286.834833,
+              "execMs": 385.77108300000054,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4674.680125000001,
+              "execMs": 380.3796659999998,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5072.96425,
+              "execMs": 391.8072080000002,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5460.838667,
+              "execMs": 381.3909999999996,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5851.569041999999,
+              "execMs": 383.89795799999956,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 6243.338125,
+              "execMs": 384.91045799999847,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 6636.75425,
+              "execMs": 386.1177090000001,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 7022.3550829999995,
+              "execMs": 378.79191700000047,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 7423.928040999999,
+              "execMs": 395.15899999999965,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 7876.1215,
+              "execMs": 444.78712500000074,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 8274.932209,
+              "execMs": 392.1433339999985,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 8669.278416000001,
+              "execMs": 387.7107080000005,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 9129.579167,
+              "execMs": 453.5227080000004,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 9519.153041,
+              "execMs": 383.13337500000125,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            }
+          ],
+          "sha256": "b3b4b1759d89f292e5bfc94ddb56613a361b0a994ebf5b30b1b420d1851a5fe0"
+        },
+        {
+          "work": "warm",
+          "ms": 11043.017,
+          "jobs": [
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 448.0565000000006,
+              "execMs": 440.9512080000004,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 819.6854579999999,
+              "execMs": 365.35699999999997,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1196.761375,
+              "execMs": 369.2174159999995,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1580.4055420000004,
+              "execMs": 376.04020800000035,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1962.9786669999994,
+              "execMs": 375.6913339999992,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2342.7017909999995,
+              "execMs": 373.09529099999963,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2727.046542,
+              "execMs": 377.7884589999994,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3114.7151250000006,
+              "execMs": 380.5744589999995,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3719.9698750000007,
+              "execMs": 598.498708000001,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4442.181333,
+              "execMs": 697.1995000000006,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5106.106709,
+              "execMs": 647.6467499999999,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5626.570958,
+              "execMs": 511.0698749999974,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 6162.757167,
+              "execMs": 525.3579590000008,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 6874.48625,
+              "execMs": 696.2534590000032,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 7405.999334000002,
+              "execMs": 520.950208000002,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 7859.641708000001,
+              "execMs": 446.71866600000067,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 8255.009332999998,
+              "execMs": 387.62129200000345,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 8646.493209,
+              "execMs": 384.7063330000019,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 9041.868457999999,
+              "execMs": 388.27387499999895,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 9430.556750000002,
+              "execMs": 381.49033300000156,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 9814.932208,
+              "execMs": 377.57229200000074,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 10205.848541000001,
+              "execMs": 381.65504200000214,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 10656.176333999998,
+              "execMs": 427.14524999999776,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 11042.987416,
+              "execMs": 379.8460410000007,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            }
+          ],
+          "sha256": "3d148a194fc8fd9b99ab1303ffbe6c4be6c950dd0e922d435a03b4241a8e4723"
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "cold",
+          "ms": 5908.4283749999995,
+          "jobs": [
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 424.6057080000028,
+              "execMs": 417.0864590000019,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 420.5552499999976,
+              "execMs": 405.5173750000031,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 836.8816660000011,
+              "execMs": 405.2584170000009,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 842.2274999999972,
+              "execMs": 407.5480830000015,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1244.6055410000008,
+              "execMs": 400.8804999999993,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 1260.724083000001,
+              "execMs": 405.08708300000217,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1717.2848339999982,
+              "execMs": 465.34920799999963,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 1737.1134590000001,
+              "execMs": 463.4793750000026,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2120.1356659999983,
+              "execMs": 396.01891700000124,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2150.985208000002,
+              "execMs": 400.17783300000156,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2524.783374999999,
+              "execMs": 397.6934169999986,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2562.201459,
+              "execMs": 396.932499999999,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2924.062249999999,
+              "execMs": 391.5702089999977,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2969.616667000002,
+              "execMs": 395.0823339999988,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3323.4163339999977,
+              "execMs": 390.40350000000035,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 3372.771084,
+              "execMs": 389.89962500000183,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3717.283041999999,
+              "execMs": 386.55804200000057,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 3780.417040999997,
+              "execMs": 394.0281250000007,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4393.5015829999975,
+              "execMs": 664.5699170000007,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 4428.818583,
+              "execMs": 635.1177080000016,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5074.8582499999975,
+              "execMs": 668.1334169999973,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 5221.7245,
+              "execMs": 757.489540999999,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5793.019375,
+              "execMs": 694.9758750000001,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 5908.3922079999975,
+              "execMs": 659.4596249999995,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            }
+          ],
+          "sha256": "b3b4b1759d89f292e5bfc94ddb56613a361b0a994ebf5b30b1b420d1851a5fe0"
+        },
+        {
+          "work": "warm",
+          "ms": 5560.899208000003,
+          "jobs": [
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 568.4222499999996,
+              "execMs": 553.8364169999986,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 557.2737500000003,
+              "execMs": 530.2271660000006,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1135.2062499999993,
+              "execMs": 541.5449579999986,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 1105.8922500000008,
+              "execMs": 524.3527910000012,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1615.1941250000018,
+              "execMs": 467.7435409999998,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 1614.4434580000016,
+              "execMs": 489.0751249999994,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2058.488792,
+              "execMs": 435.5535409999975,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2059.3407909999987,
+              "execMs": 429.773624999998,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2517.5358749999978,
+              "execMs": 450.7090419999986,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2513.365458,
+              "execMs": 438.557291000001,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2933.7888339999954,
+              "execMs": 408.45495899999514,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2943.6555410000037,
+              "execMs": 414.226582999996,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3346.126750000003,
+              "execMs": 405.1525840000031,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 3360.0895409999976,
+              "execMs": 403.00308300000324,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3853.4058330000043,
+              "execMs": 500.12591700000485,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 3854.4685420000023,
+              "execMs": 479.9705000000031,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4257.351208,
+              "execMs": 394.88316699999996,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 4267.410832999998,
+              "execMs": 398.09850000000006,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4678.447749999996,
+              "execMs": 413.14195800000016,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 4729.012125000001,
+              "execMs": 447.69024999999965,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5097.129417,
+              "execMs": 403.2792499999996,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 5153.417708000001,
+              "execMs": 396.7468749999971,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5497.011291999999,
+              "execMs": 388.137791000001,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 5560.859917000002,
+              "execMs": 394.17333400000643,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            }
+          ],
+          "sha256": "3d148a194fc8fd9b99ab1303ffbe6c4be6c950dd0e922d435a03b4241a8e4723"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "cold",
+          "ms": 4957.762749999994,
+          "jobs": [
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 417.7287920000017,
+              "execMs": 409.9124159999992,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 427.1136669999978,
+              "execMs": 412.416416,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 830.6240409999955,
+              "execMs": 404.8241249999992,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 847.971832999996,
+              "execMs": 406.8897089999955,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1241.9856250000012,
+              "execMs": 404.83437499999854,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 1260.0503339999996,
+              "execMs": 397.719124999996,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1653.8773750000037,
+              "execMs": 404.5991670000003,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 1679.0179999999964,
+              "execMs": 405.98687499999505,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2064.1372919999994,
+              "execMs": 402.0384159999958,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2095.1552909999955,
+              "execMs": 401.8804999999993,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2460.0404160000035,
+              "execMs": 389.596375000001,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2507.865874999996,
+              "execMs": 398.7505420000016,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2863.6159590000025,
+              "execMs": 394.0161250000019,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2916.5288749999963,
+              "execMs": 395.98616700000275,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3266.231832999998,
+              "execMs": 395.3981249999997,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 3331.492041999998,
+              "execMs": 401.97087499999907,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3677.6283330000006,
+              "execMs": 401.62633300000016,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 3747.0524159999986,
+              "execMs": 402.1053749999992,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4077.222459000004,
+              "execMs": 389.0301250000048,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 4149.970333999998,
+              "execMs": 391.1872500000027,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4478.747917000001,
+              "execMs": 393.9734160000007,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 4558.103208,
+              "execMs": 395.4400830000013,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4875.330207999999,
+              "execMs": 389.515999999996,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 4957.716791999999,
+              "execMs": 387.7955000000002,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            }
+          ],
+          "sha256": "b3b4b1759d89f292e5bfc94ddb56613a361b0a994ebf5b30b1b420d1851a5fe0"
+        },
+        {
+          "work": "warm",
+          "ms": 4922.1265829999975,
+          "jobs": [
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 391.16762500000186,
+              "execMs": 384.3084170000002,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 394.6040839999987,
+              "execMs": 381.0892920000042,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 782.0297090000022,
+              "execMs": 383.7439579999991,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 791.1425830000007,
+              "execMs": 383.76574999999866,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1173.396667000001,
+              "execMs": 384.0573749999967,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 1187.3832079999993,
+              "execMs": 384.69312500000524,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1554.2219169999953,
+              "execMs": 373.557332999997,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 1577.7222909999982,
+              "execMs": 376.325708999997,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1944.2746249999982,
+              "execMs": 382.4710829999967,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 1972.6958749999976,
+              "execMs": 382.7006670000046,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2332.787375,
+              "execMs": 379.7536669999972,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2365.1642500000016,
+              "execMs": 380.04166599999735,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2714.4017499999973,
+              "execMs": 375.17916599999444,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2750.506000000001,
+              "execMs": 372.4757079999981,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3103.702916999995,
+              "execMs": 381.62233299999934,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 3135.154208,
+              "execMs": 372.2149999999965,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3526.856749999999,
+              "execMs": 414.33454200000415,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 3607.717499999999,
+              "execMs": 459.7467500000057,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3963.578499999996,
+              "execMs": 429.35112500000105,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 4041.83425,
+              "execMs": 412.5035829999979,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4408.383457999997,
+              "execMs": 433.9815000000017,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 4491.663667000001,
+              "execMs": 435.70812500000466,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4863.333667000006,
+              "execMs": 434.24958300000435,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 4922.108291999997,
+              "execMs": 415.9854170000035,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            }
+          ],
+          "sha256": "3d148a194fc8fd9b99ab1303ffbe6c4be6c950dd0e922d435a03b4241a8e4723"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "cold",
+          "ms": 9714.003959000001,
+          "jobs": [
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 405.1281669999953,
+              "execMs": 397.5741670000061,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 824.6986670000042,
+              "execMs": 412.49820900000486,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1234.7169170000052,
+              "execMs": 401.815042000002,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1641.2227080000011,
+              "execMs": 399.39724999999453,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2035.490125000004,
+              "execMs": 387.59912500000064,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2425.870708000002,
+              "execMs": 384.03741699999955,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2822.1022500000036,
+              "execMs": 389.4361250000002,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3218.624582999997,
+              "execMs": 389.60320800000045,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3617.5567500000034,
+              "execMs": 392.44783299999835,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4012.0833749999947,
+              "execMs": 388.3881249999977,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4414.7330839999995,
+              "execMs": 396.3796660000007,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4820.268166999995,
+              "execMs": 397.6467080000002,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5228.972249999999,
+              "execMs": 401.34929099999863,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5621.2540420000005,
+              "execMs": 385.53091599999607,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 6041.143624999997,
+              "execMs": 413.4435830000002,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 6441.972999999998,
+              "execMs": 393.4433330000029,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 6846.765124999998,
+              "execMs": 398.3651250000039,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 7250.0090409999975,
+              "execMs": 395.91208399999596,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 7655.494041000005,
+              "execMs": 398.8180830000056,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 8055.804541999998,
+              "execMs": 393.6315839999952,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 8450.651792000004,
+              "execMs": 388.01800000000367,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 8851.459917,
+              "execMs": 393.64487499999814,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 9318.392249999997,
+              "execMs": 460.21033400000306,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 9713.985208000006,
+              "execMs": 388.88041699999303,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            }
+          ],
+          "sha256": "b3b4b1759d89f292e5bfc94ddb56613a361b0a994ebf5b30b1b420d1851a5fe0"
+        },
+        {
+          "work": "warm",
+          "ms": 9334.098083000004,
+          "jobs": [
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 427.9062090000007,
+              "execMs": 421.1607920000024,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 847.1242920000004,
+              "execMs": 412.8092919999981,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1231.6009589999958,
+              "execMs": 377.81637500000215,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1610.057375000004,
+              "execMs": 371.575874999995,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1991.8767499999958,
+              "execMs": 374.9925409999996,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2378.715000000004,
+              "execMs": 379.77595799999835,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2762.2095839999965,
+              "execMs": 376.90987499999756,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3140.0878749999974,
+              "execMs": 370.39395800000057,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3514.9422080000004,
+              "execMs": 368.5659579999992,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3975.2047079999975,
+              "execMs": 453.0801670000001,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4374.282250000004,
+              "execMs": 392.2037080000009,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4763.354291999996,
+              "execMs": 382.83008300000074,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5164.428541000001,
+              "execMs": 393.97554200000013,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5541.900583999995,
+              "execMs": 371.1820829999997,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5916.700459,
+              "execMs": 368.3914999999979,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 6292.598875000003,
+              "execMs": 369.52166600000055,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 6671.514374999999,
+              "execMs": 372.3006249999962,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 7060.726917,
+              "execMs": 382.109000000004,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 7450.6083329999965,
+              "execMs": 382.8227909999987,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 7829.331208000003,
+              "execMs": 371.17487500000425,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 8202.534459000002,
+              "execMs": 366.93291699999827,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 8577.453999999998,
+              "execMs": 368.70291700000234,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 8951.089,
+              "execMs": 367.03020899999683,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 9334.079792000004,
+              "execMs": 376.3677089999983,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            }
+          ],
+          "sha256": "3d148a194fc8fd9b99ab1303ffbe6c4be6c950dd0e922d435a03b4241a8e4723"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "cold",
+          "ms": 9675.837082999991,
+          "jobs": [
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 426.33354199999303,
+              "execMs": 418.6594999999943,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 911.4725410000101,
+              "execMs": 477.1760409999988,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1317.4844169999997,
+              "execMs": 398.14558299999044,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1789.4010829999897,
+              "execMs": 464.88712499999383,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2188.29574999999,
+              "execMs": 392.4244999999937,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2640.1691659999924,
+              "execMs": 445.4177090000012,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3034.754541999995,
+              "execMs": 388.5603340000089,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3424.374291,
+              "execMs": 382.0020000000077,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3818.3994999999995,
+              "execMs": 386.93529099998705,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4212.816166999997,
+              "execMs": 387.62958300000173,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4600.118917,
+              "execMs": 381.12724999999045,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4987.529582999996,
+              "execMs": 380.8009170000005,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5381.196333999993,
+              "execMs": 387.0273750000051,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5777.464332999996,
+              "execMs": 389.71233400001074,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 6165.499374999999,
+              "execMs": 381.2842910000036,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 6555.776041000005,
+              "execMs": 383.53399999999965,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 6942.542084000001,
+              "execMs": 379.75020799999766,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 7335.624416999999,
+              "execMs": 385.60529200000747,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 7725.611667000005,
+              "execMs": 382.76679100000183,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 8125.105499999991,
+              "execMs": 392.87574999999197,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 8510.539625000005,
+              "execMs": 378.80733399999735,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 8900.556666999997,
+              "execMs": 383.2816249999887,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 9288.180915999998,
+              "execMs": 381.1696670000092,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 9675.816999999995,
+              "execMs": 380.937208000003,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            }
+          ],
+          "sha256": "b3b4b1759d89f292e5bfc94ddb56613a361b0a994ebf5b30b1b420d1851a5fe0"
+        },
+        {
+          "work": "warm",
+          "ms": 9527.456124999997,
+          "jobs": [
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 376.7981659999932,
+              "execMs": 370.6629580000008,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 760.2654170000023,
+              "execMs": 376.29066699999385,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1139.259917000003,
+              "execMs": 371.69008299999405,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1523.219459,
+              "execMs": 377.0766250000015,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1994.4335830000055,
+              "execMs": 459.10599999999977,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2419.091082999992,
+              "execMs": 418.38087500000256,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2824.560666999998,
+              "execMs": 399.0224589999998,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3275.400582999995,
+              "execMs": 444.44158299999253,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3663.636958999996,
+              "execMs": 380.9491249999992,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4055.828833000007,
+              "execMs": 385.271207999991,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4449.495125000001,
+              "execMs": 387.39304099998844,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4841.633249999999,
+              "execMs": 384.30566699999326,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5221.547292000003,
+              "execMs": 373.12791700000525,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5606.458375000002,
+              "execMs": 377.6605409999902,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 6013.8972090000025,
+              "execMs": 400.2089160000032,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 6419.884375000009,
+              "execMs": 398.58091600000625,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 6810.50229199999,
+              "execMs": 383.8705420000042,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 7186.437540999992,
+              "execMs": 369.6152080000029,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 7571.271124999999,
+              "execMs": 378.0153339999961,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 7968.881959000006,
+              "execMs": 390.82412500001374,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 8372.902667000002,
+              "execMs": 396.2818330000009,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 8763.196708000003,
+              "execMs": 382.6937089999992,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 9143.920542000007,
+              "execMs": 374.0158749999973,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 9527.43795800001,
+              "execMs": 375.34912499999336,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            }
+          ],
+          "sha256": "3d148a194fc8fd9b99ab1303ffbe6c4be6c950dd0e922d435a03b4241a8e4723"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "cold",
+          "ms": 5182.104625000007,
+          "jobs": [
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 422.08174999999756,
+              "execMs": 414.2399580000056,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 423.1015830000106,
+              "execMs": 408.25895899999887,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 820.3613340000011,
+              "execMs": 390.9649170000048,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 828.664082999996,
+              "execMs": 393.4391670000041,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1230.3588330000057,
+              "execMs": 403.9827500000101,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 1247.8747920000023,
+              "execMs": 407.1203749999986,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1635.1056669999962,
+              "execMs": 398.02316700000665,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 1660.049874999997,
+              "execMs": 399.49645799999416,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2039.032625000007,
+              "execMs": 395.1235000000015,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2066.8563749999885,
+              "execMs": 392.7182909999974,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2443.081707999998,
+              "execMs": 397.78133300000627,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2479.422999999995,
+              "execMs": 399.7864580000023,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2938.483042000007,
+              "execMs": 488.085167000012,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2951.868583000003,
+              "execMs": 459.28204199999163,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3334.8762080000015,
+              "execMs": 389.22512500001176,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 3362.3141250000044,
+              "execMs": 397.28174999999464,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3870.4318749999948,
+              "execMs": 528.6481669999921,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 3915.45691600001,
+              "execMs": 540.4671249999956,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4326.119375000009,
+              "execMs": 440.85516700000153,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 4361.592292000001,
+              "execMs": 406.9004580000037,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4732.676707999999,
+              "execMs": 399.44800000000396,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 4776.853167000008,
+              "execMs": 400.702959000002,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "4af7301f90235d4547f170cac517cb85a7c3495245e5dbfa167ac934bd1c4cb7"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 5133.158125000002,
+              "execMs": 391.3052500000049,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "8e253af26cecfad009eb312b3e7fa983230ad4b3bdf11c471c120e5de437d3ca"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 5182.081707999998,
+              "execMs": 392.39762500001234,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "6049fd8a7081e24c8faab60b1fe16321f63a466c5a1e09f7c74e8db580ab0cf7"
+            }
+          ],
+          "sha256": "b3b4b1759d89f292e5bfc94ddb56613a361b0a994ebf5b30b1b420d1851a5fe0"
+        },
+        {
+          "work": "warm",
+          "ms": 4987.369290999995,
+          "jobs": [
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 401.278542,
+              "execMs": 393.6962499999936,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 398.6713749999908,
+              "execMs": 384.0542920000007,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 801.6088749999908,
+              "execMs": 393.3984169999894,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 800.869749999998,
+              "execMs": 387.05337500000314,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1203.6657909999922,
+              "execMs": 394.8281660000066,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 1210.0128750000003,
+              "execMs": 394.62625000000116,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 1609.2110410000023,
+              "execMs": 398.40308400000504,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 1617.9671249999956,
+              "execMs": 394.7983329999988,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2012.6684999999998,
+              "execMs": 395.968292000005,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2028.2467079999915,
+              "execMs": 398.1167920000007,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2468.762084000002,
+              "execMs": 449.4412919999886,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2501.612832999992,
+              "execMs": 459.27966699999524,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 2932.2462090000045,
+              "execMs": 435.31837500000256,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 2952.1072080000013,
+              "execMs": 427.94420899999386,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3351.003708999997,
+              "execMs": 410.0174590000097,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 3379.768166000009,
+              "execMs": 413.8772089999984,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 3753.430791999999,
+              "execMs": 394.9860420000041,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 3789.647291000001,
+              "execMs": 397.2658339999907,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4150.991666999995,
+              "execMs": 386.8182500000112,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 4188.1467910000065,
+              "execMs": 385.4179579999909,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4549.994250000003,
+              "execMs": 391.2306249999965,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 4586.452458,
+              "execMs": 385.93525000000955,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "348da2f8e8ad8c85b46dd3e1df8e2c6d7661719732c84216172f38a853c7f4f0"
+            },
+            {
+              "provider": "local-1",
+              "backend": "process",
+              "ms": 4937.174041999999,
+              "execMs": 381.1397910000087,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "82e1ebedbffc06593673ccc2464f33bd17bd7ad4f08ba136ab0c4e1c24d0c3ce"
+            },
+            {
+              "provider": "local-2",
+              "backend": "process",
+              "ms": 4987.350040999998,
+              "execMs": 389.31645800000115,
+              "receipt": {
+                "backend": "process",
+                "exitCode": 0
+              },
+              "sha256": "0072153ff2bbf5d6932d03ce159b80d769474a9b5061c606b0bad7a15417e120"
+            }
+          ],
+          "sha256": "3d148a194fc8fd9b99ab1303ffbe6c4be6c950dd0e922d435a03b4241a8e4723"
+        }
+      ]
+    }
+  ],
+  "summary": [
+    {
+      "arm": "one",
+      "work": "cold",
+      "ms": {
+        "values": [
+          9519.285916,
+          9714.003959000001,
+          9675.837082999991
+        ],
+        "count": 3,
+        "medianMs": 9675.837082999991
+      }
+    },
+    {
+      "arm": "one",
+      "work": "warm",
+      "ms": {
+        "values": [
+          11043.017,
+          9334.098083000004,
+          9527.456124999997
+        ],
+        "count": 3,
+        "medianMs": 9527.456124999997
+      }
+    },
+    {
+      "arm": "all",
+      "work": "cold",
+      "ms": {
+        "values": [
+          5908.4283749999995,
+          4957.762749999994,
+          5182.104625000007
+        ],
+        "count": 3,
+        "medianMs": 5182.104625000007
+      }
+    },
+    {
+      "arm": "all",
+      "work": "warm",
+      "ms": {
+        "values": [
+          5560.899208000003,
+          4922.1265829999975,
+          4987.369290999995
+        ],
+        "count": 3,
+        "medianMs": 4987.369290999995
+      }
+    }
+  ]
+}

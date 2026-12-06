@@ -4,14 +4,18 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
-const [config, count, phase = "cold", ...extras] = process.argv.slice(2);
-assert.ok(extras.every(flag => flag === "--tracedecay" || flag === "--sentry") && config && /^[1-8]$/.test(count) && ["cold", "warm", "clean"].includes(phase),
-  "Usage: node demos/fabric/workspace-build-queue.mjs SHELL.json <jobs-per-kind> [cold|warm|clean] [--tracedecay] [--sentry]");
+const { values, positionals } = parseArgs({ allowPositionals: true, options: {
+  tracedecay: { type: "boolean" }, sentry: { type: "boolean" }, cpus: { type: "string", default: "1" },
+} });
+const [count, phase = "cold"] = positionals;
+assert.ok(positionals.length <= 2 && /^[1-8]$/.test(count) && ["cold", "warm", "clean"].includes(phase),
+  "Usage: node demos/fabric/workspace-build-queue.mjs <jobs-per-kind> [cold|warm|clean] [--cpus N] [--tracedecay] [--sentry]");
 const jobsPerKind = Number(count);
-const kinds = extras.includes("--tracedecay") ? ["rust", "t3", "trace"] : ["rust", "t3"];
+const kinds = values.tracedecay ? ["rust", "t3", "trace"] : ["rust", "t3"];
 const launchOrder = Array.from({ length: jobsPerKind }, (_, index) => kinds.map(kind => `${kind}-${index + 1}`)).flat();
-if (extras.includes("--sentry")) launchOrder.unshift("sentry-1");
+if (values.sentry) launchOrder.unshift("sentry-1");
 const expected = new Set(launchOrder);
 const commands = launchOrder.flatMap(id => [
   `cd /workspace/${id}`,
@@ -19,9 +23,9 @@ const commands = launchOrder.flatMap(id => [
 ]);
 commands.push("wait", "");
 
-const shell = fileURLToPath(new URL("../../scripts/fabric-workspace.mjs", import.meta.url));
+const fabric = fileURLToPath(new URL("../../node_modules/.bin/fabric", import.meta.url));
 const startedAt = performance.now();
-const child = spawn(process.execPath, [shell, "shell", config], { stdio: ["pipe", "pipe", "inherit"] });
+const child = spawn(fabric, ["shell", "--cpus", values.cpus], { stdio: ["pipe", "pipe", "inherit"] });
 const exited = once(child, "close");
 exited.catch(() => {});
 const stop = () => child.kill();

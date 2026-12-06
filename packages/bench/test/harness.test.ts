@@ -189,6 +189,23 @@ test("batch proof is indexed by input order and retains each job receipt", async
   assert.equal(run.phases[0]?.jobs[0]?.receipt?.imageSha256, image);
 });
 
+test("native process receipts omit images while guest receipts still require them", async () => {
+  const native = await runBenchmark({ ...bench, mode: "workspace", arms: ["process"] }, {
+    async listProviders() { return [{ ...provider, backends: ["process"] }]; },
+    async runJob() { return { backend: "process", exitCode: 0, stdout: digest + "\n", stderr: "" }; },
+  }, 1);
+  assert.deepEqual(native.kernels, []);
+  assert.equal(native.runs[0]?.status, "passed");
+  const run = native.runs[0];
+  assert.ok(run?.status === "passed");
+  assert.deepEqual(run.phases[0]?.jobs[0]?.receipt, { backend: "process", exitCode: 0 });
+  const guest = await runBenchmark(bench, {
+    ...adapter,
+    async runJob(job) { return { backend: job.backend, exitCode: 0, stdout: digest + "\n", stderr: "" }; },
+  }, 1);
+  assert.ok(guest.runs.every(run => run.status === "failed" && /invalid job receipt/.test(run.reason)));
+});
+
 test("network follows machine identity and report states where numbers ran", async () => {
   const one = await runBenchmark(bench, adapter, 1);
   assert.equal(one.network, "none");
