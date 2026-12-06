@@ -3,15 +3,18 @@ import type { ChildProcess } from "node:child_process";
 import type { ServerOptions as TlsOptions } from "node:https";
 import { once } from "node:events";
 import { realpath, stat } from "node:fs/promises";
-import { availableParallelism, constants, hostname } from "node:os";
+import { availableParallelism, constants, hostname, userInfo } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { captureOutput } from "@fabric/contract";
+import type { ProcessReceipt } from "@fabric/contract";
 import { createComputeServer } from "./provider-http.ts";
 
-import type { Job, JobContext, JobOutcome } from "./contract-pending.ts";
+import type { Job } from "./contract-pending.ts";
 import { field } from "./wire.ts";
 
 export interface WorkspaceServerOptions {
   token: string;
+  providerId?: string;
   name?: string;
   workspaces: Readonly<Record<string, string>>;
   cpus?: number;
@@ -34,18 +37,30 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals) {
   catch (error) { if (field(error, "code") !== "ESRCH") throw error; }
 }
 
-async function runInWorkspace(job: Job, { cwd, signal, onEvent, env }:
-  Pick<JobContext, "signal" | "onEvent"> & { cwd: string; env: NodeJS.ProcessEnv }): Promise<JobOutcome> {
+type Stream = "stdout" | "stderr";
+type ProcessOutput = { encoding: "utf8"; send(stream: Stream, data: string): void } |
+  { encoding: "bytes"; send(stream: Stream, data: Buffer): void };
+
+async function runInWorkspace(job: Pick<Job, "command"> & {
+  args?: readonly string[] | undefined;
+  env?: Readonly<Record<string, string | undefined>> | string[] | undefined;
+  input?: Job["input"];
+}, { cwd, signal, env, output, started }: {
+  cwd: string; signal: AbortSignal; env: NodeJS.ProcessEnv; output: ProcessOutput; started?(): void;
+}) {
   signal.throwIfAborted();
   const child = spawn(job.command, job.args, {
-    cwd, env: { ...env, ...Object.fromEntries(Object.entries<string>(job.env ?? {})), PWD: cwd }, detached: true,
+    cwd, env: { ...env, ...Object.fromEntries(Object.entries(job.env ?? {})), PWD: cwd }, detached: true,
     stdio: ["pipe", "pipe", "pipe"],
   });
   const closed = once(child, "close");
-  const output: ("stdout" | "stderr")[] = ["stdout", "stderr"];
-  for (const stream of output) {
-    child[stream].setEncoding("utf8");
-    child[stream].on("data", (data: string) => onEvent({ type: "output", stream, data }));
+  if (started) child.once("spawn", started);
+  for (const stream of ["stdout", "stderr"] as const) {
+    if (output.encoding === "utf8") {
+      child[stream].setEncoding("utf8").on("data", (data: string) => output.send(stream, data));
+    } else {
+      child[stream].on("data", (data: Buffer) => output.send(stream, data));
+    }
   }
   child.stdin.on("error", () => {});
   const input = typeof job.input === "string" ? job.input : job.input && Buffer.from(job.input.base64, "base64");
@@ -60,9 +75,7 @@ async function runInWorkspace(job: Job, { cwd, signal, onEvent, env }:
   signal.addEventListener("abort", cancel, { once: true });
   try {
     // The child process close event emits its exit code and terminating signal.
-    const [code, exitSignal] = await closed as [number, null] | [null, NodeJS.Signals];
-    signal.throwIfAborted();
-    return { exitCode: code ?? 128 + constants.signals[exitSignal], signal: exitSignal };
+    return await closed as [number, null] | [null, NodeJS.Signals];
   } finally {
     signal.removeEventListener("abort", cancel);
     clearTimeout(escalation);
@@ -70,7 +83,7 @@ async function runInWorkspace(job: Job, { cwd, signal, onEvent, env }:
   }
 }
 
-export async function createWorkspaceServer({ token, name = hostname(), workspaces, cpus = availableParallelism(),
+export async function createWorkspaceServer({ token, providerId, name = hostname(), workspaces, cpus = availableParallelism(),
   concurrency = 1, maxSeconds = 3600, tls }: WorkspaceServerOptions) {
   if (process.platform === "win32") throw new Error("Workspace members require POSIX process groups");
   if (![cpus, concurrency, maxSeconds].every(n => Number.isSafeInteger(n) && n > 0)) {
@@ -90,6 +103,17 @@ export async function createWorkspaceServer({ token, name = hostname(), workspac
   const env = Object.fromEntries(["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR"]
     .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
 
+  async function workspaceCwd(path: string | undefined) {
+    const [, workspace, suffix = ""] = workspacePath.exec(path ?? "") ?? [];
+    const root = workspace === undefined ? undefined : roots.get(workspace);
+    if (!root) throw new Error(`No configured workspace for ${path ?? "an unspecified directory"}`);
+    const target = resolve(root, suffix);
+    if (!contains(root, target)) throw new Error(`Working directory is outside workspace ${workspace}`);
+    const cwd = await realpath(target);
+    if (!contains(root, cwd)) throw new Error(`Working directory is outside workspace ${workspace}`);
+    return cwd;
+  }
+
   return createComputeServer({
     token, tls, host: { name, cores: cpus }, limits: { maxCpus: cpus, concurrency, maxSeconds },
     capabilities: async () => ({ backend: "workspace", host: name, workspaces: [...roots.keys()] }),
@@ -97,14 +121,41 @@ export async function createWorkspaceServer({ token, name = hostname(), workspac
       if (job.user !== undefined) {
         throw new TypeError("Workspace commands run as the provider's configured user");
       }
-      const [, workspace, suffix = ""] = workspacePath.exec(job.cwd ?? "") ?? [];
-      const root = workspace === undefined ? undefined : roots.get(workspace);
-      if (!root) throw new Error(`No configured workspace for ${job.cwd ?? "an unspecified directory"}`);
-      const path = resolve(root, suffix);
-      if (!contains(root, path)) throw new Error(`Working directory is outside workspace ${workspace}`);
-      const cwd = await realpath(path);
-      if (!contains(root, cwd)) throw new Error(`Working directory is outside workspace ${workspace}`);
-      return runInWorkspace(job, { cwd, signal, onEvent, env });
+      const cwd = await workspaceCwd(job.cwd);
+      const [code, exitSignal] = await runInWorkspace(job, { cwd, signal, env, output: {
+        encoding: "utf8", send: (stream, data) => onEvent({ type: "output", stream, data }),
+      } });
+      signal.throwIfAborted();
+      return { exitCode: code ?? 128 + constants.signals[exitSignal], signal: exitSignal };
     },
+    ...(providerId !== undefined && { workspaceStream: { providerId, async prepare(job, id, provider) {
+      const cwd = await workspaceCwd(job.where.cwd);
+      const backend = { kind: "process", cost: "host-user", user: userInfo().username } as const;
+      return async (signal, send) => {
+        const output = captureOutput();
+        let startedAt = performance.now();
+        const [code, exitSignal] = await runInWorkspace(job, {
+          cwd, signal, env, started() {
+            startedAt = performance.now();
+            send({ type: "accepted", job: id, provider });
+          },
+          output: { encoding: "bytes", send(stream, data) {
+            output.append(stream, data);
+            const chunkBytes = 48 * 1024;
+            for (let offset = 0; offset < data.length; offset += chunkBytes) {
+              send({ type: "output", stream, chunk: { base64: data.subarray(offset, offset + chunkBytes).toString("base64") } });
+            }
+          } },
+        });
+        send({ type: "stopped" });
+        const receipt: ProcessReceipt = { kind: "process", job: id, provider: { id: provider, name }, backend,
+          cwd: job.where.cwd, timings: { queuedMs: 0, bootMs: 0, execMs: performance.now() - startedAt, stopMs: 0 },
+          decided: { provider: "workspace-owner", backend: "provider-rule" } };
+        const captured = output.finish();
+        return exitSignal
+          ? { status: "killed", signal: exitSignal, receipt, ...captured }
+          : { status: "done", exitCode: code, receipt, ...captured };
+      };
+    } } }),
   });
 }

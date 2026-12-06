@@ -104,6 +104,15 @@ test("captureOutput enforces the parser cap and truncation flags", () => {
   assert.equal(truncated.stdout.length, MAX_CAPTURED_OUTPUT_UNITS);
   assert.deepEqual(truncated.truncated, { stdout: true, stderr: false });
   assert.equal(parseJobOutcome({ ...doneOutcome, ...truncated }).ok, true);
+
+  const prefix = "x".repeat(MAX_CAPTURED_OUTPUT_UNITS - 1);
+  const split = captureOutput();
+  split.append("stdout", `${prefix}🙂`);
+  split.append("stdout", "later");
+  const complete = split.finish();
+  assert.equal(complete.stdout, prefix);
+  assert.equal(complete.truncated.stdout, true);
+  assert.equal(parseJobOutcome({ ...doneOutcome, ...complete }).ok, true);
 });
 
 test("job constructors convert Uint8Array input to base64 wire data", () => {

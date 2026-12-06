@@ -52,6 +52,12 @@ A background service listens on its provider host's network interfaces. Provisio
 
 The workspaces form one namespace for the coordinator. A program runs against the filesystem of its provider host, using the tools and mounts there. By default the shell divides the provider's available cores across its available job slots. A free 20-core host with four slots offers five cores per command. Set `jobCpus` to request a specific reservation. Use the provider's normal container or OS resource controls for hard CPU and memory limits.
 
+## Stream a workspace process with `runJob()`
+
+Set `providerId` in `provider.json` to the provider's assigned ID in the form `SHA256:` followed by 64 lowercase hex digits. Pass that same ID and the bearer token to `connect(url, { token, providerId })`. Submit one process job using `client.runJob(job, { signal, onEvent })`. The job uses `isolation: "process"` and `where: { kind: "workspace", cwd: "/workspace/project" }`.
+
+The stream carries an `accepted` event, binary output events, and a final process receipt for `done` or `killed`. A disconnect before verified acceptance returns `unknown`. A disconnect after verified acceptance returns `lost`. Invalid frames or mismatched identities reject with `ProviderProtocolError`. Each call submits once. Aborting a confirmed run requests cancellation and waits for the terminal response while the connection remains usable. The workspace shell continues to use `run()`.
+
 ## Share files with browser and Node guests
 
 Start Fabric's filesystem provider on a Mac or Linux host. It creates a workspace directory on that host and exports it over HTTP(S). Native commands on the storage host can use the same directory directly. An Unkernel guest mounts it at a Linux path and uses its usual tools there.

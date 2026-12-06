@@ -17,6 +17,9 @@
   "engines": {
     "node": ">=24"
   },
+  "dependencies": {
+    "@fabric/contract": "0.0.0"
+  },
   "files": [
     "dist/src",
     "src"

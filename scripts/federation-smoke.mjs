@@ -13,6 +13,7 @@ import { chromium } from "playwright";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { bootNodeMachine, loadNodeRemote, nodeRemotes } from "@fabric/client/node";
 import { serve } from "@fabric/provider/serve";
+import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { checkSharedFilesystem } from "./filesystem-smoke.mjs";
 
 if (process.argv[2] === "session") await import("./fabric-serve.mjs");
@@ -54,6 +55,26 @@ async function checkProvider(federation, machine, manifest) {
     assert.equal(active, 0);
   } finally {
     await provider.close();
+  }
+}
+
+async function checkWorkspaceStream(machine, root) {
+  const token = "federation-workspace-token";
+  const providerId = `SHA256:${"b".repeat(64)}`;
+  const server = await createWorkspaceServer({ token, providerId, name: "smoke", workspaces: { smoke: root } });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const client = machine.connect(`http://127.0.0.1:${server.address().port}`, { token, providerId });
+    const result = await client.runJob({ isolation: "process", where: { kind: "workspace", cwd: "/workspace/smoke" },
+      command: "/bin/sh", args: ["-c", "printf 'workspace stream'"] });
+    assert.equal(result.status, "done");
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stdout, "workspace stream");
+    assert.deepEqual(result.receipt.provider, { id: providerId, name: "smoke" });
+  } finally {
+    server.cancelJobs();
+    await server[Symbol.asyncDispose]();
   }
 }
 
@@ -134,6 +155,10 @@ try {
         console.log(`Node ${transport} run(): ${ran.timing.totalMs} ms on ${ran.placement.hosts[0].name}`);
         await checkProvider(federation, machine, manifest);
         console.log(`Node ${transport} provider: authenticated advert, events, 2 CPUs on one host, cancelled job released its slot`);
+        if (transport === "HTTP" && process.platform !== "win32") {
+          await checkWorkspaceStream(machine, directory);
+          console.log("Node HTTP workspace provider: authenticated process stream and receipt");
+        }
         const { createOwnershipModel } = await loadNodeRemote(manifest, "ownershipModel");
         const model = await createOwnershipModel();
         try {

@@ -5,3 +5,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 export function field(value: unknown, key: string): unknown {
   return value != null ? Reflect.get(Object(value), key) : undefined;
 }
+
+export function parseLegacyJson(text: string): unknown {
+  return JSON.parse(text);
+}

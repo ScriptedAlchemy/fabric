@@ -725,10 +725,12 @@ export function captureOutput(): OutputCapture {
 
   function appendText(stream: "stdout" | "stderr", text: string) {
     const target = output[stream];
-    if (text.length === 0) return;
+    if (target.truncated || text.length === 0) return;
     const remaining = MAX_CAPTURED_OUTPUT_UNITS - target.text.length;
-    target.text += text.slice(0, remaining);
-    if (text.length > remaining) target.truncated = true;
+    const last = text.charCodeAt(remaining - 1);
+    target.truncated = text.length > remaining;
+    const splitSurrogate = target.truncated && last >= 0xd800 && last <= 0xdbff;
+    target.text += text.slice(0, remaining - Number(splitSurrogate));
   }
 
   function flushPending(stream: "stdout" | "stderr") {

@@ -2,10 +2,12 @@
 // machine never runs anything on a server; connect() names the service that
 // accepts work, authenticates with a bearer token and streams progress. The
 // same code runs in browsers and Node.
+import { parseJobEventJson, parseJobOutcomeJson, parseProviderId, readLines } from "@fabric/contract";
+import type { JobEvent, JobOutcome as ContractOutcome, ProcessJob } from "@fabric/contract";
 import { checkRunOptions } from "./job-options.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import type { JobOptions, JobOutcome, JobReceipt, ProbeOptions, ProviderAdvert, ProviderCapabilities } from "./contract-pending.ts";
-import { field, isAdvert, isCapabilities, isEvent, isOutcome, isRecord } from "./wire.ts";
+import { field, isAdvert, isCapabilities, isEvent, isOutcome, isRecord, readLegacyEvents } from "./wire.ts";
 
 // The provider client and its consuming pool can come from separate federation bundles.
 export const submissionGuard = Symbol.for("unkernel.fabric.submissionGuard");
@@ -13,6 +15,7 @@ export const admissionCapacityRefusal = Symbol.for("unkernel.fabric.admissionCap
 
 export interface ConnectOptions {
   token: string;
+  providerId?: string;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -25,6 +28,10 @@ export interface ComputeClient {
   capabilities(options?: ProbeOptions): Promise<ProviderCapabilities>;
   advert(options?: ProbeOptions): Promise<ProviderAdvert>;
   run(command: string, args?: readonly string[], options?: ProviderRunOptions): Promise<JobOutcome & { provider: JobReceipt }>;
+}
+
+export interface ConnectedComputeClient extends ComputeClient {
+  runJob(job: ProcessJob, options?: { signal?: AbortSignal; onEvent?: (event: JobEvent) => void }): Promise<ContractOutcome>;
 }
 
 interface ErrorDetails {
@@ -47,6 +54,13 @@ export class ComputeError extends Error {
   }
 }
 
+class ProviderUnreachableError extends ComputeError {}
+class StreamDisconnected extends Error {}
+
+function protocolError(message: string, cause?: unknown) {
+  return new ComputeError({ name: "ProviderProtocolError", message, cause });
+}
+
 function failure(error: unknown, status?: number) {
   const detail = isRecord(error) ? error : {};
   const { name, message, capability, reason } = detail;
@@ -67,38 +81,33 @@ function encodeInput(input: JobOptions["input"]) {
   return { base64: btoa(text) };
 }
 
-async function* lines(body: AsyncIterable<Uint8Array>): AsyncGenerator<unknown> {
-  const decoder = new TextDecoder();
-  let buffered = "";
-  for await (const chunk of body) {
-    buffered += decoder.decode(chunk, { stream: true });
-    let end;
-    while ((end = buffered.indexOf("\n")) >= 0) {
-      const line = buffered.slice(0, end).trim();
-      buffered = buffered.slice(end + 1);
-      if (line) yield JSON.parse(line);
-    }
-  }
-  if (buffered.trim()) yield JSON.parse(buffered);
-}
-
 // Browsers' ReadableStream is async-iterable in current engines; fall back to a reader.
 function iterate(stream: ReadableStream<Uint8Array>): AsyncIterable<Uint8Array> {
   if (stream[Symbol.asyncIterator]) return stream;
   return { async *[Symbol.asyncIterator]() {
     const reader = stream.getReader();
     try { for (;;) { const { done, value } = await reader.read(); if (done) return; yield value; } }
-    finally { reader.releaseLock(); }
+    finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
   } };
+}
+
+async function* responseBytes(stream: ReadableStream<Uint8Array>) {
+  try { yield* iterate(stream); }
+  catch (cause) { throw new StreamDisconnected("The provider response body disconnected", { cause }); }
 }
 
 /**
  * connect(url, { token, fetch }) → { url, capabilities(), run(command, args, options) }.
  * run options: cpus, memoryMiB, input, env, cwd, user, signal, onEvent.
  */
-export function connect(url: string | URL, options: ConnectOptions): ComputeClient;
-export function connect(url: string | URL, { token, fetch: fetcher = globalThis.fetch }: Partial<ConnectOptions> = {}): ComputeClient {
+export function connect(url: string | URL, options: ConnectOptions): ConnectedComputeClient;
+export function connect(url: string | URL, { token, providerId, fetch: fetcher = globalThis.fetch }: Partial<ConnectOptions> = {}): ConnectedComputeClient {
   if (typeof token !== "string" || !token) throw new TypeError("connect() needs the provider's bearer token");
+  const identity = providerId === undefined ? undefined : parseProviderId(providerId);
+  if (identity && !identity.ok) throw new TypeError(identity.error.message);
   const base = new URL(url);
   if (!base.pathname.endsWith("/")) base.pathname += "/";
   const headers = { authorization: `Bearer ${token}` };
@@ -110,7 +119,7 @@ export function connect(url: string | URL, { token, fetch: fetcher = globalThis.
       response = await fetcher(new URL(path, base), { ...init, headers: { ...headers, ...init.headers } });
     } catch (error) {
       if (init.signal?.aborted) throw init.signal.reason ?? error;
-      throw new ComputeError({ name: "ProviderUnreachable", message: `Execution provider ${base.origin} is unreachable: ${field(error, "message")}`, cause: error });
+      throw new ProviderUnreachableError({ name: "ProviderUnreachable", message: `Execution provider ${base.origin} is unreachable: ${field(error, "message")}`, cause: error });
     }
     if (!response.ok) {
       const body: unknown = await response.json().catch(() => ({}));
@@ -136,6 +145,72 @@ export function connect(url: string | URL, { token, fetch: fetcher = globalThis.
       if (!isAdvert(body)) throw new ComputeError({ message: "Invalid provider advert" });
       return body;
     },
+    async runJob(job, { signal, onEvent } = {}) {
+      signal?.throwIfAborted();
+      if (!identity?.ok) throw new TypeError("runJob() needs the providerId configured on connect()");
+      const provider = identity.value;
+      const id = crypto.randomUUID();
+      const path = `v1/jobs/${provider}/${id}`;
+      const transport = new AbortController();
+      let accepted = false;
+      const cancel = () => {
+        if (!accepted) transport.abort(signal?.reason);
+        else void request(path, { method: "DELETE", redirect: "error", signal: AbortSignal.timeout(5000) })
+          .catch(() => transport.abort(signal?.reason));
+      };
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        const response = await request(path, { method: "POST", redirect: "error", signal: transport.signal,
+          headers: { "content-type": "application/json" }, body: JSON.stringify(job) });
+        if (!response.body || response.headers.get("content-type")?.split(";")[0]?.trim() !== "application/x-ndjson") {
+          await response.body?.cancel().catch(() => {});
+          throw protocolError("Expected a provider job stream");
+        }
+        try {
+          for await (const line of readLines(responseBytes(response.body))) {
+            if (!accepted) signal?.throwIfAborted();
+            const event = parseJobEventJson(line);
+            if (event.ok) {
+              const frame = event.value;
+              if (frame.type === "accepted") {
+                if (accepted || frame.job !== id || frame.provider !== provider) {
+                  throw protocolError("Invalid provider job acceptance");
+                }
+                accepted = true;
+              } else if (!accepted) throw protocolError("Provider sent an event before acceptance");
+              if (!signal?.aborted) {
+                try { onEvent?.(frame); } catch {}
+              }
+              continue;
+            }
+            const outcome = parseJobOutcomeJson(line);
+            if (!outcome.ok) throw protocolError("Invalid provider job frame", outcome.error);
+            const value = outcome.value;
+            if (!accepted || (value.status !== "done" && value.status !== "killed") ||
+                value.receipt.job !== id || value.receipt.provider.id !== provider) {
+              throw protocolError("Invalid provider job outcome");
+            }
+            signal?.throwIfAborted();
+            return value;
+          }
+        } catch (error) {
+          if (!(error instanceof StreamDisconnected)) {
+            signal?.throwIfAborted();
+            if (error instanceof ComputeError) throw error;
+            throw protocolError("Invalid provider stream framing", error);
+          }
+        }
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!(error instanceof ProviderUnreachableError)) throw error;
+      } finally {
+        signal?.removeEventListener("abort", cancel);
+      }
+      signal?.throwIfAborted();
+      return accepted
+        ? { status: "lost", provider, reason: "The provider disconnected after accepting the job." }
+        : { status: "unknown", provider, reason: "The provider disconnected before confirming acceptance." };
+    },
     async run(command, args = [], options = {}) {
       checkRunOptions(options);
       const { cpus, memoryMiB, input, env, cwd, user, signal, cancelAndWait, onEvent = () => {}, [submissionGuard]: guard } = options;
@@ -154,7 +229,7 @@ export function connect(url: string | URL, { token, fetch: fetcher = globalThis.
         const response = await request("v1/runs", { method: "POST", redirect: "error", signal: transport?.signal ?? signal ?? null, headers: { "content-type": "application/json" },
           body: JSON.stringify({ command, args, cpus, memoryMiB, input: encodeInput(input), env, cwd, user }) }, guard?.check);
         if (!response.body) throw new ComputeError({ message: "Missing provider event stream" });
-        for await (const event of lines(iterate(response.body))) {
+        for await (const event of readLegacyEvents(iterate(response.body))) {
           if (!isEvent(event)) throw new ComputeError({ message: "Invalid provider event" });
           if (event.type === "heartbeat") continue;
           if (event.type === "accepted") {

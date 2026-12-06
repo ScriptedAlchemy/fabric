@@ -4,9 +4,17 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ServerOptions as TlsOptions } from "node:https";
 import { createServer as createHttpsServer } from "node:https";
 
+import { parseJobId, parseJobJson, parseProviderId } from "@fabric/contract";
+import type { JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
 import { checkHostCount } from "@fabric/guest/job-options";
 import type { Job, JobContext, JobError, JobEvent, JobOutcome, PlacementDecision, ProviderCapabilities, ProviderLimits } from "./contract-pending.ts";
-import { field, isRecord } from "./wire.ts";
+import { field, isRecord, parseLegacyJson } from "./wire.ts";
+
+interface WorkspaceStream {
+  providerId: string;
+  prepare(job: ProcessJob, id: JobId, provider: ProviderId): Promise<
+    (signal: AbortSignal, send: (event: ContractEvent) => void) => Promise<ContractOutcome>>;
+}
 
 export interface ComputeServerOptions {
   token: string;
@@ -18,6 +26,7 @@ export interface ComputeServerOptions {
   log?: (message: string) => void;
   host?: { name?: string; platform?: string; cores?: number; kernel?: { digest: string | null; cpuLimit: number | undefined }; hardwareModel?: string | undefined };
   origin?: string | undefined;
+  workspaceStream?: WorkspaceStream;
 }
 
 const jobFields = ["cpus", "memoryMiB", "input", "env", "cwd", "user"];
@@ -61,7 +70,7 @@ async function readBody(request: IncomingMessage) {
 }
 
 function parseJson(body: Buffer): unknown {
-  try { return JSON.parse(body.toString("utf8")); }
+  try { return parseLegacyJson(body.toString("utf8")); }
   catch { throw new RequestError(400, { name: "BadRequest", message: "Request body is not JSON" }); }
 }
 
@@ -89,20 +98,23 @@ export function validateJob(body: unknown, limits: Pick<ProviderLimits, "maxMemo
   if (env !== undefined && !isEnvironment(env)) {
     throw bad("env values must be strings");
   }
-  if (input !== undefined && typeof input !== "string" && !(isRecord(input) && typeof input.base64 === "string")) throw bad("input must be a string or { base64 }");
+  let wireInput: Job["input"];
+  if (input === undefined || typeof input === "string") wireInput = input;
+  else if (isRecord(input) && typeof input.base64 === "string") wireInput = { ...input, base64: input.base64 };
+  else throw bad("input must be a string or { base64 }");
   if (cwd !== undefined && typeof cwd !== "string") throw bad("cwd must be a string");
   if (user !== undefined && typeof user !== "string" && !(typeof user === "number" && Number.isSafeInteger(user))) throw bad("user must be a name or uid");
-  return { command, args, cpus, memoryMiB,
-    // The base64 property was validated above. Preserve ancillary fields for startJob.
-    input: input as Job["input"], env, cwd, user };
+  return { command, args, cpus, memoryMiB, input: wireInput, env, cwd, user };
 }
 
 const failure = (status: number, name: string, message: string) => new RequestError(status, { name, message });
 
 export function createComputeServer({ token, startJob, capabilities, limits, allowOrigins = [], tls, log = () => {},
-  host = {}, origin }: ComputeServerOptions) {
+  host = {}, origin, workspaceStream }: ComputeServerOptions) {
   if (typeof token !== "string" || token.length < 16) throw new TypeError("An execution provider needs a bearer token of at least 16 characters");
   const expected = digest(`Bearer ${token}`);
+  const identity = workspaceStream && parseProviderId(workspaceStream.providerId);
+  if (identity && !identity.ok) throw new TypeError(identity.error.message);
   if (origin !== undefined) {
     const url = new URL(origin);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
@@ -161,34 +173,73 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
         hardwareModel: host.hardwareModel, cores: host.cores ?? config.hostCores ?? usableCores,
         freeCores: freeCores(), maxGuestMemoryMiB: config.maxMemoryMiB, kernel, active: active.size });
     }
-    const cancellationId = /^\/v1\/runs\/([\da-f-]{36})$/i.exec(pathname)?.[1];
+    const typedPath = /^\/v1\/jobs\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
+    const typedId = typedPath && parseJobId(typedPath[2]);
+    const workspace = workspaceStream && identity?.ok && typedId && typedId.ok &&
+      typedPath?.[1] === identity.value ? { id: typedId.value, provider: identity.value, prepare: workspaceStream.prepare } : undefined;
+    const cancellationId = workspace?.id ?? /^\/v1\/runs\/([\da-f-]{36})$/i.exec(pathname)?.[1];
     if (request.method === "DELETE" && cancellationId) {
       active.get(cancellationId)?.controller.abort(new DOMException("The client cancelled the job", "AbortError"));
       response.writeHead(204).end();
       return;
     }
-    if (request.method !== "POST" || pathname !== "/v1/runs") {
+    if (request.method !== "POST" || (!workspace && pathname !== "/v1/runs")) {
       return reply(response, 404, { error: { name: "NotFound", message: `${request.method} ${pathname} is not an endpoint` } });
     }
 
-    const job = validateJob(parseJson(await readBody(request)), { ...config, maxCpus: usableCores });
+    const body = await readBody(request);
+    let run: { id?: JobId; cpus: number | undefined; timeoutMs?: number;
+      execute(cpus: number, context: JobContext, send: (frame: ContractEvent) => void): Promise<JobEvent | ContractOutcome> };
+    if (workspace) {
+      let source;
+      try { source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body); }
+      catch { throw bad("Expected UTF-8 JSON"); }
+      const parsed = parseJobJson(source);
+      if (!parsed.ok) throw bad(`${parsed.error.path}: ${parsed.error.message}`);
+      const job = parsed.value;
+      if (job.isolation !== "process") throw bad("This endpoint supports workspace process jobs");
+      if (job.cpus !== undefined && job.cpus > usableCores) throw bad(`cpus must be 1 to ${usableCores}, or omitted for every available core`);
+      const execute = await workspace.prepare(job, workspace.id, workspace.provider);
+      run = { id: workspace.id, cpus: job.cpus,
+        ...(job.timeoutMs !== undefined && { timeoutMs: job.timeoutMs }),
+        async execute(cpus, { signal }, send) {
+          const started = Date.now();
+          log(`job ${workspace.id} admitted: ${job.command} cpus=${cpus}`);
+          const outcome = await execute(signal, send);
+          log(`job ${workspace.id} finished in ${Date.now() - started} ms, status ${outcome.status}`);
+          return outcome;
+        } };
+    } else {
+      const job = validateJob(parseJson(body), { ...config, maxCpus: usableCores });
+      run = { cpus: job.cpus, async execute(cpus, context) {
+        const started = Date.now();
+        const limited = job.cpus === undefined && usableCores === config.kernelCpuLimit && (config.hostCores ?? 0) > usableCores
+          ? ` This kernel brings up at most ${usableCores} CPUs on a host with ${config.hostCores} cores.` : "";
+        const plan: PlacementDecision = { hosts: 1, providers: [{ provider: ownOrigin(), host: hostName, cpus }],
+          reason: `The guest gets ${cpus} vCPU${cpus === 1 ? "" : "s"} and ${job.memoryMiB} MiB on ${hostName}.${limited}` };
+        log(`job ${context.id} accepted: ${job.command} cpus=${cpus} memoryMiB=${job.memoryMiB}`);
+        context.onEvent({ type: "accepted", id: context.id });
+        context.onEvent({ type: "plan", plan });
+        const result = await startJob({ ...job, cpus }, context);
+        if (result?.placement) result.placement.decision = plan;
+        log(`job ${context.id} finished in ${Date.now() - started} ms, exit ${result.exitCode}`);
+        return { type: "result", result };
+      } };
+    }
     if (busy()) {
       response.setHeader("retry-after", "5");
       throw failure(429, "Busy", `This provider runs ${config.concurrency} job(s) at a time`);
     }
 
     const available = freeCores();
-    const cpus = job.cpus ?? available;
+    const cpus = run.cpus ?? available;
     if (cpus < 1 || cpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
-    const limited = job.cpus === undefined && usableCores === config.kernelCpuLimit && (config.hostCores ?? 0) > usableCores
-      ? ` This kernel brings up at most ${usableCores} CPUs on a host with ${config.hostCores} cores.` : "";
-    const plan: PlacementDecision = { hosts: 1, providers: [{ provider: ownOrigin(), host: hostName, cpus }],
-      reason: `The guest gets ${cpus} vCPU${cpus === 1 ? "" : "s"} and ${job.memoryMiB} MiB on ${hostName}.${limited}` };
-    const id = randomUUID();
+    const id = run.id ?? randomUUID();
+    if (active.has(id)) throw failure(409, "JobActive", "This job is already active");
     const controller = new AbortController();
     const { signal } = controller;
-    const timer = setTimeout(() => controller.abort(new DOMException(`Job exceeded ${config.maxSeconds} s`, "TimeoutError")),
-      config.maxSeconds * 1000);
+    const timeoutMs = Math.min(config.maxSeconds * 1000, run.timeoutMs ?? Infinity);
+    const timer = setTimeout(() => controller.abort(new DOMException(`Job exceeded ${timeoutMs / 1000} s`, "TimeoutError")), timeoutMs);
     active.set(id, { cpus, controller });
     let heartbeat, outcome;
 
@@ -198,22 +249,19 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     response.once("close", disconnect);
     if (response.destroyed) disconnect();
     const started = Date.now();
-    const send = (event: JobEvent) => {
+    const send = (event: JobEvent | ContractEvent | ContractOutcome) => {
       if (!response.writableEnded && !response.destroyed) response.write(`${JSON.stringify(event)}\n`);
     };
     try {
       signal.throwIfAborted();
-      response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-      log(`job ${id} accepted: ${job.command} cpus=${cpus} memoryMiB=${job.memoryMiB}`);
-      send({ type: "accepted", id });
-      send({ type: "plan", plan });
-      heartbeat = setInterval(() => send({ type: "heartbeat" }), config.heartbeatMs ?? 15_000);
-      const result = await startJob({ ...job, cpus }, { id, signal, onEvent: send });
-      if (result?.placement) result.placement.decision = plan;
-      outcome = { type: "result", result };
-      log(`job ${id} finished in ${Date.now() - started} ms, exit ${result.exitCode}`);
+      response.setHeader("content-type", "application/x-ndjson");
+      response.setHeader("cache-control", "no-store");
+      response.setHeader("x-content-type-options", "nosniff");
+      if (!workspace) heartbeat = setInterval(() => send({ type: "heartbeat" }), config.heartbeatMs ?? 15_000);
+      outcome = await run.execute(cpus, { id, signal, onEvent: send }, send);
     } catch (error) {
       if (!response.headersSent) throw error;
+      if (workspace) { response.destroy(); return; }
       outcome = { type: "error", error: serialize(error) };
       log(`job ${id} failed after ${Date.now() - started} ms: ${field(error, "name")}: ${field(error, "message")}`);
     } finally {
