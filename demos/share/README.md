@@ -16,7 +16,7 @@ fabric run --preset fleet --mount fixtures:/work:ro -- sha256sum /work/input.bin
 fabric unshare fixtures
 ```
 
-`fabric share` stays until you interrupt it or run `fabric unshare`. Repeat `--allow` for each provider that may mount the export, or pass `--allow-all-members`. Without either, only guests on the exporting provider receive grants. `--ttl` limits each grant. The default is 10 minutes.
+`fabric share` stays until you interrupt it or run `fabric unshare`. Repeat `--allow` for each provider that may mount the export, or pass `--allow-all-members`. Without either, only guests on the exporting provider receive grants. With `--allow`, the exporting provider receives grants only if it is named too. `fabric run --preset fleet` does not yet take grants into account when it places a mount job, so a job placed on a provider without a grant is refused with `mount-denied · wrong recipient`. `--ttl` limits each grant. The default is 10 minutes.
 
 A batch line can carry the same mount:
 
