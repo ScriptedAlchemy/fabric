@@ -91,7 +91,8 @@ test("the share command names an export and the filesystem handler scopes each r
 
 test("the mount command pins the grant and rejects process jobs", async () => {
   const mount = parseMountArgument("fixtures:/work:ro");
-  assert.throws(() => parseMountArgument("fixtures:/work"), /--mount/);
+  assert.deepEqual(parseMountArgument("fixtures:/work"), { export: "fixtures", at: "/work", mode: "rw" });
+  assert.throws(() => parseMountArgument("fixtures:work"), /--mount/);
   const url = "http://127.0.0.1:6000/share/fixtures/";
   const grant = { export: mount.export, mode: mount.mode, exporter, job, url, token: "token", expiresAt: Date.now() + 10000 };
   const access = { exporter, job, url, fetch() { assert.fail("no filesystem request should be sent"); } };

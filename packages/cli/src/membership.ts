@@ -22,6 +22,7 @@ import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provide
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { prepareWasm } from "./local.ts";
+import { runMountedGuest } from "./mounted-guest.ts";
 
 export const membershipCommands = ["up", "invite", "join", "ls", "approve", "revoke"] as const;
 export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--no-announce]
@@ -214,11 +215,13 @@ async function launch({ command, args, home }: Launch) {
     server = await createWorkspaceServer({
       membership, providerId: id, name, cpus, workspaces, maxMemoryMiB, maxSeconds, guestBackend, files,
       tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
-      startGuest: (job, { signal, onEvent }) => machine.run(job.command, job.args, {
-        kernel, cpus: job.cpus, memoryMiB: job.memoryMiB, signal, onEvent,
-        input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input,
-        env: job.env, cwd: job.cwd, user: job.user,
-      }),
+      startGuest: (job, context) => job.mounts?.length
+        ? runMountedGuest(machine, kernel, identity, job, context)
+        : machine.run(job.command, job.args, {
+          kernel, cpus: job.cpus, memoryMiB: job.memoryMiB, signal: context.signal, onEvent: context.onEvent,
+          input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input,
+          env: job.env, cwd: job.cwd, user: job.user,
+        }),
     });
     if (stop.signal.aborted) return 0;
     server.listen(port, host);
@@ -275,7 +278,8 @@ export async function enrolledPool(home = fabricHome()) {
     throw error;
   });
   const client = membershipClient(enrollment, locator(new URL(origin).hostname));
-  return new EnrolledProviderPool(new ProviderRegistry({ client, selfId: enrollment.access.id }), client);
+  const identity = await providerIdentity(home);
+  return new EnrolledProviderPool(new ProviderRegistry({ client, selfId: enrollment.access.id }), client, identity);
 }
 
 export async function discoverMembership(home = fabricHome()) {

@@ -8,6 +8,19 @@ export interface Job {
   env: Record<string, string> | string[] | undefined;
   cwd: string | undefined;
   user: string | number | undefined;
+  mounts?: readonly {
+    at: string;
+    mode: "ro" | "rw";
+    grant: {
+      export: string;
+      mode: "ro" | "rw";
+      job: string;
+      exporter: string;
+      url: string;
+      token: string;
+      expiresAt: number;
+    };
+  }[];
 }
 
 export interface PlacementDecision {

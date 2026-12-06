@@ -44,6 +44,8 @@ test("unsupported invocations fail before running a workload", () => {
     [["open", "--not-a-flag"], /Unknown option/],
     [["share"], /Usage: fabric share/],
     [["share", join(missing, "fixtures")], /No such directory/],
+    [["shell", "--mount", "fixtures"], /native process and cannot mount/],
+    [["run", "--mount", "fixtures:/work", "--", "true"], /native process and cannot mount/],
     [["bench", "fleet", "--local-providers", "1"], /integer from 2 to 24/],
     [["bench", "portable", "--rounds", "0"], /positive integer/],
     [["bench", "portable", "stray"], /Unexpected argument/],

@@ -1,11 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { parseJob } from "@fabric/contract";
-import type { GuestJob, JobEvent, JobOutcome, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
+import { parseJob, parseJobId } from "@fabric/contract";
+import type { GuestJob, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
+import type { IdentityKey } from "@fabric/contract/membership-tls";
 import type { membershipClient } from "./discovery-enrollment.ts";
 import type { ProviderRegistry } from "./discovery-registry.ts";
 import { runEnrolledGuest } from "./enrolled-guest.ts";
+import { listFileExports, requestFileGrant } from "./file-grants.ts";
 
 interface Reservation {
   provider: ProviderId;
@@ -75,10 +78,12 @@ export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderVi
 export class EnrolledProviderPool {
   readonly registry: ProviderRegistry;
   readonly #client: ReturnType<typeof membershipClient>;
+  readonly #key: IdentityKey | undefined;
 
-  constructor(registry: ProviderRegistry, client: ReturnType<typeof membershipClient>) {
+  constructor(registry: ProviderRegistry, client: ReturnType<typeof membershipClient>, key?: IdentityKey) {
     this.registry = registry;
     this.#client = client;
+    this.#key = key;
   }
 
   async sampleHost(id: ProviderId) {
@@ -89,14 +94,39 @@ export class EnrolledProviderPool {
     return membershipReply(response, membershipWire.hostSample, membershipBodyLimit);
   }
 
+  async mountGrants(mounts: readonly Mount[], audience: ProviderId, job: JobId) {
+    const key = this.#key;
+    if (!key) throw new Error("A mounted fleet job needs the submitting provider's TLS key");
+    const grants = [];
+    for (const mount of mounts) {
+      const exporters = [];
+      for (const view of this.registry.list().filter(ready)) {
+        const target = this.registry.target(view.capabilities.id);
+        if (!target) continue;
+        let listed: Awaited<ReturnType<typeof listFileExports>> = [];
+        try { listed = await listFileExports(target, key); }
+        catch (error) {
+          if (!message(error).includes("HTTP 404")) throw error;
+        }
+        if (listed.some(item => item.name === mount.export)) exporters.push(target);
+      }
+      const exporter = exporters.length === 1 ? exporters[0] : undefined;
+      if (!exporter) {
+        throw new Error(exporters.length === 0 ? `unknown export ${mount.export}` : `Export ${mount.export} is published by more than one provider`);
+      }
+      grants.push(await requestFileGrant(exporter, key, { export: mount.export, audience, job, mode: mount.mode }));
+    }
+    return grants;
+  }
+
   async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, onEvent }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 2_147_483_647) throw new RangeError("Invalid fleet queue deadline");
     const pending = new Map(jobs.map((job, index) => {
       const parsed = parseJob(job);
       if (!parsed.ok) throw new TypeError(`Job ${index + 1} ${parsed.error.path}: ${parsed.error.message}`);
       const value = parsed.value;
-      if (value.isolation !== "guest" || value.where.kind === "here" || value.mounts?.length || (value.memoryMiB ?? 64) < 64) {
-        throw new TypeError(`Job ${index + 1} needs fleet guest placement, at least 64 MiB of RAM and no mounts`);
+      if (value.isolation !== "guest" || value.where.kind === "here" || (value.memoryMiB ?? 64) < 64) {
+        throw new TypeError(`Job ${index + 1} needs fleet guest placement and at least 64 MiB of RAM`);
       }
       return [index, { index, job: value, refusals: new Map<string, FleetDiagnostic>(), retryAt: new Map<ProviderId, number>() }];
     }));
@@ -138,10 +168,26 @@ export class EnrolledProviderPool {
         retry("pre-dispatch", message(error));
         return;
       }
+      let submission: { readonly id: JobId; readonly grants: readonly MountGrant[] } | undefined;
+      const requested = work.job.mounts;
+      if (requested?.length) {
+        const named = requested[0];
+        if (!named) throw new Error("A mount is missing its export");
+        const id = parseJobId(randomUUID());
+        if (!id.ok) throw new Error(id.error.message);
+        try {
+          submission = { id: id.value, grants: await this.mountGrants(requested, provider.id, id.value) };
+        } catch (error) {
+          const why = message(error);
+          results[work.index] = { index: work.index, provider, refusals: [...work.refusals.values()], elapsedMs: performance.now() - started,
+            outcome: { status: "refused", reason: { kind: "mount-denied", export: named.export, why } } };
+          return;
+        }
+      }
       const outcome = await runEnrolledGuest(target, grant, { ...work.job, cpus: reserved.cpus, memoryMiB: reserved.memoryMiB }, stopRun, event => {
         if (event.type === "accepted") reserved.accepted = true;
         try { onEvent?.(work.index, event); } catch { /* Observers do not control admission. */ }
-      });
+      }, submission);
       if (outcome.status === "refused") {
         const why = outcome.reason.kind === "no-fit" ? outcome.reason.providers.map(entry => entry.why).join("; ") : outcome.reason.kind;
         retry("refused", why);

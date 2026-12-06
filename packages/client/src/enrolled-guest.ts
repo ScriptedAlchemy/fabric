@@ -1,5 +1,5 @@
 import { parseJobEventJson, parseJobOutcomeJson, readLines } from "@fabric/contract";
-import type { GuestJob, JobEvent, JobOutcome } from "@fabric/contract";
+import type { GuestJob, JobEvent, JobId, JobOutcome, MountGrant } from "@fabric/contract";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { membershipBodyLimit } from "@fabric/contract/membership";
 import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
@@ -13,14 +13,17 @@ async function* bytes(response: IncomingMessage) {
 }
 
 export async function runEnrolledGuest(target: ProviderAddress, grant: string, job: GuestJob,
-  signal: AbortSignal, onEvent: (event: JobEvent) => void): Promise<JobOutcome> {
+  signal: AbortSignal, onEvent: (event: JobEvent) => void,
+  submission?: { readonly id: JobId; readonly grants: readonly MountGrant[] }): Promise<JobOutcome> {
   const provider = target.id;
-  const id = crypto.randomUUID();
+  const id = submission?.id ?? crypto.randomUUID();
   let accepted = false;
   let response;
   try {
     response = await pinnedRequest(target, `/v1/guest-jobs/${provider}/${id}`, { method: "POST", signal, idleMs: 45_000,
-      headers: { authorization: `Bearer ${grant}`, "content-type": "application/json" }, body: JSON.stringify(job) });
+      headers: { authorization: `Bearer ${grant}`, "content-type": "application/json",
+        ...(submission?.grants.length ? { "x-fabric-mount-grants": JSON.stringify(submission.grants) } : {}) },
+      body: JSON.stringify(job) });
     if (response.statusCode !== 200) {
       const body = await readMembershipBody(response, membershipBodyLimit);
       const parsed = parseJobOutcomeJson(new TextDecoder("utf-8", { fatal: true }).decode(body));

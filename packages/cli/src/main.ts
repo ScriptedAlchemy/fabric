@@ -14,13 +14,13 @@ import { batchCommand, runFleet } from "./fleet.ts";
 import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
 import { membershipCommand, membershipCommands, membershipUsage } from "./membership.ts";
 import { openCommand, startBrowserUi } from "./open.ts";
-import { shareCommand, unshareCommand } from "./share.ts";
+import { parseMountArgument, processMountRefusal, shareCommand, unshareCommand } from "./share.ts";
 import { shellCommand, shellUsage } from "./shell.ts";
 import { UsageError } from "./usage.ts";
 import { workspaceBenchmarkCommand, workspaceBenchUsage } from "./workspace-bench.ts";
 
 const usage = `Usage
-  fabric run [--preset local|portable|fleet] [--report-fd FD] -- COMMAND [ARG ...]
+  fabric run [--preset local|portable|fleet] [--mount NAME:/guest/path[:ro|rw]] [--report-fd FD] -- COMMAND [ARG ...]
   fabric batch FILE [--deadline DURATION] [--json]
   fabric doctor
   fabric open [--build-dir DIR] [--no-browser]
@@ -62,6 +62,7 @@ function parseRunArgs(args: string[]) {
       args: delimiter === -1 ? args : args.slice(0, delimiter),
       options: {
         preset: { type: "string", default: "local" },
+        mount: { type: "string", multiple: true },
         "report-fd": { type: "string" },
         help: { type: "boolean", short: "h" },
       },
@@ -72,6 +73,11 @@ function parseRunArgs(args: string[]) {
   if (flags.help) return { help: true } as const;
   const preset = flags.preset;
   if (preset !== "local" && preset !== "portable" && preset !== "fleet") throw new UsageError(`Unknown preset "${preset}". Use local, portable, or fleet.`);
+  const mounts = (flags.mount ?? []).map(argument => {
+    try { return parseMountArgument(argument); }
+    catch (error) { throw new UsageError(error instanceof Error ? error.message : String(error)); }
+  });
+  if (mounts.length && preset !== "fleet") throw new UsageError(processMountRefusal);
   const [file, ...argv] = delimiter === -1 ? [] : args.slice(delimiter + 1);
   if (!file) throw new UsageError("Pass a Linux command after --.");
   const reportFd = flags["report-fd"] === undefined ? 2 : Number(flags["report-fd"]);
@@ -89,7 +95,7 @@ function parseRunArgs(args: string[]) {
       throw new UsageError(`Report descriptor ${reportFd} is not writable.`);
     }
   }
-  return { help: false, preset, command: [file, ...argv], reportFd } as const;
+  return { help: false, preset, command: [file, ...argv], reportFd, mounts } as const;
 }
 
 async function withJobSignals(execute: (signal: AbortSignal) => Promise<number>) {
@@ -114,7 +120,7 @@ async function run(args: string[], signal: AbortSignal) {
     process.stdout.write(usage);
     return 0;
   }
-  const { command, preset, reportFd } = options;
+  const { command, preset, reportFd, mounts } = options;
   let stderrEndsMidLine = false;
   const stdout = (chunk: Uint8Array) => { process.stdout.write(chunk); };
   const stderr = (chunk: Uint8Array) => {
@@ -130,7 +136,7 @@ async function run(args: string[], signal: AbortSignal) {
   };
 
   try {
-    if (preset === "fleet") return await runFleet(command, signal, stdout, stderr, report);
+    if (preset === "fleet") return await runFleet(command, signal, stdout, stderr, report, mounts);
     const { id } = await providerIdentity().catch(error => {
       throw new Error(`Could not initialize Fabric provider identity. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     });
