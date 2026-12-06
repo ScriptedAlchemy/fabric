@@ -141,6 +141,8 @@ try {
   const guestJob = await guest(gamma, oldGrant);
   assert.equal(guestJob.status, 200, guestJob.text);
   assert.match(guestJob.text, /"stdout":"fabric-guest"/);
+  const guestBackend = /"backend":\{"kind":"(native-vm|wasm)"/.exec(guestJob.text)?.[1];
+  assert.ok(guestBackend, guestJob.text);
 
   await stop("beta");
   const rotated = await start("beta", "join", "--invite-file", await invite("beta-rotation"));
@@ -151,7 +153,7 @@ try {
   await call("alpha", "revoke", beta.id);
   await assert.rejects(membershipClient(betaAfter, async seed => seed).grant(gamma.id, "guest-jobs"), { status: 401 });
   checkList(await call("gamma", "ls"), ["alpha", "gamma"]);
-  console.log("compute: real Wasm guest ran on the late member; rotation and revocation preserved other members");
+  console.log(`compute: real ${guestBackend} guest ran on the late member; rotation and revocation preserved other members`);
 
   const alphaKey = await providerIdentity(home("alpha"));
   const alphaClient = membershipClient(enrollment, async seed => seed);

@@ -16,7 +16,9 @@ fabric run --preset fleet -- uname -sm
 fabric bench fleet --rounds 3
 ```
 
-A text line runs under the guest's `/bin/sh -c`. Empty lines and lines starting with `#` are skipped. A line starting with `{` is a JSON job object. Use `command` and optional `args`, `cwd`, `env`, `cpus`, `memoryMiB`, `input`, and `timeoutMs`. A job can pin a provider by setting `"where":{"kind":"provider","id":"SHA256:…"}`.
+A text line runs under the guest's `/bin/sh -c`. Empty lines and lines starting with `#` are skipped. A line starting with `{` is a JSON job object. Use `command` and optional `args`, `cwd`, `env`, `cpus`, `memoryMiB`, `input`, `timeoutMs`, and `backend`. A job can pin a provider by setting `"where":{"kind":"provider","id":"SHA256:…"}`.
+
+The provider that admits a job picks its backend. It uses its own native VM when `fabric doctor` on that machine reports native-vm ready, and the Wasm guest otherwise. A job with a mount, or one that asks for less than 128 MiB, also runs in Wasm. A Wasm receipt then carries `"fallback":{"from":"native-vm","why":"…"}`. A job with `"backend":"wasm"` or `"backend":"native-vm"` never falls back. A provider that cannot run the pinned backend refuses the job before it starts.
 
 ```text
 uname -sm

@@ -4,6 +4,7 @@ import type { EnrolledProviderPool } from "@fabric/client/provider-pool";
 import { parseExportName } from "@fabric/contract";
 import type { GuestJob, ReadyProviderView } from "@fabric/contract";
 import { hash } from "./derive.ts";
+import { guestBackendKinds } from "./fleet.ts";
 import { formatReport } from "./report.ts";
 import { runBenchmark } from "./runner.ts";
 import type { Benchmark, BenchmarkRecord, Fabric, NonEmpty, Provider } from "./types.ts";
@@ -52,7 +53,7 @@ export async function runAcrossMountBenchmark(pool: EnrolledProviderPool, direct
   if (!exporter || !other) throw new Error("The across mount benchmark needs the exporting provider and another enrolled Wasm provider.");
   const sample = async (view: ReadyProviderView): Promise<Provider> => {
     const { identity, loadAverage } = await pool.sampleHost(view.capabilities.id);
-    return { name: view.capabilities.name, identity, load: { loadAverage }, backends: ["wasm"] };
+    return { name: view.capabilities.name, identity, load: { loadAverage }, backends: guestBackendKinds(view.capabilities.backends) };
   };
   const cohort = await Promise.all([sample(exporter), sample(other)] as const);
   const providers: NonEmpty<Provider> = [cohort[0], cohort[1]];

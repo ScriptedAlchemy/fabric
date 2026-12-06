@@ -72,7 +72,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
       offer: () => ({ provider: key.id, freeCores: 1, freeSlots: 1, freeMemoryMiB: 128, at: Date.now() }),
     });
     const server = await createWorkspaceServer({
-      membership, providerId: key.id, name, workspaces: { work: dir }, cpus: 1, guestBackend,
+      membership, providerId: key.id, name, workspaces: { work: dir }, cpus: 1, guestBackends: [guestBackend],
       tls: { cert: key.cert, key: key.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
       startGuest,
     });
@@ -98,7 +98,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
     offer: () => ({ provider: seedKey.id, freeCores: 1, freeSlots: 1, freeMemoryMiB: 128, at: Date.now() }),
   });
   const seed = await createWorkspaceServer({
-    membership: seedMembership, files, providerId: seedKey.id, name: "seed", workspaces: { work: dir }, cpus: 1, guestBackend,
+    membership: seedMembership, files, providerId: seedKey.id, name: "seed", workspaces: { work: dir }, cpus: 1, guestBackends: [guestBackend],
     tls: { cert: seedKey.cert, key: seedKey.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
     startGuest: () => { throw new Error("The export host was not asked to run this job"); },
   });

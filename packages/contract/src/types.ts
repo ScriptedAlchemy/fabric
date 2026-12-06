@@ -173,6 +173,8 @@ export interface GuestReceipt extends ReceiptCommon {
     readonly cpuList: string;
     readonly memoryMiB: number;
   };
+  /** Present when the provider rule preferred native-vm and ran the job in Wasm instead. */
+  readonly fallback?: { readonly from: "native-vm"; readonly why: string };
 }
 
 export interface ProcessReceipt extends ReceiptCommon {
