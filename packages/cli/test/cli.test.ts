@@ -21,7 +21,7 @@ function call(...args: string[]) {
 }
 
 test("help works without build artifacts", () => {
-  for (const args of [[], ["--help"], ["run", "--help"], ["doctor", "-h"], ["open", "-h"]]) {
+  for (const args of [[], ["--help"], ["help"]]) {
     const result = call(...args);
     assert.equal(result.status, 0);
     assert.equal(result.stderr, "");
@@ -30,14 +30,37 @@ test("help works without build artifacts", () => {
     assert.match(result.stdout, /fabric open/);
     assert.match(result.stdout, /fabric share DIR/);
     assert.match(result.stdout, /fabric bench local\|portable/);
+    assert.match(result.stdout, /fabric bench mount --across \[--local-providers N\]/);
+    assert.match(result.stdout, /fabric up /);
   }
 });
 
-test("share help prints only its own usage", () => {
-  const help = call("share", "--help");
-  assert.equal(help.status, 0);
-  assert.equal(help.stderr, "");
-  assert.match(help.stdout, /^Usage\n  fabric share DIR .*\[--ttl DURATION\]\n$/);
+test("each subcommand's help prints only its own usage and notes", () => {
+  for (const [args, notes] of [
+    [["run", "--help"], [/^local prefers a native VM/m, /^Run reports go to stderr/m]],
+    [["run", "--preset", "fleet", "-h"], [/^fleet picks a ready enrolled provider/m]],
+    [["batch", "--help"], [/^Batch files accept/m, /--json emits job records/]],
+    [["doctor", "-h"], []],
+    [["open", "-h"], [/^fabric open serves/m, /--no-browser/]],
+    [["share", "--help"], [/^fabric share exports DIR/m, /^--mode is rw/m]],
+    [["unshare", "--help"], [/or fabric unshare\.$/m]],
+    [["shell", "--help"], []],
+    [["bench"], [/^fabric bench exits 0/m]],
+    [["bench", "--help"], [/^fabric bench fleet compares/m]],
+    [["bench", "mount", "--help"], [/fabric bench mount --across compares/]],
+    ...["up", "invite", "join", "ls", "approve", "revoke"].map(command => [[command, "--help"], []] as const),
+  ] as const) {
+    const command = args[0];
+    const result = call(...args);
+    assert.equal(result.status, 0, args.join(" "));
+    assert.equal(result.stderr, "");
+    const synopsis = result.stdout.split("\n").filter(line => line.startsWith("  fabric "));
+    assert.ok(synopsis.length, `${args.join(" ")} printed no usage line`);
+    for (const line of synopsis) assert.ok(line === `  fabric ${command}` || line.startsWith(`  fabric ${command} `), `${args.join(" ")}: ${line}`);
+    for (const note of notes) assert.match(result.stdout, note, args.join(" "));
+    if (command !== "run") assert.doesNotMatch(result.stdout, /local prefers|Run reports/, args.join(" "));
+    if (command !== "share" && command !== "unshare") assert.doesNotMatch(result.stdout, /--allow/, args.join(" "));
+  }
 });
 
 test("bench help and invalid-mode usage cover all benchmark modes and flags", () => {
@@ -147,7 +170,7 @@ const localModule = new URL("../src/local.ts", import.meta.url).href;
 const guestFixture = `
   export const checkNative = () => {};
   export const prepareWasm = () => {};
-  export const fleetNative = () => {};
+  export const nativeGuest = () => {};
   export function localNative([, output], _signal, stdout) {
     stdout(Buffer.from(output));
     return { exitCode: 7 };

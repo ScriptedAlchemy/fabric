@@ -12,7 +12,7 @@ import { MembershipError } from "./membership-store.ts";
 import { captureOutput, parseJobId, parseJobJson, parseMountGrant, parseProviderId, parseReceipt } from "@fabric/contract";
 import type { Mount, MountGrant } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
-import type { GuestJob, GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, NativeVmBackend, ProcessJob, ProviderId } from "@fabric/contract";
+import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
 import { checkHostCount } from "@fabric/guest/job-options";
 import { field, isRecord, parseLegacyJson } from "./wire.ts";
 
@@ -27,6 +27,8 @@ export interface ComputeJob {
   env: Record<string, string> | string[] | undefined;
   cwd: string | undefined;
   user: string | number | undefined;
+  /** A guest job pinned to one backend. Without it the provider rule chooses. */
+  backend?: "native-vm" | "wasm";
   mounts?: readonly { at: string; mode: "ro" | "rw"; grant: MountGrant }[];
 }
 
@@ -42,7 +44,10 @@ export interface LegacyOutcome {
   args?: readonly string[];
   stdout?: string;
   stderr?: string;
-  signal?: NodeJS.Signals | number | null;
+  signal?: string | number | null;
+  /** The guest backend that ran the job, and why the provider rule fell back from native-vm. */
+  backend?: GuestReceipt["backend"];
+  fallback?: GuestReceipt["fallback"];
   placement?: { decision?: PlacementDecision; mode: string; guest?: {
     onlineCpus?: number | undefined;
     online?: string | undefined;
@@ -128,11 +133,8 @@ export type ComputeServerOptions = ComputeAccess & {
   host?: { name?: string; platform?: string; cores?: number; kernel?: { digest: string | null; cpuLimit: number | undefined }; hardwareModel?: string | undefined };
   origin?: string | undefined;
   workspaceStream?: WorkspaceStream;
-  guestBackend?: GuestReceipt["backend"];
-  nativeGuest?: {
-    backend: NativeVmBackend;
-    run(job: GuestJob & { cpus: number; memoryMiB: number }, context: ComputeContext): Promise<LegacyOutcome & { backend: NativeVmBackend }>;
-  };
+  /** Guest backends this provider advertises. A job's result names the one that ran it; Wasm is the default. */
+  guestBackends?: readonly GuestReceipt["backend"][];
   files?: { route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean> };
 }
 
@@ -245,8 +247,20 @@ export function validateJob(body: unknown, limits: Pick<ProviderLimits, "maxMemo
 
 const failure = (status: number, name: string, message: string) => new RequestError(status, { name, message });
 
+/** The reference native image does not boot below this. */
+const nativeVmMinimumMiB = 128;
+
+/** Why a guest job needs the Wasm guest even where native-vm is ready, or undefined. Decided before the job starts. */
+export function nativeVmUnsupported(job: { readonly mounts?: readonly unknown[] | undefined; readonly memoryMiB?: number | undefined }) {
+  if (job.mounts?.length) return "A native-vm guest cannot mount a Fabric export yet";
+  if (job.memoryMiB !== undefined && job.memoryMiB < nativeVmMinimumMiB) {
+    return `A native-vm guest needs at least ${nativeVmMinimumMiB} MiB and this job asked for ${job.memoryMiB} MiB`;
+  }
+  return undefined;
+}
+
 export function createComputeServer({ token, membership, startJob, capabilities, limits, allowOrigins = [], tls, log = () => {},
-  host = {}, origin, workspaceStream, guestBackend, nativeGuest, files }: ComputeServerOptions) {
+  host = {}, origin, workspaceStream, guestBackends, files }: ComputeServerOptions) {
   if (membership ? !tls || token !== undefined : typeof token !== "string" || token.length < 16) {
     throw new TypeError("An enrolled provider needs TLS. A legacy provider needs a bearer token of at least 16 characters");
   }
@@ -259,6 +273,7 @@ export function createComputeServer({ token, membership, startJob, capabilities,
         url.pathname !== "/" || url.search || url.hash) throw new TypeError("Expected an HTTP(S) provider origin");
     origin = url.origin;
   }
+  const guestBackend = guestBackends?.find(backend => backend.kind === "wasm") ?? guestBackends?.[0];
   const active = new Map<string, { cpus: number; controller: AbortController; member?: ProviderId; cancelProof?: Buffer; scope: JobScope }>();
   const config = { maxCpus: 4, maxMemoryMiB: 2048, concurrency: 1, maxSeconds: 3600, ...limits };
   const hostName = host.name ?? config.hostName ?? "this host";
@@ -320,8 +335,8 @@ export function createComputeServer({ token, membership, startJob, capabilities,
       ? { id: typedId.value, provider: identity.value } : undefined;
     const workspace = target && typedPath?.[1] === "jobs" && workspaceStream
       ? { ...target, prepare: workspaceStream.prepare } : undefined;
-    const guest = target && typedPath?.[1] === "guest-jobs" && membership && guestBackend
-      ? { ...target, backend: guestBackend } : undefined;
+    const guest = target && typedPath?.[1] === "guest-jobs" && membership && guestBackends && guestBackend
+      ? { ...target, backends: guestBackends, backend: guestBackend } : undefined;
     const cancellationId = workspace?.id ?? guest?.id ?? /^\/v1\/runs\/([\da-f-]{36})$/i.exec(pathname)?.[1];
     const scope: JobScope = workspace ? "workspace-commands" : "guest-jobs";
     if (request.method === "DELETE" && cancellationId) {
@@ -375,29 +390,28 @@ export function createComputeServer({ token, membership, startJob, capabilities,
         if (job.where.kind === "here" || (job.where.kind === "provider" && job.where.id !== guest.provider)) {
           throw bad("Guest placement does not match the receiving provider");
         }
-        const mounted = Boolean(job.mounts?.length);
-        const backend = !mounted && job.backend !== "wasm" ? nativeGuest?.backend ?? guest.backend : guest.backend;
-        if (mounted && (job.backend === "native-vm" || backend.kind !== "wasm")) throw bad("Fabric exports require Wasm");
-        if (job.backend && job.backend !== backend.kind) throw bad(`This provider does not offer ${job.backend} for this job`);
+        if (job.backend && !guest.backends.some(backend => backend.kind === job.backend)) {
+          throw bad(`This provider has no ${job.backend} backend`);
+        }
+        const nativeLimit = job.backend === "native-vm" ? nativeVmUnsupported(job) : undefined;
+        if (nativeLimit) throw bad(`${nativeLimit}. Use the wasm backend`);
         const grants = request.headers["x-fabric-mount-grants"];
         const requestJob = validateJob({ command: job.command, args: job.args, cpus: job.cpus, memoryMiB: job.memoryMiB,
           env: job.env, input: job.input, cwd: job.cwd, user: job.user }, { ...config, maxCpus: usableCores });
         const mounts = job.mounts?.length ? grantedMounts(requestHeader(grants), job.mounts, guest.id) : undefined;
         return async (cpus, context, send) => {
           send({ type: "accepted", job: guest.id, provider: guest.provider });
-          const runContext = { ...context, onEvent: (event: LegacyEvent) => {
-            if (event.type === "booted") send({ type: "booted", backend });
-          } };
-          const native = backend === nativeGuest?.backend
-            ? await nativeGuest.run({ ...job, cpus, memoryMiB: requestJob.memoryMiB }, runContext) : undefined;
-          const result = native ?? await startJob({ ...requestJob, cpus, ...(mounts && { mounts }) }, runContext);
+          const result = await startJob({ ...requestJob, cpus, ...(job.backend && { backend: job.backend }), ...(mounts && { mounts }) },
+            { ...context, onEvent: event => {
+              if (event.type !== "booted") return;
+              send({ type: "booted", backend: guest.backends.find(backend => backend.kind === event.backend) ?? guest.backend });
+            } });
           const observed = result.placement?.guest;
           const receipt = parseReceipt({ kind: "guest", job: guest.id, provider: { id: guest.provider, name: hostName },
-            backend: native?.backend ?? backend, placement: { onlineCpus: observed?.onlineCpus, cpuList: observed?.online,
+            backend: result.backend ?? guest.backend, ...(result.fallback && { fallback: result.fallback }), placement: { onlineCpus: observed?.onlineCpus, cpuList: observed?.online,
               memoryMiB: observed?.linuxMemTotalMiB }, timings: { queuedMs: 0, bootMs: result.timing?.bootMs,
               execMs: result.timing?.execMs, stopMs: result.timing?.stopMs },
-            decided: { provider: job.where.kind === "provider" ? "pinned" : "first-fit", backend: job.backend ? "pinned" : "provider-rule",
-              ...(mounted && { backendReason: "Fabric exports require Wasm" }) } });
+            decided: { provider: job.where.kind === "provider" ? "pinned" : "first-fit", backend: job.backend ? "pinned" : "provider-rule" } });
           if (!receipt.ok) throw Error(`Invalid guest receipt at ${receipt.error.path}. ${receipt.error.message}`);
           const output = captureOutput();
           output.append("stdout", result.stdout ?? "");

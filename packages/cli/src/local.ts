@@ -5,8 +5,6 @@ import { sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { loadNodeRemote } from "@fabric/client/node";
-import { parseSha256 } from "@fabric/contract";
-import type { GuestJob } from "@fabric/contract";
 import { probeNativeJob, runNativeJob } from "@fabric/guest";
 import { guestProbe, kernelCpuLimit, parseGuestProbe } from "@fabric/guest/kernel-info";
 import { installed, nativeImageDir as imageDir, nodeBuildDir } from "./build-dir.ts";
@@ -16,10 +14,6 @@ const resources = { cpus: availableParallelism(), memoryMiB: 2048 };
 const nativeOptions = { assetBase, imageDir };
 const [shell, [, probeScript]] = guestProbe;
 const execCommand = 'exec -- "$@"';
-const nativeCommand = `{ ${probeScript}
-printf '\\000'
-} >&2
-${execCommand}`;
 
 export type Command = readonly [file: string, ...args: string[]];
 type WriteOutput = (bytes: Uint8Array) => void;
@@ -87,18 +81,24 @@ export async function localWasm(command: Command, signal: AbortSignal, stdout: W
   };
 }
 
-export async function localNative(command: Command, signal: AbortSignal, stdout: WriteOutput, stderr: WriteOutput) {
+type NativeGuestOptions = Omit<NonNullable<Parameters<typeof runNativeJob>[2]>, "assetBase" | "imageDir" | "mounts" | "hosts">;
+
+/**
+ * Run one command in a native VM after the guest reports what it observed. The probe's
+ * stderr is stripped from both the streamed and the collected output.
+ */
+export async function nativeGuest(command: Command, { onStderr, ...options }: NativeGuestOptions & { signal: AbortSignal }) {
   const probeChunks: Buffer[] = [];
   let observed: ReturnType<typeof parseGuestProbe> | undefined;
-  const result = await runNativeJob(shell, ["-ec", nativeCommand, "fabric", ...command], {
+  const result = await runNativeJob(shell, ["-ec", `{ ${probeScript}
+printf '\\000'
+} >&2
+${execCommand}`, "fabric", ...command], {
     ...nativeOptions,
-    ...resources,
-    signal,
-    maxOutputBytes: 0,
-    onStdout: stdout,
+    ...options,
     onStderr(bytes) {
       if (observed !== undefined) {
-        stderr(bytes);
+        onStderr?.(bytes);
         return;
       }
       const delimiter = bytes.indexOf(0);
@@ -108,40 +108,23 @@ export async function localNative(command: Command, signal: AbortSignal, stdout:
       }
       probeChunks.push(bytes.subarray(0, delimiter));
       observed = parseGuestProbe(Buffer.concat(probeChunks).toString("utf8"));
-      stderr(bytes.subarray(delimiter + 1));
+      onStderr?.(bytes.subarray(delimiter + 1));
     },
   });
   if (observed === undefined) throw new Error("The native guest did not report its CPU and memory.");
   const { bootMs, execMs, stopMs } = result.timing;
   return {
     exitCode: result.exitCode,
+    signal: result.signal,
     signalNumber: result.signalNumber,
+    stdout: result.stdout,
+    stderr: result.stderr.subarray(result.stderr.indexOf(0) + 1),
     backend: { kind: result.backend, cost: "native", hypervisor: result.hypervisor, nativeLinuxImage: result.imageDigest },
     timings: { queuedMs: 0, bootMs, execMs, stopMs },
     observed,
-  };
+  } as const;
 }
 
-export async function fleetNative(job: GuestJob & { cpus: number; memoryMiB: number }, signal: AbortSignal,
-  timeoutMs: number, booted: () => void) {
-  const { command, args = [], cpus, memoryMiB, input, env, cwd, user } = job;
-  const environment = Object.fromEntries(Object.entries(env ?? {}).filter((entry): entry is [string, string] => entry[1] !== undefined));
-  const result = await runNativeJob(shell, ["-ec", nativeCommand, "fabric", command, ...args], {
-    ...nativeOptions, cpus, memoryMiB, signal, timeoutMs,
-    ...(input !== undefined && { input: typeof input === "object" ? Buffer.from(input.base64, "base64") : input }),
-    env: environment, ...(cwd !== undefined && { cwd }), ...(user !== undefined && { user }),
-    onEvent(event) { if (event.type === "booted") booted(); },
-  });
-  const delimiter = result.stderr.indexOf(0);
-  if (delimiter < 0) throw new Error("The native guest did not report its CPU and memory.");
-  const image = parseSha256(result.imageDigest);
-  if (!image.ok) throw new Error(image.error.message);
-  const { bootMs, execMs, stopMs } = result.timing;
-  return {
-    exitCode: result.exitCode, signal: result.signalNumber ?? null,
-    stdout: result.stdout.toString(), stderr: result.stderr.subarray(delimiter + 1).toString(),
-    backend: { kind: result.backend, cost: "native" as const, hypervisor: result.hypervisor, nativeLinuxImage: image.value },
-    placement: { mode: "local", guest: parseGuestProbe(result.stderr.subarray(0, delimiter).toString()) },
-    timing: { bootMs, execMs, stopMs },
-  };
+export function localNative(command: Command, signal: AbortSignal, stdout: WriteOutput, stderr: WriteOutput) {
+  return nativeGuest(command, { ...resources, signal, maxOutputBytes: 0, onStdout: stdout, onStderr: stderr });
 }

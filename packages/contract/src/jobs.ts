@@ -397,7 +397,7 @@ function parseReceiptCommon(record: Record<string, unknown>, path: string) {
   const decidedPath = child(path, "decided");
   const decidedRecord = recordAt(decidedField.value, decidedPath);
   if (!decidedRecord.ok) return decidedRecord;
-  const unexpectedDecisions = onlyFields(decidedRecord.value, ["provider", "backend", "backendReason"], decidedPath);
+  const unexpectedDecisions = onlyFields(decidedRecord.value, ["provider", "backend"], decidedPath);
   if (unexpectedDecisions) return unexpectedDecisions;
   const providerDecisionField = fieldAt(decidedRecord.value, "provider", decidedPath);
   if (!providerDecisionField.ok) return providerDecisionField;
@@ -415,9 +415,6 @@ function parseReceiptCommon(record: Record<string, unknown>, path: string) {
     child(decidedPath, "backend"),
   );
   if (!backendDecision.ok) return backendDecision;
-  const backendReason = Object.hasOwn(decidedRecord.value, "backendReason")
-    ? stringAt(decidedRecord.value.backendReason, child(decidedPath, "backendReason"), true) : undefined;
-  if (backendReason && !backendReason.ok) return backendReason;
 
   return ok({
     job: job.value,
@@ -428,8 +425,7 @@ function parseReceiptCommon(record: Record<string, unknown>, path: string) {
       execMs: timingValues.execMs!,
       stopMs: timingValues.stopMs!,
     },
-    decided: { provider: providerDecision.value, backend: backendDecision.value,
-      ...(backendReason && { backendReason: backendReason.value }) },
+    decided: { provider: providerDecision.value, backend: backendDecision.value },
   });
 }
 
@@ -449,7 +445,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
   const commonFields = ["kind", "job", "provider", "backend", "timings", "decided"] as const;
   const unexpected = onlyFields(
     record.value,
-    kind.value === "guest" ? [...commonFields, "placement"] : [...commonFields, "cwd"],
+    kind.value === "guest" ? [...commonFields, "placement", "fallback"] : [...commonFields, "cwd"],
     path,
   );
   if (unexpected) return unexpected;
@@ -483,11 +479,30 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
     if (!memoryField.ok) return memoryField;
     const memoryMiB = numberAt(memoryField.value, child(placementPath, "memoryMiB"), { integer: true, minimum: 1 });
     if (!memoryMiB.ok) return memoryMiB;
+    let fallback: GuestReceipt["fallback"];
+    if (Object.hasOwn(record.value, "fallback")) {
+      const fallbackPath = child(path, "fallback");
+      if (backend.value.kind !== "wasm") return fail(fallbackPath, "invalid-value", "Only a Wasm guest receipt records a native-vm fallback.");
+      const fallbackRecord = recordAt(record.value.fallback, fallbackPath);
+      if (!fallbackRecord.ok) return fallbackRecord;
+      const unexpectedFallback = onlyFields(fallbackRecord.value, ["from", "why"], fallbackPath);
+      if (unexpectedFallback) return unexpectedFallback;
+      const fromField = fieldAt(fallbackRecord.value, "from", fallbackPath);
+      if (!fromField.ok) return fromField;
+      const from = literalAt(fromField.value, ["native-vm"] as const, child(fallbackPath, "from"));
+      if (!from.ok) return from;
+      const whyField = fieldAt(fallbackRecord.value, "why", fallbackPath);
+      if (!whyField.ok) return whyField;
+      const why = stringAt(whyField.value, child(fallbackPath, "why"), true);
+      if (!why.ok) return why;
+      fallback = { from: from.value, why: why.value };
+    }
     const receipt: GuestReceipt = {
       ...common.value,
       kind: "guest",
       backend: backend.value,
       placement: { onlineCpus: onlineCpus.value, cpuList: cpuList.value, memoryMiB: memoryMiB.value },
+      ...(fallback && { fallback }),
     };
     return ok(receipt);
   }

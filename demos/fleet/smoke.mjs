@@ -3,10 +3,13 @@ import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseJobOutcome } from "@fabric/contract";
+import { checkNative } from "../../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../../packages/cli/src/loopback-fleet.ts";
 import { enrolledPool } from "../../packages/cli/src/membership.ts";
 
 const signal = AbortSignal.timeout(60_000);
+// Every loopback provider shares this host, so each applies the same native-vm rule.
+const backend = (await checkNative()).available ? "native-vm" : "wasm";
 await using fabric = await startLoopbackFleet(signal);
 await fabric.join("fleet-2");
 const pool = await enrolledPool(fabric.home);
@@ -18,7 +21,7 @@ const jobCount = 8;
 const jobs = join(fabric.directory, "jobs.jsonl");
 await writeFile(jobs, Array.from({ length: jobCount }, (_, i) => JSON.stringify({
   command: "/bin/sh", args: ["-ec", "sleep 2; sum=$(printf '%s\\n' \"$1\" | sha256sum); printf '%s\\n' \"${sum%% *}\"", "fleet", `job-${i + 1}`],
-  cpus: 1 + i % 2, memoryMiB: 256, backend: "wasm",
+  cpus: 1 + i % 2, memoryMiB: 256,
 })).join("\n") + "\n");
 const batch = fabric.run(["batch", jobs, "--deadline", "30s", "--json"]);
 async function waitForBothProviders() {
@@ -47,7 +50,8 @@ for (const [index, row] of rows.entries()) {
   const outcome = parsed.value;
   assert.equal(outcome.status, "done");
   assert.equal(outcome.exitCode, 0);
-  assert.equal(outcome.receipt.backend.kind, "wasm");
+  assert.equal(outcome.receipt.backend.kind, backend);
+  if (backend === "wasm") assert.equal(outcome.receipt.fallback?.from, "native-vm");
   assert.equal(outcome.receipt.provider.id, row.provider.id);
   const expected = createHash("sha256").update(`job-${index + 1}\n`).digest("hex");
   assert.equal(outcome.stdout, expected + "\n");

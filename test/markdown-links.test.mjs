@@ -50,9 +50,20 @@ function parseDocument(source) {
   return { links: new Set(links), anchors };
 }
 
+test("heading anchors follow GitHub: punctuation other than - and _ dropped, inline code and link text kept", () => {
+  const anchors = source => [...parseDocument(source).anchors];
+  assert.deepEqual(anchors("# Spread jobs across machines"), ["spread-jobs-across-machines"]);
+  assert.deepEqual(anchors("# `fabric run --preset fleet`"), ["fabric-run---preset-fleet"]);
+  assert.deepEqual(anchors("# Enrollment, restarts & routed networks"), ["enrollment-restarts--routed-networks"]);
+  assert.deepEqual(anchors("# snake_case and [a link](x.md)"), ["snake_case-and-a-link"]);
+  assert.deepEqual(anchors("# Notes\n\n# Notes"), ["notes", "notes-1"]);
+});
+
 test("relative links and anchors resolve in tracked Markdown", () => {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
-  const files = new Set(execFileSync("git", ["ls-files", "-z"], { cwd: root, env, encoding: "utf8" }).split("\0").filter(Boolean));
+  // Tracked files and new unignored ones, so a link added in an uncommitted file is checked too.
+  const files = new Set(execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { cwd: root, env, encoding: "utf8" })
+    .split("\0").filter(file => file && existsSync(fileUrl(file))));
   const directories = new Set(["."]);
   const routes = new Map();
   for (const file of files) {

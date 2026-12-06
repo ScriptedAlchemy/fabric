@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { open } from "node:fs/promises";
 import { createServer } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 
@@ -15,9 +16,11 @@ const contentTypes: Record<string, string> = {
 interface ServeOptions {
   port?: number;
   onAsset?: (pathname: string) => void;
+  /** Answers requests under /api/. Without it they get 404. */
+  api?: (request: IncomingMessage, response: ServerResponse) => Promise<void>;
 }
 
-export async function serve(directory: string, { port = 0, onAsset = () => {} }: ServeOptions = {}) {
+export async function serve(directory: string, { port = 0, onAsset = () => {}, api }: ServeOptions = {}) {
   const root = resolve(directory);
   const server = createServer(async (request, response) => {
     let pathname: string;
@@ -25,6 +28,11 @@ export async function serve(directory: string, { port = 0, onAsset = () => {} }:
       pathname = new URL(String(request.url), "http://localhost").pathname;
     } catch {
       response.writeHead(400).end();
+      return;
+    }
+    if (pathname.startsWith("/api/")) {
+      if (api) await api(request, response);
+      else response.writeHead(404).end();
       return;
     }
     if (pathname === "/favicon.ico") {

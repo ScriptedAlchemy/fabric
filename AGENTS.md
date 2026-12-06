@@ -13,6 +13,8 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | The client and guest have no runtime dependency on each other or the provider. The provider may import the guest. Federation exposes, scripts, demos, and tests can compose packages. | `test/package-direction.test.mjs`. |
 | Every package export runs from source, so a fresh clone can run `npm test` before building. | `test/package-exports.test.mjs`. |
 | A packed package runs from `node_modules` as JavaScript: no tarball ships `.ts` that Node would have to strip, and the packed `fabric` bin passes `doctor`. | `test/packed-cli.test.mjs` packs with `scripts/pack.mjs` after a build. |
+| Every command in README.md's "Ways to drive it" section runs as written. | `test/readme.test.mjs` replays its `sh` blocks on two loopback providers in an empty directory and checks the output lines the README quotes. It skips when the checkout is not built. |
+| Relative links and anchors resolve in tracked and new unignored Markdown, with historical result files excluded from the scan. | `test/markdown-links.test.mjs`. Link a removed file at a pinned commit. |
 | Removed public names stay out of code and docs. Historical benchmark sections and specific guards are allowed. | `test/removed-names.test.mjs` checks the inventory in `test/removed-names.json`. |
 | Shared wire types come from `@fabric/contract`; a shape the contract does not define lives in the module that owns it, not in a stand-in file. | `test/package-direction.test.mjs`. |
 | Contract wire values are parsed, not cast. | packages/contract/test/boundary-call-sites.test.ts checks the contract package and its consumers. |
@@ -20,11 +22,12 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | Fleet scheduling may retry a confirmed admission refusal. It never replays a guest job after an unconfirmed submission or a lost accepted run. | `test/membership.test.mjs` exercises moving membership, refusal, disconnects before and after acceptance, and the queue deadline over pinned TLS. |
 | Batch file validation finishes before dispatch. Exit zero requires every queued job to finish successfully, and results retain input order. | `test/membership.test.mjs` exercises the installed `fabric batch` command. |
 | A fleet benchmark proves each job's expected digest and identifies physical hosts independently of provider names or keys. | `packages/bench/test/harness.test.ts` checks the `one` and `all` workload, per-job placement and digest failures, and schema-2 network labeling. |
-| A joined provider admits workspace commands only for locally approved TLS identities backed by current membership. | `test/membership.test.mjs` exercises submission, cancellation and identity matching. |
+| A joined provider admits workspace commands only from its own TLS identity and from locally approved TLS identities, each backed by current membership. `fabric approve` with a provider's own ID succeeds without a change. | `test/membership.test.mjs` exercises submission, cancellation, identity matching, self-admission and self-approval. |
 | An admitted job can be cancelled by its submitting credential during a seed outage. New admissions still fail closed. | `test/membership.test.mjs` stops the seed during guest and workspace jobs. |
+| An exporting provider always receives grants for its own export. Fleet placement sends a mount job only to a provider that receives grants for every export it mounts, and refuses it before submission when none, or not its pinned provider, does. | `test/share-mount.test.mjs` places unpinned and pinned jobs under `--allow OTHER`, through the pool, `fabric batch` and `fabric run --preset fleet`. |
+| A provider runs an unpinned guest job in its native VM when its own probe passes and the job needs nothing only Wasm does. Otherwise the Wasm receipt says why it fell back. A pinned backend never falls back. | `test/fleet-native.test.mjs` runs loopback providers with and without a usable native image, a mount, a small job, a pinned job and a cancellation. |
+| The `fabric open` API listens on loopback and refuses a request without the session token from the printed URL or with another `Origin`. | `packages/cli/test/open.test.ts`; `demos/browser/smoke.mjs` drives the page against two loopback providers. |
 | `fabric run` resolves the provider identity before starting a guest. | `packages/cli/test/cli.test.ts` puts the state directory at an unwritable path for both presets. |
-| Relative links and anchors resolve in tracked Markdown, with historical result files excluded from the scan. | `test/markdown-links.test.mjs`. |
-| The README enrollment, batch, workspace shell and sharing examples run with two providers over loopback. | `test/readme-loopback.test.mjs` runs the documented commands from a built checkout. |
 
 Judgment calls, which nothing enforces:
 

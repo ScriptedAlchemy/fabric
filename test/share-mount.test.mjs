@@ -35,7 +35,7 @@ async function posted(fetch, url, token, key) {
   return { status: response.status, body: await response.json() };
 }
 
-test("fleet places mounts on an eligible provider and explains when none has room", async t => {
+test("a fleet job on another provider mounts with a grant bound to that provider, and placement skips providers without a grant", async t => {
   const dir = await mkdtemp(join(tmpdir(), "fabric-mount-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const root = join(dir, "fixtures");
@@ -53,8 +53,8 @@ test("fleet places mounts on an eligible provider and explains when none has roo
   });
   const runs = [];
 
-  async function peer(name, startGuest) {
-    let freeSlots = 1;
+  async function peer(name, startGuest, slots = 1) {
+    let freeSlots = slots;
     const key = await providerIdentity(join(dir, name));
     let address;
     let client;
@@ -69,12 +69,12 @@ test("fleet places mounts on an eligible provider and explains when none has roo
         schema: 1, id: key.id, name, platform: process.platform, workspaces: ["work"],
         release: { name: `fabric_${hash}`, publisher: key.id, version: "0.0.0", artifactManifest: hash },
         contracts: { "fabric.run": [1] }, backends: [guestBackend], unavailable: [],
-        limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 128, maxSeconds: 10 },
+        limits: { cores: 1, capacitySlots: slots, maxGuestMemoryMiB: 128, maxSeconds: 10 },
       }),
-      offer: () => ({ provider: key.id, freeCores: 1, freeSlots, freeMemoryMiB: 128, at: Date.now() }),
+      offer: () => ({ provider: key.id, freeCores: slots, freeSlots, freeMemoryMiB: 128 * slots, at: Date.now() }),
     });
     const server = await createWorkspaceServer({
-      membership, providerId: key.id, name, workspaces: { work: dir }, cpus: 1, guestBackend,
+      membership, providerId: key.id, name, workspaces: { work: dir }, cpus: slots, guestBackends: [guestBackend],
       tls: { cert: key.cert, key: key.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
       startGuest,
     });
@@ -97,10 +97,11 @@ test("fleet places mounts on an eligible provider and explains when none has roo
       contracts: { "fabric.run": [1] }, backends: [guestBackend], unavailable: [],
       limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 128, maxSeconds: 10 },
     }),
-    offer: () => ({ provider: seedKey.id, freeCores: 1, freeSlots: 1, freeMemoryMiB: 128, at: Date.now() }),
+    // The exporter has a grant but no room, so the jobs below run on the runner.
+    offer: () => ({ provider: seedKey.id, freeCores: 1, freeSlots: 0, freeMemoryMiB: 128, at: Date.now() }),
   });
   const seed = await createWorkspaceServer({
-    membership: seedMembership, files, providerId: seedKey.id, name: "seed", workspaces: { work: dir }, cpus: 1, guestBackend,
+    membership: seedMembership, files, providerId: seedKey.id, name: "seed", workspaces: { work: dir }, cpus: 1, guestBackends: [guestBackend],
     tls: { cert: seedKey.cert, key: seedKey.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
     startGuest: () => { throw new Error("The export host was not asked to run this job"); },
   });
@@ -128,31 +129,49 @@ test("fleet places mounts on an eligible provider and explains when none has roo
     return { exitCode: 0, stdout: "hello\n", stderr: "", placement: { mode: "local", guest: { onlineCpus: 1, online: "0", linuxMemTotalMiB: 48 } },
       timing: { bootMs: 1, execMs: 2, stopMs: 3 } };
   });
-  const outsider = await peer("outsider", () => { throw new Error("A refused grant must not start the guest"); });
+  // The outsider has the most room, so only the grant keeps an unpinned job off it.
+  const outsider = await peer("outsider", () => { throw new Error("A refused grant must not start the guest"); }, 8);
   await files.publish({ name: "fixtures", directory: root, mode: "ro", allow: [runner.key.id], ttlMs: 60_000 });
 
   const reader = membershipClient({ fabricName: "files", seed: seedAddress, access: authority.self }, direct);
   const pool = new EnrolledProviderPool(new ProviderRegistry({ client: reader, selfId: seedKey.id }), reader, seedKey);
   const mounted = { isolation: "guest", command: "cat", args: ["/work/hello"], memoryMiB: 64, mounts: [{ export: "fixtures", at: "/work", mode: "ro" }] };
-  const [served] = await pool.schedule([{ ...mounted, where: { kind: "any" } }], { deadlineMs: 5_000 });
+  const [served, refused, placed] = await pool.schedule([
+    { ...mounted, where: { kind: "provider", id: runner.address.id } },
+    { ...mounted, where: { kind: "provider", id: outsider.address.id } },
+    { ...mounted, where: { kind: "any" } },
+  ], { deadlineMs: 10_000 });
   assert.equal(served.outcome.status, "done", JSON.stringify(served));
   assert.equal(served.outcome.stdout, "hello\n");
   assert.equal(served.provider.id, runner.address.id);
-  assert.deepEqual(runs, ["cat"]);
+  assert.equal(placed.outcome.status, "done", JSON.stringify(placed));
+  assert.equal(placed.provider.id, runner.address.id);
+  assert.deepEqual(runs, ["cat", "cat"]);
+  assert.equal(refused.outcome.status, "refused");
+  assert.equal(refused.provider, undefined);
+  assert.equal(refused.outcome.reason.kind, "mount-denied");
+  assert.equal(refused.outcome.reason.export, "fixtures");
+  assert.match(refused.outcome.reason.why, /^outsider may not mount fixtures\. fixtures may be mounted by seed, runner\.$/);
+
+  const [nowhere] = await pool.schedule([{ ...mounted, where: { kind: "any" } }], { deadlineMs: 10_000, providers: new Set([outsider.address.id]) });
+  assert.equal(nowhere.outcome.status, "refused", JSON.stringify(nowhere));
+  assert.equal(nowhere.provider, undefined);
+  assert.equal(nowhere.outcome.reason.kind, "mount-denied");
+  assert.match(nowhere.outcome.reason.why, /^No ready provider may mount fixtures\. fixtures may be mounted by seed, runner\.$/);
+  assert.deepEqual(runs, ["cat", "cat"]);
+
+  // With every provider that may mount full, the job waits and the queue deadline says why each provider did not take it.
   runner.occupy();
-  const [queued, pinned] = await pool.schedule([
-    { ...mounted, where: { kind: "any" } },
-    { ...mounted, where: { kind: "provider", id: outsider.address.id } },
-  ], { deadlineMs: 750 });
+  const [queued] = await pool.schedule([{ ...mounted, where: { kind: "any" } }], { deadlineMs: 750 });
   assert.equal(queued.outcome.status, "queued", JSON.stringify(queued));
-  assert.match(queued.outcome.reason.find(item => item.name === "seed").why, /fixtures.*wrong recipient/);
-  assert.match(queued.outcome.reason.find(item => item.name === "runner").why, /0 free slots/);
-  assert.equal(pinned.outcome.status, "queued", JSON.stringify(pinned));
-  assert.match(pinned.outcome.reason.find(item => item.name === "outsider").why, /fixtures.*wrong recipient/);
-  assert.deepEqual(runs, ["cat"]);
+  const why = name => queued.outcome.reason.find(item => item.name === name).why;
+  assert.match(why("outsider"), /May not mount the job's exports/);
+  assert.match(why("runner"), /0 free slots/);
+  assert.match(why("seed"), /0 free slots/);
+  assert.deepEqual(runs, ["cat", "cat"]);
 });
 
-test("installed fabric selects the provider's available backend and mounts only on eligible Wasm guests", { timeout: 90_000, skip: built ? false : "needs a built checkout: run npm run build" }, async t => {
+test("installed fabric share under --allow OTHER serves the exporter too, in a batch and in fabric run --preset fleet", { timeout: 90_000, skip: built ? false : "needs a built checkout: run npm run build" }, async t => {
   const stage = await mkdtemp(join(tmpdir(), "fabric-share-cli-"));
   const shared = join(stage, "shared");
   const work = join(stage, "work");
@@ -170,15 +189,16 @@ test("installed fabric selects the provider's available backend and mounts only 
   });
   const otherWork = join(stage, "other");
   await mkdir(otherWork);
-  await membership.up("a", { work });
+  const exporter = await membership.up("a", { work });
   const other = await membership.join("a", "b", { work: otherWork });
+  const receipt = text => JSON.parse(text.match(/^fabric: receipt (.+)$/m)[1]);
   const native = await checkNative();
   const guest = await membership.call("a", "run", "--preset", "fleet", "--", "uname", "-s");
   assert.equal(guest.stdout, "Linux\n");
-  const receipt = line => JSON.parse(line.match(/^fabric: receipt (.+)$/m)[1]);
   const fleetReceipt = receipt(guest.stderr);
   assert.equal(fleetReceipt.backend.kind, native.available ? "native-vm" : "wasm", guest.stderr);
   if (native.available) assert.equal(fleetReceipt.backend.nativeLinuxImage, native.imageDigest);
+  else assert.equal(fleetReceipt.fallback.why, native.reason, guest.stderr);
   t.diagnostic(guest.stderr.trim());
 
   const child = spawn(process.execPath, [bin, "share", shared, "--as", "fixtures", "--allow", other, "--mode", "rw", "--ttl", "10m"], {
@@ -198,25 +218,32 @@ test("installed fabric selects the provider's available backend and mounts only 
     child.once("exit", code => reject(new Error(`fabric share exited ${code}. ${output}`)));
   });
   await ready;
-  const mountedRun = await membership.call("a", "run", "--preset", "fleet", "--mount", "fixtures:/work:ro", "--", "sha256sum", "/work/hello");
-  assert.match(mountedRun.stdout, /^2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\s+\/work\/hello$/m);
-  assert.equal(receipt(mountedRun.stderr).provider.id, other);
-  assert.equal(receipt(mountedRun.stderr).backend.kind, "wasm");
-  assert.match(receipt(mountedRun.stderr).decided.backendReason, /exports require Wasm/);
-  t.diagnostic(`fabric run --preset fleet --mount fixtures:/work:ro -- sha256sum /work/hello\n${mountedRun.stdout}${mountedRun.stderr.trim()}`);
+  assert.match(output, new RegExp(`Mount grants are issued to ${exporter}, ${other}\\.`));
+  const digest = /^2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\s+\/work\/hello$/m;
   const jobs = join(stage, "jobs");
-  await writeFile(jobs, `${JSON.stringify({
-    command: "/bin/sh", args: ["-ec", "sha256sum /work/hello && printf guest > /work/from-guest"],
-    memoryMiB: 128,
+  const line = (id, script) => JSON.stringify({
+    command: "/bin/sh", args: ["-ec", script], memoryMiB: 128, where: { kind: "provider", id },
     mounts: [{ export: "fixtures", at: "/work", mode: "rw" }],
-  })}\n`);
+  });
+  await writeFile(jobs, `${line(other, "sha256sum /work/hello && printf guest > /work/from-guest")}\n${line(exporter, "sha256sum /work/hello")}\n`);
   const batch = await membership.call("a", "batch", jobs, "--deadline", "60s", "--json");
-  const job = JSON.parse(batch.stdout.trim().split("\n")[0]);
+  const [job, local] = batch.stdout.trim().split("\n").map(row => JSON.parse(row));
   assert.equal(job.outcome.status, "done", batch.stdout);
   assert.equal(job.outcome.exitCode, 0, job.outcome.stderr);
-  assert.match(job.outcome.stdout, /^2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\s+\/work\/hello$/m);
+  assert.match(job.outcome.stdout, digest);
   assert.equal(job.provider.id, other);
   assert.equal(await readFile(join(shared, "from-guest"), "utf8"), "guest");
+  assert.equal(local.outcome.status, "done", batch.stdout);
+  assert.equal(local.outcome.exitCode, 0, local.outcome.stderr);
+  assert.match(local.outcome.stdout, digest);
+  assert.equal(local.provider.id, exporter);
+
+  const run = await membership.call("a", "run", "--preset", "fleet", "--mount", "fixtures:/work:ro", "--", "sha256sum", "/work/hello");
+  assert.match(run.stdout, digest, run.stderr);
+  const mountedReceipt = receipt(run.stderr);
+  assert.ok([exporter, other].includes(mountedReceipt.provider.id), run.stderr);
+  assert.equal(mountedReceipt.backend.kind, "wasm");
+  assert.deepEqual(mountedReceipt.fallback, { from: "native-vm", why: "A native-vm guest cannot mount a Fabric export yet" });
 });
 
 test("a process job and a workspace shell refuse a mount before any provider runs it", async () => {

@@ -49,7 +49,7 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
       unavailable: [], limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 64, maxSeconds: 10 },
     }),
   });
-  const server = await createWorkspaceServer({ membership, providerId: id, name, workspaces, cpus: 1, guestBackend,
+  const server = await createWorkspaceServer({ membership, providerId: id, name, workspaces, cpus: 1, guestBackends: [guestBackend],
     tls: { cert: key.cert, key: key.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
     async startGuest({ command, args }, { signal, onEvent }) {
       assert.ok(["fixture", "wait", "hold", "/bin/sh"].includes(command));
@@ -154,7 +154,8 @@ test("real job handlers enforce grant scope, audience and ownership and deny rev
   await outcome(await request(seed.address, `/v1/jobs/${seed.address.id}/${randomUUID()}`, workspace, "POST", workspaceJob, beta.key), 403);
   assert.match(await outcome(await request(seed.address, path, workspace, "POST", workspaceJob, gamma.key), 200), /"status":"done","exitCode":0/);
   const peerPath = `/v1/jobs/${gamma.key.id}/${randomUUID()}`;
-  await outcome(await request(gamma.peer.address, peerPath, workspace, "POST", workspaceJob, gamma.key), 403);
+  // gamma admits its own TLS key, but a grant addressed to the seed does not verify at gamma.
+  await outcome(await request(gamma.peer.address, peerPath, workspace, "POST", workspaceJob, gamma.key), 401);
   await outcome(await request(seed.address, "/v1/runs", workspace, "POST", { command: "fixture" }), 401);
   await outcome(await request(seed.address, "/v1/runs", peerGuest, "POST", { command: "fixture" }), 401);
   await outcome(await request(seed.address, "/v1/runs", beta.access.access.credential, "POST", { command: "fixture" }), 401);
@@ -251,6 +252,19 @@ test("joined workspace admission requires local approval and the approved member
     /"status":"done","exitCode":0/);
   assert.equal(await destination.localScopes.setWorkspaceAccess(caller.key.id, false), true);
   await outcome(await request(destination.peer.address, path, token, "POST", workspaceJob, caller.key), 403);
+});
+
+test("a joined provider admits its own workspace commands without a local approval while it is a member", async t => {
+  const { dir, authority, member } = await enrollment(t);
+  const destination = await member("destination", ["guest-jobs"], { work: dir });
+  const token = await destination.client.grant(destination.key.id, "workspace-commands");
+  const path = () => `/v1/jobs/${destination.key.id}/${randomUUID()}`;
+  assert.equal(destination.localScopes.allows(destination.key.id, "workspace-commands"), false);
+  assert.match(await outcome(await request(destination.peer.address, path(), token, "POST", workspaceJob, destination.key), 200),
+    /"status":"done","exitCode":0/);
+  await outcome(await request(destination.peer.address, path(), token, "POST", workspaceJob), 401);
+  assert.equal(await authority.revoke(destination.key.id), true);
+  await outcome(await request(destination.peer.address, path(), token, "POST", workspaceJob, destination.key), 401);
 });
 
 test("registry adds late peers and retains unreachable owners and conflicts", async t => {
@@ -432,28 +446,85 @@ test("fleet queue deadline identifies only unplaced work and includes refusal an
   assert.deepEqual(seed.runs, ["fixture"]);
 });
 
-async function installedCli(t) {
-  const { dir, seed, authority } = await enrollment(t);
+// A stand-in for a running provider's control socket at home/control.sock, and the installed CLI pointed at it.
+async function installedFabric(t, home, origin, access, onRequest = () => {}) {
   const socket = createServer((request, response) => {
-    assert.equal(request.method, "GET");
-    assert.equal(request.url, "/");
-    response.end(JSON.stringify({ origin: seed.address.url, enrollment: { schema: 1, fabricName: "fixture", seed: seed.address, access: authority.self } }));
+    if (request.method === "GET" && request.url === "/") {
+      response.end(JSON.stringify({ origin, enrollment: { schema: 1, fabricName: "fixture", seed: access.seed, access: access.self } }));
+    } else onRequest(request, response);
   });
-  socket.listen(join(dir, "control.sock"));
+  socket.listen(join(home, "control.sock"));
   await once(socket, "listening");
   t.after(() => socket[Symbol.asyncDispose]());
   const fabric = fileURLToPath(new URL("../node_modules/.bin/fabric", import.meta.url));
   const execute = promisify(execFile);
-  const call = (...args) => execute(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: dir } })
+  return (...args) => execute(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home } })
     .then(result => ({ code: 0, ...result }), error => {
       if (typeof error.code !== "number") throw error;
       return { code: error.code, stdout: error.stdout, stderr: error.stderr };
     });
-  return { dir, seed, call };
 }
 
+test("fabric approve treats a provider's own identity as approved, on the seed and on a joined provider", { timeout: 10_000 }, async t => {
+  const { dir, seed, authority, member } = await enrollment(t);
+  const changes = [];
+  const record = (request, response) => {
+    changes.push(`${request.method} ${request.url}`);
+    response.end(JSON.stringify({ changed: true }));
+  };
+  const own = id => `${id} is this provider. It runs its own workspace commands without approval.\n`;
+  const atSeed = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, record);
+  for (const options of [[], ["--workspace-commands"]]) {
+    const seedSelf = await atSeed("approve", seed.address.id, ...options);
+    assert.equal(seedSelf.code, 0, seedSelf.stderr);
+    assert.equal(seedSelf.stdout, own(seed.address.id));
+    assert.equal(seedSelf.stderr, "");
+  }
+  assert.deepEqual(changes, []);
+  const unflagged = await atSeed("approve", (await member("gamma", ["guest-jobs"])).key.id);
+  assert.equal(unflagged.code, 1);
+  assert.match(unflagged.stderr, /fabric approve requires PROVIDER_ID --workspace-commands/);
+  assert.deepEqual(changes, []);
+
+  const beta = await member("beta", ["guest-jobs"]);
+  const other = await atSeed("approve", beta.key.id, "--workspace-commands");
+  assert.equal(other.code, 0, other.stderr);
+  assert.deepEqual(changes, [`PUT /workspace-access/${beta.key.id}`]);
+
+  const betaHome = await directory(t);
+  const atBeta = await installedFabric(t, betaHome, beta.peer.address.url, { seed: beta.access.seed, self: beta.access.access }, record);
+  const joinedSelf = await atBeta("approve", beta.key.id, "--workspace-commands");
+  assert.equal(joinedSelf.code, 0, joinedSelf.stderr);
+  assert.equal(joinedSelf.stdout, own(beta.key.id));
+  assert.equal(changes.length, 1);
+  const seedAtBeta = await atBeta("approve", seed.address.id, "--workspace-commands");
+  assert.equal(seedAtBeta.code, 0, seedAtBeta.stderr);
+  assert.deepEqual(changes.at(-1), `PUT /workspace-access/${seed.address.id}`);
+});
+
+test("installed fabric ls prints each provider's backends after its ID", { timeout: 10_000 }, async t => {
+  const { dir, seed, authority, member } = await enrollment(t);
+  const beta = await member("beta", ["guest-jobs"]);
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("ls only reads the enrollment"));
+  const rows = async () => {
+    const listed = await call("ls");
+    assert.equal(listed.code, 0, listed.stderr);
+    return listed.stdout.trim().split("\n").map(line => line.split(/\s+/));
+  };
+  const ready = await rows();
+  assert.deepEqual(ready[0], ["PROVIDER", "STATE", "ID", "BACKENDS"]);
+  assert.deepEqual(ready.slice(1).sort(), [
+    ["beta", "ready", beta.key.id, "wasm,process"],
+    ["seed", "ready", seed.address.id, "wasm,process"],
+  ]);
+  // A fresh ls never saw the stopped provider's capabilities, so it has neither its name nor its backends.
+  await beta.peer.close();
+  assert.deepEqual((await rows()).find(row => row[2] === beta.key.id), [beta.key.id, "unreachable", beta.key.id, "-"]);
+});
+
 test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { timeout: 10_000 }, async t => {
-  const { dir, seed, call } = await installedCli(t);
+  const { dir, seed, authority } = await enrollment(t);
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("batch only reads the enrollment"));
   const path = join(dir, "jobs");
   await writeFile(path, '# both formats\necho fixture\n{"command":"fixture","args":["fail"],"cwd":"/","env":{"CHECK":"1"},"cpus":1,"memoryMiB":64}\n{"command":"fixture","cpus":99}\n');
   const batch = await call("batch", path, "--deadline", "500ms", "--json");
@@ -471,11 +542,14 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
   await writeFile(path, 'echo fixture\n{"command":"fixture","args":["output"]}\n');
   const successful = await call("batch", path);
   assert.equal(successful.code, 0, successful.stderr);
-  assert.match(successful.stdout, /#1 exit 0 · seed · wasm.*receipt/);
-  assert.match(successful.stdout, /#1 seed stdout \| guest fixture\n#2 exit 0 · seed · wasm.*receipt/);
-  assert.match(successful.stdout, /#2 seed stdout \| guest first\n#2 seed stdout \| \n#2 seed stdout \| guest last\n/);
+  const lines = successful.stdout.trimEnd().split("\n");
+  assert.equal(lines.length, 7, successful.stdout);
+  assert.match(lines[0], /^#1 exit 0 · seed · wasm · receipt \{/);
+  assert.equal(lines[1], "#1 seed stdout | guest fixture");
+  assert.match(lines[2], /^#2 exit 0 · seed · wasm · receipt \{/);
+  assert.deepEqual(lines.slice(3, 6), ["#2 seed stdout | guest first", "#2 seed stdout | ", "#2 seed stdout | guest last"]);
+  assert.match(lines[6], /^2 done, 0 failed, 0 queued · /);
   assert.equal(successful.stderr, "#2 seed stderr | guest diagnostic\n#2 seed stderr | continued\n");
-  assert.match(successful.stdout, /2 done, 0 failed, 0 queued/);
 
   const run = await call("run", "--preset", "fleet", "--", "fixture", "fail");
   assert.equal(run.code, 7, run.stderr);
@@ -491,14 +565,4 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
   assert.equal(malformed.code, 2);
   assert.match(malformed.stderr, /Batch line 2/);
   assert.deepEqual(seed.runs, previous);
-});
-
-test("the seed tells its own operator that workspace approval is automatic", async t => {
-  const { seed, call } = await installedCli(t);
-  for (const options of [[], ["--workspace-commands"]]) {
-    const { code, stdout, stderr } = await call("approve", seed.address.id, ...options);
-    assert.equal(code, 0, stderr);
-    assert.match(stdout, /already has access to its own workspaces/);
-    assert.equal(stderr, "");
-  }
 });

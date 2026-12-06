@@ -109,6 +109,8 @@ parseReceipt({
 });
 ```
 
+A Wasm guest receipt carries `fallback: { from: "native-vm", why }` when the provider rule preferred native-vm and could not use it for this job.
+
 A `lost` outcome means that the provider confirmed the start and then vanished. An `unknown` outcome means that the job may have started. Fabric never replays either outcome automatically.
 
 `Offer.freeMemoryMiB` is aggregate available memory. The provider still decides admission for each job.
