@@ -9,6 +9,7 @@ import { runMountCommand } from "@fabric/bench/mount";
 import { parseReceipt } from "@fabric/contract";
 import { FabricUnavailableError } from "@fabric/guest";
 import { providerIdentity } from "@fabric/provider/provider-identity";
+import { mountAcrossCommand } from "./bench-mount.ts";
 import { fleetBenchCommand } from "./bench-fleet.ts";
 import { batchCommand, runFleet } from "./fleet.ts";
 import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
@@ -48,7 +49,8 @@ With neither flag, only this provider receives grants. Membership does not grant
 --mode is rw unless set to ro. --ttl limits each job grant. The default is 10m, and the maximum is 24h.
 fabric bench local runs the native and Wasm arms on this host.
 fabric bench portable runs the Wasm arm only.
-fabric bench browser and fabric bench mount write a schema-2 record.
+fabric bench browser and fabric bench mount writes a schema-2 record. fabric bench mount --across compares guest-here with guest-elsewhere.
+--local-providers 2 runs that comparison on two providers on this machine and labels the record local-socket.
 fabric bench fleet compares one provider with all enrolled providers on 24 digest-checked jobs.
 fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage error,
 and 3 when an arm was skipped. The report says why an arm was skipped.
@@ -233,6 +235,7 @@ async function bench(args: string[]) {
   try {
     if (mode === "local" || mode === "portable") return await runBenchCommand(mode, rest);
     if (mode === "browser") return await browserBenchmarkCommand(rest, startBrowserUi);
+    if (mode === "mount" && rest.includes("--across")) return await withJobSignals(signal => mountAcrossCommand(rest, signal));
     if (mode === "mount") return await runMountCommand(rest);
     if (mode === "fleet") return await withJobSignals(signal => fleetBenchCommand(rest, signal));
     if (mode === "workspace") return await workspaceBenchmarkCommand(rest);

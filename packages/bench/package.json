@@ -25,6 +25,10 @@
       "types": "./dist/src/mount-cli.d.ts",
       "import": "./src/mount-cli.ts"
     },
+    "./across": {
+      "types": "./dist/src/mount-across.d.ts",
+      "import": "./src/mount-across.ts"
+    },
     "./workspace": {
       "types": "./dist/src/workspace.d.ts",
       "import": "./src/workspace.ts"
