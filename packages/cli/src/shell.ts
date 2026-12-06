@@ -3,7 +3,7 @@ import { resolve } from "node:path/posix";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { discoveredWorkspace } from "@fabric/client/discovered-workspace";
-import type { ProviderId } from "@fabric/contract";
+import type { ProcessReceipt, ProviderId } from "@fabric/contract";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { discoverMembership } from "./membership.ts";
 import { UsageError } from "./usage.ts";
@@ -27,13 +27,15 @@ function background(line: string) {
   return !quote && !escaped;
 }
 
+type ShellResult = { code: number; receipt?: ProcessReceipt };
+
 type BackgroundJob = {
   id: number;
   cwd: string;
   command: string;
   controller: AbortController;
-  result: Promise<number>;
-  code?: number;
+  result: Promise<ShellResult>;
+  outcome?: ShellResult;
 };
 
 export async function shellCommand(args: string[]) {
@@ -64,7 +66,7 @@ export async function shellCommand(args: string[]) {
   if (identity.id !== enrollment.access.id) throw new Error("Local TLS identity does not match enrollment");
   const session = discoveredWorkspace({ registry, client, identity, caller: identity.id });
   const jobs = new Map<number, BackgroundJob>();
-  const pending = new Map<ProviderId, Promise<number>>();
+  const pending = new Map<ProviderId, Promise<ShellResult>>();
   const stop = new AbortController();
   let cwd = resolve(values.cwd), foreground: AbortController | undefined, nextId = 0, status = 0;
 
@@ -73,7 +75,7 @@ export async function shellCommand(args: string[]) {
   const terminate = () => { stop.abort(); rl.close(); };
   const roots = () => [...registry.owners().keys()].sort();
 
-  async function run(command: string, controller: AbortController, path: string, queued?: (name: string) => void) {
+  async function run(command: string, controller: AbortController, path: string, queued?: (name: string) => void): Promise<ShellResult> {
     const signal = AbortSignal.any([controller.signal, stop.signal]);
     try {
       await registry.refresh();
@@ -93,21 +95,23 @@ export async function shellCommand(args: string[]) {
             if (event.type === "output") process[event.stream].write(Buffer.from(event.chunk.base64, "base64"));
           },
         });
-        if (outcome.status === "done") return outcome.exitCode;
-        if (outcome.status === "killed") {
-          const number = Object.entries(constants.signals).find(([name]) => name === outcome.signal)?.[1];
-          return number === undefined ? 1 : 128 + number;
+        if (outcome.status !== "done" && outcome.status !== "killed") {
+          throw new Error(typeof outcome.reason === "string" ? outcome.reason : outcome.reason.kind);
         }
-        throw new Error(typeof outcome.reason === "string" ? outcome.reason : outcome.reason.kind);
+        const { receipt } = outcome;
+        if (receipt.kind !== "process") throw new Error("Expected a workspace process receipt");
+        if (outcome.status === "done") return { code: outcome.exitCode, receipt };
+        const number = Object.entries(constants.signals).find(([name]) => name === outcome.signal)?.[1];
+        return { code: number === undefined ? 1 : 128 + number, receipt };
       })();
       pending.set(target.id, task);
       queued?.(name);
       try { return await task; }
       finally { if (pending.get(target.id) === task) pending.delete(target.id); }
     } catch (error) {
-      if (signal.aborted) return 130;
+      if (signal.aborted) return { code: 130 };
       diagnostic(error);
-      return 1;
+      return { code: 1 };
     }
   }
 
@@ -127,7 +131,7 @@ export async function shellCommand(args: string[]) {
       session.owner(next);
       if (next.split("/").length > 3) {
         foreground = new AbortController();
-        const code = await run(":", foreground, next);
+        const { code } = await run(":", foreground, next);
         if (code) return code;
       }
     }
@@ -146,7 +150,7 @@ export async function shellCommand(args: string[]) {
     const change = /^cd(?:\s+(?:"([^"]*)"|'([^']*)'|([^\s'";|&$<>`]+)))?$/.exec(command);
     if (change) return cd(change[1] ?? change[2] ?? change[3] ?? root);
     if (command === "jobs") {
-      for (const job of jobs.values()) console.log(`[${job.id}] ${job.code ?? "running"} ${job.cwd} ${job.command}`);
+      for (const job of jobs.values()) console.log(`[${job.id}] ${job.outcome?.code ?? "running"} ${job.cwd} ${job.command}`);
       return 0;
     }
     const control = /^(wait|kill)(?:\s+%(\d+))?$/.exec(command);
@@ -162,22 +166,28 @@ export async function shellCommand(args: string[]) {
       const results = await Promise.all(chosen.map(job => job.result));
       for (const job of chosen) {
         jobs.delete(job.id);
-        if (rl.terminal) console.log(`[${job.id}] exit ${job.code}  ${job.cwd}`);
+        if (rl.terminal && job.outcome) {
+          const { code, receipt } = job.outcome;
+          const location = receipt
+            ? `${receipt.provider.name}  process (native, user ${receipt.backend.user})  ${(receipt.timings.execMs / 1000).toFixed(1)} s`
+            : job.cwd;
+          console.log(`[${job.id}] exit ${code}  ${location}`);
+        }
       }
-      return results.find(code => code !== 0) ?? 0;
+      return results.find(({ code }) => code !== 0)?.code ?? 0;
     }
 
     const controller = new AbortController();
     if (!background(command)) {
       foreground = controller;
-      return run(command, controller, cwd);
+      return (await run(command, controller, cwd)).code;
     }
     const id = ++nextId;
     const job: BackgroundJob = {
       id, cwd, controller, command: command.slice(0, -1).trim(),
       result: run(command.slice(0, -1).trim(), controller, cwd, name => {
         if (rl.terminal) console.log(`[${id}] ${name}`);
-      }).then(code => { job.code = code; return code; }),
+      }).then(outcome => { job.outcome = outcome; return outcome; }),
     };
     jobs.set(id, job);
     return 0;
@@ -208,7 +218,7 @@ export async function shellCommand(args: string[]) {
       prompt();
     }
     const results = await Promise.all([...jobs.values()].map(job => job.result));
-    return stop.signal.aborted ? 143 : status || results.find(code => code !== 0) || 0;
+    return stop.signal.aborted ? 143 : status || results.find(({ code }) => code !== 0)?.code || 0;
   } finally {
     stop.abort();
     rl.close();
