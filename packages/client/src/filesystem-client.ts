@@ -207,5 +207,46 @@ export function openSharedFilesystem(value: unknown, expected: SharedFilesystemO
     throw new TypeError("A remote filesystem share requires HTTPS");
   }
   if (typeof expected.fetch !== "function") throw new TypeError("A share mount needs an authenticated job adapter");
-  return openFilesystem(endpoint, { token, fetch: expected.fetch });
+  return guardShare(openFilesystem(endpoint, { token, fetch: expected.fetch }), grant.value.mode, expiresAt);
+}
+
+function guardShare(fs: Fs, mode: MountGrant["mode"], expiresAt: number): Fs {
+  const expired = () => {
+    if (expiresAt <= Date.now()) throw filesystemError("EACCES", "Mount grant has expired");
+  };
+  const writing = () => {
+    expired();
+    if (mode === "ro") throw filesystemError("EROFS", "Mount grant is read-only");
+  };
+  const present = <T>(value: T | undefined, name: string): T => {
+    if (value === undefined) throw filesystemError("EIO", `The filesystem does not implement ${name}`);
+    return value;
+  };
+  return {
+    getattr: async path => { expired(); return fs.getattr(path); },
+    readdir: async path => { expired(); return fs.readdir(path); },
+    readlink: async path => { expired(); return present(fs.readlink, "readlink")(path); },
+    statfs: async () => { expired(); return present(fs.statfs, "statfs")(); },
+    open: async (path, flags) => {
+      if (flags.write || flags.append || flags.truncate) writing();
+      else expired();
+      const file = await fs.open(path, flags);
+      return {
+        read: async (offset, length) => { expired(); return file.read(offset, length); },
+        ...(file.getattr && { getattr: async () => { expired(); return file.getattr!(); } }),
+        ...(file.setattr && { setattr: async attrs => { writing(); return file.setattr!(attrs); } }),
+        ...(file.write && { write: async (offset, bytes) => { writing(); return file.write!(offset, bytes); } }),
+        ...(file.fsync && { fsync: async () => { writing(); return file.fsync!(); } }),
+        ...(file.close && { close: async () => { expired(); return file.close!(); } }),
+      };
+    },
+    create: async (path, fileMode) => { writing(); return present(fs.create, "create")(path, fileMode); },
+    mkdir: async (path, fileMode) => { writing(); return present(fs.mkdir, "mkdir")(path, fileMode); },
+    symlink: async (path, target) => { writing(); return present(fs.symlink, "symlink")(path, target); },
+    remove: async (path, dir) => { writing(); return present(fs.remove, "remove")(path, dir); },
+    rename: async (from, to) => { writing(); return present(fs.rename, "rename")(from, to); },
+    link: async (target, path) => { writing(); return present(fs.link, "link")(target, path); },
+    setattr: async (path, attrs) => { writing(); return present(fs.setattr, "setattr")(path, attrs); },
+    close: async () => fs.close?.(),
+  };
 }

@@ -104,3 +104,28 @@ test("the mount command pins the grant and rejects process jobs", async () => {
   const guest = { mount() { assert.fail("no mount should be attempted"); } };
   await assert.rejects(mountJobShare(process.value, guest, mount, grant, access), /native process and cannot mount an export/);
 });
+
+test("a shared filesystem honors read-only mode and expiry before sending a request", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  const mount = parseMountArgument("fixtures:/work:ro");
+  const url = "http://127.0.0.1:9/share/fixtures/";
+  const expiresAt = Date.now() + 1000;
+  const grant = { export: mount.export, mode: "ro", exporter, job, url, token: "token", expiresAt };
+  let calls = 0;
+  const fetch = () => {
+    calls += 1;
+    throw new Error("down");
+  };
+  const fs = openSharedFilesystem(grant, { export: mount.export, exporter, job, url, mode: "ro", fetch });
+  const flags = { read: true, write: true, append: false, truncate: false };
+  await assert.rejects(fs.open("/source", flags), { code: "EROFS" });
+  await assert.rejects(fs.create("/new", 0o644), { code: "EROFS" });
+  await assert.rejects(fs.mkdir("/dir", 0o755), { code: "EROFS" });
+  assert.equal(calls, 0);
+  await assert.rejects(fs.getattr("/source"), { code: "ENOTCONN" });
+  assert.equal(calls, 1);
+  t.mock.timers.tick(1000);
+  await assert.rejects(fs.getattr("/source"), { code: "EACCES" });
+  await assert.rejects(fs.open("/source", { ...flags, write: false }), { code: "EACCES" });
+  assert.equal(calls, 1);
+});
