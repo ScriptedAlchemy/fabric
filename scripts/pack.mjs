@@ -4,7 +4,8 @@
 // types only outside node_modules. So each tarball is staged from the compiled
 // dist/src of `npm run build`, with its exports and bin rewritten to that
 // JavaScript. @fabric/cli also carries the Node remote and its Wasm kernels
-// from dist/node in remote/node. The workspace package.json files stay
+// from dist/node in remote/node, and the browser page and web remote in
+// remote/client and remote/web. The workspace package.json files stay
 // private, so `npm publish` from a workspace directory refuses to run.
 //
 //   node scripts/pack.mjs [out directory]
@@ -81,7 +82,7 @@ function requireFile(path, action) {
  * Returns one entry per tarball: name, path, packed size, and each file with its size.
  */
 export function packPackages(out, { buildDir = join(root, "dist") } = {}) {
-  requireFile(join(buildDir, "node/mf-manifest.json"), "Run npm run build first.");
+  for (const file of ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html"]) requireFile(join(buildDir, file), "Run npm run build first.");
   mkdirSync(out, { recursive: true });
   const staging = mkdtempSync(join(tmpdir(), "fabric-pack-"));
   try {
@@ -99,6 +100,17 @@ export function packPackages(out, { buildDir = join(root, "dist") } = {}) {
         cpSync(join(buildDir, "node"), join(stage, "remote/node"), {
           recursive: true,
           filter: path => relative(join(buildDir, "node"), path) !== "native",
+        });
+        // fabric open serves the browser page and web remote. Their kernels are the
+        // Node remote's files byte for byte, so they ship once, in remote/node.
+        const kernels = join(buildDir, "node");
+        cpSync(join(buildDir, "client"), join(stage, "remote/client"), { recursive: true });
+        cpSync(join(buildDir, "web"), join(stage, "remote/web"), {
+          recursive: true,
+          filter: path => {
+            const shared = join(kernels, relative(join(buildDir, "web"), path));
+            return !/\.wasm(?:\.gz)?$/.test(path) || !existsSync(shared) || !readFileSync(path).equals(readFileSync(shared));
+          },
         });
         // The Rsbuild Node remote is CommonJS; the CLI package is an ES module package.
         writeFileSync(join(stage, "remote/package.json"), JSON.stringify({ type: "commonjs" }) + "\n");

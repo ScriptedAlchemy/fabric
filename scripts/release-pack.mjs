@@ -4,7 +4,8 @@
 //   node scripts/release-pack.mjs [out directory, default release/]
 //
 // Checks, each in a fresh empty directory with only the tarballs:
-//   host:  npm install, fabric doctor, fabric run --preset portable -- uname -sm
+//   host:  npm install, fabric doctor, fabric run --preset portable -- uname -sm,
+//          fabric bench portable --rounds 1, and fabric open --no-browser
 //   linux: the same in a clean node:24-bookworm container, when Docker is running
 // npm install fetches the third-party dependencies from the registry.
 import { execFileSync, spawnSync } from "node:child_process";
@@ -29,6 +30,20 @@ cat run.out; cat run.err >&2
 [ "$status" = 0 ] || { echo "check: fabric run exited $status" >&2; exit 1; }
 grep -Eqx 'Linux [A-Za-z0-9_]+' run.out || { echo "check: uname -sm printed no Linux machine" >&2; exit 1; }
 grep -q '^fabric: receipt {' run.err || { echo "check: fabric run printed no receipt" >&2; exit 1; }
+if npx fabric bench portable --rounds 1 > bench.out 2>&1; then status=0; else status=$?; fi
+tail -n 3 bench.out
+[ "$status" = 0 ] || { cat bench.out >&2; echo "check: fabric bench portable exited $status" >&2; exit 1; }
+ls portable-*.json > /dev/null || { echo "check: fabric bench portable wrote no record here" >&2; exit 1; }
+./node_modules/.bin/fabric open --no-browser > open.out 2>&1 &
+open=$!
+for _ in $(seq 100); do [ -s open.out ] && break; sleep 0.1; done
+node -e '
+  const page = new URL(require("fs").readFileSync("open.out", "utf8").split(String.fromCharCode(10))[0]);
+  Promise.all(["/", "/web/mf-manifest.json", "/web/unkernel.wasm"].map(path => fetch(new URL(path, page)))).then(async ([html, manifest, kernel]) => {
+    if (!(await html.text()).includes("Fabric browser guest") || !manifest.ok || !kernel.ok) throw new Error("fabric open served an incomplete page");
+    console.log("fabric open served " + page.origin + " with a " + (await kernel.arrayBuffer()).byteLength + "-byte kernel");
+  })' || { kill "$open"; cat open.out >&2; echo "check: fabric open did not serve the browser guest" >&2; exit 1; }
+kill "$open"
 echo "check: passed"
 `;
 

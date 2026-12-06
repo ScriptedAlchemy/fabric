@@ -1,3 +1,4 @@
+import { arch } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -6,7 +7,20 @@ import { exitStatusFor, formatReport, runBenchmark, writeRecord } from "./index.
 import { localAdapter } from "./local-adapter.ts";
 import { localBenchmark, portableBenchmark } from "./local.ts";
 
-export async function runBenchCommand(mode: "local" | "portable", args: readonly string[]) {
+/** Where the Node remote, the native image and the default results directory are. A checkout is the default. */
+export interface BenchLocations {
+  nodeDir: URL;
+  nativeImageDir: string;
+  resultsDir: string;
+}
+
+export const checkoutLocations: BenchLocations = {
+  nodeDir: new URL("../../../dist/node/", import.meta.url),
+  nativeImageDir: fileURLToPath(new URL(`../../../build/native-vm/${arch() === "x64" ? "x86_64" : arch()}/`, import.meta.url)),
+  resultsDir: fileURLToPath(new URL("../../../demos/cluster/results/", import.meta.url)),
+};
+
+export async function runBenchCommand(mode: "local" | "portable", args: readonly string[], locations = checkoutLocations) {
   const { values } = parseArgs({
     args: [...args],
     options: {
@@ -17,10 +31,8 @@ export async function runBenchCommand(mode: "local" | "portable", args: readonly
   });
   const rounds = Number(values.rounds);
   if (!/^\d+$/.test(values.rounds) || !isCount(rounds)) throw new Error("--rounds must be a positive integer");
-  const directory = values.out === undefined
-    ? fileURLToPath(new URL("../../../demos/cluster/results/", import.meta.url))
-    : resolve(values.out);
-  const { adapter, nativeUnavailable } = await localAdapter();
+  const directory = values.out === undefined ? locations.resultsDir : resolve(values.out);
+  const { adapter, nativeUnavailable } = await localAdapter(locations);
   const benchmark = mode === "local" ? localBenchmark(nativeUnavailable) : portableBenchmark();
   const record = await runBenchmark(benchmark, adapter, rounds);
   const path = await writeRecord(record, directory);

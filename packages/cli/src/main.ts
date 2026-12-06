@@ -11,7 +11,7 @@ import { FabricUnavailableError } from "@fabric/guest";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { mountAcrossCommand } from "./bench-mount.ts";
 import { fleetBenchCommand } from "./bench-fleet.ts";
-import { installed, location, nativeImageArch } from "./build-dir.ts";
+import { benchLocations, installed, location, nativeImageArch } from "./build-dir.ts";
 import { batchCommand, runFleet } from "./fleet.ts";
 import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
 import { membershipCommand, membershipCommands, membershipUsage } from "./membership.ts";
@@ -244,7 +244,7 @@ async function bench(args: string[]) {
   }
   const [mode, ...rest] = args;
   try {
-    if (mode === "local" || mode === "portable") return await runBenchCommand(mode, rest);
+    if (mode === "local" || mode === "portable") return await runBenchCommand(mode, rest, benchLocations);
     if (mode === "browser") return await browserBenchmarkCommand(rest, startBrowserUi);
     if (mode === "mount" && rest.includes("--across")) return await withJobSignals(signal => mountAcrossCommand(rest, signal));
     if (mode === "mount") return await runMountCommand(rest);

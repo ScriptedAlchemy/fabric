@@ -3,13 +3,16 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium } from "playwright";
 import { serve } from "@fabric/provider/serve";
+import { buildDir } from "./build-dir.ts";
 import { UsageError } from "./usage.ts";
 
 export async function startBrowserUi(directory: string) {
-  // In order, so a build missing several files always names the same one.
+  const missing = (file: string) => access(resolve(directory, file)).then(() => false, () => true);
+  // In order, so a build missing several files always names the same one. A packed CLI keeps the kernel in node/.
   for (const file of ["client/index.html", "web/mf-manifest.json", "web/unkernel.wasm"]) {
-    const path = resolve(directory, file);
-    await access(path).catch(() => { throw new Error(`Missing ${path}. Run npm run build or select a built directory with --build-dir.`); });
+    if (await missing(file) && (file !== "web/unkernel.wasm" || await missing("node/unkernel.wasm"))) {
+      throw new Error(`Missing ${resolve(directory, file)}. Run npm run build or select a built directory with --build-dir.`);
+    }
   }
   const server = await serve(directory);
   return { url: new URL("/?guest", server.origin), close: server.close };
@@ -28,7 +31,7 @@ export async function openCommand(args: string[]) {
   } catch (error) {
     throw new UsageError(error instanceof Error ? error.message : String(error));
   }
-  const ui = await startBrowserUi(values["build-dir"] ?? process.env.UNKERNEL_BUILD_DIR ?? "dist");
+  const ui = await startBrowserUi(values["build-dir"] ?? buildDir);
   console.log(ui.url.href);
   try {
     if (values["no-browser"]) {
