@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 import { localMembership } from "../packages/cli/src/local-membership.ts";
+
+// Providers serve the built release, so these tests need `npm run build` first; a fresh clone skips them and says why.
+const built = existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url));
+const shellTest = (name, options, run) => test(name, { ...options, skip: built ? false : "needs a built checkout: run npm run build" }, run);
 
 async function workspaceShell(t, names, duplicate = false) {
   const stage = await mkdtemp(join(tmpdir(), "workspace-shell-"));
@@ -42,7 +47,7 @@ async function workspaceShell(t, names, duplicate = false) {
   return { stage, seedId, shell, approve: () => membership.call(names[1], "approve", seedId, "--workspace-commands") };
 }
 
-test("installed workspace shell routes background jobs to their owners and returns exit 17", { timeout: 20_000 }, async t => {
+shellTest("installed workspace shell routes background jobs to their owners and returns exit 17", { timeout: 20_000 }, async t => {
   const { stage, shell, approve } = await workspaceShell(t, ["build", "test"]);
   await approve();
   const { child, exited, stderr } = shell(`workspaces
@@ -62,7 +67,7 @@ wait %2
   assert.equal(await readFile(join(stage, "test/artifact"), "utf8"), "test output");
 });
 
-test("installed workspace shell identifies the destination and gives the exact approval command", { timeout: 20_000 }, async t => {
+shellTest("installed workspace shell identifies the destination and gives the exact approval command", { timeout: 20_000 }, async t => {
   const { seedId, shell } = await workspaceShell(t, ["build", "test"]);
   const { child, exited, stderr } = shell("cd /workspace/test\nprintf should-not-run\nexit\n");
   const output = [];
@@ -73,7 +78,7 @@ test("installed workspace shell identifies the destination and gives the exact a
   assert.ok(stderr().includes(`fabric approve ${seedId} --workspace-commands\x60 on test.`), stderr());
 });
 
-test("installed workspace shell refuses competing claims and never runs outside a workspace", { timeout: 20_000 }, async t => {
+shellTest("installed workspace shell refuses competing claims and never runs outside a workspace", { timeout: 20_000 }, async t => {
   const { shell } = await workspaceShell(t, ["build", "test"], true);
   const { child, exited, stderr } = shell("cd /workspace/build\ncd /tmp\nprintf should-not-run\nexit\n");
   const output = [];
@@ -85,7 +90,7 @@ test("installed workspace shell refuses competing claims and never runs outside 
 });
 
 for (const action of ["exit", "kill %1\nwait %1"]) {
-  test(`installed workspace shell ${action.split("\n")[0]} stops a running background service`, { timeout: 20_000 }, async t => {
+  shellTest(`installed workspace shell ${action.split("\n")[0]} stops a running background service`, { timeout: 20_000 }, async t => {
     const { stage, shell, approve } = await workspaceShell(t, ["build", "api"]);
     await approve();
     await writeFile(join(stage, "api/service.mjs"), `
