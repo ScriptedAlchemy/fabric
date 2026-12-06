@@ -9,6 +9,7 @@ import { membershipWire } from "@fabric/contract/membership";
 import { readMembershipBody } from "@fabric/contract/membership-tls";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { serve } from "@fabric/provider/serve";
+import { browserBuildDir } from "./build-dir.ts";
 import { describe, scheduleFleetGuest } from "./fleet.ts";
 import { providerRows } from "./membership.ts";
 import { enrolledWorkspaces } from "./shell.ts";
@@ -132,7 +133,7 @@ export async function openCommand(args: string[]) {
   } catch (error) {
     throw new UsageError(error instanceof Error ? error.message : String(error));
   }
-  const ui = await startBrowserUi(values["build-dir"] ?? process.env.UNKERNEL_BUILD_DIR ?? "dist", { home: fabricHome() });
+  const ui = await startBrowserUi(values["build-dir"] ?? browserBuildDir, { home: fabricHome() });
   console.log(ui.url.href);
   try {
     if (values["no-browser"]) {

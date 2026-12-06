@@ -8,7 +8,7 @@ npm exec -- fabric open
 
 Chromium opens a loopback page with `uname -sm` in the command box. Click **Run command**. The page shows `Linux aarch64` and the guest receipt. Each submission starts a fresh Wasm Linux guest.
 
-Install Chromium with `npx playwright install chromium`, or set `CHROMIUM_EXECUTABLE` to an existing installation. Pass `--no-browser` to print the URL and leave the server running. Pass `--build-dir DIR` when the build is not in `dist`.
+Install Chromium with `npx playwright install chromium`, or set `CHROMIUM_EXECUTABLE` to an existing installation. Pass `--no-browser` to print the URL and leave the server running. Pass `--build-dir DIR` when the build is not in the checkout's `dist`.
 
 ## Fleet and workspaces
 
