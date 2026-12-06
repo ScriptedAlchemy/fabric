@@ -30,7 +30,7 @@ function nativeEntry(value: unknown, name: string): Artifact | undefined {
 }
 
 // native/manifest.json maps "<platform>-<arch>" to artifacts built for that
-// host: { pager: { file, sha256, abi }, "rdma-link": { file, sha256 } }.
+// host: { "unkernel-vz": { file, sha256 } }.
 // Node addons also record process.versions.modules.
 export const hostKey = () => `${process.platform}-${process.arch}`;
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");

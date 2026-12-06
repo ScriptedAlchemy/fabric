@@ -59,13 +59,13 @@ const features = [
   },
   {
     name: "lab shared guest",
-    where: ["lab/federation/machine.mjs"],
+    where: ["the quarantined machine module"],
     movesRunningGuest: false,
-    note: "boot({fabric}) and join() divide one guest across hosts at boot. They do not pause a guest that is already running and resume it on another machine.",
+    note: "A shared guest was divided across hosts at boot. It did not pause a guest that was already running and resume it on another machine.",
   },
   {
     name: "region lending",
-    where: ["lab/federation/memory.mjs"],
+    where: ["the quarantined memory module"],
     movesRunningGuest: false,
     note: "The lab memory module moves a quiesced region between owners. It does not move a running guest.",
   },

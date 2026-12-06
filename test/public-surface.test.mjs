@@ -58,9 +58,9 @@ test("public support directories name no machine model", () => {
 
 test("public builds expose no cluster, memory or lab module", () => {
   const source = readFileSync(resolve(root, "rsbuild.config.mjs"), "utf8");
-  const publicConfig = source.slice(0, source.indexOf("    lab: {"));
-  assert.notEqual(publicConfig.length, source.length, "the rsbuild config needs a separate lab environment");
-  for (const match of publicConfig.matchAll(/["'](\.\/[^"']+)["']\s*:\s*["']([^"']+)["']/g)) {
+  assert.doesNotMatch(source, /\blab(?:Worker)?:\s*\{/);
+  assert.doesNotMatch(source, /lab\/federation/);
+  for (const match of source.matchAll(/["'](\.\/[^"']+)["']\s*:\s*["']([^"']+)["']/g)) {
     checkExpose({ path: match[1], file: match[2] }, "rsbuild.config.mjs");
   }
   for (const remote of ["node", "web"]) {

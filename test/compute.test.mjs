@@ -55,26 +55,6 @@ test("run() reports fewer online CPUs than asked, and why", async () => {
   assert.equal(everything.placement.guest.requestedCpus, "available");
 });
 
-test("run() names both hosts and the negotiated transport of a fabric guest", async () => {
-  const { runCommand } = await import("../lab/federation/fabric/run.mjs");
-  const fabric = { hosts: { primary: "a", secondary: "b" }, cpus: { primary: [0, 1], secondary: [2, 3] },
-    transport: { kind: "rdma", reason: "both offered" }, policy: { ownership: "off" },
-    stats: async () => ({ primary: { sent: 1 }, secondary: { sent: 2 } }), receipts: [{ channel: "paging", sent: 9 }] };
-  const { boot } = fakeBoot({ fabric });
-  const result = await runCommand(boot, "a", "true", [], { cpus: 4, fabric: {} });
-  assert.deepEqual(result.placement.hosts, [{ name: "a", role: "primary", cpus: [0, 1] }, { name: "b", role: "secondary", cpus: [2, 3] }]);
-  assert.deepEqual(result.placement.transport, { kind: "rdma", reason: "both offered" });
-  assert.deepEqual(result.fabric.stats, { primary: { sent: 1 }, secondary: { sent: 2 } });
-  assert.equal(result.fabric.beforeExec, undefined);
-  fabric.policy.measurePhases = true;
-  let ran = false;
-  fabric.stats = async () => ({ primary: { sent: ran ? 9 : 2 } });
-  const profiled = fakeBoot({ fabric, exec: async () => { ran = true; return { exitCode: 0 }; } });
-  const phases = await runCommand(profiled.boot, "a", "true", [], { cpus: 4, fabric: {} });
-  assert.equal(phases.fabric.beforeExec.primary.sent, 2);
-  assert.equal(phases.fabric.stats.primary.sent, 9);
-});
-
 test("run() releases the guest when the command fails or is aborted", async () => {
   const failing = fakeBoot({ exec: async () => { throw new Error("guest refused"); } });
   await assert.rejects(runCommand(failing.boot, "here", "x"), /guest refused/);
@@ -263,14 +243,4 @@ test("kernel CPU limits come from the bundle, and Linux CPU lists are counted", 
   assert.equal(countCpuList("0-19"), 20);
   assert.equal(countCpuList("0,2-3\n"), 3);
   assert.deepEqual(parseGuestProbe("0-39\nMemTotal:        3984000 kB\n"), { online: "0-39", onlineCpus: 40, linuxMemTotalMiB: 3891 });
-});
-
-test("fixed placement returns kernel wake-up counters without a calibration model", async () => {
-  const { runCommand } = await import("../lab/federation/fabric/run.mjs");
-  const fabric = { hosts: { primary: "a", secondary: "b" }, cpus: { primary: [0, 0], secondary: [1, 1] },
-    policy: { placement: "residency" }, transport: { kind: "tls" }, stats: async () => ({}) };
-  const { boot } = fakeBoot({ fabric, exec: (_signal, cmd, args) => ({ exitCode: 0,
-    stdout: cmd === "cat" && args[0] === "/proc/kwmove" ? "residency_samples 12 residency_redirects 3" : "ok" }) });
-  const result = await runCommand(boot, "a", "echo", [], { cpus: 2, fabric: {} });
-  assert.deepEqual(result.fabric.placement, { kwmove: { residency_samples: 12, residency_redirects: 3 } });
 });

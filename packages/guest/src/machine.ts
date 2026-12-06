@@ -15,7 +15,7 @@ function checkLocalOptions(value: unknown) {
     throw new FabricUnavailableError("native-linux-image", "use runLinuxImage() to boot a native Linux image");
   }
   if (options?.fabric !== undefined || options?.cluster !== undefined) {
-    throw new FabricUnavailableError("single-host", "multi-host guests are quarantined under lab/");
+    throw new FabricUnavailableError("single-host", "a guest runs on one host");
   }
   for (const name of ["transport", "primaryCpus", "members", "reserve", "residencyAffinity", "numa", "modelTransferFrom"]) {
     if (options?.[name] !== undefined) throw new TypeError(`${name} is not a local guest option`);
