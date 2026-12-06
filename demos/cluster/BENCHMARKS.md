@@ -91,6 +91,17 @@ The gain grows with the work done inside the guest. For the small jobs, the nati
 
 Adding a third host helped native guests: 4.94 s to 2.10 s on the small jobs, and 15.8 s to 6.2 s on the heavier ones, against 2.82 s and 8.6 s on two. The Acer matched the GX10 per job. Wasm did not run on three hosts.
 
+`fabric bench local` runs one cold single-vCPU guest per job on one host, three rounds per arm. Median wall time:
+
+| Workload | node-beta, 06:33 UTC, image `771478db…` | node-alpha, 22:31 UTC, image `f6215b84…` |
+| --- | --- | --- |
+| hash-256-mib, Wasm | 2.83 s | 2.85 s |
+| hash-256-mib, native VM | 1.00 s: 2.8× | 1.08 s: 2.6× |
+| small-file-build, Wasm | 0.79 s | 0.77 s |
+| small-file-build, native VM | 0.30 s: 2.7× | 0.34 s: 2.3× |
+
+The second run used `main` at `6ecd168`, whose image adds `/dev/console` and `/dev/null` to the initramfs, on the other GX10 at load 3.5 while `tensorfold` held its GPU. The first ran with the 1-minute load at 7.5. Native execution matches within 1% on the hash (825 against 830 ms) and differs by 6% on the small build (149 against 141 ms). Most of the difference sits in boot, whose three samples spread from 103 to 210 ms in the second run. Three rounds on two different hosts cannot separate the image change from boot noise. [First record](results/local-2026-12-06T06-33-29.387Z-ab86866e-9dd3-4334-bff8-e0c75dbf856e.json), [second record](results/local-2026-12-06T22-31-41.214Z-c33bb51e-fbfa-43a0-959b-0e45c763d4b8.json).
+
 ### Workspace builds
 
 Workspace commands run as host processes, so the native VM does not change them. These runs only check that three owners work together and measure the Acer. spark-gn100 and spark-b approved spark-a with `fabric approve … --workspace-commands`. One `fabric shell` built `packages/contract` in `/workspace/alpha`, `/workspace/beta` and `/workspace/gamma` at the same time. Each build ran on its owner, node-beta, node-alpha and node-gamma, and each wrote 26 JS files only on its own host. The shell exited 0.
