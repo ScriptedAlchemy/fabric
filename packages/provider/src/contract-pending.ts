@@ -23,7 +23,12 @@ export interface JobOutcome {
   stdout?: string;
   stderr?: string;
   signal?: NodeJS.Signals | number | null;
-  placement?: { decision?: PlacementDecision; mode: string };
+  placement?: { decision?: PlacementDecision; mode: string; guest?: {
+    onlineCpus?: number | undefined;
+    online?: string | undefined;
+    linuxMemTotalMiB?: number | undefined;
+  } };
+  timing?: { bootMs: number | undefined; execMs: number; stopMs: number };
 }
 
 export interface JobEvent {

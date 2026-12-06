@@ -160,6 +160,8 @@ async function launch({ command, args, home }: Launch) {
     });
     if (!capabilities.ok) throw new Error(capabilities.error.message);
     const verifiedCapabilities = capabilities.value;
+    const guestBackend = verifiedCapabilities.backends.find(backend => backend.kind === "wasm");
+    if (!guestBackend) throw new Error("The enrolled provider needs its Wasm backend");
     function verify(token: string, scope: GrantScope) {
       if (!token) throw new MembershipError(401, "A grant is required");
       if (authority) return authority.verify(token, id, scope);
@@ -177,7 +179,7 @@ async function launch({ command, args, home }: Launch) {
         freeMemoryMiB: server?.freeSlots() ? maxMemoryMiB : 0, at: Date.now() }),
     });
     server = await createWorkspaceServer({
-      membership, providerId: id, name, cpus, workspaces, maxMemoryMiB, maxSeconds,
+      membership, providerId: id, name, cpus, workspaces, maxMemoryMiB, maxSeconds, guestBackend,
       tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
       startGuest: (job, { signal, onEvent }) => machine.run(job.command, job.args, {
         kernel, cpus: job.cpus, memoryMiB: job.memoryMiB, signal, onEvent,
