@@ -79,7 +79,7 @@ test("bench help and invalid-mode usage cover all benchmark modes and flags", ()
   const flags = " [--rounds N] [--out DIR] [--json]";
   for (const form of [
     "local|portable", "browser [--build-dir DIR]", "mount [--dist DIR]",
-    "mount --across [--local-providers N]", "fleet [--local-providers N]",
+    "mount --across [--local-providers N]", "fleet [--local-providers N] [--backend wasm|native-vm]",
     "workspace (--workspace NAME ... | --local-providers N)",
   ]) {
     const line = `fabric bench ${form}${flags}`;

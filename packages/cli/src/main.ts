@@ -26,7 +26,7 @@ const benchUsage = `  fabric bench local|portable ${benchFlags}
   fabric bench browser [--build-dir DIR] ${benchFlags}
   fabric bench mount [--dist DIR] ${benchFlags}
   fabric bench mount --across [--local-providers N] ${benchFlags}
-  fabric bench fleet [--local-providers N] ${benchFlags}
+  fabric bench fleet [--local-providers N] [--backend wasm|native-vm] ${benchFlags}
   ${workspaceBenchUsage}`;
 const benchHelp = `fabric bench local runs the native and Wasm arms on this host.
 fabric bench portable runs the Wasm arm only.
@@ -34,6 +34,7 @@ fabric bench browser and fabric bench mount write a schema-2 record.
 fabric bench mount --across compares guest-here with guest-elsewhere.
 --local-providers 2 runs that comparison on two providers on this machine and labels the record local-socket.
 fabric bench fleet compares one provider with all enrolled providers on 24 digest-checked jobs.
+Its jobs request Wasm guests; --backend native-vm requests native VMs and needs every provider to offer one.
 An installed CLI runs portable, fleet, and the Wasm arm of local. The local native arm needs
 a Linux image and, on macOS, a separately built helper.
 Browser and local mount find the checkout build or installed remote automatically.

@@ -346,6 +346,31 @@ test("fleet measures 24 pinned and unpinned jobs with actual providers and expec
   assert.ok(queued.runs.every(run => run.status === "failed" && run.reason === "unplaced"));
 });
 
+test("fleet can request native-VM guests and fails a Wasm receipt", async () => {
+  const native = { ...provider, backends: ["wasm", "native-vm"] };
+  const peer = { ...native, name: "two" };
+  const benchmark = fleetBenchmark("one", "over fixture sockets", "fabric bench fleet --backend native-vm", "native-vm");
+  assert.match(benchmark.scope, /native-VM jobs/);
+  assert.ok(benchmark.doesNotShow.includes("Wasm performance."));
+  const fleet = (ran: string): Fabric => ({
+    ...adapter,
+    async listProviders() { return [native, peer]; },
+    async runFleet(jobs) {
+      assert.ok(jobs.every(job => job.backend === "native-vm"));
+      return jobs.map((job, index) => {
+        const provider = job.provider ?? (index % 2 ? "two" : "one");
+        return { provider, ms: index, result: result({ ...job, backend: ran, provider }, job.expectedSha256 + "\n") };
+      });
+    },
+  });
+  const record = await runBenchmark(benchmark, fleet("native-vm"), 1);
+  assert.ok(record.runs.every(run => run.status === "passed"));
+  assert.ok(record.runs.every(run => run.phases.every(phase => phase.jobs.every(job => job.backend === "native-vm"))));
+  assert.deepEqual(validateRecord(record), []);
+  const fallback = await runBenchmark(benchmark, fleet("wasm"), 1);
+  assert.ok(fallback.runs.every(run => run.status === "failed" && /Requested native-vm, ran wasm/.test(run.reason)));
+});
+
 test("benchmark authors must supply a nonempty limitations tuple", () => {
   // @ts-expect-error A benchmark must describe what its measurements omit.
   const noLimitations: Benchmark<string, void> = { ...bench, doesNotShow: [] };

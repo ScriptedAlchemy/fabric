@@ -13,5 +13,14 @@
     "**/tests/**",
     "**/__fixtures__/**",
     "third_party/**"
+  ],
+  "packageRules": [
+    {
+      "matchPackageNames": [
+        "unkernel"
+      ],
+      "enabled": false,
+      "description": "unkernel is updated with the vendored kernel in third_party/unkernel; 0.3.0-261202 caps guests at 16 CPUs (PR #11)"
+    }
   ]
 }

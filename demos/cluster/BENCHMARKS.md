@@ -18,6 +18,94 @@ The more recent workload records help distinguish demonstrated gains from unreso
 
 Pager wait seconds sum concurrent waits and can exceed elapsed time. Guest busy jiffies also include time when a vCPU waits for a remote page or its host thread is not scheduled; they are not a measurement of physical host CPU consumption. Separating file caches can reduce fetches without proving that disk I/O is local to each host or that a workload finishes sooner.
 
+## Native VM on the ARM fleet
+
+Hardware, 2026-12-06, 09:57–10:08 UTC. Every guest in this section that says native-VM ran under KVM on the arm64 image whose manifest SHA-256 is `771478db…a830`. Its receipts name `native-vm`, `kvm` and that image, and no receipt carries a fallback. The Wasm control ran kernel `3ab309e0…c324`. Hosts: spark-a (node-beta) and spark-b (node-alpha), both GX10 with 20 cores, and spark-gn100 (node-gamma), an Acer Veriton GN100 with 20 cores. Each ran `~/fabric-hw/repo4`, the `95ec4e6` tree plus `dist/` and kernels, on Node v24.23.0. Before any timing, `fabric doctor` printed `native-vm (native) ready via kvm. Image SHA-256 771478db…` on all three. The GX10 load averages were 1–2. The Acer ran its own work at load 3–5, with about 9 GiB of its 121 GiB free.
+
+The fabric formed with no address, port or host name typed. The Mac's default route goes through a VPN `utun` interface, and the Mac still advertised its LAN address:
+
+```
+(mac)   $ fabric up --fabric-name j2n --name mac
+        Fabric j2n provider mac SHA256:f2f43fd3… at https://192.168.231.92:60093
+(spark-a) $ fabric join --name spark-a --invite-file a.invite   → https://192.168.231.63:38787
+(spark-b) $ fabric join --name spark-b --invite-file b.invite   → https://192.168.231.248:34787
+(acer)  $ fabric join --name spark-gn100 --invite-file c.invite → https://192.168.231.167:36489
+(mac)   $ fabric ls
+PROVIDER  STATE  ID  BACKENDS
+mac  ready  SHA256:f2f43fd3…  wasm,native-vm
+spark-a  ready  SHA256:76443207…  wasm,native-vm
+spark-b  ready  SHA256:8a12ba1c…  wasm,native-vm
+spark-gn100  ready  SHA256:38970622…  wasm,native-vm
+(mac)   $ fabric batch pinned.jsonl     # one job pinned to each provider
+#1 exit 0 · mac · native-vm (vz)   #2 spark-a, #3 spark-b, #4 spark-gn100 · native-vm (kvm)
+4 done, 0 failed, 0 queued · 0.42 s
+```
+
+The benchmarks used two fabrics without the Mac, because `fabric bench fleet` places the all arm on every enrolled provider. Fabric n2 held spark-a and spark-b. Fabric n3 held all three Linux hosts. Every run below was launched from spark-a.
+
+### `fabric bench fleet`, 24 small jobs
+
+These are the 24 digest-checked jobs of `fabric bench fleet`: 1, 8 or 24 MiB each, with one or two vCPUs and 256 MiB of RAM. The one arm pins every job to spark-a. Records ran in this order. Inside each record, the arm order is one, all, all, one, one, all.
+
+| Order | Record | Backend, fabric | one (3 rounds) | all (3 rounds) | Median one / all |
+| --- | --- | --- | --- | --- | --- |
+| 1 | [09-57-07](results/fleet-2026-12-06T09-57-07.224Z-ef59bb91-95e9-4ee4-9046-9dad07d9a4fe.json) | native-VM, 2 GX10 | 4.82, 5.01, 4.85 s | 2.98, 2.71, 2.82 s | 4.85 / 2.82 s |
+| 2 | [09-57-31](results/fleet-2026-12-06T09-57-31.455Z-8568396d-2fed-40ea-bc5d-f6eff76012de.json) | Wasm, 2 GX10 | 8.59, 8.83, 8.43 s | 4.53, 4.48, 4.52 s | 8.59 / 4.52 s |
+| 3 | [09-58-12](results/fleet-2026-12-06T09-58-12.324Z-d9a88c62-3ccc-495d-9603-0539c493931c.json) | native-VM, 3 hosts | 4.97, 4.94, 4.92 s | 2.13, 2.02, 2.10 s | 4.94 / 2.10 s |
+| 4 | [09-58-34](results/fleet-2026-12-06T09-58-34.478Z-aaf31675-016e-4981-a29c-31c376a9d8d4.json) | native-VM, 3 hosts | 5.14, 5.00, 4.96 s | 2.15, 2.01, 2.12 s | 5.00 / 2.12 s |
+| 5 | [09-58-56](results/fleet-2026-12-06T09-58-56.894Z-b013c533-9d9d-4519-af2c-2d90fd1a87f3.json) | Wasm, 2 GX10 | 8.87, 8.57, 8.69 s | 4.53, 4.58, 4.52 s | 8.69 / 4.53 s |
+| 6 | [09-59-38](results/fleet-2026-12-06T09-59-38.062Z-7faa1de9-35e0-4494-a0ac-ef1b046fd389.json) | native-VM, 2 GX10 | 5.06, 4.84, 4.96 s | 2.80, 2.83, 3.01 s | 4.96 / 2.83 s |
+| 60d7f0f | [08-48-29](results/fleet-2026-12-06T08-48-29.971Z-2985fcff-5178-44d4-b5f9-05e63db916d3.json) | Wasm, 2 GX10 at load 10–13 | 8.71, 8.65, 8.49 s | 4.51, 4.52, 4.50 s | 8.65 / 4.51 s |
+
+All seven records, native and Wasm, combine their job digests to the same value, `51154ccf…`. In the all arm, the three-host runs split the jobs 8–10 / 7–8 / 7–8. On native VMs, the median guest boot was about 105 ms and the median in-guest exec about 30 ms. On Wasm, boot was about 42 ms and exec about 121 ms.
+
+### `fabric batch`, 24 heavier jobs
+
+These are the audit's J3 jobs: each hashes a job header plus 64, 128 or 256 MiB of zeros. The one arm is a JSON file that pins every job to spark-a and names no backend. The two and three arms are plain command lines, so the provider chose the native VM by itself. The Wasm control files set `"backend":"wasm"`. Wall time is measured around the `fabric batch` process. [Record of the runs](results/batch-native-vm-arm-2026-12-06.json)
+
+| Order | Arm | Backend | Wall | Jobs per provider | Digest |
+| --- | --- | --- | --- | --- | --- |
+| 1 | one | native-VM | 15.79 s | 24 spark-a | `fc6bc536…` |
+| 2 | two | native-VM | 8.66 s | 15 spark-a, 9 spark-b | `fc6bc536…` |
+| 3 | three | native-VM | 6.15 s | 9 spark-a, 8 spark-b, 7 spark-gn100 | `fc6bc536…` |
+| 4 | one | Wasm | 48.63 s | 24 spark-a | `fc6bc536…` |
+| 5 | two | Wasm | 25.66 s | 15 spark-a, 9 spark-b | `fc6bc536…` |
+| 6 | two | Wasm | 25.50 s | 14 spark-a, 10 spark-b | `fc6bc536…` |
+| 7 | one | Wasm | 48.55 s | 24 spark-a | `fc6bc536…` |
+| 8 | three | native-VM | 6.31 s | 9 spark-a, 8 spark-b, 7 spark-gn100 | `fc6bc536…` |
+| 9 | two | native-VM | 8.55 s | 16 spark-a, 8 spark-b | `fc6bc536…` |
+| 10 | one | native-VM | 15.83 s | 24 spark-a | `fc6bc536…` |
+
+The 60d7f0f audit measured Wasm at 48.67 and 48.88 s on one GX10, and at 25.54 and 25.50 s on two. Its digest was the same `fc6bc536…`. In-guest exec medians for 64, 128 and 256 MiB were 209, 415 and 826 ms on native VMs, on every host including the Acer. On Wasm they were 841, 1607 and 3038 ms.
+
+### Native VM against Wasm
+
+| Workload | One GX10 | Two GX10 |
+| --- | --- | --- |
+| 24 small jobs, same session | 4.85–4.96 s against 8.59–8.69 s: 1.73–1.79× | 2.82–2.83 s against 4.52–4.53 s: 1.60–1.61× |
+| 24 small jobs, against the 60d7f0f record | 4.85–4.96 s against 8.65 s: 1.74–1.78× | 2.82–2.83 s against 4.51 s: 1.59–1.60× |
+| 24 heavier jobs, same session | 15.79–15.83 s against 48.55–48.63 s: 3.07–3.08× | 8.55–8.66 s against 25.50–25.66 s: 2.94–3.00× |
+| 24 heavier jobs, against the 60d7f0f audit | 15.79–15.83 s against 48.67–48.88 s: 3.07–3.10× | 8.55–8.66 s against 25.50–25.54 s: 2.94–2.99× |
+
+The gain grows with the work done inside the guest. For the small jobs, the native VM's longer boot takes back much of its 4× faster exec. The 60d7f0f records ran while both GX10s carried other work at load 10–13, and this session ran at load 1–2. Today's Wasm times are within 1% of those records. For these jobs, one single-vCPU guest at a time on a 20-core host, the background load made no visible difference. That says nothing about busier hosts or larger guests.
+
+Adding a third host helped native guests: 4.94 s to 2.10 s on the small jobs, and 15.8 s to 6.2 s on the heavier ones, against 2.82 s and 8.6 s on two. The Acer matched the GX10 per job. Wasm did not run on three hosts.
+
+### Workspace builds
+
+Workspace commands run as host processes, so the native VM does not change them. These runs only check that three owners work together and measure the Acer. spark-gn100 and spark-b approved spark-a with `fabric approve … --workspace-commands`. One `fabric shell` built `packages/contract` in `/workspace/alpha`, `/workspace/beta` and `/workspace/gamma` at the same time. Each build ran on its owner, node-beta, node-alpha and node-gamma, and each wrote 26 JS files only on its own host. The shell exited 0.
+
+| Order | Record | Owners, first is the one arm | one cold / warm (median) | all cold / warm (median) |
+| --- | --- | --- | --- | --- |
+| 1 | [10-05-31](results/workspace-2026-12-06T10-05-31.606Z-97f7c295-f869-443d-ac6f-6def6c66accd.json) | spark-a, spark-b | 4.03 / 3.43 s | 2.52 / 2.22 s |
+| 2 | [10-06-09](results/workspace-2026-12-06T10-06-09.902Z-1413d0da-67b0-4ef6-9e83-7eed1c5179c8.json) | spark-a, spark-b, spark-gn100 | 3.99 / 3.41 s | 1.72 / 1.48 s |
+| 3 | [10-06-57](results/workspace-2026-12-06T10-06-57.167Z-d6c905ba-d7be-4e20-be6e-dadb7586c1ca.json) | spark-gn100, spark-a, spark-b | 5.02 / 4.35 s | 1.68 / 1.48 s |
+| 60d7f0f | [08-52-28](results/workspace-2026-12-06T08-52-28.804Z-265a61a9-1e0d-4d17-9204-c122da2c2684.json) | spark-a, spark-b at load 10–13 | 4.02 / 3.43 s | 2.60 / 2.21 s |
+
+Each record holds one cold and one warm digest across all of its runs, and they match the 60d7f0f record: `9493d933…` and `90fd56e5…`. On its own, the Acer took 26–28% longer than a GX10, while it ran other work under memory pressure.
+
+What this section does not show: idle hosts (the Acer was busy throughout), cold page caches (every arm ran after earlier runs), more than one guest per provider at a time (each provider runs one guest), native-VM guests on mounts, guests spanning two hosts, and a Wasm three-host arm. Each `fabric bench` record has three rounds, and the batch arms ran twice each.
+
 ## Historical: Cold reads
 
 Each of 64 trials used two fresh processes and a new 16 MiB Wasm memory. The primary seeded 256 pages. The secondary faulted them in and hashed every byte in sequential or seeded shuffled order. Every SHA-256 digest matched. Four paired repetitions rotated the policies through all four positions. The table gives median useful MiB/s as seen by the reader, including SHA-256. [Per-trial results](results/cold-reads.csv)

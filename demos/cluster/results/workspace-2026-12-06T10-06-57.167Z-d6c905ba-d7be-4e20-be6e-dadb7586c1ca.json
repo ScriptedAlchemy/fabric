@@ -1,0 +1,4611 @@
+{
+  "schema": 2,
+  "mode": "workspace",
+  "startedAt": "2026-12-06T10:06:57.167Z",
+  "scope": "Native TypeScript processes, 24 jobs, authenticated HTTPS, one workspace per provider.",
+  "method": [
+    "Workspaces in selection order (first is the one arm): /workspace/gamma on spark-gn100, /workspace/alpha on spark-a, /workspace/beta on spark-b.",
+    "The queue cycles eight times through Fabric contract, membership wire, and membership TLS builds. Jobs use the installed compiler and local dependencies.",
+    "One runs the same queue on the first workspace owner. All assigns jobs round-robin to the selected owners. Each owner runs one process at a time.",
+    "Cold compiles with fresh job directories. Warm edits a generated entry, reuses the TypeScript build state, and verifies changed output.",
+    "Each job hashes emitted JavaScript and declarations. The harness compares the ordered digests for each phase across arms and rounds.",
+    "Wall time covers the full queue, TLS admission, compilation and proof hashing. Host probes capture Node and tsc versions before timing. Directory preparation and cleanup are outside the timed phases.",
+    "Arm order: one, all, all, one, one, all"
+  ],
+  "doesNotShow": [
+    "Cold host filesystem caches, hardware scaling from loopback runs, or performance of the Rspack, T3 and TraceDecay workloads.",
+    "Synchronized worktrees, shared filesystems, or persistent shell state."
+  ],
+  "network": "hardware",
+  "providers": [
+    {
+      "name": "spark-gn100",
+      "backends": [
+        "process"
+      ],
+      "identity": {
+        "architecture": "arm64",
+        "platform": "linux",
+        "cores": 20,
+        "hardwareModel": "Acer Veriton GN100",
+        "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a"
+      },
+      "load": {
+        "loadAverage": [
+          3.05,
+          3.41,
+          4.48
+        ],
+        "busiest": [
+          "tensorfold",
+          "python",
+          "node",
+          "python",
+          "dockerd"
+        ]
+      }
+    },
+    {
+      "name": "spark-a",
+      "backends": [
+        "process"
+      ],
+      "identity": {
+        "architecture": "arm64",
+        "platform": "linux",
+        "cores": 20,
+        "hardwareModel": "GX10",
+        "id": "7fdb5b9d35319ae8fd17ef6112d0bf22e2f6fbd8ed90bda4f9b0637f0fa53634"
+      },
+      "load": {
+        "loadAverage": [
+          2.22,
+          1.83,
+          1.71
+        ],
+        "busiest": [
+          "MainThread",
+          "MainThread",
+          "tensorfold",
+          "containerd",
+          "MainThread"
+        ]
+      }
+    },
+    {
+      "name": "spark-b",
+      "backends": [
+        "process"
+      ],
+      "identity": {
+        "architecture": "arm64",
+        "platform": "linux",
+        "cores": 20,
+        "hardwareModel": "GX10",
+        "id": "310bfd93fa858b2420119c4cd5edd4d4f12b06608e2b6c14ff17cd3c149c6ac4"
+      },
+      "load": {
+        "loadAverage": [
+          0.96,
+          1.07,
+          1.43
+        ],
+        "busiest": [
+          "MainThread",
+          "tensorfold",
+          "containerd",
+          "MainThread",
+          "python3"
+        ]
+      }
+    }
+  ],
+  "kernels": [],
+  "rounds": 3,
+  "arms": [
+    "one",
+    "all"
+  ],
+  "runs": [
+    {
+      "round": 1,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "cold",
+          "ms": 4997.148048,
+          "jobs": [
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 205.02752899999996,
+              "execMs": 184.58686899999998,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 410.074481,
+              "execMs": 184.25314000000003,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 622.8731,
+              "execMs": 194.45415100000002,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 836.5764859999999,
+              "execMs": 193.23352599999998,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1042.454975,
+              "execMs": 187.44973299999992,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1258.735402,
+              "execMs": 195.71269499999994,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1469.277556,
+              "execMs": 188.09366999999997,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1686.2722549999999,
+              "execMs": 197.67671200000018,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1908.236363,
+              "execMs": 201.34791200000018,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2102.2804650000003,
+              "execMs": 172.9257620000003,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2316.591916,
+              "execMs": 190.42957400000023,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2524.8141809999997,
+              "execMs": 188.76707699999997,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2730.609454,
+              "execMs": 187.78616499999998,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2928.314917,
+              "execMs": 181.30358800000022,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3129.007885,
+              "execMs": 182.9180040000001,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3330.812149,
+              "execMs": 182.29864399999997,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3528.069068,
+              "execMs": 181.27411600000005,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3740.3855740000004,
+              "execMs": 191.34418200000027,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3959.6349940000005,
+              "execMs": 198.09056699999928,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4178.456125,
+              "execMs": 197.33303100000012,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4382.296806,
+              "execMs": 184.63358900000003,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4601.110321,
+              "execMs": 199.27896699999928,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4801.413737000001,
+              "execMs": 182.3542120000002,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4996.991840000001,
+              "execMs": 178.33914000000004,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            }
+          ],
+          "sha256": "9493d9333625d2dec3a2293730a16c441d477d941498a5f8e88879c167ce4b11"
+        },
+        {
+          "work": "warm",
+          "ms": 4330.750283999999,
+          "jobs": [
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 177.11001899999974,
+              "execMs": 156.67635100000007,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 347.5774930000007,
+              "execMs": 151.45292599999993,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 533.0293860000002,
+              "execMs": 167.57606600000054,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 714.9864299999999,
+              "execMs": 163.7510570000004,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 892.3276169999999,
+              "execMs": 154.7373749999997,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1081.155382,
+              "execMs": 168.91225699999995,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1260.4000100000003,
+              "execMs": 157.77489500000047,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1432.5299159999995,
+              "execMs": 151.8260620000001,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1590.0775160000003,
+              "execMs": 139.98922700000003,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1774.254688,
+              "execMs": 161.7335839999996,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1968.0545029999994,
+              "execMs": 172.04598600000008,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2146.0174180000004,
+              "execMs": 157.6434560000007,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2330.669855,
+              "execMs": 164.38020899999992,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2501.5404799999997,
+              "execMs": 153.2102700000005,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2676.072850999999,
+              "execMs": 155.44819100000132,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2853.4329019999996,
+              "execMs": 161.2698560000008,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3019.1452070000005,
+              "execMs": 144.9284289999996,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3209.5358530000003,
+              "execMs": 170.82365000000027,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3368.9681410000003,
+              "execMs": 142.45254100000056,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3571.611221000001,
+              "execMs": 182.0873960000008,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3744.674551,
+              "execMs": 154.8338870000007,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3945.6348789999993,
+              "execMs": 179.8382440000005,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4136.289125,
+              "execMs": 170.81027399999948,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4330.685452000001,
+              "execMs": 175.07472299999972,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            }
+          ],
+          "sha256": "90fd56e59a254ab1ef805090a3cede4f0e651715e45fc1d863b524334c6b998c"
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "cold",
+          "ms": 1686.6015029999999,
+          "jobs": [
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 219.97282799999994,
+              "execMs": 197.6598950000007,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 168.23294600000008,
+              "execMs": 160.51851200000056,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 218.70798000000104,
+              "execMs": 199.05133600000045,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 416.66120299999966,
+              "execMs": 176.95726699999977,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 356.5150629999989,
+              "execMs": 178.6351080000004,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 431.5696220000009,
+              "execMs": 191.2248380000001,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 630.6053729999985,
+              "execMs": 194.56330200000048,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 507.71179699999993,
+              "execMs": 143.9323809999987,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 651.3512499999997,
+              "execMs": 196.22277500000018,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 843.5329520000014,
+              "execMs": 192.86163900000065,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 662.2576840000002,
+              "execMs": 148.08335799999986,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 861.2765070000005,
+              "execMs": 192.8608380000005,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1056.8501459999989,
+              "execMs": 194.4334310000013,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 825.4771400000009,
+              "execMs": 155.84342300000026,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1066.8992039999994,
+              "execMs": 187.1556529999998,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1254.6789050000007,
+              "execMs": 180.06782700000076,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 975.7191060000005,
+              "execMs": 143.91898899999978,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1282.1706869999998,
+              "execMs": 198.87154399999963,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1475.6150770000004,
+              "execMs": 205.15698499999962,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 1142.2976510000008,
+              "execMs": 159.80244800000037,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1481.1508379999996,
+              "execMs": 182.95344400000067,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1686.5594390000006,
+              "execMs": 190.17486999999892,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 1277.7431339999985,
+              "execMs": 128.8014660000008,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1671.8345879999997,
+              "execMs": 176.42040300000008,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            }
+          ],
+          "sha256": "9493d9333625d2dec3a2293730a16c441d477d941498a5f8e88879c167ce4b11"
+        },
+        {
+          "work": "warm",
+          "ms": 1498.476729,
+          "jobs": [
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 193.33746200000132,
+              "execMs": 168.7799529999993,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 130.7292580000012,
+              "execMs": 117.59024700000009,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 192.45429400000103,
+              "execMs": 167.99131300000045,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 365.6350649999986,
+              "execMs": 153.47991899999943,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 262.69277200000033,
+              "execMs": 125.34855299999981,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 375.9570670000012,
+              "execMs": 164.18502500000068,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 546.2433249999995,
+              "execMs": 159.19185500000094,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 415.2982429999993,
+              "execMs": 144.86778799999956,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 562.5608799999991,
+              "execMs": 167.56668999999965,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 725.0961599999991,
+              "execMs": 158.3694400000004,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 558.4445109999997,
+              "execMs": 137.06031500000063,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 751.9800849999992,
+              "execMs": 165.44915299999957,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 912.6284849999993,
+              "execMs": 168.93774499999927,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 714.8865100000003,
+              "execMs": 145.99191699999938,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 942.2894830000005,
+              "execMs": 167.6807690000005,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1093.7045690000014,
+              "execMs": 158.12571099999877,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 844.1418480000011,
+              "execMs": 119.96207200000026,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1134.9970730000005,
+              "execMs": 171.70870599999944,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1264.231643000001,
+              "execMs": 152.3857740000003,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 988.6742119999999,
+              "execMs": 135.96599500000048,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1324.5632229999992,
+              "execMs": 168.459922,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1465.2860029999993,
+              "execMs": 180.9712840000011,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 1128.0149439999986,
+              "execMs": 129.9936740000012,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1498.4153050000004,
+              "execMs": 152.68459000000075,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            }
+          ],
+          "sha256": "90fd56e59a254ab1ef805090a3cede4f0e651715e45fc1d863b524334c6b998c"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "cold",
+          "ms": 1683.5759820000003,
+          "jobs": [
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 230.50043000000005,
+              "execMs": 207.12052100000074,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 174.45035499999904,
+              "execMs": 165.80096100000083,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 187.4996370000008,
+              "execMs": 167.82040100000086,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 441.2931119999994,
+              "execMs": 191.83011799999986,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 330.85286599999927,
+              "execMs": 150.5121420000014,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 400.6088799999998,
+              "execMs": 196.9317349999983,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 632.5299340000001,
+              "execMs": 170.55432199999996,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 482.8831200000004,
+              "execMs": 145.61209299999973,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 602.2434479999993,
+              "execMs": 184.02710900000056,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 826.3387080000011,
+              "execMs": 168.67190500000106,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 630.6370050000005,
+              "execMs": 138.12577099999908,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 819.2210590000013,
+              "execMs": 194.56379900000138,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1054.9883539999992,
+              "execMs": 208.3455300000005,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 799.5584630000012,
+              "execMs": 156.2601109999996,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1043.8026549999995,
+              "execMs": 202.05114400000093,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1254.612169,
+              "execMs": 183.01798800000142,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 959.986175,
+              "execMs": 150.6893259999997,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1269.2966359999991,
+              "execMs": 205.67868099999941,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1455.9031210000012,
+              "execMs": 182.53960400000142,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 1120.3156149999995,
+              "execMs": 152.50055900000007,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1480.58295,
+              "execMs": 196.19826300000022,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1642.7813339999993,
+              "execMs": 165.7526089999992,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 1274.0449409999983,
+              "execMs": 146.20786899999985,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1683.513406,
+              "execMs": 184.8263879999995,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            }
+          ],
+          "sha256": "9493d9333625d2dec3a2293730a16c441d477d941498a5f8e88879c167ce4b11"
+        },
+        {
+          "work": "warm",
+          "ms": 1455.9511209999982,
+          "jobs": [
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 161.50470400000086,
+              "execMs": 139.78412299999945,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 146.43057300000146,
+              "execMs": 137.22709899999973,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 195.8139110000011,
+              "execMs": 173.06780999999864,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 342.913043999999,
+              "execMs": 161.04969600000004,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 289.4056419999997,
+              "execMs": 133.99727499999972,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 401.14803200000097,
+              "execMs": 182.61989200000062,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 551.061357999999,
+              "execMs": 187.09387699999934,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 442.41285600000083,
+              "execMs": 143.8110680000009,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 563.8802239999986,
+              "execMs": 144.30287599999974,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 741.0682269999998,
+              "execMs": 169.75984099999914,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 570.42101,
+              "execMs": 121.76280899999983,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 755.4160699999993,
+              "execMs": 172.8707540000014,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 915.0814620000001,
+              "execMs": 153.45660599999974,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 712.7560620000004,
+              "execMs": 134.01748299999963,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 923.3960079999997,
+              "execMs": 147.2703339999989,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1091.1822169999996,
+              "execMs": 157.49780699999974,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 855.6786339999999,
+              "execMs": 136.81305099999918,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1089.4316569999992,
+              "execMs": 148.0332460000027,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1266.9988599999997,
+              "execMs": 151.87390199999936,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 988.9185649999981,
+              "execMs": 125.4959289999988,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1270.1227000000017,
+              "execMs": 156.92503900000156,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1453.0931529999998,
+              "execMs": 164.56166499999745,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 1121.5783190000002,
+              "execMs": 126.42298500000106,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1455.9271370000006,
+              "execMs": 164.8213280000018,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            }
+          ],
+          "sha256": "90fd56e59a254ab1ef805090a3cede4f0e651715e45fc1d863b524334c6b998c"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "cold",
+          "ms": 5016.1365000000005,
+          "jobs": [
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 191.0816539999978,
+              "execMs": 174.81214599999657,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 416.3888189999998,
+              "execMs": 204.98655299999882,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 616.0783949999968,
+              "execMs": 182.18656499999997,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 839.6260550000006,
+              "execMs": 205.5725050000001,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1057.7033300000003,
+              "execMs": 197.33493499999895,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1261.9922189999997,
+              "execMs": 187.29155700000047,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1473.050725000001,
+              "execMs": 192.16525399999955,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1683.4949430000015,
+              "execMs": 194.4227260000007,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1891.0291600000019,
+              "execMs": 190.56792599999972,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2103.176002,
+              "execMs": 193.5050310000006,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2325.3230059999987,
+              "execMs": 204.4488249999995,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2520.410949000001,
+              "execMs": 173.91334700000152,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2737.982992000001,
+              "execMs": 195.69663100000253,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2946.625208999998,
+              "execMs": 188.46939700000075,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3136.655902999999,
+              "execMs": 168.57187400000112,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3330.3895730000004,
+              "execMs": 174.54541000000245,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3536.558062,
+              "execMs": 187.02712500000052,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3731.105908999998,
+              "execMs": 174.42200299999968,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3951.123056999997,
+              "execMs": 201.91016799999852,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4167.131226999998,
+              "execMs": 195.56856600000174,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4364.6612669999995,
+              "execMs": 179.1157800000001,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4588.311567000001,
+              "execMs": 207.56186499999967,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4806.903033999999,
+              "execMs": 200.27234300000055,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 5016.09634,
+              "execMs": 190.44789400000082,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            }
+          ],
+          "sha256": "9493d9333625d2dec3a2293730a16c441d477d941498a5f8e88879c167ce4b11"
+        },
+        {
+          "work": "warm",
+          "ms": 4344.888621999999,
+          "jobs": [
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 201.3485839999994,
+              "execMs": 181.80576400000064,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 383.52785199999926,
+              "execMs": 162.19027199999982,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 569.152145,
+              "execMs": 169.360434000002,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 746.2396679999983,
+              "execMs": 159.93577600000208,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 930.9299930000016,
+              "execMs": 166.02526500000022,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1111.001773,
+              "execMs": 163.63356799999747,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1283.7469750000018,
+              "execMs": 153.8932309999982,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1480.4490299999998,
+              "execMs": 178.35485199999675,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1660.4474660000014,
+              "execMs": 161.59348899999895,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1849.7558229999995,
+              "execMs": 169.9323379999987,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2024.6334260000003,
+              "execMs": 157.32822300000043,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2202.2704049999993,
+              "execMs": 159.51059200000236,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2374.4711749999988,
+              "execMs": 153.2075500000028,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2558.197516,
+              "execMs": 161.888256000002,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2769.372262000001,
+              "execMs": 189.885542,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2946.783976999999,
+              "execMs": 155.65214299999934,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3126.6799969999993,
+              "execMs": 161.65764900000067,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3307.8641769999995,
+              "execMs": 159.49951999999757,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3483.6616670000003,
+              "execMs": 156.56393500000195,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3649.6544360000007,
+              "execMs": 143.2756440000012,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3837.946970000001,
+              "execMs": 166.57484900000054,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4005.542619,
+              "execMs": 148.85422200000176,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4177.600940999997,
+              "execMs": 149.95788600000014,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4344.83483,
+              "execMs": 149.88347000000067,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            }
+          ],
+          "sha256": "90fd56e59a254ab1ef805090a3cede4f0e651715e45fc1d863b524334c6b998c"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "cold",
+          "ms": 5053.451627000002,
+          "jobs": [
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 225.09014099999695,
+              "execMs": 205.1397050000014,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 438.7898320000022,
+              "execMs": 195.02765499999805,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 656.9251230000009,
+              "execMs": 197.1398310000004,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 865.2867320000005,
+              "execMs": 191.188854,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1087.1721519999992,
+              "execMs": 200.77752800000235,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1302.4711549999993,
+              "execMs": 195.87653499999942,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1521.0608300000022,
+              "execMs": 196.30504700000165,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1738.3848089999992,
+              "execMs": 195.5940699999992,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1952.501347999998,
+              "execMs": 193.38719100000162,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2162.10355,
+              "execMs": 189.12133299999914,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2346.910993999998,
+              "execMs": 166.6166889999986,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2552.7210350000023,
+              "execMs": 189.19514199999685,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2776.3394149999986,
+              "execMs": 205.36834399999861,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2984.158641000002,
+              "execMs": 189.8822459999974,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3194.991098999999,
+              "execMs": 194.1450470000018,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3402.964627999998,
+              "execMs": 190.90957399999752,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3596.326986,
+              "execMs": 175.42989099999977,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3799.757523,
+              "execMs": 186.20712499999718,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4001.338923000003,
+              "execMs": 185.99390899999707,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4220.240949999999,
+              "execMs": 199.79968799999915,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4435.377249000001,
+              "execMs": 198.49485599999753,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4641.410634,
+              "execMs": 189.50088600000163,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4836.697120000001,
+              "execMs": 179.41624299999967,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 5053.396363,
+              "execMs": 197.6369029999987,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            }
+          ],
+          "sha256": "9493d9333625d2dec3a2293730a16c441d477d941498a5f8e88879c167ce4b11"
+        },
+        {
+          "work": "warm",
+          "ms": 4361.586130000003,
+          "jobs": [
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 166.166881000001,
+              "execMs": 147.62476499999684,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 347.09304500000144,
+              "execMs": 163.29881600000226,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 521.5806320000011,
+              "execMs": 154.74716700000135,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 698.7872430000025,
+              "execMs": 154.73943900000086,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 879.7580149999994,
+              "execMs": 159.20774399999937,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1062.7512669999996,
+              "execMs": 162.55951999999888,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1259.2327780000014,
+              "execMs": 175.63680199999362,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1447.8476320000009,
+              "execMs": 167.58342499999708,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1626.3615709999976,
+              "execMs": 159.75132699999813,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1802.816006000001,
+              "execMs": 156.61500700000033,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2002.4152299999987,
+              "execMs": 176.7549629999994,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2178.4582729999966,
+              "execMs": 156.4592149999953,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2359.822180999996,
+              "execMs": 161.0939520000029,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2542.635129000002,
+              "execMs": 161.305472,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2726.9155660000033,
+              "execMs": 166.42825699999958,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 2906.695409,
+              "execMs": 160.70081599999685,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3086.577828999998,
+              "execMs": 160.1988960000017,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3249.9379899999985,
+              "execMs": 145.81482900000265,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3422.817111999997,
+              "execMs": 154.81663899999694,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3613.510685999998,
+              "execMs": 170.99289800000406,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3793.812289999998,
+              "execMs": 159.55375900000217,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 3993.5229529999997,
+              "execMs": 181.73613200000545,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4168.9775000000045,
+              "execMs": 156.53591899999446,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 4361.545249999996,
+              "execMs": 174.11024200000247,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            }
+          ],
+          "sha256": "90fd56e59a254ab1ef805090a3cede4f0e651715e45fc1d863b524334c6b998c"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "cold",
+          "ms": 1675.6340290000007,
+          "jobs": [
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 219.8559959999984,
+              "execMs": 194.28994200000307,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 157.55470400000195,
+              "execMs": 145.87332500000048,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 237.83542399999715,
+              "execMs": 211.40743400000065,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 418.4885159999976,
+              "execMs": 178.2987559999965,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 320.4383839999937,
+              "execMs": 155.29793500000233,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 439.9544239999959,
+              "execMs": 181.76117199999862,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 616.2469070000006,
+              "execMs": 180.00440399999934,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 479.9879680000013,
+              "execMs": 152.206253999997,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 646.8077610000037,
+              "execMs": 186.33126900000207,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 815.9396659999984,
+              "execMs": 182.04608400000143,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 636.6783829999986,
+              "execMs": 150.72081400000025,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 844.900999999998,
+              "execMs": 179.98918699999922,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1008.9107930000027,
+              "execMs": 175.40677099999448,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 811.8684180000055,
+              "execMs": 168.2414260000005,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1056.419170000001,
+              "execMs": 190.53843799999595,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1210.7180969999972,
+              "execMs": 181.68533200000093,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 957.5525909999997,
+              "execMs": 140.0327799999941,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1261.1259470000005,
+              "execMs": 184.00062900000194,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1417.168442000002,
+              "execMs": 187.80882099999872,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 1138.4208979999967,
+              "execMs": 172.6416339999996,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1474.3726929999975,
+              "execMs": 193.84798999999475,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1636.851877000001,
+              "execMs": 202.2841680000056,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "cfd057a570a6bf4341f36c85ab876d6c4a00fa26eefe612b9829858098ee558b"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 1311.2134289999958,
+              "execMs": 163.86145699999906,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "11bb703b8a8b0d1e34dc3a1ab218fc5929c57ac7b594d7c65caa14ab886b9178"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1675.5829730000041,
+              "execMs": 180.4978919999994,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "a8d1873f79991f95be9ee7354bf4a26e48cd9f63205698c4145999d859b5406b"
+            }
+          ],
+          "sha256": "9493d9333625d2dec3a2293730a16c441d477d941498a5f8e88879c167ce4b11"
+        },
+        {
+          "work": "warm",
+          "ms": 1475.8526130000027,
+          "jobs": [
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 189.8802779999969,
+              "execMs": 161.73017600000458,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 145.22375699999975,
+              "execMs": 133.6779469999965,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 181.4235400000034,
+              "execMs": 156.6221910000022,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 375.7348590000038,
+              "execMs": 170.3847539999988,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 269.1983420000033,
+              "execMs": 117.7857839999997,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 357.7462630000009,
+              "execMs": 156.26391899999726,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 575.9380659999952,
+              "execMs": 178.9100350000008,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 398.57806299999356,
+              "execMs": 121.52906400000211,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 542.8454679999995,
+              "execMs": 165.8648650000032,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 743.0117160000009,
+              "execMs": 148.65974199999619,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 547.1508130000002,
+              "execMs": 142.81233300000167,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 723.9990079999989,
+              "execMs": 160.37769599999592,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 920.1415750000015,
+              "execMs": 161.2365439999994,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 704.8825240000006,
+              "execMs": 151.52998200000002,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 907.8909959999946,
+              "execMs": 167.41097699999955,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1102.9984110000005,
+              "execMs": 164.29040100000566,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 861.0645870000008,
+              "execMs": 148.65020500000537,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1092.8250970000008,
+              "execMs": 164.60411300000123,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1285.1748630000002,
+              "execMs": 164.82419200000004,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 1000.3499270000029,
+              "execMs": 132.93057100000442,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1287.4512639999957,
+              "execMs": 176.3961150000032,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            },
+            {
+              "provider": "spark-gn100",
+              "backend": "process",
+              "ms": 1462.4410420000058,
+              "execMs": 159.09063899999455,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "0da808107cb7ba78f8e78959aaaf5070e6e9712d01bd64c68d332852c674b40f"
+            },
+            {
+              "provider": "spark-a",
+              "backend": "process",
+              "ms": 1149.9906120000014,
+              "execMs": 141.2472759999946,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "d3da1f4fb261fe4a2ec01232ffdff11c4b979da163fe165f7b1dd893466a3bde"
+            },
+            {
+              "provider": "spark-b",
+              "backend": "process",
+              "ms": 1475.8021330000047,
+              "execMs": 169.04841700000543,
+              "receipt": {
+                "backend": "process",
+                "toolchain": {
+                  "node": "24.23.0",
+                  "tsc": "7.0.2"
+                },
+                "exitCode": 0
+              },
+              "sha256": "4bb6b29466b39acacb964d0ea5bad1dd8f043fb59dac3deff1b517fe7c06657b"
+            }
+          ],
+          "sha256": "90fd56e59a254ab1ef805090a3cede4f0e651715e45fc1d863b524334c6b998c"
+        }
+      ]
+    }
+  ],
+  "summary": [
+    {
+      "arm": "one",
+      "work": "cold",
+      "ms": {
+        "values": [
+          4997.148048,
+          5016.1365000000005,
+          5053.451627000002
+        ],
+        "count": 3,
+        "medianMs": 5016.1365000000005
+      }
+    },
+    {
+      "arm": "one",
+      "work": "warm",
+      "ms": {
+        "values": [
+          4330.750283999999,
+          4344.888621999999,
+          4361.586130000003
+        ],
+        "count": 3,
+        "medianMs": 4344.888621999999
+      }
+    },
+    {
+      "arm": "all",
+      "work": "cold",
+      "ms": {
+        "values": [
+          1686.6015029999999,
+          1683.5759820000003,
+          1675.6340290000007
+        ],
+        "count": 3,
+        "medianMs": 1683.5759820000003
+      }
+    },
+    {
+      "arm": "all",
+      "work": "warm",
+      "ms": {
+        "values": [
+          1498.476729,
+          1455.9511209999982,
+          1475.8526130000027
+        ],
+        "count": 3,
+        "medianMs": 1475.8526130000027
+      }
+    }
+  ]
+}
