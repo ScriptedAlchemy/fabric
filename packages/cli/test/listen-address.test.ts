@@ -31,3 +31,26 @@ test("a network without a default route can still advertise its LAN or loopback"
   const loopback = await listenAddress("0.0.0.0:0", { lo: interfaces.lo }, noRoute);
   assert.equal(loopback.advertise, "127.0.0.1");
 });
+
+test("a VPN tunnel that owns the default route does not displace the LAN address", async () => {
+  const laptop = { lo0: [ipv4("127.0.0.1", true)], en0: [ipv4("192.168.231.92")], utun4: [ipv4("100.64.8.11")] };
+  const bind = await listenAddress("0.0.0.0:0", laptop, async () => "100.64.8.11");
+  assert.equal(bind.advertise, "192.168.231.92");
+});
+
+test("container bridges and tailscale are skipped on a host whose route uses the LAN", async () => {
+  const lanHost = {
+    lo: [ipv4("127.0.0.1", true)],
+    "br-732407890d1f": [ipv4("192.168.16.1")],
+    tailscale0: [ipv4("100.64.8.12")],
+    enP2p1s0f0np0: [ipv4("10.203.0.1")],
+    enP7s7: [ipv4("192.168.231.63")],
+  };
+  assert.equal((await listenAddress("0.0.0.0:0", lanHost, async () => "192.168.231.63")).advertise, "192.168.231.63");
+  assert.equal((await listenAddress("0.0.0.0:0", lanHost, async () => undefined)).advertise, "10.203.0.1");
+});
+
+test("a host with only a tunnel still advertises it", async () => {
+  const bind = await listenAddress("0.0.0.0:0", { utun0: [ipv4("100.64.0.5")] }, async () => "100.64.0.5");
+  assert.equal(bind.advertise, "100.64.0.5");
+});

@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { access, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { isIPv4 } from "node:net";
-import { hostname, networkInterfaces, userInfo, type NetworkInterfaceInfo } from "node:os";
+import { hostname, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parseProviderCapabilities, parseSha256 } from "@fabric/contract";
@@ -62,12 +62,21 @@ export async function listenAddress(
   const port = Number(match?.[2]);
   if (!host || !isIPv4(host) || !Number.isSafeInteger(port) || port > 65535) throw new Error("--listen requires IPv4:PORT");
   if (host !== "0.0.0.0") return { host, port, advertise: host };
-  const addresses = Object.values(interfaces ?? networkInterfaces()).flat()
-    .filter((entry): entry is NetworkInterfaceInfo => entry?.family === "IPv4" && !entry.internal);
-  const source = addresses.length > 1 ? await routeSource() : undefined;
-  const advertise = addresses.find(entry => entry.address === source)?.address ?? addresses[0]?.address ?? "127.0.0.1";
+  const addresses = Object.entries(interfaces ?? networkInterfaces()).flatMap(([name, entries]) =>
+    (entries ?? []).filter(entry => entry.family === "IPv4" && !entry.internal).map(entry => ({ name, address: entry.address })));
+  // A VPN tunnel can own the default route while peers sit on the LAN, and
+  // container bridges are reachable only from this host. Prefer the rest.
+  const physical = addresses.filter(entry => !virtualInterface.test(entry.name));
+  const candidates = physical.length ? physical : addresses;
+  const source = candidates.length > 1 ? await routeSource() : undefined;
+  const advertise = candidates.find(entry => entry.address === source)?.address
+    ?? candidates.find(entry => privateLan.test(entry.address))?.address
+    ?? candidates[0]?.address ?? "127.0.0.1";
   return { host, port, advertise };
 }
+
+const virtualInterface = /^(utun|tun|tap|wg|tailscale|zt|ppp|ipsec|gif|stf|awdl|llw|anpi|docker|br-|veth|virbr|vmnet|vboxnet|bridge|cni|flannel|podman)/;
+const privateLan = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
 
 function mounts(values: string[] = []) {
   const pairs = values.map(spec => {
