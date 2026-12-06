@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { link, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -43,11 +43,20 @@ export async function providerIdentity(directory = fabricHome()) {
     pem = (await privateRead(file)).toString("utf8");
   } catch (error) {
     if (field(error, "code") !== "ENOENT") throw error;
-    const { stdout } = await execute("openssl", [
-      "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-      "-nodes", "-keyout", "/dev/stdout", "-out", "/dev/stdout", "-subj", "/CN=Fabric", "-days", "3650",
-    ]);
-    try { await privateWrite(file, stdout, true); }
+    // openssl writes to files in a private scratch directory: on Linux, Node gives a child a socket for
+    // stdout, and openssl cannot open /dev/stdout on a socket.
+    const scratch = await mkdtemp(join(directory, ".identity-"));
+    let generated: string;
+    try {
+      await execute("openssl", [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+        "-nodes", "-keyout", join(scratch, "key.pem"), "-out", join(scratch, "cert.pem"), "-subj", "/CN=Fabric", "-days", "3650",
+      ]);
+      generated = (await readFile(join(scratch, "key.pem"), "utf8")) + (await readFile(join(scratch, "cert.pem"), "utf8"));
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+    try { await privateWrite(file, generated, true); }
     catch (error) { if (field(error, "code") !== "EEXIST") throw error; }
     pem = (await privateRead(file)).toString("utf8");
   }
