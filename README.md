@@ -26,6 +26,12 @@ npm run serve:federation
 
 A Node host can load a manifest from disk or HTTP using [the consumer example](demos/consumer/node.mjs). A browser remote uses ES modules and requires cross-origin isolation for shared Wasm memory. The included server sets the required headers.
 
+## Spread jobs across machines
+
+Start a fabric with `fabric up`. Enroll other providers with `fabric join`, then check their readiness with `fabric ls`. Submit one job with `fabric run --preset fleet -- COMMAND` or a file with `fabric batch FILE --deadline 30s`. Each job runs on one provider, and its receipt names the provider and backend.
+
+The [fleet demo](demos/fleet/README.md) shows the batch file format and a loopback run where a third provider joins while jobs are queued. Use `fabric bench fleet --rounds 3` to compare one enrolled provider with the full fleet. Add `--local-providers 2` to run and record the comparison on loopback.
+
 ## Provider jobs and independent batches
 
 Each job boots one guest on the provider that accepts it. Create a private token file, then run the two provider commands in separate terminals. This example starts two providers on loopback for a local check. On separate machines, use an HTTPS endpoint and a token file for each provider.
