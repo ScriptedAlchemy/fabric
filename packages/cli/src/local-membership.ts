@@ -1,6 +1,7 @@
 import { spawn, execFile } from "node:child_process";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { once } from "node:events";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -48,8 +49,12 @@ export function localMembership(root: string) {
 
   async function joinMember(seed: string, name: string, claims: Claims) {
     const invite = join(root, `${name}.invite`);
-    await call(seed, "invite", "--out", invite);
-    return start(name, ["join", "--invite-file", invite], claims);
+    try {
+      await call(seed, "invite", "--out", invite);
+      return await start(name, ["join", "--invite-file", invite], claims);
+    } finally {
+      await rm(invite, { force: true });
+    }
   }
 
   async function close() {

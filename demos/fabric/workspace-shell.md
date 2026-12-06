@@ -1,64 +1,56 @@
 # Workspace shell
 
-One shell can run simultaneous commands in worktrees owned by different providers. Run the providers in the same prepared Linux image with the toolchains and dependencies the jobs need. Give each mutable worktree one provider. The shell discovers its owner when it opens and uses that provider whenever it runs a command in the worktree.
-
-[Mac and Spark trial](../cluster/results/workspace-shell-mac-spark.json)
-
-For a local check, create a private token file and point the provider at an existing directory. Save this as `provider.json`, replacing the worktree path with an absolute path on this machine.
+Each provider declares and owns its workspace directories. A command runs as that machine's OS user and requires its operator's approval. Start from the same built Fabric revision on both machines. From each checkout, put the installed CLI on your path.
 
 ```sh
-(umask 077; openssl rand -hex 32 > workspace.token)
+export PATH="$PWD/node_modules/.bin:$PATH"
 ```
 
-```json
-{
-  "name": "local",
-  "workspaces": { "project": "/absolute/path/to/a/worktree" },
-  "tokenFile": "workspace.token",
-  "port": 47438
-}
-```
+On A, start the seed. Keep it running and issue an invite from a second terminal.
 
 ```sh
-npm run fabric:workspace -- serve provider.json
+fabric up --fabric-name lab --name alpha --workspace "alpha=$PWD"
+fabric invite --out beta.invite
 ```
 
-Save the shell configuration as `shell.json` next to the token. Start the shell in another terminal.
-
-```json
-{
-  "providers": [
-    { "url": "http://127.0.0.1:47438", "tokenFile": "workspace.token" }
-  ]
-}
-```
+Transfer `beta.invite` privately to B with file mode `0600`. On B, join with its own checkout as the workspace. Keep the join process running.
 
 ```sh
-npm run fabric:workspace -- shell shell.json
+fabric join --name beta --invite-file beta.invite --workspace "beta=$PWD"
 ```
+
+Run `fabric ls` and copy alpha's provider ID. On B, grant alpha workspace command access using that ID. Run the shell on A.
 
 ```sh
-workspaces
-cd /workspace/project
-pwd
-ls
+# On B
+ALPHA_ID=$(fabric ls | awk '$1 == "alpha" && $2 == "ready" {print $3}')
+fabric approve "$ALPHA_ID" --workspace-commands
+
+# On A
+fabric shell
 ```
 
-For more hosts, add a provider entry and its token file for each host. On the provider set `bind` to its LAN address and set `tls.key` and `tls.cert` to certificate file paths. Use an HTTPS URL and trust that certificate on the shell host. The optional `manifest` field in `shell.json` loads the `./workspace` expose from a Node manifest on disk or over HTTP.
+Inside the shell, `workspaces` lists claims at `/workspace/NAME`. Use `cd` to select a working directory. Commands outside the workspace namespace and commands with multiple owners are refused. If a destination denies access, the diagnostic gives the exact approval command for that operator.
 
-Each command line runs under `/bin/sh` on the selected provider. A foreground command streams output and Ctrl-C requests cancellation. Use `kill %1` to cancel a background job and `wait %1` to get its exit status. The launcher accepts a whole command line, including pipelines and redirection. Its session keeps the current directory and job state. The provider API also accepts finite stdin data. Commands that require a terminal or persistent shell variables across lines need a terminal session on a provider host.
+Each command line runs under `/bin/sh`. Foreground output streams as it is produced. Ctrl-C requests cancellation. Use `&` to submit a background job, `jobs` to list jobs, `kill %1` to cancel one and `wait %1` to get its exit status. Jobs on different owners can overlap. The shell queues its jobs for each owner. `exit` stops its background jobs, including services. Command lines accept pipelines and redirection. A fresh process starts for each line, so shell variables and terminal state are per command. A service listens on the network interfaces of its owner.
 
-A background service listens on its provider host's network interfaces. Provision a reachable address or a port forward for clients. `exit` stops the shell's background jobs, including services.
+For a routed network, add `--listen "$LOCAL_IP:47394" --no-announce` to both provider commands before issuing the invite. Set `LOCAL_IP` to the address of the link you want to measure on each machine. The invite carries the seed address.
 
-The workspaces form one namespace for the coordinator. A program runs against the filesystem of its provider host, using the tools and mounts there. By default the shell divides the provider's available cores across its available job slots. A free 20-core host with four slots offers five cores per command. Set `jobCpus` to request a specific reservation. Use the provider's normal container or OS resource controls for hard CPU and memory limits.
+To record one provider against both, use two writable Fabric checkouts prepared at the same revision with dependencies installed. From A, with the same running enrollment, run the benchmark.
+
+```sh
+fabric bench workspace --workspace alpha --workspace beta --rounds 3 --out "$PWD/demos/cluster/results"
+```
+
+The first workspace is the one-provider baseline. The benchmark uses 24 offline TypeScript builds per phase. The native process receipts carry no guest image. Cold means a fresh build directory, and warm means an incremental build after an edit to its generated entry. The [loopback smoke](../workspace/README.md) runs two workspace builds locally.
 
 ## Stream a workspace process with `runJob()`
 
-Set `providerId` in `provider.json` to the provider's assigned ID in the form `SHA256:` followed by 64 lowercase hex digits. Pass that same ID and the bearer token to `connect(url, { token, providerId })`. Submit one process job using `client.runJob(job, { signal, onEvent })`. The job uses `isolation: "process"` and `where: { kind: "workspace", cwd: "/workspace/project" }`.
+For the standalone bearer-authenticated API, start `npm run fabric:workspace -- serve provider.json`. Set `workspaces` to a map of names to absolute host directories, `tokenFile` to a private bearer token file, and `providerId` to the provider's assigned ID in the form `SHA256:` followed by 64 lowercase hex digits. Pass that same ID and the bearer token to `connect(url, { token, providerId })`. Submit one process job using `client.runJob(job, { signal, onEvent })`. The job uses `isolation: "process"` and `where: { kind: "workspace", cwd: "/workspace/project" }`.
 
 The stream carries an `accepted` event, binary output events, and a final process receipt for `done` or `killed`. The receipt must match the submitted job ID, provider ID, and workspace path. If the provider stops the process at its deadline, even a SIGTERM handler that exits zero produces `killed`. When a client reads slowly, the provider waits for the HTTP response to drain before reading more process output.
 
-A disconnect before verified acceptance returns `unknown`. A disconnect after verified acceptance returns `lost`. Invalid frames or mismatched receipts reject with `ProviderProtocolError`. Each call submits once. Aborting a confirmed run requests cancellation and waits for the terminal response while the connection remains usable. The workspace shell continues to use `run()`.
+A disconnect before verified acceptance returns `unknown`. A disconnect after verified acceptance returns `lost`. Invalid frames or mismatched receipts reject with `ProviderProtocolError`. Each call submits once. Aborting a confirmed run requests cancellation and waits for the terminal response while the connection remains usable. The installed workspace shell uses this stream through enrolled providers.
 
 For a browser client served from another origin, add that application's exact origin to `allowOrigins` in the workspace provider config. By default the provider allows no cross-origin browser calls. The provider still requires the bearer token.
 

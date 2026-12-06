@@ -73,14 +73,14 @@ Stop both servers and remove the example token when finished. To advertise a pro
 
 ## Workspace shell
 
-The shell routes each command to the provider that owns its working directory. The command runs in that provider's native environment. The session tracks directories and background jobs. Configure a provider and a shell using the [workspace example](demos/fabric/workspace-shell.md). Start the provider in one terminal and the shell in another.
+Run `fabric shell` from an enrolled provider. Use `workspaces` to list claimed directories, then `cd /workspace/NAME`. Each command runs as a native process on the sole owner of that workspace after its operator approves the caller.
 
 ```sh
-npm run fabric:workspace -- serve provider.json
-npm run fabric:workspace -- shell shell.json
+node demos/workspace/smoke.mjs
+npm exec -- fabric bench workspace --local-providers 2 --rounds 3
 ```
 
-The `workspaces` command lists the registered directories. Change to one of them to run commands there.
+The [two-worktree demo](demos/workspace/README.md) verifies builds through one shell. The [provider setup](demos/fabric/workspace-shell.md) shows how to grant workspace commands and run the benchmark against enrolled machines.
 
 ## Fabric-served filesystem
 
