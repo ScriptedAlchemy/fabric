@@ -5,6 +5,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ServerOptions as TlsOptions } from "node:https";
 import { createServer as createHttpsServer } from "node:https";
 
+import type { JobScope } from "@fabric/contract/membership";
+import { MembershipError } from "./membership-store.ts";
 import { parseJobId, parseJobJson, parseProviderId } from "@fabric/contract";
 import type { JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
 import { checkHostCount } from "@fabric/guest/job-options";
@@ -19,8 +21,17 @@ interface WorkspaceStream {
     (signal: AbortSignal, send: SendJobEvent) => Promise<ContractOutcome>>;
 }
 
-export interface ComputeServerOptions {
-  token: string;
+export interface ComputeMembership {
+  origin(): string;
+  route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean>;
+  authorize(request: IncomingMessage, scope: JobScope): ProviderId | Promise<ProviderId>;
+}
+
+export type ComputeAccess =
+  | { token: string; membership?: never }
+  | { membership: ComputeMembership; token?: never };
+
+export type ComputeServerOptions = ComputeAccess & {
   startJob(job: Job & { cpus: number }, context: JobContext): JobOutcome | Promise<JobOutcome>;
   capabilities(): ProviderCapabilities | Promise<ProviderCapabilities>;
   limits?: Partial<ProviderLimits>;
@@ -112,10 +123,12 @@ export function validateJob(body: unknown, limits: Pick<ProviderLimits, "maxMemo
 
 const failure = (status: number, name: string, message: string) => new RequestError(status, { name, message });
 
-export function createComputeServer({ token, startJob, capabilities, limits, allowOrigins = [], tls, log = () => {},
+export function createComputeServer({ token, membership, startJob, capabilities, limits, allowOrigins = [], tls, log = () => {},
   host = {}, origin, workspaceStream }: ComputeServerOptions) {
-  if (typeof token !== "string" || token.length < 16) throw new TypeError("An execution provider needs a bearer token of at least 16 characters");
-  const expected = digest(`Bearer ${token}`);
+  if (membership ? !tls || token !== undefined : typeof token !== "string" || token.length < 16) {
+    throw new TypeError("An enrolled provider needs TLS. A legacy provider needs a bearer token of at least 16 characters");
+  }
+  const expected = token === undefined ? undefined : digest(`Bearer ${token}`);
   const identity = workspaceStream && parseProviderId(workspaceStream.providerId);
   if (identity && !identity.ok) throw new TypeError(identity.error.message);
   if (origin !== undefined) {
@@ -124,7 +137,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
         url.pathname !== "/" || url.search || url.hash) throw new TypeError("Expected an HTTP(S) provider origin");
     origin = url.origin;
   }
-  const active = new Map<string, { cpus: number; controller: AbortController }>();
+  const active = new Map<string, { cpus: number; controller: AbortController; member?: ProviderId; scope: JobScope }>();
   const config = { maxCpus: 4, maxMemoryMiB: 2048, concurrency: 1, maxSeconds: 3600, ...limits };
   const hostName = host.name ?? config.hostName ?? "this host";
   const kernel = host.kernel ?? { digest: null, cpuLimit: config.kernelCpuLimit ?? config.maxCpus };
@@ -135,6 +148,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
   const freeCores = () => busy() ? 0 : Math.max(0, usableCores - [...active.values()].reduce((sum, slot) => sum + slot.cpus, 0));
 
   function ownOrigin() {
+    if (membership) return membership.origin();
     if (origin) return origin;
     const listening = server.address();
     if (!listening || typeof listening === "string") throw new Error("The provider needs a TCP listening address");
@@ -163,15 +177,16 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     cors(request, response);
     if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
     const { pathname } = new URL(String(request.url), "http://provider");
+    if (membership && await membership.route(request, response, pathname)) return;
     const supplied = digest(String(request.headers.authorization ?? ""));
-    if (!timingSafeEqual(supplied, expected)) {
+    if (expected && !timingSafeEqual(supplied, expected)) {
       response.setHeader("www-authenticate", "Bearer");
       return reply(response, 401, { error: { name: "Unauthorized", message: "A valid bearer token is required" } });
     }
-    if (request.method === "GET" && pathname === "/v1/capabilities") {
+    if (!membership && request.method === "GET" && pathname === "/v1/capabilities") {
       return reply(response, 200, { ...await capabilities(), limits: config, active: active.size, freeCores: freeCores() });
     }
-    if (request.method === "GET" && pathname === "/v1/advert") {
+    if (!membership && request.method === "GET" && pathname === "/v1/advert") {
       return reply(response, 200, { api: 1, maxGuestCpus, host: hostName, platform: host.platform ?? process.platform,
         hardwareModel: host.hardwareModel, cores: host.cores ?? config.hostCores ?? usableCores,
         freeCores: freeCores(), maxGuestMemoryMiB: config.maxMemoryMiB, kernel, active: active.size });
@@ -181,8 +196,14 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const workspace = workspaceStream && identity?.ok && typedId && typedId.ok &&
       typedPath?.[1] === identity.value ? { id: typedId.value, provider: identity.value, prepare: workspaceStream.prepare } : undefined;
     const cancellationId = workspace?.id ?? /^\/v1\/runs\/([\da-f-]{36})$/i.exec(pathname)?.[1];
+    const scope: JobScope = workspace ? "workspace-commands" : "guest-jobs";
     if (request.method === "DELETE" && cancellationId) {
-      active.get(cancellationId)?.controller.abort(new DOMException("The client cancelled the job", "AbortError"));
+      const member = await membership?.authorize(request, scope);
+      const job = active.get(cancellationId);
+      if (job && membership && (job.member !== member || job.scope !== scope)) {
+        throw failure(403, "Forbidden", "This grant does not own the job");
+      }
+      job?.controller.abort(new DOMException("The client cancelled the job", "AbortError"));
       response.writeHead(204).end();
       return;
     }
@@ -190,6 +211,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       return reply(response, 404, { error: { name: "NotFound", message: `${request.method} ${pathname} is not an endpoint` } });
     }
 
+    if (membership) await membership.authorize(request, scope);
     const body = await readBody(request);
     let run: { id?: JobId; cpus: number | undefined; timeoutMs?: number;
       execute(cpus: number, context: JobContext, send: SendJobEvent): Promise<JobEvent | ContractOutcome> };
@@ -229,6 +251,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
         return { type: "result", result };
       } };
     }
+    const member = await membership?.authorize(request, scope);
     if (busy()) {
       response.setHeader("retry-after", "5");
       throw failure(429, "Busy", `This provider runs ${config.concurrency} job(s) at a time`);
@@ -243,7 +266,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
     const { signal } = controller;
     const timeoutMs = Math.min(config.maxSeconds * 1000, run.timeoutMs ?? Infinity);
     const timer = setTimeout(() => controller.abort(new DOMException(`Job exceeded ${timeoutMs / 1000} s`, "TimeoutError")), timeoutMs);
-    active.set(id, { cpus, controller });
+    active.set(id, { cpus, controller, scope, ...(member && { member }) });
     let heartbeat, outcome;
 
     const disconnect = () => {
@@ -285,7 +308,7 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
   const listener = (request: IncomingMessage, response: ServerResponse) => handle(request, response).catch(error => {
     if (response.destroyed) return;
     if (response.headersSent) { response.end(); return; }
-    reply(response, error instanceof RequestError ? error.status : 500,
+    reply(response, error instanceof RequestError || error instanceof MembershipError ? error.status : 500,
       { error: error instanceof RequestError ? error.error : serialize(error) });
   });
   const server = tls ? createHttpsServer(tls, listener) : createHttpServer(listener);
@@ -295,5 +318,5 @@ export function createComputeServer({ token, startJob, capabilities, limits, all
       controller.abort(new DOMException("Provider is shutting down", "AbortError"));
     }
   };
-  return Object.assign(server, { active, cancelJobs });
+  return Object.assign(server, { active, cancelJobs, freeCores, freeSlots: () => closing ? 0 : config.concurrency - active.size });
 }

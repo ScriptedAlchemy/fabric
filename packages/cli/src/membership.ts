@@ -1,0 +1,263 @@
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { access, readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { isIPv4 } from "node:net";
+import { hostname, networkInterfaces, userInfo } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { parseProviderCapabilities } from "@fabric/contract";
+import { membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire } from "@fabric/contract/membership";
+import type { Enrollment, GrantScope, ProviderAddress } from "@fabric/contract/membership";
+import { httpRequest, membershipReply, MembershipHttpError } from "@fabric/contract/membership-tls";
+import { announceProvider, browseProviders } from "@fabric/client/discovery-announcement";
+import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
+import { ProviderRegistry } from "@fabric/client/discovery-registry";
+import { computeMembership, membershipResponse, requestDocument } from "@fabric/provider/membership-service";
+import { MemberStore, MembershipError } from "@fabric/provider/membership-store";
+import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
+import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
+import { prepareWasm } from "./local.ts";
+
+export const membershipCommands = ["up", "invite", "join", "ls", "revoke"] as const;
+export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--no-announce]
+  fabric invite --out FILE [--workspace-commands]
+  fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--no-announce]
+  fabric ls
+  fabric revoke PROVIDER_ID`;
+
+type Launch = { command: "up" | "join"; args: string[]; home: string };
+
+function listenAddress(value: string) {
+  const match = /^([^:]+):(\d+)$/.exec(value);
+  const host = match?.[1];
+  const port = Number(match?.[2]);
+  if (!host || !isIPv4(host) || !Number.isSafeInteger(port) || port > 65535) throw new Error("--listen requires IPv4:PORT");
+  const advertise = host === "0.0.0.0" ? Object.values(networkInterfaces()).flat()
+    .find(entry => entry?.family === "IPv4" && !entry.internal)?.address ?? "127.0.0.1" : host;
+  return { host, port, advertise };
+}
+
+function mounts(values: string[] = []) {
+  const pairs = values.map(spec => {
+    const at = spec.indexOf("=");
+    if (at < 1 || at === spec.length - 1) throw new Error("--workspace requires NAME=DIR");
+    return [membershipName(spec.slice(0, at)), resolve(spec.slice(at + 1))];
+  });
+  const result: Record<string, string> = Object.fromEntries(pairs);
+  if (Object.keys(result).length !== pairs.length) throw new Error("Each workspace name may be configured once");
+  return result;
+}
+
+const onLoopback = (url: string) => new URL(url).hostname === "127.0.0.1";
+function locator(network?: string) {
+  return async (seed: ProviderAddress) => {
+    const candidates = await browseProviders(network);
+    return candidates.find(candidate => candidate.id === seed.id && candidate.url !== seed.url) ?? seed;
+  };
+}
+
+async function storedEnrollment(path: string) {
+  try { return membershipWire.enrollment(await privateRead(path)); }
+  catch (error) {
+    if (error instanceof Error && Reflect.get(error, "code") === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+const schema = (enrollment: Enrollment) => ({ schema: 1, ...enrollment });
+
+async function launch({ command, args, home }: Launch) {
+  const { values } = parseArgs({ args, options: {
+    "fabric-name": { type: "string" }, name: { type: "string" }, listen: { type: "string" },
+    workspace: { type: "string", multiple: true }, "no-announce": { type: "boolean" }, "invite-file": { type: "string" },
+  } });
+  if ((command === "up" && values["invite-file"]) || (command === "join" && values["fabric-name"])) throw new Error("Use an invite to choose the fabric when joining");
+  const { host, port, advertise } = listenAddress(values.listen ?? "0.0.0.0:0");
+  const name = membershipName(values.name ?? hostname().split(".")[0]);
+  const workspaces = mounts(values.workspace);
+  const identity = await providerIdentity(home);
+  const { id } = identity;
+  const statePath = join(home, "membership.json");
+  const saved = await storedEnrollment(statePath);
+  const authorityPath = join(home, "authority.json");
+  if (command === "up" && saved) throw new Error("This identity already joined a fabric. Use fabric join to restart it.");
+  if (command === "join" && await access(authorityPath).then(() => true, () => false)) throw new Error("This identity already owns a fabric. Use fabric up.");
+  const invite = values["invite-file"] ? membershipWire.invite(await privateRead(values["invite-file"])) : undefined;
+  if (command === "join" && !invite && !saved) throw new Error("A first join requires --invite-file");
+  if (invite && saved && (invite.seed.id !== saved.seed.id || invite.fabricName !== saved.fabricName)) {
+    throw new Error("This identity already joined a different fabric");
+  }
+  const localPath = join(home, "control.sock");
+  const stop = new AbortController();
+  let enrollment: Enrollment | undefined;
+  let address: ProviderAddress;
+  let authority: MemberStore | undefined;
+  let client: ReturnType<typeof membershipClient> | undefined;
+  const control = createServer(async (request, response) => {
+    try {
+      if (stop.signal.aborted || !enrollment) throw new MembershipError(503, "The provider is unavailable");
+      if (request.method === "GET" && request.url === "/") {
+        membershipResponse(response, 200, { origin: address.url, enrollment: schema(enrollment) });
+      } else if (authority && request.method === "POST" && request.url === "/invite") {
+        const scopes = await requestDocument(request, membershipWire.inviteRequest);
+        membershipResponse(response, 200, { schema: 1, fabricName: authority.fabricName, seed: address, code: await authority.invite(scopes) });
+      } else if (authority && request.method === "DELETE" && request.url?.startsWith("/members/")) {
+        const revoked = await authority.revoke(membershipProviderId(request.url.slice("/members/".length)));
+        membershipResponse(response, 200, { revoked });
+      } else {
+        membershipResponse(response, 404, {});
+      }
+    } catch (error) {
+      if (!response.destroyed) membershipResponse(response, error instanceof MembershipError ? error.status : 500, {});
+    }
+  });
+  control.listen(localPath);
+  await once(control, "listening");
+
+  let server: Awaited<ReturnType<typeof createWorkspaceServer>> | undefined;
+  let stopAnnouncing: (() => void) | undefined;
+  const close = async () => {
+    stopAnnouncing?.();
+    server?.cancelJobs();
+    try {
+      if (server?.listening) await server[Symbol.asyncDispose]();
+      await authority?.settled();
+    } finally {
+      control.closeAllConnections();
+      await control[Symbol.asyncDispose]();
+    }
+  };
+  const shutdown = () => stop.abort();
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+  try {
+    if (command === "up") authority = await MemberStore.open(authorityPath, id, name, values["fabric-name"] === undefined ? undefined : membershipName(values["fabric-name"]));
+    const [{ machine, kernel, cpus, wasmKernel }, manifest] = await Promise.all([
+      prepareWasm(),
+      readFile(resolve(fileURLToPath(new URL("../../../", import.meta.url)), process.env.UNKERNEL_BUILD_DIR ?? "dist", "node/mf-manifest.json")),
+    ]);
+    const artifactManifest = createHash("sha256").update(manifest).digest("hex");
+    const maxMemoryMiB = 2048;
+    const maxSeconds = 3600;
+    const capabilities = parseProviderCapabilities({
+      schema: 1, id, name, platform: process.platform,
+      release: { name: `fabric_${artifactManifest}`, publisher: id, version: "0.0.0", artifactManifest },
+      contracts: { "fabric.run": [1] },
+      backends: [{ kind: "wasm", cost: "emulated", wasmKernel, jit: false },
+        ...(Object.keys(workspaces).length ? [{ kind: "process", cost: "host-user", user: userInfo().username }] : [])],
+      unavailable: [], limits: { cores: cpus, capacitySlots: 1, maxGuestMemoryMiB: maxMemoryMiB, maxSeconds },
+      workspaces: Object.keys(workspaces),
+    });
+    if (!capabilities.ok) throw new Error(capabilities.error.message);
+    const verifiedCapabilities = capabilities.value;
+    function verify(token: string, scope: GrantScope) {
+      if (!token) throw new MembershipError(401, "A grant is required");
+      if (authority) return authority.verify(token, id, scope);
+      if (!client) throw new MembershipError(503, "The provider is joining");
+      return client.check(token, scope).catch(error => {
+        if (error instanceof MembershipHttpError && error.status < 500) {
+          throw new MembershipError(error.status, "The authority refused the grant");
+        }
+        throw new MembershipError(503, "The authority could not verify the grant");
+      });
+    }
+    const membership = computeMembership({
+      id, authority, verify, address: () => address, capabilities: () => verifiedCapabilities,
+      offer: () => ({ provider: id, freeCores: server?.freeCores() ?? 0, freeSlots: server?.freeSlots() ?? 0,
+        freeMemoryMiB: server?.freeSlots() ? maxMemoryMiB : 0, at: Date.now() }),
+    });
+    server = await createWorkspaceServer({
+      membership, providerId: id, name, cpus, workspaces, maxMemoryMiB, maxSeconds,
+      tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
+      startGuest: (job, { signal, onEvent }) => machine.run(job.command, job.args, {
+        kernel, cpus: job.cpus, memoryMiB: job.memoryMiB, signal, onEvent,
+        input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input,
+        env: job.env, cwd: job.cwd, user: job.user,
+      }),
+    });
+    if (stop.signal.aborted) return 0;
+    server.listen(port, host);
+    await once(server, "listening");
+    const bound = server.address();
+    if (!bound || typeof bound === "string") throw new Error("The provider needs a TCP address");
+    address = { id, url: membershipOrigin(`https://${advertise}:${bound.port}`) };
+    const locate = locator(advertise);
+    if (!values["no-announce"]) {
+      try { stopAnnouncing = await announceProvider(address, advertise); }
+      catch { process.stderr.write("fabric: Local announcement unavailable. The pinned seed address still works.\n"); }
+    }
+    if (authority) {
+      enrollment = { fabricName: authority.fabricName, seed: address, access: authority.self };
+    } else {
+      let joined = saved;
+      if (invite) {
+        try { joined = await redeemInvite(invite, invite.seed, address, name, identity); }
+        catch (error) {
+          if (error instanceof MembershipHttpError) throw error;
+          const found = await locator(onLoopback(invite.seed.url) ? "127.0.0.1" : advertise)(invite.seed);
+          if (found.url === invite.seed.url) throw error;
+          joined = await redeemInvite(invite, found, address, name, identity);
+        }
+        await privateWrite(statePath, JSON.stringify(schema(joined)));
+      }
+      if (!joined || joined.access.id !== id) throw new Error("Enrollment does not belong to this provider identity");
+      client = membershipClient(joined, locate, identity);
+      if (!invite) await client.register(address.url);
+      enrollment = joined;
+    }
+    if (!stop.signal.aborted) {
+      process.stdout.write(`Fabric ${enrollment.fabricName} provider ${name} ${id} at ${address.url}\n`);
+      await once(stop.signal, "abort");
+    }
+    return 0;
+  } finally {
+    stop.abort();
+    process.removeListener("SIGINT", shutdown);
+    process.removeListener("SIGTERM", shutdown);
+    await close();
+  }
+}
+
+export async function membershipCommand(command: string, args: string[]) {
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    process.stdout.write(`Usage\n${membershipUsage}\n`);
+    return 0;
+  }
+  const home = fabricHome();
+  if (command === "up" || command === "join") return launch({ command, args, home });
+  function local<T>(method: string, path: string, decode: (bytes: Uint8Array) => T, body?: unknown) {
+    return httpRequest({ socketPath: join(home, "control.sock"), method, path,
+      signal: AbortSignal.timeout(4_000), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+      .then(response => membershipReply(response, decode, membershipBodyLimit));
+  }
+
+  if (command === "invite") {
+    const { values } = parseArgs({ args, options: { out: { type: "string" }, "workspace-commands": { type: "boolean" } } });
+    if (!values.out) throw new Error("fabric invite requires --out FILE");
+    const scopes = values["workspace-commands"] ? ["guest-jobs", "workspace-commands"] : ["guest-jobs"];
+    const invite = await local("POST", "/invite", membershipWire.invite, { scopes });
+    await privateWrite(resolve(values.out), JSON.stringify({ schema: 1, ...invite }), true);
+    process.stdout.write(`Wrote a one-use invite to ${values.out}\n`);
+  } else if (command === "revoke") {
+    if (args.length !== 1) throw new Error("fabric revoke requires PROVIDER_ID");
+    const id = membershipProviderId(args[0]);
+    if (!await local("DELETE", `/members/${id}`, membershipWire.revoked)) throw new Error(`No enrolled member ${id}`);
+    process.stdout.write(`Revoked ${id}\n`);
+  } else if (command === "ls") {
+    if (args.length) throw new Error("fabric ls takes no arguments");
+    const { origin, enrollment } = await local("GET", "/", membershipWire.local);
+    const client = membershipClient(enrollment, locator(new URL(origin).hostname));
+    const registry = new ProviderRegistry({ client, selfId: enrollment.access.id });
+    await registry.refresh();
+    process.stdout.write("PROVIDER  STATE  ID\n");
+    for (const view of registry.list()) {
+      if (view.state === "ready") process.stdout.write(`${view.capabilities.name}  ready  ${view.capabilities.id}\n`);
+      else process.stdout.write(`${view.name}  unreachable  ${view.id}\n`);
+    }
+  } else {
+    throw new Error(`Unknown membership command ${command}`);
+  }
+  return 0;
+}

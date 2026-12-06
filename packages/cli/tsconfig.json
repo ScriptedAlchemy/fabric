@@ -11,7 +11,8 @@
   "references": [
     { "path": "../client/tsconfig.json" },
     { "path": "../contract/tsconfig.json" },
-    { "path": "../guest/tsconfig.json" }
+    { "path": "../guest/tsconfig.json" },
+    { "path": "../provider/tsconfig.json" }
   ],
   "include": ["src/**/*.ts", "test/**/*.ts"]
 }

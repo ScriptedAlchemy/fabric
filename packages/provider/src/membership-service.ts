@@ -1,0 +1,76 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { TLSSocket } from "node:tls";
+import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
+import type { GrantScope, ProviderAddress } from "@fabric/contract/membership";
+import { tlsPeerId, readMembershipBody } from "@fabric/contract/membership-tls";
+import type { Offer, ProviderCapabilities, ProviderId } from "@fabric/contract";
+import type { ComputeMembership } from "./provider-http.ts";
+import { MemberStore, MembershipError } from "./membership-store.ts";
+
+function bearer(request: IncomingMessage) {
+  return /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? "")?.[1] ?? "";
+}
+
+function identity(request: IncomingMessage) {
+  const id = request.socket instanceof TLSSocket && tlsPeerId(request.socket);
+  if (!id) throw new MembershipError(401, "A member TLS certificate is required");
+  return id;
+}
+
+export async function requestDocument<T>(request: IncomingMessage, decode: (bytes: Uint8Array) => T) {
+  try { return decode(await readMembershipBody(request, membershipBodyLimit)); }
+  catch { throw new MembershipError(400, "Invalid membership document"); }
+}
+
+export function membershipResponse(response: ServerResponse, status: number, body: unknown) {
+  response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  response.end(JSON.stringify(body));
+}
+
+interface MembershipOptions {
+  readonly id: ProviderId;
+  readonly address: () => ProviderAddress;
+  readonly capabilities: () => ProviderCapabilities;
+  readonly offer: () => Offer;
+  readonly authority: MemberStore | undefined;
+  readonly verify: (token: string, scope: GrantScope) => ProviderId | Promise<ProviderId>;
+}
+
+export function computeMembership({ id, address, capabilities, offer, authority, verify }: MembershipOptions): ComputeMembership {
+  return {
+    origin() { return address().url; },
+    authorize(request, scope) { return verify(bearer(request), scope); },
+
+    async route(request, response, path) {
+      const method = request.method;
+      let result: unknown;
+      if (method === "GET" && path === "/v1/membership/view") {
+        await verify(bearer(request), "discovery");
+        result = { capabilities: capabilities(), offer: offer() };
+      } else if (!authority || !path.startsWith("/v1/membership/")) {
+        return false;
+      } else if (method === "POST" && path === "/v1/membership/join") {
+        const { code, fabricName, name, url } = await requestDocument(request, membershipWire.join);
+        result = await authority.join(code, fabricName, { id: identity(request), name, url });
+      } else if (method === "GET" && path === "/v1/membership/providers") {
+        authority.authenticate(bearer(request));
+        result = { fabricName: authority.fabricName, self: address(), providers: authority.providers() };
+      } else if (method === "POST" && path === "/v1/membership/grants") {
+        const { audience, scope } = await requestDocument(request, membershipWire.grantRequest);
+        result = { token: authority.issue(bearer(request), audience, scope) };
+      } else if (method === "POST" && path === "/v1/membership/register") {
+        const url = await requestDocument(request, membershipWire.registration);
+        result = { id: await authority.register(bearer(request), identity(request), url) };
+      } else if (method === "POST" && path === "/v1/membership/check") {
+        const audience = authority.authenticate(bearer(request)).id;
+        if (audience === id || audience !== identity(request)) throw new MembershipError(403, "Grant checks require the audience's TLS key");
+        const { token, scope } = await requestDocument(request, membershipWire.grantCheck);
+        result = { id: authority.verify(token, audience, scope) };
+      } else {
+        return false;
+      }
+      membershipResponse(response, 200, result);
+      return true;
+    },
+  };
+}

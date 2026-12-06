@@ -1,0 +1,84 @@
+import { createHash, X509Certificate } from "node:crypto";
+import { once } from "node:events";
+import { Agent, request } from "node:http";
+import type { IncomingMessage, RequestOptions } from "node:http";
+import { isIP } from "node:net";
+import { connect } from "node:tls";
+import type { TLSSocket } from "node:tls";
+import { membershipOrigin, membershipProviderId } from "./membership.ts";
+import type { ProviderAddress } from "./membership.ts";
+
+export interface IdentityKey { readonly key: string; readonly cert: string }
+
+export function certificateIdentity(bytes: Buffer | string) {
+  const certificate = new X509Certificate(bytes);
+  const spki = certificate.publicKey.export({ type: "spki", format: "der" });
+  return membershipProviderId(`SHA256:${createHash("sha256").update(spki).digest("hex")}`);
+}
+
+export function tlsPeerId(socket: TLSSocket) {
+  const certificate = socket.getPeerCertificate();
+  return certificate.raw ? certificateIdentity(certificate.raw) : undefined;
+}
+
+export class MembershipHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`Fabric membership request returned HTTP ${status}`);
+    this.status = status;
+  }
+}
+
+type RequestInput = Pick<RequestOptions, "method" | "headers" | "signal"> & { body?: string };
+
+export async function pinnedRequest(target: ProviderAddress, path: string, options: RequestInput = {}, key?: IdentityKey) {
+  const url = new URL(membershipOrigin(target.url));
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  const port = Number(url.port || 443);
+  const signal = options.signal ?? AbortSignal.timeout(4_000);
+  const socket = connect({ ...key, host, port, ...(isIP(host) === 0 && { servername: host }),
+    minVersion: "TLSv1.3", rejectUnauthorized: false });
+  const abort = () => socket.destroy();
+  signal.addEventListener("abort", abort, { once: true });
+  socket.once("close", () => signal.removeEventListener("abort", abort));
+  try {
+    await once(socket, "secureConnect", { signal });
+    if (tlsPeerId(socket) !== target.id) throw new Error(`TLS identity at ${url.origin} does not match ${target.id}`);
+    // Supply only the verified socket. The HTTP agent can never reconnect or follow redirects.
+    const agent = new Agent();
+    agent.createConnection = () => socket;
+    return await httpRequest({ ...options, signal, host, port, path, agent });
+  } catch (error) {
+    socket.destroy();
+    throw error;
+  }
+}
+
+export function httpRequest({ body, ...options }: RequestOptions & { body?: string }): Promise<IncomingMessage> {
+  return new Promise((resolve, reject) => {
+    const outgoing = request(options, resolve);
+    outgoing.once("error", reject);
+    outgoing.end(body);
+  });
+}
+
+export async function readMembershipBody(message: IncomingMessage, maxBytes: number) {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of message) {
+    if (!Buffer.isBuffer(chunk)) throw new TypeError("Expected binary HTTP data");
+    size += chunk.length;
+    if (size > maxBytes) throw new TypeError("Membership document exceeds the size limit");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+export async function membershipReply<T>(response: IncomingMessage, decode: (data: Uint8Array) => T, maxBytes: number) {
+  if (response.statusCode === undefined || response.statusCode < 200 || response.statusCode >= 300) {
+    response.destroy();
+    throw new MembershipHttpError(response.statusCode ?? 500);
+  }
+  return decode(await readMembershipBody(response, maxBytes));
+}

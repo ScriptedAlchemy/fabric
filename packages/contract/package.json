@@ -8,6 +8,14 @@
     ".": {
       "types": "./dist/src/index.d.ts",
       "import": "./src/index.ts"
+    },
+    "./membership": {
+      "types": "./dist/src/membership.d.ts",
+      "import": "./src/membership.ts"
+    },
+    "./membership-tls": {
+      "types": "./dist/src/membership-tls.d.ts",
+      "import": "./src/membership-tls.ts"
     }
   },
   "files": ["dist/src", "src"],

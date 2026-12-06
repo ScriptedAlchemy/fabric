@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import { spawn, execFile } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { promisify } from "node:util";
+import { parseReceiptJson } from "@fabric/contract";
+import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
+import { httpRequest, membershipReply, pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
+import { browseProviders } from "@fabric/client/discovery-announcement";
+import { membershipClient } from "@fabric/client/discovery-enrollment";
+import { ProviderRegistry } from "@fabric/client/discovery-registry";
+
+const cli = new URL("../../packages/cli/src/main.ts", import.meta.url).pathname;
+const command = new URL("../../packages/cli/src/membership.ts", import.meta.url);
+const entry = `
+  import { membershipCommand } from ${JSON.stringify(command.href)};
+  try { process.exitCode = await membershipCommand(process.argv[1], process.argv.slice(2)); }
+  catch (error) { console.error(error.message); process.exitCode = 1; }
+`;
+const execution = ["--input-type=module", "-e", entry, "--"];
+const run = promisify(execFile);
+const root = await mkdtemp("/tmp/fabric-journey-");
+const children = new Map();
+const home = name => join(root, name);
+const env = name => ({ ...process.env, FABRIC_HOME: home(name) });
+
+async function call(name, ...args) {
+  return (await run(process.execPath, [...execution, ...args], { env: env(name), timeout: 15_000 })).stdout;
+}
+
+async function start(name, ...args) {
+  const { listen, workspace } = { listen: "127.0.0.1:0", workspace: join(root, "workspace") };
+  const child = spawn(process.execPath, [...execution, ...args, "--name", name, "--listen", listen,
+    "--workspace", `${name === "alpha" ? "alpha" : "shared"}=${workspace}`], {
+    env: env(name), stdio: ["ignore", "pipe", "inherit"],
+  });
+  const done = once(child, "exit");
+  children.set(name, { child, done });
+  const lines = createInterface({ input: child.stdout });
+  try {
+    const line = await Promise.race([
+      once(lines, "line", { signal: AbortSignal.timeout(15_000) }).then(([line]) => line),
+      done.then(([status, signal]) => { throw new Error(`${name} exited during startup (${status ?? signal})`); }),
+    ]);
+    const [, id, url] = / (SHA256:[a-f0-9]{64}) at (https:\/\/\S+)$/.exec(line) ?? [];
+    assert.ok(id && url, line);
+    return { id, url };
+  } finally {
+    lines.close();
+  }
+}
+
+async function stop(name) {
+  const { child, done } = children.get(name);
+  child.kill("SIGTERM");
+  const [status, signal] = await done;
+  children.delete(name);
+  assert.equal(signal, null);
+  assert.equal(status, 0);
+}
+
+async function local(name) {
+  return membershipReply(await httpRequest({ socketPath: join(home(name), "control.sock"), path: "/" }),
+    membershipWire.local, membershipBodyLimit);
+}
+
+function checkList(output, expected) {
+  assert.deepEqual(output.trim().split("\n").slice(1).map(line => line.split("  ").slice(0, 2)).sort(),
+    expected.map(name => [name, "ready"]).sort());
+}
+
+async function guest(target, token) {
+  const response = await pinnedRequest(target, "/v1/runs", { method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ command: "printf", args: ["fabric-guest"], cpus: 1, memoryMiB: 256 }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const text = (await readMembershipBody(response, 65536)).toString();
+  return { status: response.statusCode, text };
+}
+
+async function localReceipts(id) {
+  const receipts = [];
+  for (const preset of ["local", "portable", "portable", "local"]) {
+    const result = await run(process.execPath, [cli, "run", "--preset", preset, "--", "printf", "fabric-local"], {
+      env: env("alpha"), timeout: 60_000,
+    });
+    assert.equal(result.stdout, "fabric-local");
+    const line = result.stderr.split("\n").find(line => line.startsWith("fabric: receipt "));
+    const parsed = parseReceiptJson(line.slice("fabric: receipt ".length));
+    assert.ok(parsed.ok);
+    assert.equal(parsed.value.provider.id, id);
+    receipts.push(parsed.value);
+  }
+  assert.equal(new Set(receipts.map(receipt => receipt.job)).size, 4);
+  assert.deepEqual(receipts.map(receipt => receipt.backend.kind), ["native-vm", "wasm", "wasm", "native-vm"]);
+  console.log("receipts: 4 distinct jobs, one provider TLS identity, native-vm and wasm");
+}
+
+try {
+  await mkdir(join(root, "workspace"));
+  const alpha = await start("alpha", "up", "--fabric-name", "loopback");
+  async function invite(name, workspace = false) {
+    const file = join(root, `${name}.invite`);
+    await call("alpha", "invite", "--out", file, ...(workspace ? ["--workspace-commands"] : []));
+    return file;
+  }
+  const beta = await start("beta", "join", "--invite-file", await invite("beta"));
+  checkList(await call("beta", "ls"), ["alpha", "beta"]);
+  const announced = await browseProviders("127.0.0.1");
+  assert.ok(announced.some(candidate => candidate.id === alpha.id && candidate.url === alpha.url));
+  assert.ok(announced.some(candidate => candidate.id === beta.id && candidate.url === beta.url));
+  console.log("up/join/ls: two ready providers from one one-use invite; loopback announcement found both");
+
+  const { enrollment } = await local("alpha");
+  const registry = new ProviderRegistry({ client: membershipClient(enrollment, async seed =>
+    (await browseProviders("127.0.0.1")).find(candidate => candidate.id === seed.id) ?? seed) });
+  await registry.refresh();
+  assert.equal(registry.owners().get("shared")?.owner, beta.id);
+  await stop("beta");
+  await registry.refresh();
+  assert.equal(registry.owners().get("shared")?.error.kind, "owner-unavailable");
+  const gamma = await start("gamma", "join", "--invite-file", await invite("gamma", true));
+  await registry.refresh();
+  assert.equal(registry.owners().get("shared")?.error.kind, "ambiguous-owner");
+  console.log("late join: retained the stopped owner and rejected its conflicting claim");
+
+  const restarted = await start("beta", "join");
+  assert.equal(restarted.id, beta.id);
+  assert.notEqual(restarted.url, beta.url);
+  checkList(await call("alpha", "ls"), ["alpha", "beta", "gamma"]);
+  const betaBefore = membershipWire.enrollment(await readFile(join(home("beta"), "membership.json")));
+  const betaClient = membershipClient(betaBefore, async seed => seed);
+  const oldGrant = await betaClient.grant(gamma.id, "guest-jobs");
+  const guestJob = await guest(gamma, oldGrant);
+  assert.equal(guestJob.status, 200, guestJob.text);
+  assert.match(guestJob.text, /"stdout":"fabric-guest"/);
+
+  await stop("beta");
+  const rotated = await start("beta", "join", "--invite-file", await invite("beta-rotation"));
+  assert.equal(rotated.id, beta.id);
+  assert.equal((await guest(gamma, oldGrant)).status, 401);
+  const betaAfter = membershipWire.enrollment(await readFile(join(home("beta"), "membership.json")));
+  assert.ok(betaBefore.access.credential !== betaAfter.access.credential, "re-enrollment issues a new credential");
+  await call("alpha", "revoke", beta.id);
+  await assert.rejects(membershipClient(betaAfter, async seed => seed).grant(gamma.id, "guest-jobs"), { status: 401 });
+  checkList(await call("gamma", "ls"), ["alpha", "gamma"]);
+  console.log("compute: real Wasm guest ran on the late member; rotation and revocation preserved other members");
+
+  await stop("alpha");
+  const alphaAgain = await start("alpha", "up");
+  assert.equal(alphaAgain.id, alpha.id);
+  assert.notEqual(alphaAgain.url, alpha.url);
+  checkList(await call("gamma", "ls"), ["alpha", "gamma"]);
+  console.log("restart: seed and member recovered at new ephemeral ports with unchanged TLS identities");
+  await localReceipts(alpha.id);
+} finally {
+  try {
+    await Promise.all([...children.keys()].map(stop));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}

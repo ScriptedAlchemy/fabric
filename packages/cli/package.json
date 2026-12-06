@@ -12,6 +12,7 @@
   "dependencies": {
     "@fabric/client": "0.0.0",
     "@fabric/contract": "0.0.0",
-    "@fabric/guest": "0.0.0"
+    "@fabric/guest": "0.0.0",
+    "@fabric/provider": "0.0.0"
   }
 }

@@ -7,13 +7,17 @@ import { availableParallelism, constants, hostname, userInfo } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { captureOutput } from "@fabric/contract";
 import type { ProcessReceipt } from "@fabric/contract";
+import type { ComputeServerOptions } from "./provider-http.ts";
 import { createComputeServer } from "./provider-http.ts";
 
 import type { Job } from "./contract-pending.ts";
 import { field } from "./wire.ts";
 
-export interface WorkspaceServerOptions {
-  token: string;
+type WorkspaceAccess =
+  | { token: string; membership?: never; startGuest?: never }
+  | { membership: NonNullable<ComputeServerOptions["membership"]>; startGuest: ComputeServerOptions["startJob"]; token?: never };
+
+export type WorkspaceServerOptions = WorkspaceAccess & {
   providerId?: string;
   name?: string;
   workspaces: Readonly<Record<string, string>>;
@@ -22,7 +26,8 @@ export interface WorkspaceServerOptions {
   maxSeconds?: number;
   tls?: TlsOptions;
   allowOrigins?: readonly string[];
-}
+  maxMemoryMiB?: number;
+};
 
 const workspaceName = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const workspacePath = /^\/workspace\/([^/]+)(?:\/(.*))?$/s;
@@ -89,13 +94,13 @@ async function runInWorkspace(job: Pick<Job, "command"> & {
   }
 }
 
-export async function createWorkspaceServer({ token, providerId, name = hostname(), workspaces, cpus = availableParallelism(),
-  concurrency = 1, maxSeconds = 3600, tls, allowOrigins }: WorkspaceServerOptions) {
+export async function createWorkspaceServer({ token, membership, startGuest, providerId, name = hostname(), workspaces, cpus = availableParallelism(),
+  concurrency = 1, maxSeconds = 3600, maxMemoryMiB = 2048, tls, allowOrigins }: WorkspaceServerOptions) {
   if (process.platform === "win32") throw new Error("Workspace members require POSIX process groups");
   if (![cpus, concurrency, maxSeconds].every(n => Number.isSafeInteger(n) && n > 0)) {
     throw new TypeError("cpus, concurrency and maxSeconds must be positive integers");
   }
-  if (!workspaces || typeof workspaces !== "object" || Array.isArray(workspaces) || !Object.keys(workspaces).length) {
+  if (!workspaces || typeof workspaces !== "object" || Array.isArray(workspaces) || (!membership && !Object.keys(workspaces).length)) {
     throw new TypeError("Configure at least one named workspace mount");
   }
   const roots = new Map(await Promise.all(Object.entries(workspaces).map(async ([workspace, mount]): Promise<[string, string]> => {
@@ -121,9 +126,10 @@ export async function createWorkspaceServer({ token, providerId, name = hostname
   }
 
   return createComputeServer({
-    token, tls, allowOrigins, host: { name, cores: cpus }, limits: { maxCpus: cpus, concurrency, maxSeconds },
+    ...(membership ? { membership } : { token }), tls, allowOrigins, host: { name, cores: cpus },
+    limits: { maxCpus: cpus, concurrency, maxSeconds, maxMemoryMiB },
     capabilities: async () => ({ backend: "workspace", host: name, workspaces: [...roots.keys()] }),
-    async startJob(job, { signal, onEvent }) {
+    startJob: startGuest ?? (async (job, { signal, onEvent }) => {
       if (job.user !== undefined) {
         throw new TypeError("Workspace commands run as the provider's configured user");
       }
@@ -133,7 +139,7 @@ export async function createWorkspaceServer({ token, providerId, name = hostname
       } });
       signal.throwIfAborted();
       return { exitCode: result.signal ? 128 + constants.signals[result.signal] : result.code, signal: result.signal ?? null };
-    },
+    }),
     ...(providerId !== undefined && { workspaceStream: { providerId, async prepare(job, id, provider) {
       const cwd = await workspaceCwd(job.where.cwd);
       const backend = { kind: "process", cost: "host-user", user: userInfo().username } as const;

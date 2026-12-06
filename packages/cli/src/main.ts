@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { fstatSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
 import { parseReceipt } from "@fabric/contract";
 import { FabricUnavailableError } from "@fabric/guest";
-import { checkNative, digest, localNative, localWasm, prepareWasm } from "./local.ts";
+import { providerIdentity } from "@fabric/provider/provider-identity";
+import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
 
 const usage = `Usage
   fabric run [--preset local|portable] [--report-fd FD] -- COMMAND [ARG ...]
@@ -94,11 +95,11 @@ async function run(args: string[]) {
     const { observed, timings, backend } = result;
     const exitCode = result.exitCode ?? (result.signalNumber == null ? undefined : 128 + result.signalNumber);
     if (exitCode === undefined) throw new Error("The guest did not report an exit status.");
-    const key = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" });
+    const { id } = await providerIdentity();
     const receipt = parseReceipt({
       kind: "guest",
       job: randomUUID(),
-      provider: { id: `SHA256:${digest(key)}`, name: hostname() },
+      provider: { id, name: hostname() },
       backend,
       placement: { onlineCpus: observed.onlineCpus, cpuList: observed.online, memoryMiB: observed.linuxMemTotalMiB },
       timings,
