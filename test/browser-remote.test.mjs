@@ -76,6 +76,18 @@ test("a booted directory remote serves lazy assets until the guest exits", async
   assert.equal(serviceWorker.messages.size, 0);
 });
 
+test("cancelling a completed boot keeps the running guest's directory assets available", async t => {
+  const { files, serviceWorker, bootBrowserMachine } = await browser(t);
+  const controller = new AbortController();
+  const vm = await bootBrowserMachine(files, { signal: controller.signal });
+  t.after(() => vm.stop());
+  controller.abort();
+  assert.equal(await vm.read(), "still available");
+  assert.equal(serviceWorker.messages.size, 1);
+  await vm.stop();
+  assert.equal(serviceWorker.messages.size, 0);
+});
+
 test("an exposed directory module retains assets until its explicit lifetime is cancelled", async t => {
   const { files, serviceWorker, bootBrowserMachine, loadBrowserRemote } = await browser(t);
   const controller = new AbortController();
@@ -128,4 +140,21 @@ test("a guest that finishes booting after cancellation is stopped without retain
   release.resolve(vm);
   await vm.exited;
   assert.equal(stopped.mock.callCount(), 1);
+});
+
+test("cancellation during the directory guest handoff stops the guest and removes its mount", async t => {
+  const { files, serviceWorker, fixture, vm, bootBrowserMachine } = await browser(t);
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  fixture.module.boot = () => { started.resolve(); return release.promise; };
+  const stopped = t.mock.method(vm, "stop");
+  const controller = new AbortController();
+  const booting = bootBrowserMachine(files, { signal: controller.signal });
+  const rejected = assert.rejects(booting, { name: "AbortError" });
+  await started.promise;
+  release.resolve(vm);
+  queueMicrotask(() => controller.abort());
+  await rejected;
+  await new Promise(setImmediate);
+  assert.equal(stopped.mock.callCount(), 1);
+  assert.equal(serviceWorker.messages.size, 0);
 });

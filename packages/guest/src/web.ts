@@ -41,7 +41,7 @@ export function remoteBase() { return new URL(__webpack_public_path__); }
 
 export async function readAsset(name: string, base?: string | URL, signal?: AbortSignal) {
   signal?.throwIfAborted();
-  const url = new URL(name, remoteBase());
+  const url = new URL(name, base ?? remoteBase());
   try {
     const response = await fetch(url, { signal: signal ?? null });
     if (!response.ok) {
