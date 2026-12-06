@@ -1,0 +1,17 @@
+{
+  "name": "@fabric/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "fabric": "./src/main.ts"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@fabric/client": "0.0.0",
+    "@fabric/contract": "0.0.0",
+    "@fabric/guest": "0.0.0"
+  }
+}

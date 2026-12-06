@@ -324,6 +324,7 @@
     {"name": "GiantVM", "pattern": "(?<![\\w-])GiantVM(?![\\w-])", "kind": "document section", "commit": "a5c372e", "why": "The nested alternative VMM pilot did not boot either inner guest."}
   ],
   "exceptions": [
+    {"path": "packages/cli/package.json", "name": "options.fabric", "reason": "Registers the fabric executable with npm.", "line": "^\\s*\"fabric\": \"\\./src/main\\.ts\"$"},
     {"path": "packages/guest/src/machine.ts", "name": "options.fabric", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*if \\(options\\?\\.fabric"},
     {"path": "packages/guest/src/machine.ts", "name": "options.cluster", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*if \\(options\\?\\.fabric"},
     {"path": "packages/guest/src/machine.ts", "name": "guest transport", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},
