@@ -4,8 +4,65 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { duplexPair } from "node:stream";
 import test from "node:test";
-import { serveQuiescentMemory } from "../federation/memory.mjs";
+import { lendRegion, serveQuiescentMemory } from "../federation/memory.mjs";
+
+test("lendRegion preserves caller-provided paging streams through a complete lease", async t => {
+  const [control, controlPeer] = duplexPair();
+  const [paging, pagingPeer] = duplexPair();
+  t.after(() => { for (const stream of [control, controlPeer, paging, pagingPeer]) stream.destroy(); });
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+  const handshake = once(pagingPeer, "data");
+  const lent = lendRegion(memory, { transport: { kind: "sockets", control, paging } });
+  const hello = Buffer.from((await handshake)[0]);
+  assert.equal(hello.length, 32);
+  assert.equal(hello.readUInt32BE(), 0x554b4602);
+  hello.writeBigUInt64BE(0n, 24);
+  const quiesced = Buffer.alloc(8);
+  quiesced.writeUInt32BE(13);
+  const finalFrame = once(pagingPeer, "data");
+  pagingPeer.write(Buffer.concat([hello, quiesced]));
+  assert.deepEqual((await finalFrame)[0], quiesced);
+  const result = await lent;
+  assert.equal(result.transport.kind, "sockets");
+  assert.equal(result.stats.rawSent, 0);
+  assert.deepEqual(result.receipts, []);
+  assert.equal(paging.destroyed, true);
+});
+
+test("cancelling a connected memory lease closes the stream and releases the unchanged region", async t => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+  const original = Buffer.alloc(65536, 17);
+  original.copy(Buffer.from(memory.buffer));
+  // A second lease must be able to start after the first one is cancelled.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const [stream, peer] = duplexPair();
+    t.after(() => { stream.destroy(); peer.destroy(); });
+    const controller = new AbortController();
+    const reason = new Error("cancel the lease");
+    const hello = once(peer, "data");
+    const result = serveQuiescentMemory(memory, { stream, signal: controller.signal }).catch(error => error);
+    assert.equal((await hello)[0].readUInt32BE(), 0x554b4602);
+    // The borrower never replies to the handshake, so cancellation must wake the reader.
+    controller.abort(reason);
+    assert.equal(stream.destroyed, true);
+    assert.equal((await result).name, "AbortError");
+    assert.deepEqual(Buffer.from(memory.buffer), original);
+  }
+});
+
+test("an already-cancelled lease sends no handshake", async t => {
+  const [stream, peer] = duplexPair();
+  t.after(() => { stream.destroy(); peer.destroy(); });
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+  const reason = new Error("already cancelled");
+  const result = serveQuiescentMemory(memory, { stream, signal: AbortSignal.abort(reason) }).catch(error => error);
+  // Let a mistakenly started handshake reach the peer without waiting for its reply.
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(peer.readableLength, 0);
+  assert.equal(await result, reason);
+});
 
 test("a truncated dirty return leaves the entire lent Wasm region intact", { skip: process.platform === "win32" }, async t => {
   const directory = await mkdtemp(join(tmpdir(), "uk-lease-"));

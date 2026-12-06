@@ -6,6 +6,7 @@
  * its kernel, worker and native artifacts beside the manifest.
  */
 export function artifactPlugin({ read = fetch, loadEntry, createScript } = {}) {
+  const assetBases = new WeakMap();
   return {
     name: "unkernel_artifacts",
     async fetch(url, init) {
@@ -17,13 +18,19 @@ export function artifactPlugin({ read = fetch, loadEntry, createScript } = {}) {
       manifest.metaData.publicPath = new URL(".", response.url || url).href;
       return Response.json(manifest);
     },
-    // A Node remote keeps its build-time public path. Give each container the
-    // directory its host registered, as a plugin on the container's own runtime.
+    beforeInitRemote({ remoteInfo, remoteSnapshot }) {
+      const base = remoteSnapshot?.publicPath;
+      // A cached snapshot also carries the final manifest URL after redirects.
+      if (typeof base === "string" && /^(file|https?):/.test(base)) assetBases.set(remoteInfo, new URL(".", base).href);
+    },
+    // A Node remote keeps its build-time public path. Pass its resolved asset
+    // directory as a plugin on the container's own runtime.
     beforeInitContainer(args) {
       const entry = args.origin.options.remotes.find(remote => remote.name === args.remoteInfo.name)?.entry;
-      if (!entry || !/^(file|https?):/.test(entry)) return args;
+      const assetBase = assetBases.get(args.remoteInfo) ?? (entry && /^(file|https?):/.test(entry) ? new URL(".", entry).href : undefined);
+      if (!assetBase) return args;
       const options = args.remoteEntryInitOptions;
-      options.plugins = [...(options.plugins ?? []), { name: "unkernel_asset_base", assetBase: new URL(".", entry).href }];
+      options.plugins = [...(options.plugins ?? []), { name: "unkernel_asset_base", assetBase }];
       return args;
     },
     ...(loadEntry && { loadEntry }),

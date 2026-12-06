@@ -1,11 +1,14 @@
 // The guest side of a build from the prepared Rspack disk, shared by the scripts
 // that time a build and that profile one: how the disk is mounted, and how a
 // command runs inside it. The disk's root has no find or ls.
-import { inGuestRoot, mountGuestDisk } from "./disk-guest.mjs";
+import { inGuestRoot, mountGuestDisk, quoteShell } from "./disk-guest.mjs";
 
 // setup takes "disk" or "tmpfs" as $1: where the empty target directory lives.
-export const setupAt = (device, root) => `${mountGuestDisk({ device, root })}
-if [ "$1" = disk ]; then rm -rf ${root}/work/tgt; mkdir -p ${root}/work/tgt; else mkdir -p ${root}/work/tgt && mount -t tmpfs tmpfs ${root}/work/tgt; fi`;
+export function setupAt(device, root) {
+  const target = quoteShell(`${root}/work/tgt`);
+  return `${mountGuestDisk({ device, root })}
+if [ "$1" = disk ]; then rm -rf ${target}; mkdir -p ${target}; else mkdir -p ${target} && mount -t tmpfs tmpfs ${target}; fi`;
+}
 export const setup = setupAt("/dev/wda", "/buildroot");
 
 const env = {

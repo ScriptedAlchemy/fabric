@@ -205,21 +205,26 @@ async function openRdma(transport, options) {
 const tlsOptions = { ciphers: "PSK-AES256-GCM-SHA384", minVersion: "TLSv1.2", maxVersion: "TLSv1.2" };
 const MAGIC = Buffer.from("UKFABRIC");
 
-function readExactly(socket, size, timeoutMs) {
+function readExactly(socket, size, timeoutMs, signal) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => finish(new Error(`No route answer within ${timeoutMs} ms`)), timeoutMs);
     function finish(error, value) {
       clearTimeout(timer);
-      socket.off("readable", tryRead).off("error", finish).off("end", ended);
+      socket.off("readable", tryRead).off("error", finish).off("end", ended).off("close", ended);
+      signal?.removeEventListener("abort", aborted);
       error ? reject(error) : resolve(value);
     }
     function ended() { finish(new Error("Peer closed the stream during the route check")); }
+    function aborted() { finish(signal.reason); }
     function tryRead() {
       const chunk = socket.read(size);
       if (chunk) finish(null, chunk);
     }
-    socket.on("readable", tryRead).on("error", finish).on("end", ended);
-    tryRead();
+    socket.on("readable", tryRead).on("error", finish).on("end", ended).on("close", ended);
+    signal?.addEventListener("abort", aborted, { once: true });
+    if (signal?.aborted) aborted();
+    else if (socket.destroyed) ended();
+    else tryRead();
   });
 }
 
@@ -436,10 +441,14 @@ const proof = (psk, label, session, channel, nonce) =>
   createHmac("sha256", psk).update(`UKFABRIC-TCP ${label} ${session} ${channel} `).update(nonce).digest();
 
 async function tcpServer(address, sessionKey, timeoutMs = 10_000) {
-  const byChannel = new Map();
+  const byChannel = new Map(), pending = new Set();
+  let disposed = false;
   let resolve;
   const accepted = new Promise(done => { resolve = done; });
   const server = createServer(async socket => {
+    if (disposed) { socket.destroy(); return; }
+    pending.add(socket);
+    socket.once("close", () => pending.delete(socket));
     socket.on("error", () => {});
     try {
       const nonce = randomBytes(32);
@@ -460,21 +469,37 @@ async function tcpServer(address, sessionKey, timeoutMs = 10_000) {
   });
   server.listen(0, address);
   await once(server, "listening");
-  return { server, accepted };
+  return { server, accepted,
+    claim(sockets) { for (const socket of sockets) pending.delete(socket); },
+    dispose() {
+      disposed = true;
+      if (server.listening) server.close();
+      for (const socket of pending) socket.destroy();
+    },
+  };
 }
 
 async function openTcp(role, { session, psk, listener, peerEndpoint, timeoutMs = 10_000, signal }) {
   let sockets;
   if (role === "secondary") {
     sockets = await accepted(listener, signal);
+    signal?.throwIfAborted();
+    listener.claim(sockets);
   } else {
-    sockets = await Promise.all(channels.map(async (channel, index) => {
+    const setup = new AbortController();
+    const stop = signal ? AbortSignal.any([signal, setup.signal]) : setup.signal;
+    stop.throwIfAborted();
+    sockets = [];
+    const abort = () => { for (const socket of sockets) socket.destroy(); };
+    stop.addEventListener("abort", abort, { once: true });
+    const opening = channels.map(async (channel, index) => {
       const socket = connect(peerEndpoint.port, peerEndpoint.host);
+      sockets.push(socket);
       socket.on("error", () => {});
-      await once(socket, "connect");
-      const nonce = await readExactly(socket, 32, timeoutMs);
+      await once(socket, "connect", { signal: stop });
+      const nonce = await readExactly(socket, 32, timeoutMs, stop);
       socket.write(Buffer.concat([Buffer.of(index), proof(psk, "client", session, channel, nonce)]));
-      const answer = await readExactly(socket, 32, timeoutMs);
+      const answer = await readExactly(socket, 32, timeoutMs, stop);
       if (!timingSafeEqual(answer, proof(psk, "server", session, channel, nonce))) {
         socket.destroy();
         throw new Error(`The TCP peer for ${channel} did not prove the session key`);
@@ -482,7 +507,15 @@ async function openTcp(role, { session, psk, listener, peerEndpoint, timeoutMs =
       socket.pause();
       socket.setNoDelay(true);
       return socket;
-    }));
+    });
+    try {
+      await Promise.all(opening);
+      stop.throwIfAborted();
+    } catch (error) {
+      setup.abort(error);
+      await Promise.allSettled(opening);
+      throw signal?.aborted ? signal.reason : error;
+    } finally { stop.removeEventListener("abort", abort); }
   }
   const [control, paging] = sockets;
   return {
@@ -591,7 +624,7 @@ async function negotiate(role, transport, { base, signal, openRdma: rdmaOpener =
     if (listener?.server.listening) listener.server.close();
     // Unused when RDMA or authenticated TCP was chosen.
     await pagingListener?.dispose();
-    if (tcpListener?.server.listening) tcpListener.server.close();
+    tcpListener?.dispose();
   }
 }
 

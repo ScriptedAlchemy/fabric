@@ -65,9 +65,10 @@ void require(bool ok, const char* reason) {
 class FD {
  public:
   explicit FD(int fd) : value(fd) { check(fd >= 0, "open pager descriptor"); }
-  ~FD() { close(value); }
+  ~FD() { reset(); }
   FD(const FD&) = delete;
   operator int() const { return value; }
+  void reset() { if (value >= 0) { close(value); value = -1; } }
  private:
   int value;
 };
@@ -79,9 +80,10 @@ class ControlPipe {
   int pair[2];
  public:
   ControlPipe() { check(socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) == 0, "open pager control"); }
-  ~ControlPipe() { close(pair[0]); close(pair[1]); }
+  ~ControlPipe() { reset(); }
   operator int() const { return pair[0]; }
   int writer() const { return pair[1]; }
+  void reset() { for (auto& fd : pair) if (fd >= 0) { close(fd); fd = -1; } }
 };
 #else
 const size_t fabricPageSize = sysconf(_SC_PAGESIZE);
@@ -190,17 +192,29 @@ struct PayloadStats {
   }
 };
 
+class Pager;
 struct Closing {
   uv_async_t handle{};
+  Pager* pager;
   Isolate* isolate;
   Global<Context> context;
   Global<Promise::Resolver> resolver;
+  void close() {
+    pager = nullptr;
+    context.Reset();
+    resolver.Reset();
+    uv_close(reinterpret_cast<uv_handle_t*>(&handle), [](uv_handle_t* closed) {
+      delete static_cast<Closing*>(closed->data);
+    });
+  }
 };
 
 class Pager {
  public:
   std::shared_ptr<BackingStore> backing;
   std::shared_ptr<Wire> wire;
+  const std::string transport;
+  Global<External> callbackData;
 #ifdef __APPLE__
   std::unique_ptr<DarwinFaults> darwin;
   ControlPipe control;
@@ -235,7 +249,7 @@ class Pager {
   Pager(std::shared_ptr<BackingStore> memory, std::shared_ptr<Wire> link, bool primary, bool ahead, bool measure,
         bool compress, unsigned maxReadAhead, OwnershipMode ownership,
         std::optional<std::span<const uint8_t>> seed, int pollUs, unsigned holdUs, bool adaptive, bool latencyAware)
-      : backing(std::move(memory)), wire(std::move(link)),
+      : backing(std::move(memory)), wire(std::move(link)), transport(wire->kind()),
 #ifndef __APPLE__
         uffd(syscall(SYS_userfaultfd, UFFD_USER_MODE_ONLY | O_NONBLOCK | O_CLOEXEC)),
         control(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)),
@@ -342,19 +356,35 @@ class Pager {
       return closePromise.Get(i);
     auto resolver = Promise::Resolver::New(ctx).ToLocalChecked();
     auto work = std::make_unique<Closing>();
+    work->pager = this;
     work->isolate = i;
     work->context.Reset(i, ctx);
     work->resolver.Reset(i, resolver);
     int rc = uv_async_init(node::GetCurrentEventLoop(i), &work->handle, [](uv_async_t* h) {
       auto* w = static_cast<Closing*>(h->data);
+      auto* p = w->pager;
+      if (!p) return;  // Environment cleanup cancelled a queued notification.
       HandleScope scope(w->isolate);
       auto c = w->context.Get(w->isolate);
       Context::Scope entered(c);
       node::CallbackScope callback(w->isolate, w->resolver.Get(w->isolate), {0, 0});
+      // The peer handshake has finished. Join before dropping anything the
+      // pager thread used, and release guest RAM before close() resolves.
+      p->releaseResources();
+      p->closing = nullptr;
+      w->pager = nullptr;
+      // Any escaped method keeps the shared External alive. Only after close
+      // may GC free the remaining profile/model state without stopping a guest.
+      p->callbackData.SetWeak(p, [](const WeakCallbackInfo<Pager>& info) {
+        auto* p = info.GetParameter();
+        p->callbackData.Reset();
+        // Match ObjectWrap's immediate native cleanup. A deferred second pass
+        // could race environment cleanup for ownership of this pointer.
+        node::RemoveEnvironmentCleanupHook(info.GetIsolate(), cleanup, p);
+        delete p;
+      }, WeakCallbackType::kParameter);
       w->resolver.Get(w->isolate)->Resolve(c, Undefined(w->isolate)).Check();
-      uv_close(reinterpret_cast<uv_handle_t*>(h), [](uv_handle_t* closed) {
-        delete static_cast<Closing*>(closed->data);
-      });
+      w->close();
     });
     require(rc == 0, "failed to register close callback");
     work->handle.data = work.get();
@@ -366,6 +396,7 @@ class Pager {
   }
 
   std::vector<int8_t> residency() const {
+    require(backing != nullptr, "pager is closed");
     constexpr size_t region = 65536;
     require(primary && region % pageSize == 0,
             "residency hints need a primary with paging granules dividing 64 KiB");
@@ -411,7 +442,28 @@ class Pager {
   void stop() {
     stopping.store(true);
     wakeControl();
+    releaseResources();
+    // No worker can queue another notification after join. Clear V8 handles
+    // while the environment exists, and suppress any notification already queued.
+    if (closing) { closing->close(); closing = nullptr; }
+  }
+
+  static void cleanup(void* data) {
+    std::unique_ptr<Pager> p(static_cast<Pager*>(data));
+    p->stop();
+  }
+
+  void releaseResources() {
     if (thread.joinable()) thread.join();
+#ifdef __APPLE__
+    darwin.reset();
+#else
+    // Closing userfaultfd unregisters its ranges before the backing can go away.
+    uffd.reset();
+#endif
+    control.reset();
+    wire.reset();
+    backing.reset();
   }
 
  private:
@@ -1090,8 +1142,10 @@ class Pager {
 // queue coordinates and check the route. attach() takes it in place of a socket.
 struct WireHolder {
   std::shared_ptr<Wire> wire;
+  Global<External> callbackData;
   uint64_t sent = 0, received = 0;  // kept after close(), for receipts
   void snapshot() { if (wire) { sent = wire->txBytes.load(); received = wire->rxBytes.load(); } }
+  static void cleanup(void* data) { delete static_cast<WireHolder*>(data); }
 };
 
 WireHolder* holderOf(Isolate* isolate, Local<Context> ctx, Local<Value> value) {
@@ -1127,7 +1181,10 @@ void openWire(const FunctionCallbackInfo<Value>& args) {
             "openWire requires (device, port, gidIndex)");
     String::Utf8Value device(isolate, args[0]);
     auto verbs = std::make_shared<VerbsWire>(*device, args[1].As<Uint32>()->Value(), args[2].As<Uint32>()->Value());
-    auto data = External::New(isolate, new WireHolder{verbs});
+    auto held = std::make_unique<WireHolder>();
+    held->wire = verbs;
+    auto data = External::New(isolate, held.get());
+    held->callbackData.Reset(isolate, data);
     auto object = Object::New(isolate);
     auto method = [&](const char* name, FunctionCallback callback) {
       object->Set(ctx, String::NewFromUtf8(isolate, name).ToLocalChecked(),
@@ -1165,6 +1222,14 @@ void openWire(const FunctionCallbackInfo<Value>& args) {
       held->snapshot();
       held->wire.reset();
     });
+    node::AddEnvironmentCleanupHook(isolate, WireHolder::cleanup, held.get());
+    held->callbackData.SetWeak(held.get(), [](const WeakCallbackInfo<WireHolder>& info) {
+      auto* held = info.GetParameter();
+      held->callbackData.Reset();
+      node::RemoveEnvironmentCleanupHook(info.GetIsolate(), WireHolder::cleanup, held);
+      delete held;
+    }, WeakCallbackType::kParameter);
+    held.release();
     args.GetReturnValue().Set(object);
   });
 }
@@ -1228,6 +1293,8 @@ void attach(const FunctionCallbackInfo<Value>& args) {
                                          args.Length() >= 6 && args[5]->IsTrue(),
                                          args.Length() >= 8 ? args[7].As<Uint32>()->Value() : 2,
                                          mode, seed, pollUs, holdUs, adaptive, args.Length() >= 16 && args[15]->IsTrue());
+    auto data = External::New(isolate, pager.get());
+    pager->callbackData.Reset(isolate, data);
     auto stats = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
       auto i = a.GetIsolate();
       auto c = i->GetCurrentContext();
@@ -1268,7 +1335,7 @@ void attach(const FunctionCallbackInfo<Value>& args) {
       result->Set(c, String::NewFromUtf8Literal(i, "windowIssued"), Number::New(i, p->windowIssued.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "windowResets"), Number::New(i, p->windowResets.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "waitNs"), Number::New(i, p->waitNs.load())).Check();
-      result->Set(c, String::NewFromUtf8Literal(i, "transport"), String::NewFromUtf8(i, p->wire->kind()).ToLocalChecked()).Check();
+      result->Set(c, String::NewFromUtf8Literal(i, "transport"), String::NewFromUtf8(i, p->transport.c_str()).ToLocalChecked()).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "holds"), Number::New(i, p->holds.load())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "pollUs"), Number::New(i, p->pollMicroseconds())).Check();
       result->Set(c, String::NewFromUtf8Literal(i, "waited"), Number::New(i, p->waited.load())).Check();
@@ -1366,7 +1433,7 @@ void attach(const FunctionCallbackInfo<Value>& args) {
         }
       }
       a.GetReturnValue().Set(result);
-    }, External::New(isolate, pager.get())).ToLocalChecked();
+    }, data).ToLocalChecked();
     auto handle = Object::New(isolate);
     handle->Set(ctx, String::NewFromUtf8Literal(isolate, "stats"), stats).Check();
     auto exportModel = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
@@ -1380,7 +1447,7 @@ void attach(const FunctionCallbackInfo<Value>& args) {
       } catch (const std::exception& e) {
         i->ThrowException(Exception::Error(String::NewFromUtf8(i, e.what()).ToLocalChecked()));
       }
-    }, External::New(isolate, pager.get())).ToLocalChecked();
+    }, data).ToLocalChecked();
     handle->Set(ctx, String::NewFromUtf8Literal(isolate, "exportModel"), exportModel).Check();
     auto residency = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
       auto i = a.GetIsolate();
@@ -1393,7 +1460,7 @@ void attach(const FunctionCallbackInfo<Value>& args) {
       } catch (const std::exception& e) {
         i->ThrowException(Exception::Error(String::NewFromUtf8(i, e.what()).ToLocalChecked()));
       }
-    }, External::New(isolate, pager.get())).ToLocalChecked();
+    }, data).ToLocalChecked();
     handle->Set(ctx, String::NewFromUtf8Literal(isolate, "residency"), residency).Check();
     auto weights = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
       auto* p = static_cast<Pager*>(a.Data().As<External>()->Value());
@@ -1401,7 +1468,7 @@ void attach(const FunctionCallbackInfo<Value>& args) {
       auto buffer = ArrayBuffer::New(a.GetIsolate(), snapshot.size() * sizeof(float));
       memcpy(buffer->Data(), snapshot.data(), buffer->ByteLength());
       a.GetReturnValue().Set(Float32Array::New(buffer, 0, snapshot.size()));
-    }, External::New(isolate, pager.get())).ToLocalChecked();
+    }, data).ToLocalChecked();
     handle->Set(ctx, String::NewFromUtf8Literal(isolate, "ownershipWeights"), weights).Check();
     auto close = Function::New(ctx, [](const FunctionCallbackInfo<Value>& a) {
       auto* p = static_cast<Pager*>(a.Data().As<External>()->Value());
@@ -1410,13 +1477,10 @@ void attach(const FunctionCallbackInfo<Value>& args) {
         auto i = a.GetIsolate();
         i->ThrowException(Exception::Error(String::NewFromUtf8(i, e.what()).ToLocalChecked()));
       }
-    }, External::New(isolate, pager.get())).ToLocalChecked();
+    }, data).ToLocalChecked();
     handle->Set(ctx, String::NewFromUtf8Literal(isolate, "close"), close).Check();
     pager->start();
-    node::AddEnvironmentCleanupHook(isolate, [](void* data) {
-      std::unique_ptr<Pager> p(static_cast<Pager*>(data));
-      p->stop();
-    }, pager.release());
+    node::AddEnvironmentCleanupHook(isolate, Pager::cleanup, pager.release());
     args.GetReturnValue().Set(handle);
   } catch (const std::exception& e) {
     isolate->ThrowException(Exception::Error(String::NewFromUtf8(isolate, e.what()).ToLocalChecked()));

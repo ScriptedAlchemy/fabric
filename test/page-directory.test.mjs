@@ -10,6 +10,7 @@ import { createInterface } from "node:readline";
 import { openGroupPeer } from "../federation/fabric/group-peer.mjs";
 import { openPeer } from "../federation/fabric/transport.mjs";
 import { routePages } from "../federation/fabric/page-directory.mjs";
+import { joinGroup } from "../federation/fabric/group.mjs";
 import { packMemberModels, unpackMemberModels } from "../federation/member-model.mjs";
 
 const hello = 0x554b4603;
@@ -323,6 +324,57 @@ test("an aborted group releases every stream while waiting for the member hellos
   controller.abort(reason);
   await assert.rejects(done, error => error === reason);
   await Promise.all(closed);
+});
+
+test("group shutdown rolls back a prepared leaf before forwarding stop to active members", { timeout: 2000 }, async t => {
+  const rootPage = endpoint(), oldPage = endpoint(), latePage = endpoint();
+  const [hostStream, rootControl] = duplexPair(), [oldStream, oldControl] = duplexPair(), [lateStream, lateControl] = duplexPair();
+  const transport = (control, paging) => ({ kind: "sockets", control, paging });
+  function control(stream) {
+    const lines = createInterface({ input: stream })[Symbol.asyncIterator]();
+    return { send: value => stream.write(JSON.stringify(value) + "\n"), async take(type) {
+      const value = JSON.parse((await lines.next()).value);
+      assert.equal(value.type, type);
+      return value;
+    } };
+  }
+  const host = control(hostStream), old = control(oldStream), late = control(lateStream);
+  const controller = new AbortController(), ready = Promise.withResolvers();
+  const done = joinGroup({ transport: transport(rootControl, rootPage.router),
+    members: [{ cpus: 1, transport: transport(oldControl, oldPage.router) }],
+    reserve: [{ slot: "spare", cpus: 1 }], onAdmission: ready.resolve }, controller.signal);
+  done.catch(() => {});
+  t.after(async () => {
+    controller.abort();
+    await done.catch(() => {});
+    for (const stream of [hostStream, oldStream, lateStream, rootPage.peer, oldPage.peer, latePage.peer]) stream.destroy();
+  });
+  const fields = { type: "ready", host: "old", cores: 1, maxMemoryMiB: 64, cpuRanges: 1,
+    lateAdmission: 1, digest: "kernel", policy: {} };
+  old.send(fields); await host.take("ready");
+  host.send({ type: "clock" }); await old.take("clock"); old.send({ type: "clock", time: Date.now() }); await host.take("clock");
+  host.send({ type: "start", cpu: 1, cpus: 3, primaryCpus: 1, memoryMiB: 64, epochMs: Date.now(), irqWordSlot: 108 });
+  await old.take("start");
+  function greet(page, root = false) {
+    const bytes = Buffer.alloc(24);
+    bytes.writeBigUInt64BE(65536n); bytes.writeBigUInt64BE(64n * 1048576n, 8); bytes.writeBigUInt64BE(BigInt(root), 16);
+    page.send(hello, bytes);
+  }
+  greet(rootPage, true); greet(oldPage);
+  await Promise.all([rootPage, oldPage].map(page => page.take(hello, 24)));
+  const admission = await ready.promise;
+  const joining = admission.addLeaf({ slot: "spare", admissionId: 37, transport: transport(lateControl, latePage.router) });
+  late.send({ ...fields, host: "late" });
+  await late.take("clock"); late.send({ type: "clock", time: Date.now() }); await late.take("prepare-member");
+  greet(latePage); late.send({ type: "member-prepared" });
+  await joining;
+  host.send({ type: "stop" }); await old.take("stop");
+  assert.equal(lateControl.destroyed, true, "the unstarted control stream must be released");
+  assert.equal(latePage.router.destroyed, true, "the unstarted pager must be released");
+  for (const page of [rootPage, oldPage]) page.send(13);
+  await Promise.all([rootPage, oldPage].map(page => page.take(13)));
+  oldStream.end(); hostStream.end();
+  assert.deepEqual((await done).members.map(member => member.host), ["old"]);
 });
 
 test("the directory releases its private socket path when its owner process disconnects", { timeout: 5000 }, async t => {
