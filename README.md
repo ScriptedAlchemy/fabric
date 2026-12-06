@@ -1,40 +1,56 @@
-# Unkernel runner lab
+# Fabric
 
-Run ARM64 Linux commands in a WebAssembly guest from Node.js or Chromium. Module Federation loads the guest and its optional services. Fabric sends independent jobs to configured providers and gives guests access to directories served over HTTP(S).
+Fabric runs whole Linux jobs on machines that find each other. Each job runs on one machine, under one kernel, and no kernel spans machines. Module Federation is how machines load each other's code, so a consumer can add a new provider or release while it runs.
 
-## Run one Linux command
+## Four presets
 
-From the repository root, install Node.js 24 or newer and start Docker with ARM64 container support and network access. Build the kernel, then build the Fabric packages and remotes.
+| Preset | Where a job runs | Backend | Chosen by |
+| --- | --- | --- | --- |
+| `local` | This machine | The native VM when this machine has a usable hypervisor, helper and image, otherwise the Wasm guest | `fabric run` |
+| `fleet` | One ready enrolled provider with room, one provider per job | The Wasm guest on that provider. Providers do not offer the native VM to fleet jobs yet. | `fabric batch`, `fabric run --preset fleet` |
+| `workspace` | The provider that owns the worktree of the current directory | A native process as that provider's OS user | `fabric shell` |
+| `portable` | This machine or this browser tab | The Wasm guest, always | `fabric run --preset portable`, `fabric open` |
+
+Every result names its backend. Its receipt names the provider that ran the job, the backend, the image digest and the timings. The backend is `native-vm`, emulated `wasm`, or a native process.
+
+## Quick start
+
+A checkout needs Node.js 24 or newer and Docker that can run ARM64 containers. The first kernel build takes longest, because it builds LLVM's `wasm-ld` in a Docker volume.
 
 ```sh
 npm ci --ignore-scripts
 scripts/build-kernel.sh
 npm run build
+npx fabric doctor
+npx fabric run -- uname -a
 ```
 
-In Node, load the local manifest and run `uname -sm`. The command prints `Linux aarch64` and stops the guest.
+`fabric doctor` reports each backend. On a Mac with the native VM image built, it prints:
 
-```sh
-node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
+```text
+Node.js v26.12.1
+Fabric 0.0.0 from the checkout at /path/to/checkout
+wasm (emulated) ready. Kernel SHA-256 3ab309e0…6c324
+native-vm (native) ready via vz. Image SHA-256 771478db…2a830
 ```
 
-For Chromium, start the local server. Open `http://127.0.0.1:4173/`, enter `http://127.0.0.1:4173/web/mf-manifest.json` in **HTTP manifest**, and click **Boot HTTP remote**. The page runs the same command and shows `Linux aarch64`.
+Without the image, the `native-vm` line names what is missing and the command that builds it, `scripts/build-native-vm-image.sh arm64`. That build uses Docker and takes a few minutes. Until then, `fabric run` says it fell back to Wasm.
 
-```sh
-npm run serve:federation
+`fabric run` prints the command's output on stdout:
+
+```text
+Linux fabric 6.12.120 #1 SMP PREEMPT Thu Jan  1 00:00:00 UTC 1970 aarch64 GNU/Linux
 ```
 
-A Node host can load a manifest from disk or HTTP using [the consumer example](demos/consumer/node.mjs). A browser remote uses ES modules and requires cross-origin isolation for shared Wasm memory. The included server sets the required headers.
+On stderr it prints a line that starts with `fabric: receipt`, followed by JSON. In this receipt the `local` preset picked the native VM:
 
-## Install from package tarballs
-
-Nothing is published to a registry yet. In a checkout with the kernel built, pack the tarballs. The script builds, writes them to `release/`, installs and runs them in an empty directory and in a `node:24-bookworm` container, and prints the `npm publish` command without running it.
-
-```sh
-node scripts/release-pack.mjs
+```json
+{"job":"5cfb44df-…","provider":{"id":"SHA256:600d…","name":"my-mac"},"timings":{"queuedMs":0,"bootMs":316.8,"execMs":2.1,…},"kind":"guest","backend":{"kind":"native-vm","cost":"native","hypervisor":"vz",…},"placement":{"onlineCpus":20,…}}
 ```
 
-A machine with only Node.js 24 or newer can then install them and run a command in the Wasm guest:
+`npx fabric run --preset portable -- uname -a` prints `Linux unkernel 7.3.4+ … aarch64 Linux` and a receipt with `"backend":{"kind":"wasm","cost":"emulated",…}`. Pass `--report-fd 3` to send receipts to a separate descriptor. The [hello demo](demos/hello/README.md) explains each receipt field.
+
+**From tarballs.** Nothing is published to a registry. In a built checkout, `node scripts/release-pack.mjs` packs six tarballs into `release/`, installs and runs them in an empty directory and in a `node:24-bookworm` container, and prints the `npm publish` command without running it. On another machine with only Node.js 24:
 
 ```sh
 npm install /path/to/release/*.tgz
@@ -42,116 +58,180 @@ npx fabric doctor
 npx fabric run --preset portable -- uname -sm
 ```
 
-The tarballs do not contain the native VM helper or its Linux image. `fabric doctor` says how to build them in a checkout. [What each tarball contains and why](RELEASING.md)
+The tarballs carry the Wasm kernels, not the native VM helper or its image. [What each tarball contains and why](RELEASING.md)
 
-## Spread jobs across machines
+## Ways to drive it
 
-Start a fabric with `fabric up`. Enroll other providers with `fabric join`, then check their readiness with `fabric ls`. Submit one job with `fabric run --preset fleet -- COMMAND` or a file with `fabric batch FILE --deadline 30s`. Each job runs on one provider, and its receipt names the provider and backend.
+The examples below run two providers on one machine over loopback, each with its own `FABRIC_HOME`. On separate machines, drop `--listen 127.0.0.1:…` and `--no-announce` so that providers announce themselves on the local network, and leave `FABRIC_HOME` at its default, `~/.fabric`. To use the `fabric` bin from the checkout, run `export PATH="$PWD/node_modules/.bin:$PATH"`.
 
-The [fleet demo](demos/fleet/README.md) shows the batch file format and a loopback run where a third provider joins while jobs are queued. Use `fabric bench fleet --rounds 3` to compare one enrolled provider with the full fleet. Add `--local-providers 2` to run and record the comparison on loopback.
+### More machines
 
-## Provider jobs and independent batches
+Start a fabric on the first provider and keep it running. `alpha` and `beta` are existing directories that each provider claims as a workspace for the shell below. Create a one-use invite, which expires after ten minutes. Move it privately to the second machine and join there.
 
-Each job boots one guest on the provider that accepts it. Create a private token file, then run the two provider commands in separate terminals. This example starts two providers on loopback for a local check. On separate machines, use an HTTPS endpoint and a token file for each provider.
+```sh
+FABRIC_HOME=$PWD/.a fabric up --fabric-name lab --name alpha --listen 127.0.0.1:47401 --no-announce --workspace "alpha=$PWD/alpha"
+FABRIC_HOME=$PWD/.a fabric invite --out lab.invite
+FABRIC_HOME=$PWD/.b fabric join --name beta --invite-file lab.invite --listen 127.0.0.1:47402 --no-announce --workspace "beta=$PWD/beta"
+FABRIC_HOME=$PWD/.a fabric ls
+```
+
+Each provider prints `Fabric lab provider NAME SHA256:… at https://…` when ready. `fabric ls` lists every provider that passed its TLS identity check and capability probe:
+
+```text
+PROVIDER  STATE  ID
+alpha  ready  SHA256:6b1dd63d…554b
+beta  ready  SHA256:699315b2…5c66
+```
+
+`fabric approve ID --workspace-commands` and `fabric revoke ID` grant and remove access. [Enrollment, restarts and routed networks](demos/fabric/MEMBERSHIP.md)
+
+### A batch
+
+```sh
+FABRIC_HOME=$PWD/.a fabric run --preset fleet -- uname -sm
+FABRIC_HOME=$PWD/.a fabric batch jobs.txt --deadline 30s
+```
+
+A fleet run prints `Linux aarch64` and a receipt naming the provider that ran it. Each line of `jobs.txt` is one guest shell command or one JSON job. The batch prints one line per job in input order, then a summary:
+
+```text
+#1 exit 0 · beta · wasm · receipt {…}
+#2 exit 0 · alpha · wasm · receipt {…}
+#3 exit 0 · beta · wasm · receipt {…}
+3 done, 0 failed, 0 queued · 0.41 s
+```
+
+The human-readable lines show receipts, not job output. `--json` writes each job's outcome, stdout included. Exit zero means every job finished successfully. A lost or unknown job is never replayed. The [fleet demo](demos/fleet/README.md) covers the file format and a provider joining mid-batch.
+
+### One shell across worktrees
+
+`fabric shell` is a line-based shell that sends each command line to the machine that owns the current workspace and runs it there as a native process under `/bin/sh`. It is not a distributed POSIX shell. It keeps the working directory and the job list, and variables, terminal state and files stay on each machine. Each destination's operator approves the caller first.
+
+```sh
+ALPHA_ID=$(FABRIC_HOME=$PWD/.b fabric ls | awk '$1 == "alpha" {print $3}')
+FABRIC_HOME=$PWD/.b fabric approve "$ALPHA_ID" --workspace-commands
+FABRIC_HOME=$PWD/.a fabric shell
+```
+
+Type these lines into the shell:
+
+```text
+workspaces
+cd /workspace/alpha
+sh build.sh &
+cd /workspace/beta
+sh build.sh &
+jobs
+wait
+cd /tmp
+```
+
+The shell prints the following. `jobs` lists the two background builds, one on each provider. The last line is a refusal on stderr, after a `fabric:` prefix, because no provider owns `/tmp`.
+
+```text
+alpha
+beta
+[1] running /workspace/alpha sh build.sh
+[2] running /workspace/beta sh build.sh
+built alpha
+built beta
+/tmp belongs to no workspace. Workspaces: /workspace/alpha, /workspace/beta.
+```
+
+The [two-worktree demo](demos/workspace/README.md) builds TypeScript in two Git worktrees through one shell. [Provider setup on two machines](demos/fabric/workspace-shell.md)
+
+### Share a directory
+
+The machine that owns a directory exports it. Guest jobs mount it with a grant that the exporting provider issues per job. Joining a fabric does not grant files.
+
+```sh
+FABRIC_HOME=$PWD/.a fabric share ./fixtures --as fixtures --allow-all-members --mode rw
+FABRIC_HOME=$PWD/.a fabric run --preset fleet --mount fixtures:/work:ro -- sha256sum /work/input.bin
+FABRIC_HOME=$PWD/.a fabric unshare fixtures
+```
+
+`fabric share` stays in the foreground, so run the next lines in another terminal. It prints `Mount grants are issued to every member, …`. The run prints the file's digest from a guest on whichever provider fleet placement chose, and the receipt names it. After `fabric unshare`, the same run is refused with `mount-denied · unknown export fixtures`.
+
+`--allow ID` limits grants to the named providers. It also removes the exporter's own grant, so name the exporter too if its guests should mount. Fleet placement does not yet take grants into account, so a mount job placed on a provider without a grant is refused with `mount-denied · wrong recipient`. A workspace command cannot mount an export, and file locks stay inside each guest. The [share demo](demos/share/README.md) lists what the checks cover.
+
+### The browser
+
+```sh
+npx fabric open
+```
+
+Chromium opens a loopback page with a command box. Each submission boots a fresh Wasm Linux guest in the tab and shows its output and receipt. `--no-browser` prints the URL, `http://127.0.0.1:PORT/?guest`, and leaves the server running. The page runs only the guest in the tab. It does not submit fleet or workspace jobs. [Browser demo](demos/browser/README.md)
+
+### The library
+
+`@fabric/client` loads the guest through Module Federation and runs commands from Node. Run this from the checkout root:
+
+```js
+import { loadNodeRemote } from "@fabric/client/node";
+
+const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
+const { run } = await loadNodeRemote(manifest, "machine");
+const result = await run("uname", ["-sm"], { cpus: 1, memoryMiB: 256 });
+console.log(result.exitCode, result.stdout.trim());   // 0 Linux aarch64
+```
+
+The package also exports `connect()` for one provider, `runIndependent()` for a batch, `openWorkspace()` and `openFilesystem()`. [Package notes](packages/client/README.md)
+
+### Your own Module Federation consumer
+
+A host with its own Module Federation runtime adds Fabric as a remote. [`demos/consumer/node.mjs`](demos/consumer/node.mjs) uses the standard runtime with `nodeRemotes()` and a manifest on disk or over HTTP. `npm run test:consumer` builds a consumer against a remote on another origin and runs it in Node and Chromium.
+
+To run code from another machine's release, add `fabricRemotes({ cache, pins })`. It runs a release only when the sha256 of its artifact manifest matches a pin you supply and every file matches that manifest. `node scripts/release-smoke.mjs` seals two releases and shows a running consumer adopting the second one mid-run. A pinned release runs with the full authority of the process. [What pinning checks and what it does not](packages/client/README.md#verified-releases)
+
+### Trust
+
+Fabric grants four scopes separately. A consumer's pins decide whose code it loads. An invite from the seed lets a provider run guest jobs. Each destination's operator allows native workspace commands with `fabric approve`. The exporting provider allows each mount with `fabric share`.
+
+## Benchmarks
+
+`fabric bench MODE --rounds N --out DIR` measures one mode and writes a record. `local` compares the native VM with Wasm on this host. `portable` and `browser` measure Wasm only. `fleet`, `workspace` and `mount --across` compare one placement with another, on enrolled machines or, with `--local-providers 2`, on two providers started on this machine. Every record says where it ran and what it does not show, and a loopback record is labelled `local-socket`, not a hardware result. The records below are the measured ones.
+
+| What | Median result | Where it ran | Does not show |
+| --- | --- | --- | --- |
+| [24 hash jobs on one provider, then on three](demos/cluster/results/fleet-2026-12-06T05-33-23.523Z-1b822218-d377-4102-9c80-dcec09c97438.json) | 10.30 s on one M1 Ultra Mac, 3.77 s across the Mac and two GX10 | Hardware, 3 hosts over HTTPS, 3 rounds | Shared files or memory, long jobs, provider loss, the native VM |
+| [24 TypeScript builds on one worktree owner, then on two](demos/cluster/results/workspace-2026-12-06T05-36-43.100Z-b8108211-d10d-48b6-9242-2c61465f4a50.json) | Cold 4.77 s on one, 3.11 s on two. Warm 4.17 s on one, 2.68 s on two | Hardware, 2 GX10 over HTTPS, 3 rounds | Cold filesystem caches, large projects, shared filesystems |
+| [Write and read 1 MiB through a mounted export](demos/cluster/results/mount-2026-12-06T06-21-09.784Z-133fa243-4642-45e5-a604-79b306514346.json) | 2.01 s with the guest on the exporting host, 3.68 s on the other | Hardware, 2 GX10 over HTTPS, 3 rounds | Concurrent writers, locks, many small files, large transfers |
+| [Pause a guest, copy its snapshot, resume on another host](demos/cluster/results/checkpoint-motion-2026-12-06T05-50-38.595Z-8562dbae-6b5d-4098-a92a-6362fde7f7af.json) | 1.96 s at 256 MiB guest RAM, 2.05 s at 2 GiB, 2.67 s at 8 GiB. Snapshots were 18, 45 and 154 MiB. All 15 digests matched | Hardware, 2 GX10, snapshot copied with `scp`, 5 rounds | A guest with dirty RAM, guests above 16 GiB, more than one vCPU |
+| [Hash 256 MiB, and a 256-file gzip loop](demos/cluster/results/local-2026-12-05T08-56-29.930Z-8130ad8d-70d6-40a7-ac51-e04142aacee9.json) | Native VM 1.98 s and 0.38 s, Wasm 3.76 s and 0.99 s | Hardware, one M1 Ultra Mac, no network, 3 rounds | Other machines, multi-vCPU jobs, real compilers. The two backends run different kernel builds |
+
+Each time covers the whole job, including guest boot where there is a guest and admission over HTTPS across machines. The checkpoint time runs from the snapshot call to the restored guest's final digest. The checkpoint row is not a preset or a `fabric bench` mode. `demos/fabric/checkpoint-motion.mjs` recorded it, and it needs two hosts reachable over SSH. [Historical measurements and their limits](demos/cluster/BENCHMARKS.md)
+
+## Lower-level use
+
+### Boot a guest by hand
+
+Load the Node manifest and run `uname -sm`. It prints `Booted Linux aarch64 from …` and stops the guest.
+
+```sh
+node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
+```
+
+For Chromium, run `npm run serve:federation`, open `http://127.0.0.1:4173/`, enter `http://127.0.0.1:4173/web/mf-manifest.json` in **HTTP manifest** and click **Boot HTTP remote**. A browser remote needs cross-origin isolation for shared Wasm memory, and the included server sets the headers. `npm run test:federation` checks both.
+
+A provider can also run without enrollment, behind a bearer token. The provider stays in the foreground, so run the consumer demo from another terminal. The demo runs one command here and one on that provider.
 
 ```sh
 (umask 077; openssl rand -hex 32 > provider.token)
-npm run fabric:serve -- serve --listen 127.0.0.1:7700 --token-file provider.token --max-cpus 1
-npm run fabric:serve -- serve --listen 127.0.0.1:7701 --token-file provider.token --max-cpus 1
+npm run fabric:serve -- serve --listen 127.0.0.1:7700 --token-file provider.token --max-cpus 2
+FABRIC_PROVIDER=http://127.0.0.1:7700 FABRIC_TOKEN=$(cat provider.token) node demos/consumer/node.mjs
 ```
 
-Run one job, then submit two independent jobs. Each provider has one slot in this example. The batch returns results in submission order and includes each job's provider origin.
+ To advertise a provider through Module Federation, see [provider discovery](demos/services/README.md#discover-a-provider).
 
-```sh
-node --input-type=module <<'JS'
-import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { loadNodeRemote } from "@fabric/client/node";
+### Native Linux images and jobs
 
-const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
-const { connect, runIndependent } = await loadNodeRemote(manifest, "machine");
-const token = (await readFile("provider.token", "utf8")).trim();
-const providers = [7700, 7701].map(port => connect(`http://127.0.0.1:${port}`, { token }));
-const options = { cpus: 1, memoryMiB: 256 };
-const single = await providers[0].run("uname", ["-sm"], options);
-assert.equal(single.exitCode, 0, single.stderr);
-console.log(single.stdout.trim());
-
-const results = await runIndependent(providers, ["first", "second"].map(label => ({
-  command: "echo", args: [label], options,
-})));
-const used = new Set();
-for (const result of results) {
-  if (result.status === "rejected") throw result.reason;
-  const { stdout, stderr, exitCode, placement } = result.value;
-  assert.equal(exitCode, 0, stderr);
-  const [{ provider }] = placement.decision.providers;
-  used.add(provider);
-  console.log(provider, stdout.trim());
-}
-assert.equal(used.size, providers.length);
-JS
-```
-
-Stop both servers and remove the example token when finished. To advertise a provider through Module Federation, see [provider discovery](demos/services/README.md#discover-a-provider).
-
-## Workspace shell
-
-Run `fabric shell` from an enrolled provider. Use `workspaces` to list claimed directories, then `cd /workspace/NAME`. Each command runs as a native process on the sole owner of that workspace after its operator approves the caller.
-
-```sh
-node demos/workspace/smoke.mjs
-npm exec -- fabric bench workspace --local-providers 2 --rounds 3
-```
-
-The [two-worktree demo](demos/workspace/README.md) verifies builds through one shell. The [provider setup](demos/fabric/workspace-shell.md) shows how to grant workspace commands and run the benchmark against enrolled machines.
-
-## Fabric-served filesystem
-
-The filesystem provider serves one host directory over HTTP(S). A Node or Chromium guest can mount it using the `./filesystem` expose. The [filesystem setup](demos/fabric/workspace-shell.md#share-files-with-browser-and-node-guests) shows how to select the root, supply a token and mount it.
-
-```sh
-node scripts/filesystem-smoke.mjs
-```
-
-The smoke test uses a temporary local directory, writes through both guest types and verifies the results from a native shell. It checks file operations and shared visibility on one machine.
-
-## Boot a native Linux image on one host
-
-Use a Linux kernel for the host architecture with virtio console and block drivers. On Apple Silicon, build the signed Virtualization.framework helper with the native build below. On Linux ARM64 or x86-64, install the matching QEMU system emulator and util-linux `setpriv` and make `/dev/kvm` accessible.
-
-Set `LINUX_KERNEL` and `LINUX_ROOT` to absolute paths. The example uses a read-only raw ext4 disk with an `/init` that prints `FABRIC_READY` to the console.
-
-```sh
-node --input-type=module <<'JS'
-import { loadNodeRemote } from "@fabric/client/node";
-
-const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
-const { runLinuxImage } = await loadNodeRemote(manifest, "machine");
-const guest = await runLinuxImage({
-  kernel: process.env.LINUX_KERNEL, root: process.env.LINUX_ROOT,
-  append: "console=hvc0 root=/dev/vda rootfstype=ext4 ro init=/init", memoryMiB: 512,
-  readyText: "FABRIC_READY", signal: AbortSignal.timeout(60_000),
-});
-try {
-  await guest.ready;
-  console.log(`Linux ready on ${guest.backend}`);
-} finally {
-  await guest.stop();
-}
-JS
-```
-
-The API can also boot with an initramfs supplied as `initrd`. Console readiness reports that the supplied marker appeared.
-
-## Run a command in a native Linux VM
-
-`runNativeJob()` boots a fresh native VM for one command and returns its exit status, its standard output and standard error as separate byte streams, and a receipt. Build the reference image once (Docker) and the native helper:
+On Apple Silicon, `npm run build` builds and signs the Virtualization.framework helper. On Linux ARM64 or x86-64, install the matching QEMU system emulator and util-linux `setpriv`, and make `/dev/kvm` accessible. Build the reference image once:
 
 ```sh
 scripts/build-native-vm-image.sh arm64
-npm run build:native
 ```
+
+`runNativeJob()` boots a fresh VM for one command and returns its exit status, stdout and stderr as separate byte streams, and a receipt:
 
 ```js
 import { loadNodeRemote } from "@fabric/client/node";
@@ -164,19 +244,15 @@ const result = await machine.runNativeJob("sh", ["-c", "printf out; printf err >
 console.log(result.exitCode, result.stdout.toString(), result.stderr.toString());   // 7 out err
 ```
 
-- `probeNativeJob()` says whether this machine has a usable hypervisor, helper and verified image, and what is missing if not.
-- Options: `input` (stdin bytes), `env`, `cwd`, `cpus`, `memoryMiB`, `signal`, `timeoutMs`, `maxOutputBytes` (8 MiB per stream by default, with a truncation flag per stream), `onStdout` and `onStderr` for live output, and `mounts: [{ host, guest, readOnly }]` to share host directories.
-- The result names the hypervisor, the image digest, and boot and command times separately.
-- The image is Linux 6.12 built from a pinned kernel.org tarball with BusyBox; two builds on this Mac produced identical bytes. Each job has no network.
+Options: `input`, `env`, `cwd`, `cpus`, `memoryMiB`, `signal`, `timeoutMs`, `maxOutputBytes`, `onStdout`, `onStderr`, and `mounts: [{ host, guest, readOnly }]`. `maxOutputBytes` defaults to 8 MiB per stream, and the result flags a truncated stream. The image is Linux 6.12 from a pinned kernel.org tarball with BusyBox, and each job has no network. On one Apple Silicon Mac with one CPU it took about 190 ms to boot and under 2 ms to run `true`. That does not show build or storage performance. The Linux KVM backend, which mounts through 9p, and the x86-64 image have not been run.
 
-Measured on one Apple Silicon Mac with one CPU: about 190 ms to boot and under 2 ms to run `true`. This does not show build or storage performance. Linux/KVM (which uses 9p for mounts) and the x86_64 image have not been run yet.
+`runLinuxImage({ kernel, root, append, memoryMiB, readyText, signal })` boots your own kernel with a root disk or an `initrd` until a marker appears on the console. It needs a host-architecture Linux kernel with virtio console and block drivers, and a disk whose `/init` prints the marker.
 
-## Bring a local CPU online and restore a snapshot
+### Bring a CPU online and restore a snapshot
 
-Use the CPU-online kernel from the build section. This check starts with one of two declared CPUs online, saves the guest after writing a file, restores it, and brings the second CPU online.
+Build the CPU-online kernel with `scripts/build-kernel.sh --cpu-online`. This boots two declared CPUs with one online, writes a file, saves and restores the guest, and brings the second CPU online:
 
-```sh
-node --input-type=module <<'JS'
+```js
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { loadNodeRemote } from "@fabric/client/node";
@@ -197,89 +273,37 @@ try {
 } finally {
   await vm.stop();
 }
-JS
 ```
 
-Declare all CPUs when booting. Guest RAM stays fixed for the life of the guest. Restore with the same kernel and compatible disks, mounts and devices.
+Declare all CPUs at boot. Guest RAM is fixed for the guest's life. Restore with the same kernel and compatible disks, mounts and devices.
 
-## Use a large guest
+### Large guests
 
-With the default kernel build, the Node remote selects the memory64 image above 4 GiB and switches to banked Wasm memory above 16 GiB. Booting a large guest requires a host and runtime with enough memory and address space. This example boots a sparse 18 GiB guest and reads Linux's memory count. It does not fill the requested RAM or measure memory throughput.
+The Node remote selects the memory64 kernel above 4 GiB and banked Wasm memory above 16 GiB. `run("grep", ["MemTotal", "/proc/meminfo"], { cpus: 2, memoryMiB: 18432 })` boots a sparse 18 GiB guest and reports more than 16 GiB. It needs a host with that much address space. It does not fill or measure the RAM. [Memory measurements and limits](demos/cluster/BENCHMARKS.md#guest-ram-beyond-4-gib)
 
-```sh
-node --input-type=module <<'JS'
-import assert from "node:assert/strict";
-import { loadNodeRemote } from "@fabric/client/node";
+### Files, shared memory and other exposes
 
-const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
-const { run } = await loadNodeRemote(manifest, "machine");
-const result = await run("grep", ["MemTotal", "/proc/meminfo"], { cpus: 2, memoryMiB: 18432 });
-assert.equal(result.exitCode, 0, result.stderr);
-assert.ok(Number(result.stdout.match(/MemTotal:\s+(\d+)/)[1]) > 16 * 1024 ** 2);
-console.log(result.stdout.trim());
-JS
-```
-
-The default browser remote also supports large guests where Chromium supports the required Wasm features. [Memory measurements and limits](demos/cluster/BENCHMARKS.md#guest-ram-beyond-4-gib)
-
-## Other local exposes
-
-Node remotes expose `./sharedMemory` to share named buffers within one host. The [Python and Node example](demos/shared-memory/python_owner.py) uses a shared page on one machine.
-
-```sh
-npm run demo:shared-memory
-```
-
-Node and browser remotes expose the CPU-only `./ownershipModel`. Train and query it with observed page outcomes. These weights do not change guest scheduling or paging. The browser's `./persistentOwnershipModel` stores weights in IndexedDB. [Model API](packages/guest/src/ownership-model.ts)
-
-```sh
-node --input-type=module <<'JS'
-import { loadNodeRemote } from "@fabric/client/node";
-
-const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
-const { createOwnershipModel } = await loadNodeRemote(manifest, "ownershipModel");
-const model = await createOwnershipModel();
-try {
-  await model.train([{ page: 17, score: 3, wrote: true }]);
-  console.log(model.backend, await model.predict([{ page: 17, score: 3 }]));
-} finally {
-  await model.dispose();
-}
-JS
-```
-
-Publishers can supply a startup module or snapshot as separate exposes. [Python and Node services](demos/services/README.md) and the [Omarchy guest](demos/omarchy/README.md) show these uses.
+- `node scripts/filesystem-smoke.mjs` serves a temporary directory over HTTP, mounts it in Node and Chromium guests through the `./filesystem` expose, and checks the writes from a native shell on one machine. [Filesystem provider setup](demos/fabric/workspace-shell.md#share-files-with-browser-and-node-guests)
+- `npm run demo:shared-memory` shares a named buffer between Python and Node on one host through `./sharedMemory`. [Example](demos/shared-memory/python_owner.py)
+- `./ownershipModel` is a CPU-only model trained on observed page outcomes. It does not change guest scheduling or paging. [Model API](packages/guest/src/ownership-model.ts)
+- Publishers can add a startup module or snapshot as separate exposes. [Python and Node services](demos/services/README.md) · [Omarchy guest](demos/omarchy/README.md)
 
 ## Packages and build
 
 | Workspace | Owns |
 | --- | --- |
+| `@fabric/contract` | Wire types and their parsers |
 | `@fabric/guest` | One local Wasm guest or native VM, CPU bring-up, snapshots and guest assets |
-| `@fabric/provider` | HTTP job admission, workspace and filesystem servers, and release hosting |
+| `@fabric/provider` | Job admission, workspace, filesystem and membership servers, and release hosting |
 | `@fabric/client` | Provider connections, pools, batches, workspace and filesystem clients, and remote loading |
+| `@fabric/bench` | The `fabric bench` modes and their records |
+| `@fabric/cli` | The `fabric` command |
 
-The provider can import the guest. The client reaches providers over HTTP or
-through Module Federation, and the guest has no dependency on either package.
-The Federation exposes, scripts, demos and tests are composition entry points.
-
-`npm run build` checks all three workspace projects and emits JavaScript and
-declarations, bundles their TypeScript source into `dist/`, then builds native
-helpers for the current platform. The bundle step clears `dist/`, so the native
-step runs last.
-
-- `npm run typecheck` runs the TypeScript project build independently.
-- `npm run build:federation` builds the remotes and browser app.
-- `npm run build:native` builds native helpers using the platform compilers and Node ABI headers.
-
-The default subtree kernel build produces `build/unkernel.wasm` and
-`build/unkernel-memory64.wasm`. Set `UNKERNEL_KERNEL_FILE` to bundle a compatible
-local variant. The optional `scripts/build-kernel.sh --cpu-online` and
-`scripts/build-kernel.sh --user-page-grants` builds add local CPU bring-up and
-single-vCPU page grant checks, respectively. [Page grant example](demos/fabric/user-page-grants.md)
+The client and guest do not depend on each other or on the provider. The provider can import the guest. `npm run build` type-checks and emits the packages, bundles the remotes and browser app into `dist/`, then builds native helpers for this platform. `npm run typecheck`, `npm run build:federation` and `npm run build:native` run one step each. The default kernel build produces `build/unkernel.wasm` and `build/unkernel-memory64.wasm`. Set `UNKERNEL_KERNEL_FILE` to bundle another compatible kernel. A single-vCPU kernel that checks page grants is described in the [page grant example](demos/fabric/user-page-grants.md).
 
 ## Test
 
-Install the Playwright Chromium version for this checkout if it is missing. Run the suite and the federation, consumer and compute pool smoke checks. The networking checks use loopback providers.
+Install the Playwright Chromium version for this checkout if it is missing. The networking checks use loopback providers.
 
 ```sh
 npm test
@@ -287,6 +311,8 @@ npm run test:federation
 npm run test:consumer
 node scripts/compute-pool-smoke.mjs
 ```
+
+Each demo has its own smoke: `node demos/fleet/smoke.mjs`, `node demos/workspace/smoke.mjs`, `node demos/share/smoke.mjs`, `node demos/browser/smoke.mjs` and `node demos/fabric/membership.mjs`.
 
 ## What was removed and why
 
@@ -300,6 +326,6 @@ node scripts/compute-pool-smoke.mjs
 - **Distributed scheduler, wire and layout variants.** Some helped a specific path, but faster transfer did not make split work comparably fast. The tested in-place receive and alignment changes slowed key controls. [Wire trials](demos/cluster/results/native-wire-40-core-general.json) · [Alignment trials](demos/cluster/results/kernel-alignment-40-core-general.json)
 - **Nested KVM pilot and obsolete measurement runners.** Neither inner guest reached readiness in the pilot. The old harnesses and orphan scripts were retired while their records stayed available. [Nested KVM trial](demos/cluster/results/giantvm-nested-kvm.json) · [Old harness results](demos/cluster/results/guest.csv)
 
-**Decision.** Delete the quarantined lab and the pager. No preset moves a running guest: local, fleet, workspace, and portable each start a job where it runs, and a lost fleet job is not replayed. On this Mac, two Node processes paused a one-vCPU guest after 12 of 24 hashes, copied the snapshot, and restored it in a second process. All fifteen runs, five each at 256 MiB, 2048 MiB, and 8192 MiB, printed `0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012`, the same digest as an uninterrupted run. Median time from the snapshot call to that digest was 655 ms, 743 ms, and 1122 ms. Encoded snapshots were about 18 MiB, 45 MiB, and 154 MiB because zero pages are left out. This is a local-process result on one Mac13,2, not a move between machines and not the cost of a guest whose RAM is full. The lab pair is split across hosts at boot and cannot pause a running guest onto another machine without new work. [Checkpoint motion](demos/cluster/results/local-2026-12-06T05-11-44.139Z-e2f4c873-7ea9-4e52-b50c-aac1e058bba0.json)
+**Decision.** Delete the quarantined lab and the pager. No preset moves a running guest: local, fleet, workspace, and portable each start a job where it runs, and a lost fleet job is not replayed. On this Mac, two Node processes paused a one-vCPU guest after 12 of 24 hashes, copied the snapshot, and restored it in a second process. All fifteen runs, five each at 256 MiB, 2048 MiB, and 8192 MiB, printed `0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012`, the same digest as an uninterrupted run. Median time from the snapshot call to that digest was 655 ms, 743 ms, and 1122 ms. Encoded snapshots were about 18 MiB, 45 MiB, and 154 MiB because zero pages are left out. This is a local-process result on one Mac13,2, not a move between machines and not the cost of a guest whose RAM is full. The lab pair is split across hosts at boot and cannot pause a running guest onto another machine without new work. [Checkpoint motion](demos/cluster/results/local-2026-12-06T05-11-44.139Z-e2f4c873-7ea9-4e52-b50c-aac1e058bba0.json) The same motion between two GX10 hosts is in the benchmark table above.
 
 The [benchmark notes](demos/cluster/BENCHMARKS.md) keep historical measurements and their limits.
