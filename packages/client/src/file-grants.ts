@@ -1,4 +1,4 @@
-import { parseExportName, parseMountGrant } from "@fabric/contract";
+import { parseExportName, parseMountGrant, parseProviderId } from "@fabric/contract";
 import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
@@ -18,6 +18,17 @@ function refusal(document: unknown, status: number | undefined) {
   return new Error(typeof error === "string" ? error : `The exporter answered HTTP ${status ?? 0}`);
 }
 
+function parseAudience(allow: unknown): "enrolled" | ProviderId[] | undefined {
+  if (allow === null || typeof allow !== "object" || !("kind" in allow)) return undefined;
+  if (allow.kind === "enrolled") return "enrolled";
+  if (allow.kind !== "providers" || !("ids" in allow) || !Array.isArray(allow.ids)) return undefined;
+  const ids = allow.ids.flatMap(id => {
+    const parsed = parseProviderId(id);
+    return parsed.ok ? [parsed.value] : [];
+  });
+  return ids.length === allow.ids.length ? ids : undefined;
+}
+
 export async function listFileExports(target: ProviderAddress, key: IdentityKey) {
   const response = await pinnedRequest(target, "/v1/files/exports", {}, key);
   const document = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
@@ -29,7 +40,7 @@ export async function listFileExports(target: ProviderAddress, key: IdentityKey)
     if (item === null || typeof item !== "object" || !("name" in item) || !("mode" in item)) return [];
     const name = parseExportName(item.name);
     if (!name.ok || (item.mode !== "ro" && item.mode !== "rw")) return [];
-    return [{ name: name.value, mode: item.mode }];
+    return [{ name: name.value, mode: item.mode, allow: "allow" in item ? parseAudience(item.allow) : undefined }];
   });
 }
 

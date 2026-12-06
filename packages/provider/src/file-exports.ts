@@ -162,7 +162,9 @@ export function createFileExports(options: {
     },
 
     async publish(value: unknown, hold?: ServerResponse): Promise<PublishedExport> {
-      const publication = parseFilePublication(value);
+      const parsed = parseFilePublication(value);
+      const publication: FilePublication = parsed.allow.kind === "enrolled" ? parsed
+        : { ...parsed, allow: { kind: "providers", ids: [...new Set([options.exporter, ...parsed.allow.ids])] } };
       if (published.has(publication.name)) throw new MembershipError(409, `Export ${publication.name} is already published`);
       const url = new URL(`/v1/files/${publication.name}/`, options.origin()).href;
       const server = await createFilesystemServer({
@@ -212,7 +214,7 @@ export function createFileExports(options: {
             json(response, refusalStatus["revoked member"], { error: "revoked member" });
             return true;
           }
-          json(response, 200, { exports: this.list().map(({ name, mode }) => ({ name, mode })) });
+          json(response, 200, { exports: this.list() });
           return true;
         }
         if (pathname === "/v1/files/grants") {
