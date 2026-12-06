@@ -1,5 +1,5 @@
 import { normalize } from "node:path/posix";
-import type { JobOptions, ProbeOptions, WorkspaceProvider } from "./contract-pending.ts";
+import type { JobOptions, ProbeOptions, WorkspaceProvider } from "./connect.ts";
 import { checkRunOptions } from "./job-options.ts";
 
 interface Budget {

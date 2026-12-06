@@ -10,12 +10,95 @@ import type { JobScope } from "@fabric/contract/membership";
 import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
 import { captureOutput, parseJobId, parseJobJson, parseMountGrant, parseProviderId, parseReceipt } from "@fabric/contract";
-import type { Mount } from "@fabric/contract";
+import type { Mount, MountGrant } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
 import type { GuestJob, GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, NativeVmBackend, ProcessJob, ProviderId } from "@fabric/contract";
 import { checkHostCount } from "@fabric/guest/job-options";
-import type { Job, JobContext, JobError, JobEvent, JobOutcome, PlacementDecision, ProviderCapabilities, ProviderLimits } from "./contract-pending.ts";
 import { field, isRecord, parseLegacyJson } from "./wire.ts";
+
+// The pre-contract `/jobs` wire: the job body `validateJob` accepts, the
+// events and outcome it streams back, and the limits it admits against.
+export interface ComputeJob {
+  command: string;
+  args: string[];
+  cpus: number | undefined;
+  memoryMiB: number;
+  input: string | { base64: string } | undefined;
+  env: Record<string, string> | string[] | undefined;
+  cwd: string | undefined;
+  user: string | number | undefined;
+  mounts?: readonly { at: string; mode: "ro" | "rw"; grant: MountGrant }[];
+}
+
+export interface PlacementDecision {
+  hosts: 1;
+  providers: { provider: string; host: string; cpus: number }[];
+  reason: string;
+}
+
+export interface LegacyOutcome {
+  exitCode: number | null;
+  command?: string;
+  args?: readonly string[];
+  stdout?: string;
+  stderr?: string;
+  signal?: NodeJS.Signals | number | null;
+  placement?: { decision?: PlacementDecision; mode: string; guest?: {
+    onlineCpus?: number | undefined;
+    online?: string | undefined;
+    linuxMemTotalMiB?: number | undefined;
+  } };
+  timing?: { bootMs: number | undefined; execMs: number; stopMs: number };
+}
+
+export interface LegacyEvent {
+  type: string;
+  [field: string]: unknown;
+}
+
+export interface ComputeContext {
+  id: string;
+  signal: AbortSignal;
+  onEvent(event: LegacyEvent): void | Promise<void>;
+}
+
+/** An error as it crosses the wire or a process boundary. */
+export interface SerializedError {
+  name: string;
+  message: string;
+  code?: unknown;
+  capability?: unknown;
+  reason?: unknown;
+}
+
+export interface ProviderLimits {
+  maxCpus: number;
+  maxMemoryMiB: number;
+  concurrency: number;
+  maxSeconds: number;
+  oneHostCpus?: number;
+  hostCores?: number;
+  kernelCpuLimit?: number;
+  hostName?: string;
+  heartbeatMs?: number;
+}
+
+export interface LegacyCapabilities {
+  backend?: string;
+  host?: string;
+  platform?: string;
+  workspaces?: string[];
+  provider?: { name: string; remote: string | URL };
+  capabilities?: {
+    host: string;
+    hardwareModel?: string | undefined;
+    cores: number;
+    memoryMiB: number;
+    sharedArrayBuffer: boolean;
+    sharedMemory64LimitMiB: number;
+  };
+  [field: string]: unknown;
+}
 
 type SendJobEvent = (event: ContractEvent) => void | Promise<void>;
 
@@ -36,8 +119,8 @@ export type ComputeAccess =
   | { membership: ComputeMembership; token?: never };
 
 export type ComputeServerOptions = ComputeAccess & {
-  startJob(job: Job & { cpus: number }, context: JobContext): JobOutcome | Promise<JobOutcome>;
-  capabilities(): ProviderCapabilities | Promise<ProviderCapabilities>;
+  startJob(job: ComputeJob & { cpus: number }, context: ComputeContext): LegacyOutcome | Promise<LegacyOutcome>;
+  capabilities(): LegacyCapabilities | Promise<LegacyCapabilities>;
   limits?: Partial<ProviderLimits>;
   allowOrigins?: readonly string[] | undefined;
   tls?: TlsOptions | undefined;
@@ -59,9 +142,9 @@ const maxBody = 16 * 1048576;
 
 class RequestError extends Error {
   declare status: number;
-  declare error: JobError;
+  declare error: SerializedError;
 
-  constructor(status: number, error: JobError) {
+  constructor(status: number, error: SerializedError) {
     super(error.message);
     this.status = status;
     this.error = error;
@@ -79,7 +162,7 @@ function cancellationProof(request: IncomingMessage, scope: JobScope) {
   return digest(JSON.stringify([request.headers.authorization, peer]));
 }
 
-export function serialize(error: unknown): JobError {
+export function serialize(error: unknown): SerializedError {
   const name = field(error, "name");
   const code = field(error, "code");
   const capability = field(error, "capability");
@@ -129,11 +212,11 @@ function grantedMounts(header: string | undefined, mounts: readonly Mount[], job
   });
 }
 
-function isEnvironment(value: unknown): value is Job["env"] {
+function isEnvironment(value: unknown): value is ComputeJob["env"] {
   return value !== null && typeof value === "object" && Object.values(value).every(item => typeof item === "string");
 }
 
-export function validateJob(body: unknown, limits: Pick<ProviderLimits, "maxMemoryMiB" | "maxCpus">): Job {
+export function validateJob(body: unknown, limits: Pick<ProviderLimits, "maxMemoryMiB" | "maxCpus">): ComputeJob {
   if (!isRecord(body)) throw bad("Expected a JSON object");
   const unsupported = Object.keys(body).find(key => !jobFields.includes(key) && !["command", "args", "hosts"].includes(key));
   if (unsupported) throw bad(`Unsupported job field: ${unsupported}`);
@@ -151,7 +234,7 @@ export function validateJob(body: unknown, limits: Pick<ProviderLimits, "maxMemo
   if (env !== undefined && !isEnvironment(env)) {
     throw bad("env values must be strings");
   }
-  let wireInput: Job["input"];
+  let wireInput: ComputeJob["input"];
   if (input === undefined || typeof input === "string") wireInput = input;
   else if (isRecord(input) && typeof input.base64 === "string") wireInput = { ...input, base64: input.base64 };
   else throw bad("input must be a string or { base64 }");
@@ -262,7 +345,7 @@ export function createComputeServer({ token, membership, startJob, capabilities,
     if (membership) await membership.authorize(request, scope);
     const body = await readBody(request);
     let run: { id?: JobId; cpus: number | undefined; timeoutMs?: number;
-      execute(cpus: number, context: JobContext, send: SendJobEvent): Promise<JobEvent | ContractOutcome> };
+      execute(cpus: number, context: ComputeContext, send: SendJobEvent): Promise<LegacyEvent | ContractOutcome> };
     if (workspace || guest) {
       let source;
       try { source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body); }
@@ -370,7 +453,7 @@ export function createComputeServer({ token, membership, startJob, capabilities,
     const started = Date.now();
     let streamIncomplete = false;
     let draining: Promise<void> | undefined;
-    const send = (event: JobEvent | ContractEvent) => {
+    const send = (event: LegacyEvent | ContractEvent) => {
       if (streamIncomplete || response.writableEnded || response.destroyed) return;
       if (response.write(`${JSON.stringify(event)}\n`) || event.type !== "output") return;
       draining ??= once(response, "drain", { signal }).then(() => {}, () => { streamIncomplete = true; })

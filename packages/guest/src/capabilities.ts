@@ -1,4 +1,12 @@
-import type { GuestCapabilities } from "./contract-pending.ts";
+export interface GuestCapabilities {
+  host: string;
+  sharedArrayBuffer: boolean;
+  hardwareModel?: string | undefined;
+  cores?: number;
+  memoryMiB?: number;
+  sharedMemory64LimitMiB?: number;
+}
+
 import { availableParallelism, totalmem } from "node:os";
 import { hardwareModel } from "./hardware-model.ts";
 import { hostKey } from "./native.ts";

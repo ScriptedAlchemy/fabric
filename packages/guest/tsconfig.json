@@ -9,6 +9,6 @@
     "outDir": "dist",
     "tsBuildInfoFile": "dist/tsconfig.tsbuildinfo"
   },
-  "references": [{ "path": "../client/tsconfig.json" }],
+  "references": [{ "path": "../client/tsconfig.json" }, { "path": "../contract/tsconfig.json" }],
   "include": ["src/**/*.ts", "test/**/*.ts"]
 }

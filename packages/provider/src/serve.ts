@@ -35,7 +35,11 @@ export async function serve(directory: string, { port = 0, onAsset = () => {} }:
         return;
       }
 
-      const data = await readFile(path);
+      // A packed CLI ships each kernel once, in node/, which the web remote shares byte for byte.
+      const data = await readFile(path).catch(error => {
+        if (error?.code !== "ENOENT" || !/^web\/[^/]+\.wasm(?:\.gz)?$/.test(relative)) throw error;
+        return readFile(resolve(root, "node", relative.slice("web/".length)));
+      });
       onAsset(pathname);
       response.writeHead(200, {
         "Content-Type": contentTypes[extname(path)] ?? "application/octet-stream",

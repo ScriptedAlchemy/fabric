@@ -1,7 +1,8 @@
 import { FabricUnavailableError } from "./errors.ts";
 import { checkRunOptions } from "./job-options.ts";
 
-import type { JobOptions, ProviderAdvert } from "./contract-pending.ts";
+import type { JobOptions } from "./connect.ts";
+import type { ProviderAdvert } from "./wire.ts";
 
 interface Offer {
   name: string;

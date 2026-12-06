@@ -11,4 +11,6 @@ export type { FleetDiagnostic, ScheduledJob } from "./provider-pool.ts";
 export { selectProviders } from "./select-providers.ts";
 export { openWorkspace } from "./workspace-session.ts";
 export { openFilesystem } from "./filesystem-client.ts";
-export type * from "./contract-pending.ts";
+export type { ComputeClient, JobOptions, ProbeOptions, RunProvider, WorkspaceProvider } from "./connect.ts";
+export type { BatchJob } from "./batch.ts";
+export type { LegacyCapabilities, LegacyEvent, LegacyOutcome, LegacyPlacement, ProviderAdvert } from "./wire.ts";

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // This module runs as src/build-dir.ts in a checkout and as dist/src/build-dir.js
 // from an installed tarball, so the package root is the nearest package.json.
@@ -24,11 +24,20 @@ const base = installed ? process.cwd() : resolve(packageRoot, "../..");
 
 export const nativeImageArch = process.arch === "x64" ? "x86_64" : process.arch;
 
-export const nodeBuildDir = process.env.UNKERNEL_BUILD_DIR
-  ? resolve(base, process.env.UNKERNEL_BUILD_DIR, "node")
-  : installed ? packagedRemote : resolve(base, "dist/node");
+/** The remotes and browser page: a checkout's dist, or remote/ in an installed CLI. */
+export const buildDir = process.env.UNKERNEL_BUILD_DIR
+  ? resolve(base, process.env.UNKERNEL_BUILD_DIR)
+  : installed ? dirname(packagedRemote) : resolve(base, "dist");
+
+export const nodeBuildDir = join(buildDir, "node");
+
+/** Where benchmark records go by default: the checkout's results, or the working directory of an installed CLI. */
+export const resultsDir = installed ? process.cwd() : resolve(base, "demos/cluster/results");
 
 export const nativeImageDir = resolve(base, process.env.FABRIC_NATIVE_IMAGE_DIR ?? `build/native-vm/${nativeImageArch}`);
+
+/** What `fabric bench local|portable` runs and where it writes, for a checkout or an installed CLI. */
+export const benchLocations = { nodeDir: pathToFileURL(`${nodeBuildDir}/`), nativeImageDir, resultsDir };
 
 const { version } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };
 

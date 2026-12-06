@@ -19,8 +19,7 @@
   },
   "dependencies": {
     "@fabric/contract": "0.0.0",
-    "@fabric/guest": "0.0.0",
-    "unkernel": "0.3.0-261130-3ef745b"
+    "@fabric/guest": "0.0.0"
   },
   "files": [
     "dist/src",

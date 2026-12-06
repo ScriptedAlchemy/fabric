@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -9,7 +11,7 @@ import { packPackages, root } from "../scripts/pack.mjs";
 // Packing needs the compiled packages and the Node remote from npm run build.
 const built = existsSync(join(root, "dist/node/mf-manifest.json")) && existsSync(join(root, "packages/cli/dist/src/main.js"));
 
-test("the packed CLI ships JavaScript, and its bin runs from node_modules", { skip: !built && "needs a built checkout: run npm run build", timeout: 120_000 }, t => {
+test("the packed CLI ships JavaScript, and its bin runs from node_modules", { skip: !built && "needs a built checkout: run npm run build", timeout: 180_000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(), "fabric-packed-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const tarballs = packPackages(join(directory, "out"));
@@ -24,10 +26,24 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   const bin = cli.manifest.bin.fabric.replace(/^\.\//, "");
   assert.equal(bin, "dist/src/main.js");
   assert.ok(paths.has(bin));
-  for (const file of ["remote/package.json", "remote/node/mf-manifest.json", "remote/node/remoteEntry.js", "remote/node/unkernel.wasm"]) {
+  for (const file of ["remote/package.json", "remote/node/mf-manifest.json", "remote/node/remoteEntry.js", "remote/node/unkernel.wasm",
+    "remote/node/LICENSE", "remote/node/LICENSE-MIT", "remote/node/THIRD-PARTY.md"]) {
     assert.ok(paths.has(file), file);
   }
   assert.ok(![...paths].some(path => path.startsWith("remote/node/native/")), "the native helper is not shipped");
+  for (const file of ["remote/client/index.html", "remote/web/mf-manifest.json", "remote/web/remoteEntry.js"]) {
+    assert.ok(paths.has(file), file);
+  }
+  assert.deepEqual([...paths].filter(path => /^remote\/web\/.*\.wasm/.test(path)), [], "the web remote shares the Node remote's kernels");
+
+  // Only the guest needs the unkernel SDK, and it carries the SDK's JavaScript without the stock kernel.
+  const needsUnkernel = tarballs.filter(({ manifest }) => manifest.dependencies?.unkernel).map(({ name }) => name);
+  assert.deepEqual(needsUnkernel, ["@fabric/guest"]);
+  const guest = tarballs.find(tarball => tarball.name === "@fabric/guest");
+  assert.deepEqual(guest.manifest.bundleDependencies, ["unkernel"]);
+  const sdk = guest.files.map(file => file.path).filter(path => path.startsWith("node_modules/unkernel/"));
+  assert.ok(sdk.includes("node_modules/unkernel/dist/node.mjs"));
+  assert.deepEqual(sdk.filter(path => path.endsWith(".wasm")), []);
 
   // Lay the tarballs out as npm would, with third-party dependencies from this checkout.
   const modules = join(directory, "node_modules");
@@ -35,7 +51,8 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
     const target = join(modules, name);
     mkdirSync(target, { recursive: true });
     execFileSync("tar", ["-xzf", path, "-C", target, "--strip-components=1"]);
-    for (const dependency of Object.keys(manifest.dependencies ?? {}).filter(name => !name.startsWith("@fabric/"))) {
+    const bundled = new Set(manifest.bundleDependencies);
+    for (const dependency of Object.keys(manifest.dependencies ?? {}).filter(name => !name.startsWith("@fabric/") && !bundled.has(name))) {
       const link = join(modules, dependency);
       if (existsSync(link)) continue;
       mkdirSync(dirname(link), { recursive: true });
@@ -56,4 +73,20 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.match(doctor.stdout, /from the installed package at .*node_modules\/@fabric\/cli\n/);
   assert.match(doctor.stdout, /wasm \(emulated\) ready\. Kernel SHA-256 [0-9a-f]{64}\n/);
   assert.match(doctor.stdout, /native-vm needs .*a Linux image, which this package does not ship\./);
+
+  // fabric bench portable writes its record to the working directory of an installed CLI.
+  const bench = call("bench", "portable", "--rounds", "1");
+  assert.equal(bench.status, 0, bench.stderr + bench.stdout);
+  assert.equal(readdirSync(directory).filter(name => /^portable-.*\.json$/.test(name)).length, 1);
+
+  // fabric open serves the page, the web remote and its kernel from the installed package.
+  const open = spawn(process.execPath, [main, "open", "--no-browser"], { cwd: directory, env: { ...env, FABRIC_HOME: join(directory, "home") } });
+  t.after(() => open.kill());
+  const [line] = await once(open.stdout.setEncoding("utf8"), "data");
+  const page = new URL(line.trim());
+  assert.match(await (await fetch(page)).text(), /Fabric browser guest/);
+  assert.equal((await fetch(new URL("/web/mf-manifest.json", page))).status, 200);
+  const kernel = new Uint8Array(await (await fetch(new URL("/web/unkernel.wasm", page))).arrayBuffer());
+  const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+  assert.equal(sha256(kernel), sha256(readFileSync(join(modules, "@fabric/cli/remote/node/unkernel.wasm"))));
 });

@@ -54,3 +54,20 @@ test("runtime package dependencies point toward the guest, never from the client
   }
   assert.deepEqual(offenders, []);
 });
+
+test("shared wire types come from @fabric/contract or the module that owns them", () => {
+  const offenders = [];
+  for (const owner of readdirSync(resolve(root, "packages"))) {
+    const source = resolve(root, "packages", owner, "src");
+    let entries;
+    try { entries = readdirSync(source, { recursive: true, withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (!entry.isFile() || !/\.(?:[cm]?js|[cm]?ts|tsx|jsx)$/.test(entry.name)) continue;
+      const path = relative(root, resolve(entry.parentPath, entry.name)).split(sep).join("/");
+      if (/contract-pending/.test(entry.name) || /contract-pending/.test(readFileSync(resolve(entry.parentPath, entry.name), "utf8"))) {
+        offenders.push(path);
+      }
+    }
+  }
+  assert.deepEqual(offenders, []);
+});

@@ -1,8 +1,7 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { arch, loadavg } from "node:os";
+import { loadavg } from "node:os";
 import { basename } from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { loadNodeRemote } from "@fabric/client/node";
 import { hash, isText } from "./derive.ts";
@@ -12,8 +11,6 @@ import type { Fabric, HostLoad, Job } from "./types.ts";
 export { readLocalMachineIdentity } from "./machine-identity.ts";
 
 const execute = promisify(execFile);
-const nodeDist = new URL("../../../dist/node/", import.meta.url);
-const nativeImage = new URL(`../../../build/native-vm/${arch() === "x64" ? "x86_64" : arch()}/`, import.meta.url);
 
 interface RuntimeOptions {
   cpus?: number;
@@ -58,7 +55,8 @@ export async function sampleLocalHostLoad(): Promise<HostLoad> {
   return { loadAverage, busiest };
 }
 
-export async function localAdapter(): Promise<{ adapter: Fabric; nativeUnavailable?: string }> {
+export async function localAdapter({ nodeDir: nodeDist, nativeImageDir }: { nodeDir: URL; nativeImageDir: string }):
+  Promise<{ adapter: Fabric; nativeUnavailable?: string }> {
   const [remote, kernel, machineIdentity] = await Promise.all([
     loadNodeRemote(new URL("mf-manifest.json", nodeDist), "machine"),
     readFile(new URL("unkernel.wasm", nodeDist)),
@@ -66,7 +64,7 @@ export async function localAdapter(): Promise<{ adapter: Fabric; nativeUnavailab
   ]);
   const machine = remote as MachineRuntime;
   const wasmSha256 = hash(kernel);
-  const native = { assetBase: nodeDist, imageDir: fileURLToPath(nativeImage) };
+  const native = { assetBase: nodeDist, imageDir: nativeImageDir };
   const probe = await machine.probeNativeJob(native);
   const backends = probe.available ? ["wasm", "native-vm"] : ["wasm"];
   const adapter: Fabric = {

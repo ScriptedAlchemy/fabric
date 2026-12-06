@@ -6,8 +6,8 @@ import type { ServerOptions as TlsOptions } from "node:https";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { isAbsolute, parse, resolve } from "node:path";
-import { nodeFs } from "unkernel/node";
-import type { Fs, FsAttr, FsFile, FsSetAttr } from "unkernel";
+import { nodeFs } from "@fabric/guest/filesystem";
+import type { Fs, FsAttr, FsFile, FsSetAttr } from "@fabric/guest/filesystem";
 import { field, isRecord } from "./wire.ts";
 
 interface ScopedAccess {

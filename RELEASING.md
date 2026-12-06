@@ -9,23 +9,24 @@ Every workspace package is published. The root `unkernel-runner-lab` package sta
 | Package | Published | Contents | Packed / unpacked |
 | --- | --- | --- | --- |
 | `@fabric/contract` | yes | Compiled wire types and parsers | 30 KiB / 153 KiB |
-| `@fabric/guest` | yes | Compiled guest runtime: native VM jobs, kernel info, assets | 25 KiB / 90 KiB |
-| `@fabric/client` | yes | Compiled provider clients, pools, batches and remote loading | 30 KiB / 113 KiB |
-| `@fabric/provider` | yes | Compiled job admission, workspace, filesystem and membership servers | 23 KiB / 92 KiB |
-| `@fabric/bench` | yes | Compiled benchmark harness | 23 KiB / 87 KiB |
-| `@fabric/cli` | yes | The `fabric` bin, and the Node remote with its Wasm kernels in `remote/node` | 14.2 MiB / 40.2 MiB |
+| `@fabric/guest` | yes | Compiled guest runtime: native VM jobs, kernel info, assets, and the bundled unkernel SDK JavaScript | 932 KiB / 3.1 MiB |
+| `@fabric/client` | yes | Compiled provider clients, pools, batches and remote loading | 42 KiB / 165 KiB |
+| `@fabric/provider` | yes | Compiled job admission, workspace, filesystem and membership servers | 26 KiB / 108 KiB |
+| `@fabric/bench` | yes | Compiled benchmark harness | 26 KiB / 94 KiB |
+| `@fabric/cli` | yes | The `fabric` bin, the Node remote with its Wasm kernels in `remote/node`, and the browser page and web remote in `remote/client` and `remote/web` | 15.4 MiB / 45.0 MiB |
 
-The sizes come from one build of this tree; the kernels set the CLI's size. `remote/node` holds `unkernel.wasm` (12.1 MB), `unkernel-memory64.wasm` (21.0 MB) and `unkernel-smp.wasm.gz` (4.2 MB) from `build/` (built by `scripts/build-kernel.sh`), and the federation chunks (4.8 MB). Installing the six tarballs installs 13 packages, about 80 MB in `node_modules`: the six, `unkernel`, four `@module-federation` runtime packages, `playwright` and `playwright-core`. The `unkernel` dependency carries its own stock kernel, which Fabric does not load.
+The sizes come from one build of this tree; the kernels set the CLI's size. `remote/node` holds `unkernel.wasm` (12.1 MB), `unkernel-memory64.wasm` (21.0 MB) and `unkernel-smp.wasm.gz` (4.2 MB) from `build/` (built by `scripts/build-kernel.sh`), and the federation chunks (4.8 MB). Installing the six tarballs installs 12 packages, 65.6 MiB in `node_modules`: the six, four `@module-federation` runtime packages, `playwright` and `playwright-core`.
 
 Reasons:
 
 - **Compiled JavaScript, not source.** Node strips TypeScript types only outside `node_modules`, so an installed package cannot run the `.ts` exports the checkout uses. `scripts/pack.mjs` stages each package from the `dist/src` that `npm run build` emits and rewrites its `exports` and `bin` to that JavaScript. The workspace `package.json` files keep their source exports and `"private": true`, so a fresh clone still tests from source and `npm publish` from a workspace directory refuses to run. `test/packed-cli.test.mjs` checks that no tarball ships `.ts` that Node would strip and that the packed `fabric` passes `doctor` from `node_modules`.
 - **`@fabric/bench` is published** because the CLI imports it for `fabric bench`; keeping it private would mean bundling it into the CLI.
-- **`@fabric/cli` carries the Node remote.** `fabric run` loads the guest through Module Federation from `remote/node` beside the bin. The remote is CommonJS, so `remote/package.json` marks it as such inside the ES module package. The browser remote and app (`dist/web`, `dist/client`) are not shipped: they would repeat the kernels and add about 15 MB packed, and only `fabric open` uses them.
+- **`@fabric/guest` bundles the unkernel SDK's JavaScript.** The guest and the provider's filesystem server call the SDK (`createKernel`, `nodeFs`, snapshots), but the `unkernel` npm package also carries a stock kernel, a GL renderer and a CLI, 14.1 MiB that Fabric never loads. `scripts/pack.mjs` bundles the package into the guest tarball without those files, and the provider reaches the SDK through `@fabric/guest/filesystem`. One install of this tree on macOS arm64 went from 79.7 MiB to 65.6 MiB of `node_modules` (`du -sk`), and `unkernel` within it from 17.2 MiB to 3.0 MiB.
+- **`@fabric/cli` carries the Node remote.** `fabric run` loads the guest through Module Federation from `remote/node` beside the bin. The remote is CommonJS, so `remote/package.json` marks it as such inside the ES module package. `fabric open` serves the browser page and web remote from `remote/client` and `remote/web`. The web remote's kernels are the Node remote's files byte for byte, so the pack leaves them out of `remote/web` and the loopback server answers `/web/*.wasm` from `remote/node`. Shipping the browser side added 1.2 MiB packed and 4.7 MiB unpacked to the CLI (14,547 to 15,793 KiB packed, 41,221 to 46,047 KiB unpacked, two packs of this tree); with the kernels repeated it would have added about 15 MiB packed.
 
 ## What runs from an installed package
 
-Proven on every release pack: `fabric doctor` and `fabric run --preset portable -- COMMAND` (Wasm, emulated), on this host and in a clean `node:24-bookworm` container.
+Proven on every release pack: `fabric doctor`, `fabric run --preset portable -- COMMAND` (Wasm, emulated), `fabric bench portable --rounds 1` (the record goes to the working directory), and `fabric open --no-browser` serving the page, the web remote and its kernel, on this host and in a clean `node:24-bookworm` container. The pack checks fetch the page over HTTP; no browser runs against an installed package. `fabric bench local` takes the same paths as `portable` and adds the native arm when the native VM is set up as below.
 
 Not shipped, and how to get it today:
 
@@ -34,7 +35,7 @@ Not shipped, and how to get it today:
 
 To use them from an installed CLI, set `UNKERNEL_BUILD_DIR` to the checkout's `dist` (macOS, for the helper) and `FABRIC_NATIVE_IMAGE_DIR` to its `build/native-vm/arm64`. `fabric doctor` prints exactly this when the native VM is unavailable. The macOS path was run once from an installed CLI (`fabric run --preset local -- uname -sm` reported `native-vm` via `vz`); the Linux path was not run from an installed package.
 
-Checkout-only: `fabric open` needs `--build-dir` pointing at a checkout's `dist`, and `fabric bench` reads and writes checkout paths.
+Checkout-only: `fabric bench mount` and `fabric bench workspace` run the CLI from its TypeScript source or compile checkout fixtures. `fabric bench browser` reads `dist` and writes `demos/cluster/results`, both relative to the working directory, unless given `--build-dir` and `--out`; `fabric bench fleet` writes to the checkout's `demos/cluster/results` unless given `--out`. None of these four was run from an installed package.
 
 ## Make the tarballs
 
@@ -62,7 +63,8 @@ npm publish --access public release/fabric-contract-0.0.0.tgz && \
 The script prints absolute paths. Open before anyone runs it:
 
 - Nobody has checked that the `@fabric` scope on npm belongs to this project.
-- The packages declare no licence. The kernels are Linux, which is GPL-2.0, so the release needs a licence field and a way to get the kernel source.
 - `0.0.0` would become `latest`. Choose a version and tag first.
 - The tarballs are not signed and no registry provenance is attached.
 - Only `arm64` hosts have run the tarballs.
+
+Licensing: the owner accepted the current licensing on 2026-12-06. The `@fabric/cli` tarball ships the unkernel kernels, which are GPL-2.0 (Linux, BusyBox) under unkernel's own notices: `remote/node/LICENSE`, `remote/node/LICENSE-MIT` and `remote/node/THIRD-PARTY.md`, copied from `third_party/unkernel`, sit beside the kernels and say where their source is.

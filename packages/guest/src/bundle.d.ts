@@ -17,7 +17,7 @@ declare module "#unkernel-inline" {
   import type { KernelSource, KernelHandle } from "unkernel";
   export function createKernelOn(
     platform: { defaultKernel(): KernelSource },
-    options: import("./contract-pending.ts").BootOptions,
+    options: import("./boot-options.ts").BootOptions,
   ): Promise<KernelHandle>;
 }
 declare module "#unkernel-saved-state" {

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
+import { kvmUnavailable } from "@fabric/guest/linux-image";
 import { frame, frames, jobPayload, probeNativeJob, qemuJobArguments, runNativeJob, validateMounts } from "@fabric/guest/native-job";
 
 const probe = await probeNativeJob();
@@ -35,6 +36,26 @@ test("QEMU uses an independent control port, KVM and explicit read-only shares",
   assert.ok(args.includes("kvm"));
   assert.ok(args.includes("virtserialport,chardev=control,name=fabric.control"));
   assert.ok(args.includes("local,id=fabric0,path=/one,,two,security_model=none,readonly=on"));
+});
+
+test("a KVM probe tells a missing device from a missing permission", { skip: process.getuid?.() === 0 && "root opens any file" }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), "native-job-kvm-"));
+  try {
+    const missing = await kvmUnavailable(join(directory, "kvm"));
+    assert.match(missing, /no \/dev\/kvm/);
+    assert.doesNotMatch(missing, /usermod/);
+    const device = join(directory, "denied");
+    await writeFile(device, "");
+    await chmod(device, 0o600);
+    assert.equal(await kvmUnavailable(device), undefined);
+    await chmod(device, 0);
+    const denied = await kvmUnavailable(device);
+    assert.match(denied, /\/dev\/kvm exists but this user cannot open it/);
+    assert.match(denied, /sudo usermod -aG kvm \$USER/);
+    assert.match(denied, /log in again/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 vm("native VM probe explains how to build a missing image", async () => {

@@ -16,7 +16,7 @@ import { hostKey } from "@fabric/guest/native";
 import { createComputeServer, serialize, validateJob } from "./provider-http.ts";
 import * as machine from "@fabric/guest/machine";
 
-import type { Job, JobContext, JobError, JobEvent, JobOutcome, ProviderLimits } from "./contract-pending.ts";
+import type { ComputeContext, ComputeJob, LegacyEvent, LegacyOutcome, ProviderLimits, SerializedError } from "./provider-http.ts";
 import { field, isRecord } from "./wire.ts";
 
 export { validateJob };
@@ -37,9 +37,9 @@ export interface ProviderOptions {
 }
 
 type JobMessage =
-  | { type: "event"; event: JobEvent }
-  | { type: "result"; result: JobOutcome }
-  | { type: "error"; error: JobError };
+  | { type: "event"; event: LegacyEvent }
+  | { type: "result"; result: LegacyOutcome }
+  | { type: "error"; error: SerializedError };
 
 const log = (message: string) => process.stderr.write(`[fabric-serve ${process.pid}] ${message}\n`);
 
@@ -49,7 +49,7 @@ async function secret(path: string, what: string) {
   return (await readFile(path, "utf8")).trim();
 }
 
-function revive(detail: JobError) {
+function revive(detail: SerializedError) {
   return Object.assign(new Error(detail.message), detail);
 }
 
@@ -64,7 +64,7 @@ async function session() {
   const send = process.send?.bind(process);
   if (!send) throw new Error("A job session requires an IPC channel");
   const controller = new AbortController();
-  const job = await new Promise<Job>((resolve, reject) => process.on("message", (message: unknown) => {
+  const job = await new Promise<ComputeJob>((resolve, reject) => process.on("message", (message: unknown) => {
     if (!isRecord(message)) return;
     if (message.type === "start") {
       try {
@@ -89,27 +89,27 @@ async function session() {
   send(outcome, error => process.exit(error ? 1 : 0));
 }
 
-function isEvent(value: unknown): value is JobEvent {
+function isEvent(value: unknown): value is LegacyEvent {
   return isRecord(value) && typeof value.type === "string";
 }
 
-function isOutcome(value: unknown): value is JobOutcome {
+function isOutcome(value: unknown): value is LegacyOutcome {
   return isRecord(value) && (value.exitCode === null || typeof value.exitCode === "number") &&
     (value.placement === undefined || isRecord(value.placement) && typeof value.placement.mode === "string");
 }
 
-function isJobError(value: unknown): value is JobError {
+function isJobError(value: unknown): value is SerializedError {
   return isRecord(value) && typeof value.name === "string" && typeof value.message === "string";
 }
 
-async function spawnSession(entry: string | undefined, remote: string | URL, job: Job, { signal, onEvent }: JobContext) {
+async function spawnSession(entry: string | undefined, remote: string | URL, job: ComputeJob, { signal, onEvent }: ComputeContext) {
   signal.throwIfAborted();
   if (entry === undefined) throw new Error("The provider needs a job session entry point");
   const child = fork(entry, ["session"], {
     stdio: ["ignore", "inherit", "inherit", "ipc"], serialization: "advanced",
     env: { ...process.env, UNKERNEL_PROVIDER_REMOTE: String(remote) },
   });
-  const completion: { result?: JobOutcome; error?: Error } = {};
+  const completion: { result?: LegacyOutcome; error?: Error } = {};
   let killTimer: ReturnType<typeof setTimeout> | undefined;
   child.on("message", (message: unknown) => {
     if (!isRecord(message)) return;

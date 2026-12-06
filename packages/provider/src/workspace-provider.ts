@@ -10,7 +10,7 @@ import type { ProcessReceipt } from "@fabric/contract";
 import type { ComputeServerOptions } from "./provider-http.ts";
 import { createComputeServer } from "./provider-http.ts";
 
-import type { Job } from "./contract-pending.ts";
+import type { ComputeJob } from "./provider-http.ts";
 import { field } from "./wire.ts";
 
 type WorkspaceAccess =
@@ -51,10 +51,10 @@ type Stream = "stdout" | "stderr";
 type ProcessOutput = { encoding: "utf8"; send(stream: Stream, data: string): void | Promise<void> } |
   { encoding: "bytes"; send(stream: Stream, data: Buffer): Promise<void> };
 
-async function runInWorkspace(job: Pick<Job, "command"> & {
+async function runInWorkspace(job: Pick<ComputeJob, "command"> & {
   args?: readonly string[] | undefined;
   env?: Readonly<Record<string, string | undefined>> | string[] | undefined;
-  input?: Job["input"];
+  input?: ComputeJob["input"];
 }, { cwd, signal, env, output, started }: {
   cwd: string; signal: AbortSignal; env: NodeJS.ProcessEnv; output: ProcessOutput; started?(): void;
 }) {
