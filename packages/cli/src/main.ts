@@ -12,7 +12,7 @@ import { providerIdentity } from "@fabric/provider/provider-identity";
 import { mountAcrossCommand } from "./bench-mount.ts";
 import { fleetBenchCommand } from "./bench-fleet.ts";
 import { benchLocations, buildDir, installed, location, nativeImageArch, resultsDir } from "./build-dir.ts";
-import { batchCommand, runFleet } from "./fleet.ts";
+import { batchCommand, queueDeadline, runFleet } from "./fleet.ts";
 import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
 import { membershipCommand, membershipCommands, membershipUsage } from "./membership.ts";
 import { serviceCommand, serviceNotes, serviceUsage } from "./service.ts";
@@ -47,7 +47,7 @@ fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage er
 and 3 when an arm was skipped. The report says why an arm was skipped.`;
 
 const usage = `Usage
-  fabric run [--preset local|portable|fleet] [--mount NAME:/guest/path[:ro|rw]] [--report-fd FD] -- COMMAND [ARG ...]
+  fabric run [--preset local|portable|fleet] [--mount NAME:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] -- COMMAND [ARG ...]
   fabric batch FILE [--deadline DURATION] [--json]
   fabric doctor
   fabric open [--build-dir DIR] [--no-browser]
@@ -63,9 +63,9 @@ local prefers a native VM and reports when it falls back to Wasm.
 portable always uses Wasm.
 fleet picks a ready enrolled provider with room for the guest. That provider runs it in its native VM
 when it can, otherwise in Wasm, and the receipt says why it fell back.
+--deadline sets how long a fleet run or batch waits for a provider with room, 60s by default.
 Batch files accept guest shell commands or JSON objects, one job per line.
-The batch queue deadline defaults to 60s. In input order, each job's status line is followed by its output,
-each line prefixed with the job number, provider and stream. --json emits job records and a summary as JSON Lines.
+In input order, each job's status line is followed by its output, each line prefixed with the job number, provider and stream. --json emits job records and a summary as JSON Lines.
 Run reports go to stderr by default. Use --report-fd with an open writable descriptor
 of 3 or higher to get separate workload stdout, workload stderr, and reports.
 fabric open serves the browser guest on loopback. When this machine runs a provider, the page also lists
@@ -109,6 +109,7 @@ function parseRunArgs(args: string[]) {
         preset: { type: "string", default: "local" },
         mount: { type: "string", multiple: true },
         "report-fd": { type: "string" },
+        deadline: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     }).values;
@@ -123,6 +124,8 @@ function parseRunArgs(args: string[]) {
     catch (error) { throw new UsageError(error instanceof Error ? error.message : String(error)); }
   });
   if (mounts.length && preset !== "fleet") throw new UsageError(processMountRefusal);
+  if (flags.deadline !== undefined && preset !== "fleet") throw new UsageError("--deadline applies only to --preset fleet.");
+  const deadlineMs = flags.deadline === undefined ? 60_000 : queueDeadline(flags.deadline);
   const [file, ...argv] = delimiter === -1 ? [] : args.slice(delimiter + 1);
   if (!file) throw new UsageError("Pass a Linux command after --.");
   const reportFd = flags["report-fd"] === undefined ? 2 : Number(flags["report-fd"]);
@@ -140,7 +143,7 @@ function parseRunArgs(args: string[]) {
       throw new UsageError(`Report descriptor ${reportFd} is not writable.`);
     }
   }
-  return { help: false, preset, command: [file, ...argv], reportFd, mounts } as const;
+  return { help: false, preset, command: [file, ...argv], reportFd, mounts, deadlineMs } as const;
 }
 
 async function withJobSignals(execute: (signal: AbortSignal) => Promise<number>) {
@@ -165,7 +168,7 @@ async function run(args: string[], signal: AbortSignal) {
     process.stdout.write(commandUsage("run"));
     return 0;
   }
-  const { command, preset, reportFd, mounts } = options;
+  const { command, preset, reportFd, mounts, deadlineMs } = options;
   let stderrEndsMidLine = false;
   const stdout = (chunk: Uint8Array) => { process.stdout.write(chunk); };
   const stderr = (chunk: Uint8Array) => {
@@ -181,7 +184,7 @@ async function run(args: string[], signal: AbortSignal) {
   };
 
   try {
-    if (preset === "fleet") return await runFleet(command, signal, stdout, stderr, report, mounts);
+    if (preset === "fleet") return await runFleet(command, signal, stdout, stderr, report, { mounts, deadlineMs });
     const { id } = await providerIdentity().catch(error => {
       throw new Error(`Could not initialize Fabric provider identity. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     });

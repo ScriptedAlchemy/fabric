@@ -68,12 +68,20 @@ function assertOverlap(events) {
 
 const threeCores = availableParallelism() >= 3 ? false : "needs three available cores";
 
-test("up and join advertise zero guest headroom with a floor above physical RAM", { skip: built, timeout: 90_000 }, async t => {
+test("up and join advertise zero guest headroom with a floor above physical RAM, and a fleet run says so", { skip: built, timeout: 90_000 }, async t => {
   const { fabric, pool } = await fleet(t, {}, ["--memory-floor-mib", String(Math.ceil(totalmem() / 1048576) + 1)]);
   await fabric.join("fleet-2");
   await pool.registry.refresh();
   assert.deepEqual(pool.registry.list().map(view => [view.capabilities.name, view.offer.freeMemoryMiB, view.offer.freeGuestBudgetMiB > 0]),
     [["fleet-1", 0, true], ["fleet-2", 0, true]]);
+  await assert.rejects(fabric.run(["run", "--preset", "fleet", "--deadline", "1s", "--", "uname", "-s"]), error => {
+    assert.equal(error.code, 1);
+    for (const name of ["fleet-1", "fleet-2"]) {
+      assert.match(error.stderr, new RegExp(`${name} \\(ready\\): 0 MiB of live headroom above its memory floor for about \\d+ MiB`));
+    }
+    assert.match(error.stderr, /No provider admitted the job within the 1 s queue deadline/);
+    return true;
+  });
 });
 
 test("an enrolled Wasm provider runs three guests together and queues a guest that needs their RAM", {

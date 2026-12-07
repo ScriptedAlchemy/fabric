@@ -144,6 +144,8 @@ test("unsupported invocations fail before running a workload", () => {
     [["run", "--"], /Pass a Linux command after --/],
     [["run", "--preset", "invalid", "--", "uname"], /Unknown preset/],
     [["run", "--report-fd", "1", "--", "uname"], /descriptor of 3 or higher/],
+    [["run", "--deadline", "5s", "--", "uname"], /--deadline applies only to --preset fleet/],
+    [["run", "--preset", "fleet", "--deadline", "soon", "--", "uname"], /positive duration/],
     [["batch"], /Use fabric batch FILE/],
     [["batch", "jobs.txt", "--deadline", "0"], /positive duration/],
     [["open", "--not-a-flag"], /Unknown option/],
