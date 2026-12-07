@@ -103,13 +103,15 @@ export async function batchCommand(args: string[], signal: AbortSignal) {
   return done === jobs.length ? 0 : 1;
 }
 
+const queueDeadlineMs = 60_000;
+
 /** Schedules one guest job with this machine's enrollment, as fabric run --preset fleet does. */
 export async function scheduleFleetGuest(command: Command, { signal, mounts, home }: {
   signal: AbortSignal; mounts?: readonly Mount[]; home?: string;
 }) {
   const pool = await enrolledPool(home);
   const guest = fleetGuest(command[0], command.slice(1));
-  const [job] = await pool.schedule([mounts?.length ? { ...guest, mounts } : guest], { signal });
+  const [job] = await pool.schedule([mounts?.length ? { ...guest, mounts } : guest], { signal, deadlineMs: queueDeadlineMs });
   if (!job) throw new Error("The scheduler returned no outcome.");
   return job;
 }
@@ -125,6 +127,7 @@ export async function runFleet(command: Command, signal: AbortSignal, stdout: (c
     if (outcome.truncated.stdout || outcome.truncated.stderr) report("fabric: The provider truncated the captured output.");
   }
   if (outcome.status !== "done") report(`fabric: ${describe(job)}`);
+  if (outcome.status === "queued") report(`fabric: No provider admitted the job within the ${queueDeadlineMs / 1000} s queue deadline.`);
   for (const refusal of job.refusals) report(`fabric: ${refusal.name} (${refusal.state}): ${refusal.why}`);
   return outcome.status === "done" ? outcome.exitCode : 1;
 }

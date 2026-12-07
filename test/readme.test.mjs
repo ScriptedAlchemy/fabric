@@ -79,8 +79,10 @@ function background(line, ready, { cwd, env }) {
 
 test("every command in README.md's Ways to drive it section runs as written", { skip: unixSocketUnavailable || (built.length > 0 && `the checkout is not built: missing ${built.join(", ")}. Run npm run build.`), timeout: 240_000 }, async t => {
   const readme = await readFile(join(root, "README.md"), "utf8");
-  const section = readme.slice(readme.indexOf("\n## Ways to drive it\n"), readme.indexOf("\n## Benchmarks\n"));
-  assert.ok(section.length > 100, "README.md has a Ways to drive it section before Benchmarks");
+  const start = readme.indexOf("\n## Ways to drive it\n");
+  assert.ok(start >= 0, "README.md has a Ways to drive it section");
+  const end = readme.indexOf("\n## ", start + 1);
+  const section = readme.slice(start, end < 0 ? undefined : end);
   const shellBlocks = blocks(section, "sh");
   const textBlocks = blocks(section, "text");
   const quoted = line => assert.ok(section.includes(line), `README.md quotes ${JSON.stringify(line)}`);

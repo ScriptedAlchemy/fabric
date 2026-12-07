@@ -66,9 +66,13 @@ function fit(job: GuestJob, view: ReadyProviderView, offer: Offer) {
   if (memoryMiB > offer.freeGuestBudgetMiB) {
     return { why: `${Math.max(0, offer.freeGuestBudgetMiB)} MiB unreserved in the declared guest RAM budget` };
   }
-  if (offer.freeSlots < 1 || cpus > offer.freeCores || workingSet > offer.freeMemoryMiB) {
-    return { why: `${Math.max(0, offer.freeSlots)} free slots, ${Math.max(0, offer.freeCores)} free cores, ${Math.max(0, offer.freeMemoryMiB)} MiB free` };
-  }
+  const short = [
+    offer.freeSlots < 1 && "0 free slots",
+    cpus > offer.freeCores && `${Math.max(0, offer.freeCores)} free cores for ${cpus}`,
+    workingSet > offer.freeMemoryMiB &&
+      `${Math.max(0, offer.freeMemoryMiB)} MiB of live headroom above its memory floor for about ${workingSet} MiB`,
+  ].filter(reason => typeof reason === "string");
+  if (short.length) return { why: short.join(", ") };
   return { cpus, memoryMiB };
 }
 

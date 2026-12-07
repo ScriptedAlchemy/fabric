@@ -47,7 +47,7 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
   const membership = computeMembership({ id, authority, localScopes, verify, address: () => address,
     hostSample: async () => ({ identity: { id: hash, platform: process.platform, architecture: process.arch,
       hardwareModel: "fixture", cores: 1 }, loadAverage: [0, 0, 0] }),
-    offer: () => ({ provider: id, freeCores: 1, freeSlots: 1, freeMemoryMiB: staleGuestOffer ? 128 : 64,
+    offer: () => ({ provider: id, freeCores: 1, freeSlots: 1, freeMemoryMiB: staleGuestOffer ? 128 : Math.min(64, server.freeMemoryMiB()),
       freeGuestBudgetMiB: server.freeGuestBudgetMiB(), at: Date.now() }),
     capabilities: () => ({
       schema: 1, id, name, platform: process.platform, workspaces: Object.keys(workspaces),
@@ -439,6 +439,15 @@ test("local-socket fleet retries a confirmed low-memory refusal on a healthy pro
     assert.match(refusal.why, /1056 MiB available host memory, 1024 MiB floor/);
   }
   t.diagnostic(`local-socket: seed recorded ${refusals.length} confirmed refusal(s), executed 0 jobs; beta accepted and completed 2 jobs`);
+});
+
+test("a job queued on a provider below its memory floor names live headroom as the reason", { timeout: 10_000 }, async t => {
+  const { seed, reader } = await enrollment(t, { readAvailableMemoryMiB: () => 1000 });
+  const [result] = await pool(reader).schedule([guest()], { deadlineMs: 500 });
+  assert.equal(result.outcome.status, "queued");
+  const reason = result.outcome.reason.find(item => item.name === "seed");
+  assert.match(reason.why, /^0 MiB of live headroom above its memory floor for about \d+ MiB$/);
+  assert.deepEqual(seed.runs, []);
 });
 
 for (const accepted of [false, true]) {
