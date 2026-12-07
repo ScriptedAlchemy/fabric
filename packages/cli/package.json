@@ -12,7 +12,7 @@
     "./share": "./src/share.ts"
   },
   "engines": {
-    "node": ">=24"
+    "node": ">=24.20"
   },
   "dependencies": {
     "@fabric/bench": "0.0.0",

@@ -50,6 +50,6 @@
     "typecheck": "tsc -b"
   },
   "engines": {
-    "node": ">=24"
+    "node": ">=24.20"
   }
 }

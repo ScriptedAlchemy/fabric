@@ -1,6 +1,6 @@
 # Persistent application services through Module Federation
 
-Run from the repository root with Node.js 24 or newer:
+Run from the repository root with Node.js 24.20 or newer:
 
 ```sh
 npm ci --ignore-scripts

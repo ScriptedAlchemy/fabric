@@ -15,7 +15,7 @@ Every result names its backend. Its receipt names the provider that ran the job,
 
 ## Quick start
 
-A checkout needs Node.js 24 or newer and Docker that can run ARM64 containers. The first kernel build takes longest, because it builds LLVM's `wasm-ld` in a Docker volume.
+A checkout needs Node.js 24.20 or newer and Docker that can run ARM64 containers. Earlier Node 24 releases lack WebAssembly JSPI, which the Wasm guest needs; `fabric doctor` says so. The first kernel build takes longest, because it builds LLVM's `wasm-ld` in a Docker volume.
 
 ```sh
 npm ci --ignore-scripts
@@ -45,7 +45,7 @@ fabric: receipt {"job":"caea9fbc-…","provider":{"id":"SHA256:600d…","name":"
 
 `npx fabric run --preset portable -- uname -a` prints `Linux unkernel 7.3.4+ … aarch64 Linux` and a receipt with `"backend":{"kind":"wasm","cost":"emulated",…}`. Pass `--report-fd 3` to send receipts to a separate descriptor. The [hello demo](demos/hello/README.md) explains each receipt field.
 
-**From tarballs.** Nothing is published to a registry. In a built checkout, `node scripts/release-pack.mjs` packs seven tarballs into `release/`, installs and runs them in an empty directory and in a `node:24-bookworm` container, and prints the `npm publish` command without running it. On another machine with only Node.js 24:
+**From tarballs.** Nothing is published to a registry. In a built checkout, `node scripts/release-pack.mjs` packs seven tarballs into `release/`, installs and runs them in an empty directory and in a `node:24-bookworm` container, and prints the `npm publish` command without running it. On another machine with only Node.js 24.20 or newer:
 
 ```sh
 npm install /path/to/release/*.tgz

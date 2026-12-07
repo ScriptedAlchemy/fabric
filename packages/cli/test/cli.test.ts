@@ -237,6 +237,21 @@ test("doctor names missing build inputs and portable refuses to run without them
   assert.match(run.stderr, /mf-manifest\.json.*npm run build/);
 });
 
+test("doctor and a provider refuse the Wasm guest on a Node.js without JSPI", t => {
+  const withoutJspi = "data:text/javascript,delete WebAssembly.Suspending; delete WebAssembly.promising;";
+  const home = mkdtempSync(join(tmpdir(), "fabric-no-jspi-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const spawnWithout = (...args: string[]) => spawnSync(process.execPath, ["--import", withoutJspi, bin, ...args], {
+    encoding: "utf8", env: { ...process.env, FABRIC_HOME: home }, timeout: 60_000,
+  });
+  const doctor = spawnWithout("doctor");
+  assert.match(doctor.stdout, /wasm \(emulated\) unavailable\. Node\.js v[\d.]+ lacks WebAssembly JSPI.*Use Node\.js 24\.20 or newer\.\n/);
+  assert.doesNotMatch(doctor.stdout, /npm run build/);
+  const up = spawnWithout("up", "--listen", "127.0.0.1:0", "--no-announce");
+  assert.notEqual(up.status, 0);
+  assert.match(up.stderr, /lacks WebAssembly JSPI/);
+});
+
 const localModule = new URL("../src/local.ts", import.meta.url).href;
 const guestFixture = `
   export const checkNative = () => {};

@@ -27,7 +27,16 @@ export function checkNative() {
   return probeNativeJob(nativeOptions);
 }
 
+/** The Wasm guest needs WebAssembly JSPI, which Node.js enables by default from 24.20. */
+export function jspiUnavailable(wasm: object = WebAssembly, version = process.version) {
+  return typeof Reflect.get(wasm, "Suspending") === "function" && typeof Reflect.get(wasm, "promising") === "function"
+    ? undefined
+    : `Node.js ${version} lacks WebAssembly JSPI, which the Wasm guest needs. Use Node.js 24.20 or newer.`;
+}
+
 export async function prepareWasm() {
+  const jspi = jspiUnavailable();
+  if (jspi) throw new Error(jspi);
   try {
     const manifest = manifestUrl();
     await access(manifest);

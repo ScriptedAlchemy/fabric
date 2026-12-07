@@ -6,7 +6,7 @@ The existing [job fabric](../../README.md) still runs whole Linux or workspace c
 
 ## Run the complete example
 
-From a checkout with Node.js 24 or newer:
+From a checkout with Node.js 24.20 or newer:
 
 ```sh
 npm ci --ignore-scripts
