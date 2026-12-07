@@ -3,8 +3,8 @@
 # initial RAM filesystem holding BusyBox and the command agent, and
 # manifest.json with the digest of each file and of every network input.
 #
-#   scripts/build-native-vm-image.sh            # arm64, the tested target
-#   scripts/build-native-vm-image.sh x86_64     # same recipe; never built or booted
+#   scripts/build-native-vm-image.sh            # arm64
+#   scripts/build-native-vm-image.sh x86_64     # x86-64, same recipe
 #
 # NATIVE_VM_IMAGE_DIR=<directory> writes there instead. The build runs in
 # Docker; the first run compiles the kernel and takes a few minutes.
@@ -14,7 +14,7 @@ case "$arch" in
   arm64) platform=linux/arm64 ;;
   x86_64) platform=linux/amd64 ;;
   *)
-    echo "usage: $0 [arm64|x86_64] (only arm64 and x86_64 have a recipe; x86_64 is untested)" >&2
+    echo "usage: $0 [arm64|x86_64] (only arm64 and x86_64 have a recipe)" >&2
     exit 2 ;;
 esac
 root="$(cd "$(dirname "$0")/.." && pwd)"

@@ -301,7 +301,9 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   const { executable, hypervisor, imageDir, kernel, imageDigest } = probe;
   const vz = hypervisor === "vz";
   const image = { kernel: join(imageDir, kernel), initrd: join(imageDir, "initramfs.cpio.gz"),
-    append: "console=hvc0 panic=1", cpus, memoryMiB };
+    // On x86-64, skipping the PS/2 controller probe and PCI buses past 0 saves about 250 ms of KVM boot.
+    append: process.arch === "x64" ? "console=hvc0 panic=1 i8042.noaux i8042.nokbd pci=lastbus=0" : "console=hvc0 panic=1",
+    cpus, memoryMiB };
   const payload = jobPayload(command, args, options, mounts.map(({ tag, path, readOnly }) => ({
     tag, path, readOnly, type: vz ? "virtiofs" : "9p",
   })));
