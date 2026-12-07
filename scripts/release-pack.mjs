@@ -1,6 +1,3 @@
-// Build Fabric, pack the published packages, prove the tarballs install and run,
-// and print the command that would publish them. This script never publishes.
-//
 //   node scripts/release-pack.mjs [out directory, default release/]
 //
 // Checks, each in a fresh empty directory with only the tarballs:
@@ -88,10 +85,6 @@ if (spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0) {
 } else {
   step("Linux container check skipped: Docker is not running or not installed");
 }
-
-step("publish");
-console.log("Not run. This is the command that would publish, in dependency order:\n");
-console.log(tarballs.map(({ path }) => `npm publish --access public ${path}`).join(" && \\\n  "));
 
 if (failures.length) {
   console.error(`\nFailed: ${failures.join("; ")}`);

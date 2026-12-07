@@ -1,12 +1,12 @@
 # Releasing Fabric
 
-Nothing is published yet. `node scripts/release-pack.mjs` builds the checkout, packs the tarballs into `release/`, proves they install and run, and prints the command that would publish them. It never runs that command.
+Nothing is published yet. `node scripts/release-pack.mjs` builds the checkout, packs the tarballs into `release/`, and checks that they install and run. It does not publish.
 
 ## What a release contains
 
-Every workspace package is published. The root `unkernel-runner-lab` package stays private. All versions stay `0.0.0` until a release number is chosen.
+The pack script produces a tarball for each of the seven workspace packages. The root `unkernel-runner-lab` package stays private. All versions stay `0.0.0` until a release number is chosen.
 
-| Package | Published | Contents | Packed / unpacked |
+| Package | Packed | Contents | Packed / unpacked |
 | --- | --- | --- | --- |
 | `@fabric/contract` | yes | Compiled wire types and parsers | 30 KiB / 153 KiB |
 | `@fabric/guest` | yes | Compiled guest runtime: native VM jobs, kernel info, assets, and the bundled unkernel SDK JavaScript | 932 KiB / 3.1 MiB |
@@ -21,13 +21,13 @@ The sizes are historical measurements from [the build before the retired executi
 Reasons:
 
 - **Compiled JavaScript, not source.** Node strips TypeScript types only outside `node_modules`, so an installed package cannot run the `.ts` exports the checkout uses. `scripts/pack.mjs` stages each package from the `dist/src` that `npm run build` emits and rewrites its `exports` and `bin` to that JavaScript. The workspace `package.json` files keep their source exports and `"private": true`, so a fresh clone still tests from source and `npm publish` from a workspace directory refuses to run. `test/packed-cli.test.mjs` checks that no tarball ships `.ts` that Node would strip and that the packed `fabric` passes `doctor` from `node_modules`.
-- **`@fabric/bench` is published** because the CLI imports it for `fabric bench`; keeping it private would mean bundling it into the CLI.
+- **`@fabric/bench` is packed separately** because the CLI imports it for `fabric bench`; the CLI needs it at install time.
 - **`@fabric/guest` bundles the unkernel SDK's JavaScript.** The guest and the provider's filesystem server call the SDK (`createKernel`, `nodeFs`, snapshots), but the `unkernel` npm package also carries a stock kernel, a GL renderer and a CLI, 14.1 MiB that Fabric never loads. `scripts/pack.mjs` bundles the package into the guest tarball without those files, and the provider reaches the SDK through `@fabric/guest/filesystem`. One install of this tree on macOS arm64 went from 79.7 MiB to 65.6 MiB of `node_modules` (`du -sk`), and `unkernel` within it from 17.2 MiB to 3.0 MiB.
 - **`@fabric/cli` carries the Node remote.** `fabric run` loads the guest through Module Federation from `remote/node` beside the bin. The remote is CommonJS, so `remote/package.json` marks it as such inside the ES module package. `fabric open` serves the browser page and web remote from `remote/client` and `remote/web`. The web remote's kernels are the Node remote's files byte for byte, so the pack leaves them out of `remote/web` and the loopback server answers `/web/*.wasm` from `remote/node`. Shipping the browser side added 1.2 MiB packed and 4.7 MiB unpacked to the CLI (14,547 to 15,793 KiB packed, 41,221 to 46,047 KiB unpacked, two packs of this tree); with the kernels repeated it would have added about 15 MiB packed.
 
 ## What runs from an installed package
 
-Proven on every release pack: `fabric doctor`, `fabric run --preset portable -- COMMAND` (Wasm, emulated), `fabric bench portable --rounds 1` (the record goes to the working directory), and `fabric open --no-browser` serving the page, the web remote and its kernel, on this host and in a clean `node:24-bookworm` container. The pack checks fetch the page over HTTP. `fabric bench local` takes the same paths as `portable` and adds the native arm when the native VM is set up as below.
+Proven on every release pack: `fabric doctor`, `fabric run --preset portable -- COMMAND` (Wasm, emulated), `fabric bench portable --rounds 1` (the record goes to the working directory), and `fabric open --no-browser` serving the page, the web remote and its kernel, on the host and, when Docker is running, in a clean `node:24-bookworm` container. The pack checks fetch the page over HTTP. `fabric bench local` takes the same paths as `portable` and adds the native arm when the native VM is set up as below.
 
 Not shipped, and how to get it today:
 
@@ -72,23 +72,6 @@ All exports point to compiled JavaScript, including the worker bootstrap entry. 
 
 ## Publish
 
-Not authorised yet. The script ends by printing, in dependency order:
-
-```sh
-npm publish --access public release/fabric-contract-0.0.0.tgz && \
-  npm publish --access public release/fabric-guest-0.0.0.tgz && \
-  npm publish --access public release/fabric-client-0.0.0.tgz && \
-  npm publish --access public release/fabric-application-0.0.0.tgz && \
-  npm publish --access public release/fabric-provider-0.0.0.tgz && \
-  npm publish --access public release/fabric-bench-0.0.0.tgz && \
-  npm publish --access public release/fabric-cli-0.0.0.tgz
-```
-
-The script prints absolute paths. Open before anyone runs it:
-
-- Nobody has checked that the `@fabric` scope on npm belongs to this project.
-- `0.0.0` would become `latest`. Choose a version and tag first.
-- The tarballs are not signed and no registry provenance is attached.
-- Only `arm64` hosts have run the tarballs.
+Registry publication is deferred. The checkout has no GitHub release Action for npm. Before a registry release, choose a version and distribution tag for the planned `@module-federation/fabric` release and configure trusted publishing through GitHub Actions with OIDC. Do not publish from a checkout or with a local token.
 
 Licensing: the owner accepted the current licensing on 2026-12-06. The `@fabric/cli` tarball ships the unkernel kernels, which are GPL-2.0 (Linux, BusyBox) under unkernel's own notices: `remote/node/LICENSE`, `remote/node/LICENSE-MIT` and `remote/node/THIRD-PARTY.md`, copied from `third_party/unkernel`, sit beside the kernels and say where their source is.
