@@ -96,3 +96,52 @@ jobs:
       - if: matrix.runner == 'ubuntu-24.04'
         run: npm run test:demos
 
+  preview:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [checks, smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: subtree-kernel
+          path: build
+      - run: npm run build
+      - run: node scripts/pack.mjs preview --preview
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign preview checksums with GitHub Actions OIDC
+        working-directory: preview
+        run: |
+          sha256sum ./*.tgz > SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: preview-checksums
+          path: preview/SHA256SUMS*
+          if-no-files-found: error
+      - name: Publish the signed packages
+        run: npm exec -- pkg-pr-new publish --no-compact --no-template --comment=off --json preview.json './preview/*.tgz'
+      - name: Install the published CLI and boot Linux
+        run: |
+          cli=$(jq -er '.packages[] | select(.name == "@fabric/cli") | .url' preview.json)
+          downloads=$(mktemp -d)
+          while IFS=$'\t' read -r name url; do
+            curl --fail --silent --show-error --location "$url" --output "$downloads/fabric-${name#@fabric/}-0.0.0-preview.${GITHUB_SHA}.tgz"
+          done < <(jq -r '.packages[] | [.name, .url] | @tsv' preview.json)
+          (cd "$downloads" && sha256sum --check "$GITHUB_WORKSPACE/preview/SHA256SUMS")
+          cd "$(mktemp -d)"
+          npm install --no-audit --no-fund "$cli"
+          ./node_modules/.bin/fabric doctor
+          ./node_modules/.bin/fabric run --preset portable -- uname -sm | grep -Ex 'Linux [[:alnum:]_]+'
+          printf 'Verified install: npm install %s\n' "$cli" >> "$GITHUB_STEP_SUMMARY"

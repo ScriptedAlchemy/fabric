@@ -1,6 +1,12 @@
 # Releasing Fabric
 
-Nothing is published yet. `node scripts/release-pack.mjs` builds the checkout, packs the tarballs into `release/`, and checks that they install and run. It does not publish.
+`node scripts/release-pack.mjs` builds the checkout, packs the tarballs into `release/`, and checks that they install and run. It does not publish.
+
+## Commit previews
+
+After the smoke checks pass on `main`, the [GitHub Actions workflow](.github/workflows/unkernel.yml) publishes all seven compiled packages to pkg.pr.new. Install the CLI with the command in the preview job summary. Its Fabric dependencies resolve to the same commit. Anyone with a URL can download the package.
+
+Install the [pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new) on this repository before the first run. To retry a commit on `main`, dispatch **Unkernel smoke test** on that branch. The preview job signs the tarball checksums with GitHub Actions OIDC and saves them and the Sigstore bundle as the `preview-checksums` workflow artifact. It installs the published CLI in an empty directory and boots a portable Linux guest before reporting the link.
 
 ## What a release contains
 

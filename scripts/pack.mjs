@@ -109,7 +109,7 @@ function requireFile(path, action) {
  * Stage and pack every published package into `out`.
  * Returns one entry per tarball: name, path, packed size, and each file with its size.
  */
-export function packPackages(out, { buildDir = join(root, "dist"), packages: requested = published } = {}) {
+export function packPackages(out, { buildDir = join(root, "dist"), packages: requested = published, preview } = {}) {
   const packages = selectedPackages(requested);
   if (packages.includes("cli")) {
     for (const file of ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html"]) requireFile(join(buildDir, file), "Run npm run build first.");
@@ -149,6 +149,18 @@ export function packPackages(out, { buildDir = join(root, "dist"), packages: req
         extra.push("remote");
       }
       const manifest = publishedManifest(JSON.parse(readFileSync(join(directory, "package.json"), "utf8")), extra);
+      if (preview) {
+        const { repository, sha } = preview;
+        if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^[a-f0-9]{40}$/.test(sha)) {
+          throw new Error("Preview packages require a GitHub owner/repository and full commit SHA");
+        }
+        manifest.version = `0.0.0-preview.${sha}`;
+        for (const dependency of Object.keys(manifest.dependencies ?? {})) {
+          if (dependency.startsWith("@fabric/")) {
+            manifest.dependencies[dependency] = `https://pkg.pr.new/${repository}/${dependency}@${sha}`;
+          }
+        }
+      }
       if (manifest.dependencies?.unkernel) {
         bundleUnkernel(stage);
         manifest.bundleDependencies = ["unkernel"];
@@ -176,9 +188,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   const out = resolve(args[0] && !args[0].startsWith("--") ? args.shift() : join(root, "release"));
   let packages;
-  if (args.length) {
-    if (args.length !== 2 || args[0] !== "--packages" || !args[1]) throw new TypeError("Usage: node scripts/pack.mjs [out directory] [--packages application,client]");
+  let preview;
+  if (args.length === 1 && args[0] === "--preview") {
+    preview = { repository: process.env.GITHUB_REPOSITORY, sha: process.env.GITHUB_SHA };
+  } else if (args.length) {
+    if (args.length !== 2 || args[0] !== "--packages" || !args[1]) throw new TypeError("Usage: node scripts/pack.mjs [out directory] [--packages application,client | --preview]");
     packages = args[1].split(",");
   }
-  for (const tarball of packPackages(out, { packages })) console.log(`${relative(process.cwd(), tarball.path)} ${tarball.size} bytes, ${tarball.files.length} files`);
+  for (const tarball of packPackages(out, { packages, preview })) console.log(`${relative(process.cwd(), tarball.path)} ${tarball.size} bytes, ${tarball.files.length} files`);
 }
