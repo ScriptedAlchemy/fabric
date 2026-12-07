@@ -13,6 +13,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseReceiptJson } from "@fabric/contract";
+import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const bin = join(root, "node_modules/.bin");
@@ -76,7 +77,7 @@ function background(line, ready, { cwd, env }) {
   };
 }
 
-test("every command in README.md's Ways to drive it section runs as written", { skip: built.length > 0 && `the checkout is not built: missing ${built.join(", ")}. Run npm run build.`, timeout: 240_000 }, async t => {
+test("every command in README.md's Ways to drive it section runs as written", { skip: unixSocketUnavailable || (built.length > 0 && `the checkout is not built: missing ${built.join(", ")}. Run npm run build.`), timeout: 240_000 }, async t => {
   const readme = await readFile(join(root, "README.md"), "utf8");
   const section = readme.slice(readme.indexOf("\n## Ways to drive it\n"), readme.indexOf("\n## Benchmarks\n"));
   assert.ok(section.length > 100, "README.md has a Ways to drive it section before Benchmarks");

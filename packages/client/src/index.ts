@@ -1,7 +1,7 @@
 export { nodeRemotes, loadNodeRemote } from "./node.ts";
 export { fabricRemotes } from "./release/remotes.ts";
 export { ReleaseRefused } from "./release/refusal.ts";
-export type { AdoptOptions, CapabilityResult, FabricRemoteGate, FabricRemotesOptions, ReleaseJob } from "./release/remotes.ts";
+export type { AdoptOptions, CapabilityResult, FabricRemoteGate, FabricRemotesOptions, OpenReleaseCapability, ReleaseJob, ReleaseOpenOptions, ReleaseOpenRequest, ReleaseSubmitOptions } from "./release/remotes.ts";
 export { createWorkspaceClient, WorkspaceClientError } from "./workspace-client.ts";
 export type { WorkspaceClient, WorkspaceClientOptions } from "./workspace-client.ts";
 export { EnrolledProviderPool } from "./provider-pool.ts";

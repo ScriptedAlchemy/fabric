@@ -1,0 +1,19 @@
+{
+  "name": "@fabric/application",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": { "types": "./dist/src/index.d.ts", "import": "./src/index.ts" },
+    "./*": { "types": "./dist/src/*.d.ts", "import": "./src/*.ts" }
+  },
+  "engines": { "node": ">=24" },
+  "dependencies": {
+    "@fabric/client": "0.0.0",
+    "@fabric/contract": "0.0.0",
+    "@module-federation/runtime": "2.9.7"
+  },
+  "files": ["dist/src", "src"],
+  "scripts": { "typecheck": "tsc -b" }
+}

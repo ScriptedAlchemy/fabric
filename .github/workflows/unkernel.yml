@@ -42,8 +42,10 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         id: kernel-cache
         with:
-          key: kernel-arm64-${{ steps.subtree.outputs.tree }}-${{ hashFiles('scripts/build-kernel.sh', 'scripts/extract-userland.mjs', 'package-lock.json') }}
-          path: build/unkernel.wasm
+          key: kernel-pair-arm64-${{ steps.subtree.outputs.tree }}-${{ hashFiles('scripts/build-kernel.sh', 'scripts/build-kernel-common.sh', 'scripts/extract-userland.mjs', 'package-lock.json') }}
+          path: |
+            build/unkernel.wasm
+            build/unkernel-memory64.wasm
       - if: steps.kernel-cache.outputs.cache-hit != 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -56,7 +58,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: subtree-kernel
-          path: build/unkernel.wasm
+          path: |
+            build/unkernel.wasm
+            build/unkernel-memory64.wasm
           if-no-files-found: error
           retention-days: 1
 
@@ -67,7 +71,7 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -81,11 +85,14 @@ jobs:
         with:
           name: subtree-kernel
           path: build
-      - run: npm test
       - if: matrix.runner == 'ubuntu-24.04'
         run: npm exec -- playwright install --with-deps chromium
+      - run: npm run build
+      - run: npm test
       - if: matrix.runner == 'ubuntu-24.04'
         run: npm run test:federation
       - if: matrix.runner == 'ubuntu-24.04-arm'
         run: npm run test:federation -- --node-only
+      - if: matrix.runner == 'ubuntu-24.04'
+        run: npm run test:demos
 

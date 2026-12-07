@@ -6,6 +6,7 @@ import { field, isRecord } from "@fabric/contract/wire";
 export interface FilesystemClientOptions {
   token: string;
   fetch?: typeof globalThis.fetch;
+  signal?: AbortSignal;
 }
 
 const maxTransfer = 128 * 1024;
@@ -84,7 +85,7 @@ function acknowledge(value: unknown): void {
 }
 
 /** An Unkernel Fs backed by a Fabric filesystem provider. */
-export function openFilesystem(origin: string | URL, { token, fetch: fetcher = globalThis.fetch }: FilesystemClientOptions = { token: "" }) {
+export function openFilesystem(origin: string | URL, { token, fetch: fetcher = globalThis.fetch, signal: lifetime }: FilesystemClientOptions = { token: "" }) {
   if (typeof token !== "string" || !token) throw new TypeError("openFilesystem() needs the provider's bearer token");
   const base = new URL(origin);
   if (!["http:", "https:"].includes(base.protocol) || base.username || base.password) {
@@ -98,7 +99,10 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
   let closed = false;
 
   async function request(op: string, args: readonly unknown[]): Promise<unknown> {
-    const signal = AbortSignal.timeout(30_000);
+    // A cancelled job must stop pending I/O, while cleanup can still release
+    // handles that were opened before cancellation.
+    const timeout = AbortSignal.timeout(30_000);
+    const signal = lifetime && op !== "closeFile" ? AbortSignal.any([lifetime, timeout]) : timeout;
     let response;
     try {
       response = await fetcher(url, {
@@ -106,9 +110,13 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
         body: JSON.stringify({ op, args }),
       });
     } catch (cause) {
+      if (lifetime?.aborted && op !== "closeFile") throw filesystemError("ECANCELED", "Filesystem operation was cancelled", lifetime.reason);
       throw filesystemError(signal.aborted ? "ETIMEDOUT" : "ENOTCONN", `Filesystem provider ${url.origin} is unreachable`, cause);
     }
     const body: unknown = await response.json().catch(() => undefined);
+    if (lifetime?.aborted && op !== "closeFile" && (op !== "open" && op !== "create" || !isRecord(body))) {
+      throw filesystemError("ECANCELED", "Filesystem operation was cancelled", lifetime.reason);
+    }
     if (!response.ok) {
       const error = field(body, "error");
       const code = field(error, "code");
@@ -124,6 +132,7 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
 
   async function call(op: string, ...args: unknown[]) {
     if (closed) throw filesystemError("EBADF", "Filesystem is closed");
+    if (lifetime?.aborted) throw filesystemError("ECANCELED", "Filesystem operation was cancelled", lifetime.reason);
     return request(op, args);
   }
 
@@ -159,6 +168,10 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
     try {
       const file = await pending;
       if (closed) throw filesystemError("EBADF", "Filesystem is closed");
+      if (lifetime?.aborted) {
+        await file.close();
+        throw filesystemError("ECANCELED", "Filesystem operation was cancelled", lifetime.reason);
+      }
       return file;
     } finally {
       opening.delete(pending);
@@ -195,6 +208,7 @@ export interface SharedFilesystemOptions {
   readonly exporter: ProviderId;
   readonly url: string;
   readonly fetch: typeof globalThis.fetch;
+  readonly signal?: AbortSignal;
 }
 
 export function openSharedFilesystem(value: unknown, expected: SharedFilesystemOptions) {
@@ -211,7 +225,7 @@ export function openSharedFilesystem(value: unknown, expected: SharedFilesystemO
     throw new TypeError("A remote filesystem share requires HTTPS");
   }
   if (typeof expected.fetch !== "function") throw new TypeError("A share mount needs an authenticated job adapter");
-  return guardShare(openFilesystem(endpoint, { token, fetch: expected.fetch }), grant.value.mode, expiresAt);
+  return guardShare(openFilesystem(endpoint, { token, fetch: expected.fetch, ...(expected.signal && { signal: expected.signal }) }), grant.value.mode, expiresAt);
 }
 
 function guardShare(fs: Fs, mode: MountGrant["mode"], expiresAt: number): Fs {

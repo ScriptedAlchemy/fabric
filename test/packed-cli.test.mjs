@@ -9,6 +9,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { chromium } from "playwright";
 import { packPackages, root } from "../scripts/pack.mjs";
+import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 
 // Packing needs the compiled packages and the Node remote from npm run build.
 const built = existsSync(join(root, "dist/node/mf-manifest.json")) && existsSync(join(root, "packages/cli/dist/src/main.js"));
@@ -116,20 +117,26 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
     }
   }
 
-  // fabric open serves the page, the web remote and its kernel from the installed package.
-  const open = spawn(process.execPath, [main, "open", "--no-browser"], { cwd: directory, env: { ...env, FABRIC_HOME: join(directory, "home") } });
-  t.after(() => open.kill());
-  const [line] = await once(open.stdout.setEncoding("utf8"), "data");
-  const page = new URL(line.trim());
-  assert.match(await (await fetch(page)).text(), /Fabric browser guest/);
-  const worker = await fetch(new URL("/disk-worker.js", page));
-  assert.equal(worker.status, 200);
-  assert.match(worker.headers.get("content-type"), /javascript/);
-  const events = [];
-  runInNewContext(await worker.text(), { self: { addEventListener: event => events.push(event) } });
-  assert.deepEqual(events, ["install", "activate", "fetch"]);
-  assert.equal((await fetch(new URL("/web/mf-manifest.json", page))).status, 200);
-  const kernel = new Uint8Array(await (await fetch(new URL("/web/unkernel.wasm", page))).arrayBuffer());
-  const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
-  assert.equal(sha256(kernel), sha256(readFileSync(join(modules, "@fabric/cli/remote/node/unkernel.wasm"))));
+  // Keep package and guest coverage when only the control-socket capability is unavailable.
+  await t.test("the packed fabric open serves its page, web remote and kernel", { skip: unixSocketUnavailable, timeout: 30_000 }, async t => {
+    const open = spawn(process.execPath, [main, "open", "--no-browser"], { cwd: directory, env: { ...env, FABRIC_HOME: join(directory, "home") } });
+    const exited = once(open, "close");
+    t.after(async () => { if (open.exitCode === null && open.signalCode === null) open.kill("SIGKILL"); await exited; });
+    const [line] = await Promise.race([
+      once(open.stdout.setEncoding("utf8"), "data", { signal: t.signal }),
+      exited.then(([code, signal]) => { throw new Error(`fabric open exited before readiness (${code ?? signal})`); }),
+    ]);
+    const page = new URL(line.trim());
+    assert.match(await (await fetch(page)).text(), /Fabric browser guest/);
+    const worker = await fetch(new URL("/disk-worker.js", page));
+    assert.equal(worker.status, 200);
+    assert.match(worker.headers.get("content-type"), /javascript/);
+    const events = [];
+    runInNewContext(await worker.text(), { self: { addEventListener: event => events.push(event) } });
+    assert.deepEqual(events, ["install", "activate", "fetch"]);
+    assert.equal((await fetch(new URL("/web/mf-manifest.json", page))).status, 200);
+    const kernel = new Uint8Array(await (await fetch(new URL("/web/unkernel.wasm", page))).arrayBuffer());
+    const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+    assert.equal(sha256(kernel), sha256(readFileSync(join(modules, "@fabric/cli/remote/node/unkernel.wasm"))));
+  });
 });

@@ -8,7 +8,7 @@
 // remote/client and remote/web. The workspace package.json files stay
 // private, so `npm publish` from a workspace directory refuses to run.
 //
-//   node scripts/pack.mjs [out directory]
+//   node scripts/pack.mjs [out directory] [--packages application,client]
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +17,29 @@ import { fileURLToPath } from "node:url";
 
 export const root = fileURLToPath(new URL("../", import.meta.url));
 // Dependency order: each package depends only on packages before it.
-export const published = ["contract", "guest", "client", "provider", "bench", "cli"];
+export const published = ["contract", "guest", "client", "application", "provider", "bench", "cli"];
+
+/** Include the selected workspaces and their transitive workspace dependencies. */
+export function selectedPackages(requested = published) {
+  if (!Array.isArray(requested) || requested.length === 0) throw new TypeError("Select at least one package to pack");
+  const selected = new Set();
+  const visiting = new Set();
+  function include(value) {
+    const name = typeof value === "string" ? value.replace(/^@fabric\//, "") : value;
+    if (!published.includes(name)) throw new TypeError(`Unknown Fabric package ${String(value)}`);
+    if (selected.has(name)) return;
+    if (visiting.has(name)) throw new Error(`Workspace dependency cycle at ${name}`);
+    visiting.add(name);
+    const manifest = JSON.parse(readFileSync(join(root, "packages", name, "package.json"), "utf8"));
+    for (const dependency of Object.keys(manifest.dependencies ?? {})) {
+      if (dependency.startsWith("@fabric/")) include(dependency);
+    }
+    visiting.delete(name);
+    selected.add(name);
+  }
+  for (const name of requested) include(name);
+  return [...selected];
+}
 
 const source = /^\.\/src\/(.*)\.ts$/;
 
@@ -87,12 +109,15 @@ function requireFile(path, action) {
  * Stage and pack every published package into `out`.
  * Returns one entry per tarball: name, path, packed size, and each file with its size.
  */
-export function packPackages(out, { buildDir = join(root, "dist") } = {}) {
-  for (const file of ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html"]) requireFile(join(buildDir, file), "Run npm run build first.");
+export function packPackages(out, { buildDir = join(root, "dist"), packages: requested = published } = {}) {
+  const packages = selectedPackages(requested);
+  if (packages.includes("cli")) {
+    for (const file of ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html"]) requireFile(join(buildDir, file), "Run npm run build first.");
+  }
   mkdirSync(out, { recursive: true });
   const staging = mkdtempSync(join(tmpdir(), "fabric-pack-"));
   try {
-    return published.map(name => {
+    return packages.map(name => {
       const directory = join(root, "packages", name);
       const compiledDir = join(directory, "dist/src");
       const stage = join(staging, name);
@@ -148,6 +173,12 @@ export function packPackages(out, { buildDir = join(root, "dist") } = {}) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const out = resolve(process.argv[2] ?? join(root, "release"));
-  for (const tarball of packPackages(out)) console.log(`${relative(process.cwd(), tarball.path)} ${tarball.size} bytes, ${tarball.files.length} files`);
+  const args = process.argv.slice(2);
+  const out = resolve(args[0] && !args[0].startsWith("--") ? args.shift() : join(root, "release"));
+  let packages;
+  if (args.length) {
+    if (args.length !== 2 || args[0] !== "--packages" || !args[1]) throw new TypeError("Usage: node scripts/pack.mjs [out directory] [--packages application,client]");
+    packages = args[1].split(",");
+  }
+  for (const tarball of packPackages(out, { packages })) console.log(`${relative(process.cwd(), tarball.path)} ${tarball.size} bytes, ${tarball.files.length} files`);
 }

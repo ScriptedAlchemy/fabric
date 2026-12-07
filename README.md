@@ -1,6 +1,6 @@
 # Fabric
 
-Fabric runs whole Linux jobs on machines that find each other. Each job runs on one machine, under one kernel, and no kernel spans machines. Module Federation is how machines load each other's code, so a consumer can add a new provider or release while it runs.
+Fabric runs whole Linux jobs on machines that find each other and composes persistent application services across explicit hosts. Each Linux job runs on one machine, under one kernel, and no kernel spans machines. Module Federation is how hosts load each other's code, so a consumer can add a new provider or release while it runs.
 
 ## Four presets
 
@@ -45,7 +45,7 @@ fabric: receipt {"job":"caea9fbc-…","provider":{"id":"SHA256:600d…","name":"
 
 `npx fabric run --preset portable -- uname -a` prints `Linux unkernel 7.3.4+ … aarch64 Linux` and a receipt with `"backend":{"kind":"wasm","cost":"emulated",…}`. Pass `--report-fd 3` to send receipts to a separate descriptor. The [hello demo](demos/hello/README.md) explains each receipt field.
 
-**From tarballs.** Nothing is published to a registry. In a built checkout, `node scripts/release-pack.mjs` packs six tarballs into `release/`, installs and runs them in an empty directory and in a `node:24-bookworm` container, and prints the `npm publish` command without running it. On another machine with only Node.js 24:
+**From tarballs.** Nothing is published to a registry. In a built checkout, `node scripts/release-pack.mjs` packs seven tarballs into `release/`, installs and runs them in an empty directory and in a `node:24-bookworm` container, and prints the `npm publish` command without running it. On another machine with only Node.js 24:
 
 ```sh
 npm install /path/to/release/*.tgz
@@ -209,6 +209,18 @@ To run code from another machine's release, add `fabricRemotes({ cache, pins })`
 
 Fabric grants four scopes separately. A consumer's pins decide whose code it loads. An invite from the seed lets a provider run guest jobs. Each destination's operator allows native workspace commands with `fabric approve`. The exporting provider allows each mount with `fabric share`.
 
+## Persistent application services
+
+`@fabric/application` composes long-lived capability instances from verified Module Federation releases. Register local, worker-thread or HTTP hosts, then place a service on an explicit host, beside a named resource, or with another service. The host binds its resources and dependencies when opening the service. Colocated dependencies retain their actual JavaScript object identity; calls across hosts use asynchronous, schema-checked bindings.
+
+```sh
+npm run demo:application
+```
+
+This needs only `npm ci --ignore-scripts`, with no kernel or Docker build. The demo builds two real Federation releases, preserves counter state across calls and HTTP observer reattachment, binds services across a worker boundary, adopts a new release while existing instances keep the old one, and checks dependency-aware teardown. HTTP runs on loopback in this demo.
+
+Service handles report their host, release digest and contract version. Detaching an observer leaves the service alive. Closing its owning coordinator tears down its service graph. Persistence lasts for the host process; placement is explicit, and uncertain calls are never replayed. Application-host authorization is separate from job enrollment. [Application API and trust boundaries](packages/application/README.md) · [Complete demo](demos/application/README.md) · [Pack the application runtime without kernels](RELEASING.md#application-packages-without-kernels)
+
 ## Benchmarks
 
 `fabric bench MODE --rounds N --out DIR` measures one mode and writes a record. `local` compares the native VM with Wasm on this host. `portable` and `browser` measure Wasm only. `fleet`, `workspace` and `mount --across` compare one placement with another, on enrolled machines or, with `--local-providers 2`, on two providers started on this machine. `fleet` requests Wasm guests unless given `--backend native-vm`. Every record says where it ran and what it does not show, and a loopback record is labelled `local-socket`, not a hardware result. The records below are the measured ones.
@@ -294,7 +306,7 @@ const result = await machine.runNativeJob("sh", ["-c", "printf out; printf err >
 console.log(result.exitCode, result.stdout.toString(), result.stderr.toString());   // 7 out err
 ```
 
-Options: `input`, `env`, `cwd`, `cpus`, `memoryMiB`, `signal`, `timeoutMs`, `maxOutputBytes`, `onStdout`, `onStderr`, and `mounts: [{ host, guest, readOnly }]`. `maxOutputBytes` defaults to 8 MiB per stream, and the result flags a truncated stream. The image is Linux 6.12 from a pinned kernel.org tarball with BusyBox, and each job has no network. On one Apple Silicon Mac with one CPU it took about 190 ms to boot and under 2 ms to run `true`. That does not show build or storage performance. The Linux KVM backend, which mounts through 9p, and the x86-64 image have not been run.
+Options: `input`, `env`, `cwd`, `cpus`, `memoryMiB`, `signal`, `timeoutMs`, `maxOutputBytes`, `onStdout`, `onStderr`, and `mounts: [{ host, guest, readOnly }]`. `maxOutputBytes` defaults to 8 MiB per stream, and the result flags a truncated stream. The image is Linux 6.12 from a pinned kernel.org tarball with BusyBox, and each job has no network. On one Apple Silicon Mac with one CPU it took about 190 ms to boot and under 2 ms to run `true`. That does not show build or storage performance. Linux ARM64 KVM job execution is measured in the fleet records above. Those records do not validate native 9p host-directory mounts or the x86-64 image.
 
 `runLinuxImage({ kernel, root, append, memoryMiB, readyText, signal })` boots your own kernel with a root disk or an `initrd` until a marker appears on the console. It needs a host-architecture Linux kernel with virtio console and block drivers, and a disk whose `/init` prints the marker.
 
@@ -345,6 +357,7 @@ The Node remote selects the memory64 kernel above 4 GiB and banked Wasm memory a
 | `@fabric/guest` | One local Wasm guest or native VM, CPU bring-up, snapshots and guest assets |
 | `@fabric/provider` | Job admission, workspace, filesystem and membership servers, and release hosting |
 | `@fabric/client` | Enrolled fleet scheduling, workspace and filesystem clients, verified releases and remote loading |
+| `@fabric/application` | Persistent service instances, explicit placement, dependency bindings, local/worker/HTTP hosts and lifecycle management |
 | `@fabric/bench` | The `fabric bench` modes and their records |
 | `@fabric/cli` | The `fabric` command |
 
@@ -360,7 +373,7 @@ npm run test:federation
 npm run test:demos
 ```
 
-`npm run test:demos` runs hello, fleet, workspace, share, browser and consumer. The services smoke uses separate guest runtime archives. [Services smoke setup](demos/services/README.md)
+`npm run test:demos` runs hello, fleet, workspace, share, browser, consumer and application. `npm run test:application` runs the application lifecycle and transport checks plus its real Federation demo without a kernel build. The guest services smoke uses separate guest runtime archives. [Services smoke setup](demos/services/README.md)
 
 ## What was removed and why
 

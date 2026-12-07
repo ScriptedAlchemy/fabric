@@ -77,6 +77,21 @@ test("a release's lazy chunk and shared module load through the gate", async (t)
   assert.deepEqual(requests, []);
 });
 
+test("a verified capability stays open for repeated calls and direct same-process binding", async (t) => {
+  const { gate, release } = await adopted(t);
+  const opened = await gate.open({ capability: "fabric.run", release: release.digest });
+  assert.equal(opened.release, release.digest);
+  assert.equal(opened.contractVersion, 1);
+  assert.equal(opened.descriptor.id, "fabric.run");
+  assert.equal(typeof opened.instance.run, "function");
+  assert.deepEqual(await opened.instance.run({ id: "direct" }), { id: "direct", release: "L" });
+  for (const id of ["one", "two"]) {
+    assert.deepEqual({ ...await opened.invoke("run", { id }) }, { id, release: "L" });
+  }
+  await opened.close();
+  await assert.rejects(opened.invoke("run", { id: "closed" }), { name: "AbortError" });
+});
+
 test("a cached lazy chunk deleted after adoption is refused, not fetched", async (t) => {
   const requests = watchNetwork(t);
   const { host, release, cached } = await adopted(t);

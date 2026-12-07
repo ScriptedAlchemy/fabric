@@ -19,6 +19,7 @@ import { providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { localMembership } from "../packages/cli/src/local-membership.ts";
 import { checkNative } from "../packages/cli/src/local.ts";
+import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 
 const built = existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url));
 
@@ -171,7 +172,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
   assert.deepEqual(runs, ["cat", "cat"]);
 });
 
-test("installed fabric share under --allow OTHER serves the exporter too, in a batch and in fabric run --preset fleet", { timeout: 90_000, skip: built ? false : "needs a built checkout: run npm run build" }, async t => {
+test("installed fabric share under --allow OTHER serves the exporter too, in a batch and in fabric run --preset fleet", { timeout: 90_000, skip: unixSocketUnavailable || (built ? false : "needs a built checkout: run npm run build") }, async t => {
   const stage = await mkdtemp(join(tmpdir(), "fabric-share-cli-"));
   const shared = join(stage, "shared");
   const work = join(stage, "work");

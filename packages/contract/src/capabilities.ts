@@ -707,7 +707,8 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
   const kernelsPath = child(path, "kernels");
   const kernelArray = arrayAt(kernelsField.value, kernelsPath);
   if (!kernelArray.ok) return kernelArray;
-  if (kernelArray.value.length === 0) return fail(kernelsPath, "invalid-value", "At least one kernel digest is required.");
+  // JavaScript application releases can expose services without a guest image.
+  // Each declared kernel digest is still validated and must be unique.
   const kernels = [];
   const digests = new Set<string>();
   for (let index = 0; index < kernelArray.value.length; index++) {

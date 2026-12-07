@@ -1,6 +1,7 @@
 import { guestProbe, parseGuestProbe } from "@fabric/guest/kernel-info";
 import { openSharedFilesystem } from "@fabric/client/filesystem-client";
 import { memberFetch } from "@fabric/client/file-grants";
+import { untilAbort } from "@fabric/client/abort";
 import { parseMountGrant } from "@fabric/contract";
 import type { GuestExecutionJob } from "@fabric/provider/job-server";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
@@ -34,29 +35,33 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
     await vm.stop();
     return Math.round(performance.now() - from);
   })();
+  const onAbort = () => { void stop().catch(() => {}); };
+  signal.addEventListener("abort", onAbort, { once: true });
   try {
+    // Boot may finish after its caller was cancelled. Teardown still owns this VM.
+    signal.throwIfAborted();
     for (const mount of mounts) {
       const grant = parseMountGrant(mount.grant);
       if (!grant.ok) throw new Error(grant.error.message);
       const endpoint = new URL(grant.value.url);
       const filesystem = openSharedFilesystem(grant.value, {
         export: grant.value.export, mode: grant.value.mode, job: grant.value.job, exporter: grant.value.exporter,
-        url: grant.value.url, fetch: memberFetch({ id: grant.value.exporter, url: endpoint.origin }, key),
+        url: grant.value.url, fetch: memberFetch({ id: grant.value.exporter, url: endpoint.origin }, key), signal,
       });
       opened.push(filesystem);
-      await vm.mount(mount.at, filesystem, { readOnly: mount.mode === "ro" });
+      await untilAbort(() => vm.mount(mount.at, filesystem, { readOnly: mount.mode === "ro" }), signal);
     }
-    const probe = await vm.exec(...guestProbe, { signal });
+    const probe = await untilAbort(() => vm.exec(...guestProbe, { signal }), signal);
     if (probe.exitCode !== 0) throw new Error(`Could not read the guest CPU and memory: ${probe.stderr}`);
     const observed = parseGuestProbe(probe.stdout);
     onEvent({ type: "booted" });
     const execStarted = performance.now();
     const input = typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input;
     const env = job.env;
-    const result = await vm.exec(job.command, job.args, {
+    const result = await untilAbort(() => vm.exec(job.command, job.args, {
       signal, ...(input !== undefined && { input }), ...(env !== undefined && { env }),
       ...(job.cwd !== undefined && { cwd: job.cwd }), ...(job.user !== undefined && { user: job.user }),
-    });
+    }), signal);
     const execMs = Math.round(performance.now() - execStarted);
     const stopMs = await stop();
     return {
@@ -66,6 +71,7 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
       timing: { bootMs: Math.round(execStarted - started), execMs, stopMs },
     };
   } finally {
+    signal.removeEventListener("abort", onAbort);
     await stop().catch(() => {});
     await Promise.all(opened.map(async filesystem => { await filesystem.close?.(); }));
   }

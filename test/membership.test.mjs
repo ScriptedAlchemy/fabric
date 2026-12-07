@@ -20,6 +20,7 @@ import { computeMembership } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
+import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 
 const workspaceJob = { isolation: "process", command: "/bin/pwd", args: [], where: { kind: "workspace", cwd: "/workspace/work" } };
 const guestJob = command => ({ isolation: "guest", command, args: [], where: { kind: "any" } });
@@ -492,19 +493,19 @@ async function installedFabric(t, home, origin, access, onRequest = () => {}) {
       response.end(JSON.stringify({ origin, enrollment: { schema: 1, fabricName: "fixture", seed: access.seed, access: access.self } }));
     } else onRequest(request, response);
   });
-  socket.listen(join(home, "control.sock"));
-  await once(socket, "listening");
   t.after(() => socket[Symbol.asyncDispose]());
+  socket.listen(join(home, "control.sock"));
+  await once(socket, "listening", { signal: t.signal });
   const fabric = fileURLToPath(new URL("../node_modules/.bin/fabric", import.meta.url));
   const execute = promisify(execFile);
-  return (...args) => execute(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home } })
+  return (...args) => execute(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home }, timeout: 8_000 })
     .then(result => ({ code: 0, ...result }), error => {
       if (typeof error.code !== "number") throw error;
       return { code: error.code, stdout: error.stdout, stderr: error.stderr };
     });
 }
 
-test("fabric approve treats a provider's own identity as approved, on the seed and on a joined provider", { timeout: 10_000 }, async t => {
+test("fabric approve treats a provider's own identity as approved, on the seed and on a joined provider", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {
   const { dir, seed, authority, member } = await enrollment(t);
   const changes = [];
   const record = (request, response) => {
@@ -541,7 +542,7 @@ test("fabric approve treats a provider's own identity as approved, on the seed a
   assert.deepEqual(changes.at(-1), `PUT /workspace-access/${seed.address.id}`);
 });
 
-test("installed fabric ls prints each provider's backends after its ID", { timeout: 10_000 }, async t => {
+test("installed fabric ls prints each provider's backends after its ID", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {
   const { dir, seed, authority, member } = await enrollment(t);
   const beta = await member("beta", ["guest-jobs"]);
   const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("ls only reads the enrollment"));
@@ -561,7 +562,7 @@ test("installed fabric ls prints each provider's backends after its ID", { timeo
   assert.deepEqual((await rows()).find(row => row[2] === beta.key.id), [beta.key.id, "unreachable", beta.key.id, "-"]);
 });
 
-test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { timeout: 10_000 }, async t => {
+test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {
   const { dir, seed, authority } = await enrollment(t);
   const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("batch only reads the enrollment"));
   const path = join(dir, "jobs");

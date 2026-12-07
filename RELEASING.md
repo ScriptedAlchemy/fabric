@@ -11,6 +11,7 @@ Every workspace package is published. The root `unkernel-runner-lab` package sta
 | `@fabric/contract` | yes | Compiled wire types and parsers | 30 KiB / 153 KiB |
 | `@fabric/guest` | yes | Compiled guest runtime: native VM jobs, kernel info, assets, and the bundled unkernel SDK JavaScript | 932 KiB / 3.1 MiB |
 | `@fabric/client` | yes | Compiled enrolled fleet and workspace clients, filesystem access, verified releases and remote loading | 42 KiB / 165 KiB |
+| `@fabric/application` | yes | Persistent capability services, local/worker/HTTP hosts, placement and lifecycle management | Printed by each pack |
 | `@fabric/provider` | yes | Compiled job admission, workspace, filesystem and membership servers | 26 KiB / 108 KiB |
 | `@fabric/bench` | yes | Compiled benchmark harness | 26 KiB / 94 KiB |
 | `@fabric/cli` | yes | The `fabric` bin, the Node remote with its Wasm kernels in `remote/node`, and the browser page and web remote in `remote/client` and `remote/web` | 15.4 MiB / 45.0 MiB |
@@ -49,6 +50,26 @@ node scripts/release-pack.mjs
 
 The script lists each tarball's files and sizes, then in a fresh empty directory on this host and in `node:24-bookworm` (skipped with a message when Docker is not running) runs `npm install` of the tarballs, `npx fabric doctor` and `npx fabric run --preset portable -- uname -sm`, and checks for a ready Wasm kernel, a `Linux <machine>` line and a receipt. `npm install` fetches the third-party dependencies from the registry.
 
+## Application packages without kernels
+
+The application runtime needs the client and contract packages, with no guest SDK, Wasm images, Docker or native helper. Build the TypeScript packages and select its dependency closure:
+
+```sh
+npm ci --ignore-scripts
+npm run typecheck
+node scripts/pack.mjs release/application --packages application
+```
+
+This produces three tarballs: contract, client and application. Install them together in a consuming project:
+
+```sh
+npm install /path/to/release/application/*.tgz
+```
+
+All exports point to compiled JavaScript, including the worker bootstrap entry. The application demo builds and loads real Federation releases with `kernels: []`; these releases retain the same artifact pinning and byte verification as guest releases. [Application usage](packages/application/README.md)
+
+`--packages` accepts comma-separated workspace names, including `@fabric/` prefixes. The packer automatically includes transitive workspace dependencies and requires the complete remote build only when the CLI is selected. Omitting the option packs all seven packages.
+
 ## Publish
 
 Not authorised yet. The script ends by printing, in dependency order:
@@ -57,6 +78,7 @@ Not authorised yet. The script ends by printing, in dependency order:
 npm publish --access public release/fabric-contract-0.0.0.tgz && \
   npm publish --access public release/fabric-guest-0.0.0.tgz && \
   npm publish --access public release/fabric-client-0.0.0.tgz && \
+  npm publish --access public release/fabric-application-0.0.0.tgz && \
   npm publish --access public release/fabric-provider-0.0.0.tgz && \
   npm publish --access public release/fabric-bench-0.0.0.tgz && \
   npm publish --access public release/fabric-cli-0.0.0.tgz

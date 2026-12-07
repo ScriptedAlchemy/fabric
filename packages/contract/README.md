@@ -26,6 +26,9 @@ Job input on the wire is a string or `{ "base64": "..." }`. The `guestJob` and `
 | Export | A directory that a provider serves to guests. |
 | Preset | Inspectable placement and backend decisions for one command style. |
 | Receipt | The provider, backend, decisions, timings, and observations for a started job. |
+| Application service | A persistent capability instance on an explicit application host, with its own release and dependency lifetime. |
+
+Application host requests, responses, service descriptions and references use the separate `@fabric/contract/application` subpath and its strict parser pairs. The application protocol composes capability instances without changing the Linux job contract. An artifact manifest keeps its `kernels` field; application-only releases use an empty array, while every declared digest and every executable file remain validated.
 
 ## Identifier parsers
 

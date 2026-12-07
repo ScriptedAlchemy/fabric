@@ -4,7 +4,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { copyCompiled, publishedManifest } from "../scripts/pack.mjs";
+import { copyCompiled, publishedManifest, selectedPackages } from "../scripts/pack.mjs";
+
+test("application packages include their workspace dependencies without a guest or kernel build", () => {
+  assert.deepEqual(selectedPackages(["application"]), ["contract", "client", "application"]);
+  assert.deepEqual(selectedPackages(["@fabric/application", "client"]), ["contract", "client", "application"]);
+  assert.throws(() => selectedPackages([]), /at least one/);
+  assert.throws(() => selectedPackages(["not-a-package"]), /Unknown Fabric package/);
+});
 
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), "fabric-pack-source-"));

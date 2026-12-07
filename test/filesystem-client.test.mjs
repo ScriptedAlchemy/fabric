@@ -2,6 +2,60 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { openFilesystem } from "@fabric/client/filesystem-client";
 
+test("job cancellation stops pending filesystem I/O and still releases opened handles", { timeout: 2000 }, async () => {
+  const controller = new AbortController();
+  const opening = Promise.withResolvers();
+  const closed = [];
+  let calls = 0;
+  const fs = openFilesystem("https://example.test", {
+    token: "test-token", signal: controller.signal,
+    async fetch(_url, init) {
+      calls++;
+      const { op, args } = JSON.parse(init.body);
+      if (op === "closeFile") {
+        assert.equal(init.signal.aborted, false, "cleanup needs a live signal");
+        closed.push(args[0]);
+        return Response.json({});
+      }
+      if (args[0] === "/ready") return Response.json({ result: { handle: "ready", writable: false } });
+      opening.resolve();
+      return new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
+    },
+  });
+  const flags = { read: true, write: false, truncate: false, append: false };
+  await fs.open("/ready", flags);
+  const pending = assert.rejects(fs.open("/pending", flags), { code: "ECANCELED" });
+  await opening.promise;
+  controller.abort(new Error("job cancelled"));
+  await pending;
+  await assert.rejects(fs.getattr("/not-started"), { code: "ECANCELED" });
+  await fs.close();
+  assert.deepEqual(closed, ["ready"]);
+  assert.equal(calls, 3);
+});
+
+test("a filesystem handle returned after cancellation is released before rejecting", async () => {
+  const response = Promise.withResolvers();
+  const controller = new AbortController();
+  const closed = [];
+  const fs = openFilesystem("https://example.test", {
+    token: "test-token", signal: controller.signal,
+    async fetch(_url, init) {
+      const { op, args } = JSON.parse(init.body);
+      if (op === "open") return response.promise;
+      assert.equal(op, "closeFile");
+      closed.push(args[0]);
+      return Response.json({});
+    },
+  });
+  const pending = assert.rejects(fs.open("/late", { read: true, write: false, truncate: false, append: false }), { code: "ECANCELED" });
+  controller.abort();
+  response.resolve(Response.json({ result: { handle: "late", writable: false } }));
+  await pending;
+  await fs.close();
+  assert.deepEqual(closed, ["late"]);
+});
+
 test("filesystem client preserves errno, inode identity, and binary file data", async () => {
   const requests = [];
   const bytes = Uint8Array.from([255, 0, 128, 9]);

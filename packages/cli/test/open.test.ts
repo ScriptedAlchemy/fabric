@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { startBrowserUi } from "@fabric/cli/open";
+import { unixSocketUnavailable } from "./support/unix-socket.ts";
 
 async function page(t: test.TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "fabric-open-"));
@@ -14,7 +15,7 @@ async function page(t: test.TestContext) {
   return directory;
 }
 
-test("the fabric open API answers only its page's origin with the session token", async t => {
+test("the fabric open API answers only its page's origin with the session token", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {
   const directory = await page(t);
   const ui = await startBrowserUi(directory, { home: join(directory, "no-provider") });
   t.after(() => ui.close());

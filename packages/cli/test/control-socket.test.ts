@@ -6,24 +6,38 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { listenControl, listenTcp } from "../src/membership.ts";
+import { unixSocketUnavailable } from "./support/unix-socket.ts";
 
-test("a provider restarts over the control socket a crashed provider left behind", { skip: process.platform === "win32", timeout: 10_000 }, async t => {
+test("a provider restarts over the control socket a crashed provider left behind", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(), "fabric-control-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const path = join(directory, "control.sock");
-  const crashed = spawn(process.execPath, ["-e", `require("node:net").createServer().listen(${JSON.stringify(path)}); setInterval(() => {}, 1000)`]);
-  while (!existsSync(path)) await delay(20);
+  const crashed = spawn(process.execPath, ["-e", `require("node:net").createServer().listen(${JSON.stringify(path)}, () => process.send("ready"))`], {
+    stdio: ["ignore", "ignore", "pipe", "ipc"],
+  });
+  let stderr = "";
+  crashed.stderr?.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+  const exited = once(crashed, "exit");
+  t.after(async () => {
+    if (crashed.exitCode === null && crashed.signalCode === null) crashed.kill("SIGKILL");
+    await exited.catch(() => {});
+  });
+  await Promise.race([
+    once(crashed, "message", { signal: t.signal }),
+    exited.then(([code, signal]) => { throw new Error(`Socket provider exited before readiness (${code ?? signal}): ${stderr}`); }),
+  ]);
+  assert.equal(existsSync(path), true);
   crashed.kill("SIGKILL");
-  await once(crashed, "exit");
+  await exited;
   assert.equal(existsSync(path), true);
 
   const restarted = createServer(socket => socket.end());
+  t.after(() => restarted[Symbol.asyncDispose]());
   await listenControl(restarted, path);
-  t.after(() => restarted.close());
 
   const second = createServer();
+  t.after(() => second[Symbol.asyncDispose]());
   await assert.rejects(listenControl(second, path), /Another Fabric provider is running/);
   assert.equal(restarted.listening, true);
 });

@@ -6,6 +6,7 @@ import test from "node:test";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const dependencies = {
+  application: ["client"],
   client: [],
   guest: [],
   provider: ["guest"],

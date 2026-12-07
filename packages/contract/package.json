@@ -13,6 +13,10 @@
       "types": "./dist/src/wire.d.ts",
       "import": "./src/wire.ts"
     },
+    "./application": {
+      "types": "./dist/src/application.d.ts",
+      "import": "./src/application.ts"
+    },
     "./membership": {
       "types": "./dist/src/membership.d.ts",
       "import": "./src/membership.ts"
