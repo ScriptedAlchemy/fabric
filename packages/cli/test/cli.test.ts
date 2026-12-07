@@ -25,6 +25,7 @@ test("help works without build artifacts", () => {
     const result = call(...args);
     assert.equal(result.status, 0);
     assert.equal(result.stderr, "");
+    assert.match(result.stdout, /fabric run --preset portable -- uname -sm/);
     assert.match(result.stdout, /fabric run .* -- COMMAND/);
     assert.match(result.stdout, /fabric doctor/);
     assert.match(result.stdout, /fabric open/);
@@ -34,6 +35,13 @@ test("help works without build artifacts", () => {
     assert.match(result.stdout, /fabric up /);
     assert.match(result.stdout, /fabric service install/);
   }
+});
+
+test("fabric help COMMAND opens the same reference as COMMAND --help", () => {
+  const result = call("help", "run");
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, call("run", "--help").stdout);
+  assert.equal(call("help", "typo").status, 2);
 });
 
 test("a batch line beginning with a brace explains the JSON interpretation", () => {

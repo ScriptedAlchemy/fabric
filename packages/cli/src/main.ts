@@ -46,7 +46,7 @@ with the benchmark fixtures and dependencies.
 fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage error,
 and 3 when an arm was skipped. The report says why an arm was skipped.`;
 
-const usage = `Usage
+const synopsis = `Usage
   fabric run [--preset local|portable|fleet] [--mount NAME:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] -- COMMAND [ARG ...]
   fabric batch FILE [--deadline DURATION] [--json]
   fabric doctor
@@ -57,9 +57,9 @@ ${benchUsage}
 ${shellUsage}
 ${membershipUsage}
 ${serviceUsage}
-  fabric --help
+  fabric --help`;
 
-local prefers a native VM and reports when it falls back to Wasm.
+const notes = `local prefers a native VM and reports when it falls back to Wasm.
 portable always uses Wasm.
 fleet picks a ready enrolled provider with room for the guest. That provider runs it in its native VM
 when it can, otherwise in Wasm, and the receipt says why it fell back.
@@ -89,7 +89,6 @@ const noteTopics: [prefix: string, command: string][] = [
 ];
 
 function commandUsage(command: string) {
-  const [synopsis = "", notes = ""] = usage.split("\n\n");
   const lines = synopsis.split("\n").filter(line => line === `  fabric ${command}` || line.startsWith(`  fabric ${command} `));
   let topic: string | undefined;
   const notesFor = notes.split("\n").filter(line => {
@@ -277,11 +276,24 @@ async function bench(args: string[]) {
 }
 
 async function main([command, ...args]: string[]) {
-  if (command === undefined || command === "--help" || command === "-h" || command === "help") {
-    process.stdout.write(usage);
+  if (command === undefined || command === "--help" || command === "-h" || (command === "help" && !args.length)) {
+    process.stdout.write(`Run your first Linux guest
+  fabric doctor
+  fabric run --preset portable -- uname -sm
+
+${synopsis}
+
+Use fabric COMMAND --help for command details.
+`);
     return 0;
   }
   const commands = ["run", "batch", "doctor", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands];
+  if (command === "help") {
+    const [topic] = args;
+    if (!topic || args.length !== 1 || !commands.includes(topic)) throw new UsageError("Use fabric help COMMAND. See fabric --help for the command list.");
+    process.stdout.write(commandUsage(topic));
+    return 0;
+  }
   if (commands.includes(command) && helpRequested(args)) {
     process.stdout.write(commandUsage(command));
     return 0;

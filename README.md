@@ -1,19 +1,65 @@
 # Fabric
 
-Fabric runs whole Linux jobs on machines that find each other and composes persistent application services across explicit hosts. Each Linux job runs on one machine, under one kernel, and no kernel spans machines. Module Federation is how hosts load each other's code, so a consumer can add a new provider or release while it runs.
-
-## Four presets
-
-| Preset | Where a job runs | Backend | Chosen by |
-| --- | --- | --- | --- |
-| `local` | This machine | The native VM when this machine has a usable hypervisor, helper and image, otherwise the Wasm guest | `fabric run` |
-| `fleet` | One ready enrolled provider with room, one provider per job | The native VM when that provider's probe passes, otherwise the Wasm guest. A job that mounts an export or asks for less than 128 MiB runs in Wasm. A Wasm receipt says why it fell back. | `fabric batch`, `fabric run --preset fleet` |
-| `workspace` | The provider that owns the worktree of the current directory | A native process as that provider's OS user | `fabric shell` |
-| `portable` | This machine or this browser tab | The Wasm guest, always | `fabric run --preset portable`, `fabric open` |
-
-Every result names its backend. Its receipt names the provider that ran the job, the backend, the image digest and the timings. The backend is `native-vm`, emulated `wasm`, or a native process.
+Fabric lets a Node or browser application load a Linux machine through Module Federation and run a command in it. Enroll more providers to distribute whole jobs across machines. For state that lives across calls, open a service on a local, worker, or HTTP host.
 
 ## Quick start
+
+Use Node.js 24.20 or newer. Choose the example that matches what you want to build.
+
+| I want to… | Start here | You need |
+| --- | --- | --- |
+| Keep application state across calls | [Run the counter service](#run-the-counter-service) | Node and a checkout |
+| Run a Linux command from Node | [Install Fabric](#install-fabric), then [load the machine](#the-library) | Node and the compiled packages |
+| Distribute jobs across providers | [Follow the two-provider walkthrough](#ways-to-drive-it) | The installed CLI or a built checkout |
+| Change Fabric itself | [Build from source](#build-from-source) | Node, Docker with ARM64 support, and a checkout |
+
+### Run the counter service
+
+From the repository root:
+
+```sh
+npm ci --ignore-scripts
+npm run demo:application
+```
+
+The demo opens a counter, adds 4 and then 3, and checks that a second service reads 7. It exercises local, worker-thread and HTTP hosts using releases it builds itself. [Counter implementation](demos/application/src/counter.js) · [Service graph and expected output](demos/application/README.md)
+
+### Install Fabric
+
+With the seven release tarballs in one directory, run these commands in your Node project:
+
+```sh
+npm install /path/to/release/*.tgz
+npx fabric doctor
+npx fabric run --preset portable -- uname -sm
+```
+
+The last command prints `Linux aarch64` on stdout and a guest receipt on stderr. The tarballs include the Wasm kernels. For a commit preview, use the single install command in a successful preview job’s summary, then run the same two CLI commands. [How to build tarballs and find a verified preview](RELEASING.md)
+
+### The library
+
+`@fabric/client` loads the guest through Module Federation and runs commands from Node. `@fabric/cli` locates the Node remote in the installed package or built checkout.
+
+Run this ES module in the project where you installed Fabric:
+
+```js
+import { loadNodeRemote } from "@fabric/client/node";
+import { manifestUrl } from "@fabric/cli";
+
+const { run } = await loadNodeRemote(manifestUrl(), "machine");
+const result = await run("uname", ["-sm"], { cpus: 1, memoryMiB: 256 });
+console.log(result.exitCode, result.stdout.trim());   // 0 Linux aarch64
+```
+
+The package also exports `EnrolledProviderPool` for fleet jobs, `createWorkspaceClient()` for typed workspace process streams, and `openFilesystem()` for guest mounts. The enrolled workspace adapter resolves the owning provider and supplies its grant and pinned TLS transport. [Package notes](packages/client/README.md)
+
+### Your own Module Federation consumer
+
+A host with its own Module Federation runtime adds Fabric as a remote. [`demos/consumer/node.mjs`](demos/consumer/node.mjs) uses the standard runtime with `nodeRemotes()` and a manifest on disk or over HTTP. `npm run test:consumer` builds a consumer against a remote on another origin and runs it in Node and Chromium.
+
+To run code from another machine's release, add `fabricRemotes({ cache, pins })`. It runs a release only when the sha256 of its artifact manifest matches a pin you supply and every file matches that manifest. `node scripts/release-smoke.mjs` seals two Node remotes and runs `uname -sm` in a Linux guest through `fabric.run`. The consumer adopts the second release mid-run and calls a capability it had never seen. A pinned release runs with the full authority of the process. [What pinning checks and what it does not](packages/client/README.md#verified-releases)
+
+### Build from source
 
 A checkout needs Node.js 24.20 or newer and Docker that can run ARM64 containers. Earlier Node 24 releases lack WebAssembly JSPI, which the Wasm guest needs; `fabric doctor` says so. The first kernel build takes longest, because it builds LLVM's `wasm-ld` in a Docker volume.
 
@@ -45,23 +91,22 @@ fabric: receipt {"job":"caea9fbc-…","provider":{"id":"SHA256:600d…","name":"
 
 `npx fabric run --preset portable -- uname -a` prints `Linux unkernel 7.3.4+ … aarch64 Linux` and a receipt with `"backend":{"kind":"wasm","cost":"emulated",…}`. Pass `--report-fd 3` to send receipts to a separate descriptor. The [hello demo](demos/hello/README.md) explains each receipt field.
 
-**From tarballs.** Nothing is published to a registry. In a built checkout, `node scripts/release-pack.mjs` packs seven tarballs into `release/` and checks them in an empty directory. When Docker is available it repeats the check in a `node:24-bookworm` container. It does not publish. On another machine with only Node.js 24.20 or newer:
+## Four presets
 
-```sh
-npm install /path/to/release/*.tgz
-npx fabric doctor
-npx fabric run --preset portable -- uname -sm
-```
+| Preset | Where a job runs | Backend | Chosen by |
+| --- | --- | --- | --- |
+| `local` | This machine | The native VM when this machine has a usable hypervisor, helper and image, otherwise the Wasm guest | `fabric run` |
+| `fleet` | One ready enrolled provider with room, one provider per job | The native VM when that provider's probe passes, otherwise the Wasm guest. A job that mounts an export or asks for less than 128 MiB runs in Wasm. A Wasm receipt says why it fell back. | `fabric batch`, `fabric run --preset fleet` |
+| `workspace` | The provider that owns the worktree of the current directory | A native process as that provider's OS user | `fabric shell` |
+| `portable` | This machine or this browser tab | The Wasm guest, always | `fabric run --preset portable`, `fabric open` |
 
-The tarballs carry the Wasm kernels, not the native VM helper or its image. [What each tarball contains and why](RELEASING.md)
+Every result names its backend. Its receipt names the provider that ran the job, the backend, the image digest and the timings. The backend is `native-vm`, emulated `wasm`, or a native process.
 
 ## Ways to drive it
 
-The examples below run two providers on one machine over loopback, each with its own `FABRIC_HOME`. On separate machines, drop `--listen 127.0.0.1:…` and `--no-announce` so that providers announce themselves on the local network, and leave `FABRIC_HOME` at its default, `~/.fabric`. To use the `fabric` bin from a checkout, run `export PATH="/path/to/checkout/node_modules/.bin:$PATH"`. `test/readme.test.mjs` runs every command in this section in an empty directory, on free ports, with `--no-browser` added to `fabric open`.
+Use three terminals on one machine. Start all three in the **same empty directory**, with the installed `fabric` bin on each terminal’s `PATH`. For a built checkout, run `export PATH="/path/to/checkout/node_modules/.bin:$PATH"` in each terminal. Alpha and beta each use their own `FABRIC_HOME` and listen on loopback.
 
-Providers listening on all interfaces advertise the IPv4 address selected by the default route. Bind `--listen` to a specific IPv4 address to advertise on another network.
-
-Run the examples from an empty directory. These lines create the workspaces, the shared file and the batch file they use:
+In the command terminal, create the inputs for the walkthrough:
 
 ```sh
 mkdir alpha beta fixtures
@@ -73,12 +118,27 @@ printf 'uname -sm\necho hello from the fleet\nprintf fabric | sha256sum\n' > job
 
 ### More machines
 
-Start a fabric on the first provider. Each provider claims a directory as a workspace for the shell below. Create a one-use invite, which expires after ten minutes. Move it privately to the second machine and join there. `fabric up` and `fabric join` stay in the foreground, so run each in its own terminal. A per-user service can keep that command running; see [Stay joined](#stay-joined).
+**Terminal 1 (alpha).** Start the seed and leave it running.
 
 ```sh
 FABRIC_HOME=$PWD/.a fabric up --fabric-name lab --name alpha --listen 127.0.0.1:47401 --no-announce --workspace "alpha=$PWD/alpha"
+```
+
+**Terminal 3 (commands).** Once alpha prints its provider ID, create a one-use invite. It expires after ten minutes.
+
+```sh
 FABRIC_HOME=$PWD/.a fabric invite --out lab.invite
+```
+
+**Terminal 2 (beta).** Join with the invite and leave beta running.
+
+```sh
 FABRIC_HOME=$PWD/.b fabric join --name beta --invite-file lab.invite --listen 127.0.0.1:47402 --no-announce --workspace "beta=$PWD/beta"
+```
+
+**Terminal 3.** Once beta prints its provider ID, list both members. Use this terminal for the batch and shell examples below.
+
+```sh
 FABRIC_HOME=$PWD/.a fabric ls
 ```
 
@@ -123,7 +183,7 @@ FABRIC_HOME=$PWD/.b fabric approve "$ALPHA_ID" --workspace-commands
 FABRIC_HOME=$PWD/.a fabric shell
 ```
 
-Type these lines into the shell:
+Type these lines into the Fabric shell. After the final refusal, press Ctrl-D to return to terminal 3:
 
 ```text
 workspaces
@@ -152,17 +212,22 @@ The [two-worktree demo](demos/workspace/README.md) builds TypeScript in two Git 
 
 ### Share a directory
 
-The machine that owns a directory exports it. Guest jobs mount it with a grant that the exporting provider issues per job. Joining a fabric does not grant files.
+Open a fourth terminal in the same directory for the foreground share command. The machine that owns a directory exports it. Guest jobs mount it with a grant that the exporting provider issues per job. Joining a fabric does not grant files.
 
 ```sh
 BETA_ID=$(FABRIC_HOME=$PWD/.a fabric ls | awk '$1 == "beta" {print $3}')
 FABRIC_HOME=$PWD/.a fabric share ./fixtures --as fixtures --allow "$BETA_ID" --mode rw
+```
+
+Back in terminal 3, read the file, withdraw the export, and try reading it again:
+
+```sh
 FABRIC_HOME=$PWD/.a fabric run --preset fleet --mount fixtures:/work:ro -- sha256sum /work/input.bin
 FABRIC_HOME=$PWD/.a fabric unshare fixtures
 FABRIC_HOME=$PWD/.a fabric run --preset fleet --mount fixtures:/work:ro -- sha256sum /work/input.bin
 ```
 
-`fabric share` stays in the foreground, so run the lines after it in another terminal. It prints the exporter's ID and the IDs that `--allow` adds:
+The share command in terminal 4 prints the exporter's ID and the IDs that `--allow` adds:
 
 ```text
 Mount grants are issued to SHA256:0648007f…83b9, SHA256:6e0d7cbc…248b. Each job gets its own grant, valid for that job only.
@@ -184,26 +249,7 @@ FABRIC_HOME=$PWD/.a fabric open
 
 Chromium opens a loopback page with a command box. Each submission boots a fresh Wasm Linux guest in the tab and shows its output and receipt. Because alpha runs a provider with this `FABRIC_HOME`, the page also lists the providers and runs a command on the fleet or in a workspace through alpha, as `fabric run --preset fleet` and `fabric shell` do. The printed URL carries a per-session token in its fragment, and the page's API refuses a request without that token or from another origin. `--no-browser` prints the URL, `http://127.0.0.1:PORT/?guest#session=TOKEN`, and leaves the server running. [Browser demo](demos/browser/README.md)
 
-### The library
-
-`@fabric/client` loads the guest through Module Federation and runs commands from Node. `@fabric/cli` locates the Node remote in the installed package or built checkout.
-
-```js
-import { loadNodeRemote } from "@fabric/client/node";
-import { manifestUrl } from "@fabric/cli";
-
-const { run } = await loadNodeRemote(manifestUrl(), "machine");
-const result = await run("uname", ["-sm"], { cpus: 1, memoryMiB: 256 });
-console.log(result.exitCode, result.stdout.trim());   // 0 Linux aarch64
-```
-
-The package also exports `EnrolledProviderPool` for fleet jobs, `createWorkspaceClient()` for typed workspace process streams, and `openFilesystem()` for guest mounts. The enrolled workspace adapter resolves the owning provider and supplies its grant and pinned TLS transport. [Package notes](packages/client/README.md)
-
-### Your own Module Federation consumer
-
-A host with its own Module Federation runtime adds Fabric as a remote. [`demos/consumer/node.mjs`](demos/consumer/node.mjs) uses the standard runtime with `nodeRemotes()` and a manifest on disk or over HTTP. `npm run test:consumer` builds a consumer against a remote on another origin and runs it in Node and Chromium.
-
-To run code from another machine's release, add `fabricRemotes({ cache, pins })`. It runs a release only when the sha256 of its artifact manifest matches a pin you supply and every file matches that manifest. `node scripts/release-smoke.mjs` seals two Node remotes and runs `uname -sm` in a Linux guest through `fabric.run`. The consumer adopts the second release mid-run and calls a capability it had never seen. A pinned release runs with the full authority of the process. [What pinning checks and what it does not](packages/client/README.md#verified-releases)
+When you finish, press Ctrl-C in the terminal running `fabric open`, then in beta’s and alpha’s terminals. The share process exits when you run `fabric unshare`. The walkthrough keeps its membership files in `.a` and `.b` inside the example directory. For providers on different machines, follow the [network enrollment guide](demos/fabric/MEMBERSHIP.md).
 
 ### Trust
 
