@@ -5506,7 +5506,7 @@
  },
  "parentCheck": {
   "why": "Independent rerun by the coordinating agent on a second ARM host, to check the result and to separate the QEMU device from the kernel options.",
-  "host": "node-beta (aarch64, 20 cores, 64 KiB pages), load 2.0 to 2.8, no other QEMU",
+  "host": "node-beta (aarch64, 20 cores, 4 KiB pages), load 2.0 to 2.8, no other QEMU",
   "method": "Commit 33438df, so every run has the virtio-balloon device. Same guest as the reclaim block (2 vCPUs, 12288 MiB, fill 8 GiB of tmpfs, remove, wait 32 s, refill 4 GiB). Old image f6215b84 and new image def9f087, alternating old, new, old, new. Host VmRSS of the QEMU process in MiB, sampled at 5, 10, 20 and 30 s after the removal.",
   "runs": [
    {
@@ -5559,6 +5559,7 @@
    }
   ],
   "finding": "On arm64 the old image already contains the virtio_balloon driver and page reporting, because the architecture's defconfig enables them. With the device attached, the old and new images return the same memory. So on arm64 the QEMU device is what makes a guest return memory; the three kernel options only pin a driver the build already had, so a later defconfig cannot drop it silently. The reclaim block above compares old image without the device against new image with it, and should be read that way.",
-  "x86": "On vm-primary (load 35 to 45, a cloud VM running KVM nested) the new test passed in 77 s: a 4 GiB guest filled 2 GiB and the host got at least 1 GiB back. An 8 GiB fill there did not finish within 300 s under that load, so the coordinating agent did not repeat the 8 GiB x86 measurement. Whether the old x86-64 image had the driver was not checked; the old images were already removed."
+  "x86": "On vm-primary (load 35 to 45, a cloud VM running KVM nested) the new test passed in 77 s: a 4 GiB guest filled 2 GiB and the host got at least 1 GiB back. An 8 GiB fill there did not finish within 300 s under that load, so the coordinating agent did not repeat the 8 GiB x86 measurement. Whether the old x86-64 image had the driver was not checked; the old images were already removed.",
+  "hostCorrection": "An earlier version of this record said node-beta has 64 KiB pages. `getconf PAGESIZE` there prints 4096. Of the three ARM hosts only node-alpha runs a 64 KiB-page kernel, and it also has transparent huge pages set to never."
  }
 }
