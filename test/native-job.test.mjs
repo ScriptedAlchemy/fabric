@@ -331,3 +331,11 @@ vm("a disk written by one guest is read read-only by the next, each found by its
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+vm("the guest's loopback interface has ::1 and a process lists its children", async () => {
+  const result = await runNativeJob("sh", ["-c", "cat /proc/net/if_inet6; sleep 1 & cat /proc/$$/task/$$/children"]);
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+  const [address, children] = result.stdout.toString().split("\n");
+  assert.match(address, /^00000000000000000000000000000001 01 80 10 80 +lo$/);
+  assert.match(children, /^(\d+ )+$/);
+});
