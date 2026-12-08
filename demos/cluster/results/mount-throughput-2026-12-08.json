@@ -1,0 +1,453 @@
+{
+  "scope": "A single sequential 256 MiB file moved between separate Linux ARM64 hosts over the 200 Gb/s Acer GN100 to node-beta cable. The read workload includes the guest's SHA-256. Results do not measure durable storage throughput, concurrent mounts, peak cable throughput, or LAN performance. The local-directory and raw HTTPS controls have separate scope.",
+  "kernelSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+  "payloadBytes": 268435456,
+  "payloadSha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484",
+  "method": [
+    "Use Node v24.23.0 on both hosts and separate Fabric homes and ports. Enroll the Acer at 10.203.12.2:47652 to the exporting seed bound to 10.203.12.1:47651. Schedule one one-CPU 256 MiB Wasm guest at a time on the Acer. Scratch providers use a 22528 MiB admission floor. Existing user services and unrelated workloads stay running.",
+    "Mount the grant read-write at /work. Write dd if=/dev/zero of=/work/payload bs=128K count=2048 and verify size and SHA-256 on the GX10. Read sha256sum /work/payload in a fresh guest and check the same digest. Each comparison pair starts with the old payload removed. Receipt execMs excludes boot, teardown, scheduling and host checks. File I/O times include event-loop delay and measure page-cache I/O, with no durability flush.",
+    "Profile the original build first. Count requests and sum per-operation times for TCP/TLS/pin, codecs, authorization and exporter I/O. Stage timers may nest. The arithmetic split deducts each isolated span once from command time. The outside-RPC residual includes guest execution, the virtual filesystem, Node scheduling and garbage collection. The first profile did not yet count the Node 24 base64 fallback, so repeat both commands with those timers.",
+    "Alternate variants in the order shown. The first binary comparison ran before the shared JSON decoder was wired into the provider. The additional binary-only pair and all following runs used the committed decoder. Restart the scratch exporter and runner for each pair with the same homes. Count distinct sockets carrying filesystem requests at the exporter for the keep-alive and identity comparisons.",
+    "For size controls, use 1 MiB dd blocks or align writes with 9p by running dd if=/dev/zero bs=131048 count=2048 followed by dd if=/dev/zero bs=49152 count=1 into the same open mounted file. No-hash reads copy to /dev/null in 128 KiB or 64 KiB blocks. These measure guest command choices with the same disk and export, with no production write buffering or read-ahead.",
+    "The direct-directory control mounts an Acer directory in the same Wasm guest without HTTP. The Node direct control on the Acer omits the guest and uses the same pinned filesystem request sizes, hashing the read in Node. The raw HTTPS control uses the pinned transport with a minimal GX10 endpoint that drains each write body or returns preallocated bytes. Await each response and time 256 MiB using 24/131048-byte or aligned writes, or 65536-byte reads. The raw HTTPS results measure sequential message latency and data transfer without disk, filesystem checks, JSON or Wasm. They do not measure streaming TLS capacity."
+  ],
+  "variants": {
+    "A": "18c582b, JSON/base64 and one new pinned TLS connection per request",
+    "B": "a220d55, negotiated bytes and one new pinned TLS connection per request",
+    "C": "f00ef24, negotiated bytes and one pinned TLS connection per mount",
+    "D": "4b44596, also reuse the verified TLS 1.3 client identity at the exporter"
+  },
+  "targetMiBPerSecond": {"write": 106, "readWithGuestSha256": 71},
+  "baseline": {
+    "initial": [
+      {"operation": "write", "execMs": 20412, "elapsedMs": 20788.708, "digestVerified": true, "MiBPerSecond": 12.542, "socketCount": 4105, "tcpTlsAndPinMs": 6791.76},
+      {"operation": "read", "execMs": 30856, "elapsedMs": 31104.87, "digestVerified": true, "MiBPerSecond": 8.297, "socketCount": 4105, "tcpTlsAndPinMs": 6511.82},
+      {"operation": "mountedReadNoHash", "execMs": 25973, "elapsedMs": 26227.124, "MiBPerSecond": 9.856, "socketCount": 4105, "tcpTlsAndPinMs": 6475.73},
+      {"operation": "null", "execMs": 6, "elapsedMs": 214.417, "MiBPerSecond": 42666.667},
+      {"operation": "hash", "execMs": 8642, "elapsedMs": 8861.441, "digestVerified": true, "MiBPerSecond": 29.623}
+    ],
+    "withBase64FallbackTimers": [
+      {
+        "operation": "write",
+        "execMs": 20501,
+        "elapsedMs": 20810.301,
+        "digestVerified": true,
+        "MiBPerSecond": 12.487,
+        "splitMs": {
+          "tcpTlsAndPin": 6840.4,
+          "clientBase64OutsideRpc": 5867.25,
+          "clientJson": 280.86,
+          "providerBase64AndJson": 782.2,
+          "providerAuthorize": 636.9,
+          "providerFileIo": 799.98,
+          "outsideTimedRpcAndBase64": 1196.23,
+          "otherRpcTime": 4097.19
+        },
+        "socketCount": 4105,
+        "fileOperationCountsByPayloadBytes": {"24": 2048, "131048": 2048},
+        "requestJsonBytes": 358222631,
+        "responseJsonBytes": 62656
+      },
+      {
+        "operation": "read",
+        "execMs": 30354,
+        "elapsedMs": 30609.33,
+        "digestVerified": true,
+        "MiBPerSecond": 8.434,
+        "splitMs": {
+          "tcpTlsAndPin": 6410.77,
+          "clientBase64OutsideRpc": 11555.99,
+          "clientJson": 116.92,
+          "providerBase64AndJson": 285.18,
+          "providerAuthorize": 647.57,
+          "providerFileIo": 664.72,
+          "outsideTimedRpcAndBase64": 6459.89,
+          "otherRpcTime": 4212.96
+        },
+        "socketCount": 4105,
+        "fileOperationCountsByPayloadBytes": {"0": 1, "65536": 4096},
+        "requestJsonBytes": 314122,
+        "responseJsonBytes": 357979324
+      }
+    ]
+  },
+  "binaryComparisonInOrder": [
+    {"operation": "write", "execMs": 20705, "elapsedMs": 21022.578, "variant": "A", "digestVerified": true, "MiBPerSecond": 12.364},
+    {"operation": "read", "execMs": 31582, "elapsedMs": 31866.053, "variant": "A", "digestVerified": true, "MiBPerSecond": 8.106},
+    {"operation": "write", "execMs": 11858, "elapsedMs": 12172.51, "variant": "B", "digestVerified": true, "MiBPerSecond": 21.589},
+    {"operation": "read", "execMs": 17944, "elapsedMs": 18205.466, "variant": "B", "digestVerified": true, "MiBPerSecond": 14.267},
+    {"operation": "write", "execMs": 20630, "elapsedMs": 20940.054, "variant": "A", "digestVerified": true, "MiBPerSecond": 12.409},
+    {"operation": "read", "execMs": 30582, "elapsedMs": 30844.645, "variant": "A", "digestVerified": true, "MiBPerSecond": 8.371},
+    {"operation": "write", "execMs": 12409, "elapsedMs": 12747.339, "variant": "B", "digestVerified": true, "MiBPerSecond": 20.63},
+    {"operation": "read", "execMs": 17626, "elapsedMs": 17894.726, "variant": "B", "digestVerified": true, "MiBPerSecond": 14.524}
+  ],
+  "binaryDecoderConfirmation": [
+    {"operation": "write", "execMs": 13264, "elapsedMs": 13566.584, "variant": "B", "digestVerified": true, "MiBPerSecond": 19.3},
+    {"operation": "read", "execMs": 18262, "elapsedMs": 18524.232, "variant": "B", "digestVerified": true, "MiBPerSecond": 14.018}
+  ],
+  "keepaliveComparisonInOrder": [
+    {
+      "operation": "write",
+      "execMs": 12513,
+      "elapsedMs": 12836.475,
+      "variant": "B",
+      "digestVerified": true,
+      "MiBPerSecond": 20.459,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 4096, "bodyBytes": 268435824, "sockets": 4105, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    },
+    {
+      "operation": "read",
+      "execMs": 18853,
+      "elapsedMs": 19116.333,
+      "variant": "B",
+      "digestVerified": true,
+      "MiBPerSecond": 13.579,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 314122, "sockets": 4105, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    },
+    {
+      "operation": "write",
+      "execMs": 4981,
+      "elapsedMs": 5282.345,
+      "variant": "C",
+      "digestVerified": true,
+      "MiBPerSecond": 51.395,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 4096, "bodyBytes": 268435824, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    },
+    {
+      "operation": "read",
+      "execMs": 10229,
+      "elapsedMs": 10508.459,
+      "variant": "C",
+      "digestVerified": true,
+      "MiBPerSecond": 25.027,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 314122, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    },
+    {
+      "operation": "write",
+      "execMs": 13447,
+      "elapsedMs": 13792.505,
+      "variant": "B",
+      "digestVerified": true,
+      "MiBPerSecond": 19.038,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 4096, "bodyBytes": 268435824, "sockets": 4105, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    },
+    {
+      "operation": "read",
+      "execMs": 19327,
+      "elapsedMs": 19664.112,
+      "variant": "B",
+      "digestVerified": true,
+      "MiBPerSecond": 13.246,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 314122, "sockets": 4105, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    },
+    {
+      "operation": "write",
+      "execMs": 6244,
+      "elapsedMs": 6564.205,
+      "variant": "C",
+      "digestVerified": true,
+      "MiBPerSecond": 40.999,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 4096, "bodyBytes": 268435824, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    },
+    {
+      "operation": "read",
+      "execMs": 10982,
+      "elapsedMs": 11238.866,
+      "variant": "C",
+      "digestVerified": true,
+      "MiBPerSecond": 23.311,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 314122, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    }
+  ],
+  "identityComparisonInOrder": [
+    {
+      "operation": "write",
+      "execMs": 8011,
+      "elapsedMs": 8504.158,
+      "variant": "C",
+      "digestVerified": true,
+      "MiBPerSecond": 31.956,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 4096, "bodyBytes": 268435824, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    },
+    {
+      "operation": "read",
+      "execMs": 14852,
+      "elapsedMs": 15189.852,
+      "variant": "C",
+      "digestVerified": true,
+      "MiBPerSecond": 17.237,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 314122, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    },
+    {
+      "operation": "write",
+      "execMs": 5789,
+      "elapsedMs": 6291.275,
+      "variant": "D",
+      "digestVerified": true,
+      "MiBPerSecond": 44.222,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 4096, "bodyBytes": 268435824, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    },
+    {
+      "operation": "read",
+      "execMs": 12979,
+      "elapsedMs": 13329.453,
+      "variant": "D",
+      "digestVerified": true,
+      "MiBPerSecond": 19.724,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 314122, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    },
+    {
+      "operation": "write",
+      "execMs": 7811,
+      "elapsedMs": 8157.048,
+      "variant": "C",
+      "digestVerified": true,
+      "MiBPerSecond": 32.774,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 4096, "bodyBytes": 268435824, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    },
+    {
+      "operation": "read",
+      "execMs": 14412,
+      "elapsedMs": 14746.565,
+      "variant": "C",
+      "digestVerified": true,
+      "MiBPerSecond": 17.763,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 314122, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    },
+    {
+      "operation": "write",
+      "execMs": 6434,
+      "elapsedMs": 6972.563,
+      "variant": "D",
+      "digestVerified": true,
+      "MiBPerSecond": 39.789,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 4096, "bodyBytes": 268435824, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    },
+    {
+      "operation": "read",
+      "execMs": 10942,
+      "elapsedMs": 11287.834,
+      "variant": "D",
+      "digestVerified": true,
+      "MiBPerSecond": 23.396,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 314122, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+    }
+  ],
+  "postKeepaliveProfile": [
+    {
+      "operation": "write",
+      "execMs": 7593,
+      "elapsedMs": 8103.105,
+      "digestVerified": true,
+      "MiBPerSecond": 33.715,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 4096, "bodyBytes": 268435824, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]},
+      "clientTimingMs": {"requestHeaders": 5596.65, "responseBody": 246.11, "makeResponse": 94.7, "writeCopy": 27.11, "rpc.write": 6244.44},
+      "exporterTimingMs": {"authorizePeer": 835.0, "authorize": 987.19, "requestBufferCopy": 59.84, "parseJson": 45.0, "receiveAndParse": 522.57, "dispatch": 1251.08, "writeFile": 1194.34},
+      "fileOperationCountsByPayloadBytes": {"24": 2048, "131048": 2048}
+    },
+    {
+      "operation": "read",
+      "execMs": 12876,
+      "elapsedMs": 13209.689,
+      "digestVerified": true,
+      "MiBPerSecond": 19.882,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 314122, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]},
+      "clientTimingMs": {"requestHeaders": 5724.37, "responseBody": 493.45, "makeResponse": 124.37, "receiverArrayBuffer": 145.77, "rpc.read": 6739.64},
+      "exporterTimingMs": {"authorizePeer": 881.68, "authorize": 1021.96, "requestBufferCopy": 16.8, "parseJson": 68.93, "receiveAndParse": 272.42, "dispatch": 1000.53, "readFile": 937.72},
+      "fileOperationCountsByPayloadBytes": {"65536": 4097}
+    },
+    {
+      "operation": "mountedReadNoHash",
+      "execMs": 7538,
+      "elapsedMs": 7865.615,
+      "MiBPerSecond": 33.961,
+      "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 310030, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]},
+      "clientTimingMs": {"requestHeaders": 4946.25, "responseBody": 651.57, "makeResponse": 117.91, "receiverArrayBuffer": 155.24, "rpc.read": 6087.62},
+      "exporterTimingMs": {"authorizePeer": 848.8, "authorize": 962.71, "requestBufferCopy": 8.76, "parseJson": 62.03, "receiveAndParse": 217.21, "dispatch": 877.92, "readFile": 830.91},
+      "fileOperationCountsByPayloadBytes": {"24": 2048, "131048": 2049}
+    },
+    {
+      "operation": "alignedWrite",
+      "execMs": 4461,
+      "elapsedMs": 4810.921,
+      "digestVerified": true,
+      "MiBPerSecond": 57.386,
+      "exporterSocketCounters": {"requests": 2058, "writeRequests": 2049, "bodyBytes": 268435913, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]},
+      "clientTimingMs": {"requestHeaders": 3323.76, "responseBody": 113.13, "makeResponse": 42.17, "writeCopy": 24.16, "rpc.write": 3457.42},
+      "exporterTimingMs": {"authorizePeer": 384.63, "authorize": 461.14, "requestBufferCopy": 34.49, "parseJson": 24.44, "receiveAndParse": 357.99, "dispatch": 806.78, "writeFile": 628.11},
+      "fileOperationCountsByPayloadBytes": {"49152": 1, "131048": 2048}
+    },
+    {
+      "scenario": "nodeDirect.write",
+      "count": 4096,
+      "bytes": 268435456,
+      "execMs": 5121.055,
+      "MiBPerSecond": 49.99,
+      "exporterSocketCounters": {"requests": 4098, "writeRequests": 4096, "bodyBytes": 268435614, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]},
+      "exporterTimingMs": {"authorizePeer": 766.96, "authorize": 871.54, "requestBufferCopy": 35.08, "parseJson": 41.22, "receiveAndParse": 510.82, "dispatch": 951.35, "writeFile": 917.76},
+      "fileOperationCountsByPayloadBytes": {"24": 2048, "131048": 2048}
+    },
+    {
+      "scenario": "nodeDirect.read",
+      "count": 4096,
+      "bytes": 268435456,
+      "execMs": 5343.901,
+      "digestVerified": true,
+      "MiBPerSecond": 47.905,
+      "exporterSocketCounters": {"requests": 4098, "writeRequests": 0, "bodyBytes": 313850, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]},
+      "exporterTimingMs": {"authorizePeer": 717.46, "authorize": 832.83, "requestBufferCopy": 6.93, "parseJson": 59.52, "receiveAndParse": 186.06, "dispatch": 861.11, "readFile": 818.61},
+      "fileOperationCountsByPayloadBytes": {"65536": 4096}
+    }
+  ],
+  "controls": {
+    "acerDirectDirectory": [
+      {"scenario": "localHostMountWrite", "execMs": 833.299, "digestVerified": true, "MiBPerSecond": 307.213},
+      {"scenario": "localHostMountRead", "execMs": 4000.174, "digestVerified": true, "MiBPerSecond": 63.997},
+      {"scenario": "localHostMountReadNoHash", "execMs": 502.845, "MiBPerSecond": 509.103},
+      {"scenario": "localGuestHash", "execMs": 8599.841, "digestVerified": true, "MiBPerSecond": 29.768},
+      {"scenario": "localGuestNullWrite", "execMs": 6.14, "MiBPerSecond": 41693.811},
+      {"scenario": "localHostMountWrite", "execMs": 1379.827, "digestVerified": true, "MiBPerSecond": 185.531},
+      {"scenario": "localHostMountRead", "execMs": 4398.02, "digestVerified": true, "MiBPerSecond": 58.208},
+      {"scenario": "localHostMountReadNoHash", "execMs": 991.879, "MiBPerSecond": 258.096},
+      {"scenario": "localHostMountRead64K", "execMs": 1048.888, "MiBPerSecond": 244.068},
+      {"scenario": "localGuestHash", "execMs": 8806.643, "digestVerified": true, "MiBPerSecond": 29.069},
+      {"scenario": "localGuestNullWrite", "execMs": 7.943, "MiBPerSecond": 32229.636},
+      {"scenario": "localHostMountWrite", "execMs": 1406.994, "digestVerified": true, "MiBPerSecond": 181.948},
+      {"scenario": "localHostMountRead", "execMs": 4269.2, "digestVerified": true, "MiBPerSecond": 59.964},
+      {"scenario": "localHostMountReadNoHash", "execMs": 942.03, "MiBPerSecond": 271.754},
+      {"scenario": "localHostMountRead64K", "execMs": 822.531, "MiBPerSecond": 311.234},
+      {"scenario": "localGuestHash", "execMs": 8582.593, "digestVerified": true, "MiBPerSecond": 29.828},
+      {"scenario": "localGuestNullWrite", "execMs": 9.809, "MiBPerSecond": 26098.481}
+    ],
+    "guestRequestSizingWithKeepalive": [
+      {
+        "operation": "mountedReadNoHash",
+        "execMs": 6323,
+        "elapsedMs": 6602.849,
+        "MiBPerSecond": 40.487,
+        "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 310030, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+      },
+      {
+        "operation": "largeWrite",
+        "execMs": 4697,
+        "elapsedMs": 5014.557,
+        "digestVerified": true,
+        "MiBPerSecond": 54.503,
+        "exporterSocketCounters": {"requests": 2313, "writeRequests": 2304, "bodyBytes": 268435913, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+      },
+      {
+        "operation": "read",
+        "execMs": 12105,
+        "elapsedMs": 12438.551,
+        "digestVerified": true,
+        "MiBPerSecond": 21.148,
+        "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 314122, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+      },
+      {
+        "operation": "alignedWrite",
+        "execMs": 3481,
+        "elapsedMs": 3733.955,
+        "digestVerified": true,
+        "MiBPerSecond": 73.542,
+        "exporterSocketCounters": {"requests": 2058, "writeRequests": 2049, "bodyBytes": 268435913, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+      },
+      {
+        "operation": "read",
+        "execMs": 12731,
+        "elapsedMs": 13003.163,
+        "digestVerified": true,
+        "MiBPerSecond": 20.108,
+        "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 314122, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+      }
+    ],
+    "finalGuestRequestSizing": [
+      {
+        "operation": "alignedWrite",
+        "execMs": 3997,
+        "elapsedMs": 4330.905,
+        "digestVerified": true,
+        "MiBPerSecond": 64.048,
+        "exporterSocketCounters": {"requests": 2058, "writeRequests": 2049, "bodyBytes": 268435913, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+      },
+      {
+        "operation": "read",
+        "execMs": 12095,
+        "elapsedMs": 12418.275,
+        "digestVerified": true,
+        "MiBPerSecond": 21.166,
+        "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 314122, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+      },
+      {
+        "operation": "mountedReadNoHash",
+        "execMs": 5888,
+        "elapsedMs": 11468.326,
+        "MiBPerSecond": 43.478,
+        "exporterSocketCounters": {"requests": 3993, "writeRequests": 0, "bodyBytes": 301779, "sockets": 2, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+      }
+    ],
+    "finalMatched64KiBReads": [
+      {
+        "operation": "mountedRead64K",
+        "execMs": 5580,
+        "elapsedMs": 5912.827,
+        "MiBPerSecond": 45.878,
+        "exporterSocketCounters": {"requests": 4299, "writeRequests": 0, "bodyBytes": 328264, "sockets": 2, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+      },
+      {
+        "operation": "read",
+        "execMs": 11781,
+        "elapsedMs": 17105.743,
+        "digestVerified": true,
+        "MiBPerSecond": 21.73,
+        "exporterSocketCounters": {"requests": 4023, "writeRequests": 0, "bodyBytes": 308231, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+      },
+      {
+        "operation": "mountedRead64K",
+        "execMs": 6410,
+        "elapsedMs": 6739.457,
+        "MiBPerSecond": 39.938,
+        "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 314122, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+      },
+      {
+        "operation": "read",
+        "execMs": 11582,
+        "elapsedMs": 11913.68,
+        "digestVerified": true,
+        "MiBPerSecond": 22.103,
+        "exporterSocketCounters": {"requests": 4105, "writeRequests": 0, "bodyBytes": 314122, "sockets": 1, "routes": ["10.203.12.2 -> 10.203.12.1"]}
+      }
+    ],
+    "rawHttpsOverCable": [
+      {"scenario": "httpsRoundtrip.write", "count": 4096, "execMs": 2420.668, "MiBPerSecond": 105.756},
+      {"scenario": "httpsRoundtrip.read", "count": 4096, "execMs": 2133.661, "digestVerified": true, "MiBPerSecond": 119.982},
+      {"scenario": "httpsRoundtrip.write", "option": "aligned", "count": 2049, "execMs": 1749.513, "MiBPerSecond": 146.326},
+      {"scenario": "httpsRoundtrip.read", "count": 4096, "execMs": 1886.194, "digestVerified": true, "MiBPerSecond": 135.723}
+    ],
+    "rawHttpsWithExplicitTcpNoDelay": [
+      {"scenario": "httpsRoundtrip.write", "count": 4096, "execMs": 1559.527, "variant": "0", "MiBPerSecond": 164.152},
+      {"scenario": "httpsRoundtrip.read", "count": 4096, "execMs": 1850.907, "digestVerified": true, "variant": "0", "MiBPerSecond": 138.311},
+      {"scenario": "httpsRoundtrip.write", "count": 4096, "execMs": 2297.84, "variant": "1", "MiBPerSecond": 111.409},
+      {"scenario": "httpsRoundtrip.read", "count": 4096, "execMs": 2297.53, "digestVerified": true, "variant": "1", "MiBPerSecond": 111.424},
+      {"scenario": "httpsRoundtrip.write", "count": 4096, "execMs": 2734.616, "variant": "0", "MiBPerSecond": 93.615},
+      {"scenario": "httpsRoundtrip.read", "count": 4096, "execMs": 3221.977, "digestVerified": true, "variant": "0", "MiBPerSecond": 79.454},
+      {"scenario": "httpsRoundtrip.write", "count": 4096, "execMs": 2161.159, "variant": "1", "MiBPerSecond": 118.455},
+      {"scenario": "httpsRoundtrip.read", "count": 4096, "execMs": 2340.845, "digestVerified": true, "variant": "1", "MiBPerSecond": 109.362}
+    ],
+    "cablePing": {"samples": 10, "lossPercent": 0, "minMs": 0.076, "meanMs": 0.124, "maxMs": 0.236}
+  },
+  "finalMedianMiBPerSecond": {"write": 42.005, "read": 21.56},
+  "findings": [
+    "Binary negotiation removed the largest aggregate measured cost across both directions. The full baseline spent 5.87 seconds encoding the write and 11.56 seconds decoding the read in Node 24's base64 fallback. Node still transfers raw bytes without Wasm SIMD assumptions or changes to the kernel.",
+    "The persistent transport cut 4105 new handshakes to one verified connection per 256 MiB command. It also exposed repeated server peer identity work. A further profile measured 0.83 seconds of certificate extraction on the standard write and 0.88 seconds on the standard read. Reusing the TLS 1.3 identity reduced both alternating comparisons while keeping grant and membership checks per request.",
+    "The standard commands did not meet either target. The direct-directory read with the same Wasm guest, sha256sum and digest took 4.00 to 4.40 seconds (58.2 to 64.0 MiB/s), with no Fabric client or network. The same direct directory without hashing, using 64 KiB blocks, took about 1 second in the matched controls. The guest SHA-256 and local virtual filesystem alone already exceeded the 3.606-second read budget.",
+    "The standard write split each 128 KiB guest write into 131048 and 24 byte 9p operations. Matching the 9p payload reduced 4096 write RPCs to 2049 and improved unprofiled 256 MiB writes to 3.48 seconds before the peer cache and 4.00 seconds in a later, slower period after it. This is a workload control, and does not establish that 106 MiB/s is impossible for every write workload. The standard write still spends time in serial HTTP requests and exporter page-cache I/O.",
+    "Explicit TCP_NODELAY gave mixed paired outcomes in the raw round-trip control, so there was no production change for it.",
+    "A minimal serial HTTPS benchmark with the same request sizes measured 1.89 to 2.13 seconds for reads in the first control. The raw round-trip measurements vary with host load and packet shape. Prior streaming TLS reached 16.82 to 18.97 Gb/s on this cable. Neither the mounted workload nor the isolated serial requests demonstrate a bulk TCP or TLS bandwidth ceiling."
+  ],
+  "minSampledMemAvailableKiB": 77259204,
+  "cleanup": "Both scratch checkouts and their provider processes were removed. The benchmark ports 47651, 47652 and 47653 no longer listened. Both original fabric.service instances were active after cleanup.",
+  "setupAttempts": [
+    "The first driver invocation omitted the isolation field and stopped before any guest was submitted.",
+    "One final 128 KiB no-hash control overlapped in the queue with the first matched 64 KiB control. Their exporter counters are contaminated across those two runs. Use the later sequential controls for exact counts."
+  ]
+}
