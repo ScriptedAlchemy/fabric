@@ -8,18 +8,32 @@ import type { IdentityKey } from "@fabric/contract/membership-tls";
 import { untilAbort } from "@fabric/client/abort";
 import { bufferedFilesystemResponse } from "@fabric/client/filesystem-client";
 import type { FilesystemFetch } from "@fabric/client/filesystem-client";
-import { selectRootRdmaLinks } from "@fabric/guest/rdma";
+import type { LinkInterface } from "@fabric/contract/transports";
+import { invalidateTransportSelection, selectTransports } from "@fabric/contract/transports";
+import type { RootRdmaLink } from "@fabric/contract";
+import { probeTransports } from "@fabric/guest/rdma";
 import type { rootRdmaHelper } from "@fabric/guest/rdma";
 import { startRdmaChannel } from "@fabric/guest/rdma-channel";
 
 type Helper = NonNullable<Awaited<ReturnType<typeof rootRdmaHelper>>>;
 
 export async function openMountChannel(target: ProviderAddress, key: IdentityKey, grant: MountGrant, helper: Helper,
-  floorMiB: number, lifetime: AbortSignal) {
+  floorMiB: number, lifetime: AbortSignal, local: readonly LinkInterface[] = helper.interfaces) {
   if (target.id === certificateIdentity(key.cert)) return;
-  const candidates = [...(target.links ?? []).map(link => new URL(link.url).hostname), new URL(target.url).hostname];
-  const [link] = selectRootRdmaLinks(helper.interfaces, candidates);
-  if (!link) return;
+  const { candidates: routes } = await selectTransports(local, target, { kind: "rocev2", probe: probeTransports(helper, floorMiB) });
+  for (const route of routes) {
+    lifetime.throwIfAborted();
+    if (route.kind !== "rocev2") continue;
+    const failed = () => invalidateTransportSelection(local, target, "rocev2");
+    const channel = await connectMountChannel(target, key, grant, helper, floorMiB, lifetime,
+      { sender: route.local, receiver: route.remote }, failed, local);
+    if (channel) return channel;
+    failed();
+  }
+}
+
+async function connectMountChannel(target: ProviderAddress, key: IdentityKey, grant: MountGrant, helper: Helper,
+  floorMiB: number, lifetime: AbortSignal, link: RootRdmaLink, failed: () => void, localLinks: readonly LinkInterface[]) {
   const control = new AbortController();
   const setup = setTimeout(() => control.abort(), 5_000);
   setup.unref();
@@ -29,7 +43,7 @@ export async function openMountChannel(target: ProviderAddress, key: IdentityKey
   try {
     const url = new URL("v1/rdma", grant.url);
     const reply = await pinnedRequest(target, url.pathname, {
-      signal, method: "POST", headers: { authorization: `Bearer ${grant.token}`, "content-type": "application/json" },
+      signal, localLinks, method: "POST", headers: { authorization: `Bearer ${grant.token}`, "content-type": "application/json" },
       body: JSON.stringify(link),
     }, key);
     if (reply.statusCode !== 200) return;
@@ -42,7 +56,7 @@ export async function openMountChannel(target: ProviderAddress, key: IdentityKey
     opened = true;
     void lines.next().catch(() => {}).finally(() => control.abort());
     void channel.completion.then(() => control.abort());
-    const mounted = mountChannel(channel);
+    const mounted = mountChannel(channel, failed);
     return { ...mounted, link, async close() { control.abort(); mounted.close(); await channel?.completion; } };
   } catch {
     lifetime.throwIfAborted();
@@ -55,7 +69,7 @@ export async function openMountChannel(target: ProviderAddress, key: IdentityKey
   }
 }
 
-export function mountChannel(channel: Pick<ReturnType<typeof startRdmaChannel>, "send" | "receive" | "close" | "closed">) {
+export function mountChannel(channel: Pick<ReturnType<typeof startRdmaChannel>, "send" | "receive" | "close" | "closed">, failed?: () => void) {
   let tail: Promise<unknown> = Promise.resolve();
   let failure: unknown;
   return {
@@ -89,6 +103,7 @@ export function mountChannel(channel: Pick<ReturnType<typeof startRdmaChannel>, 
             });
           } catch (error) {
             failure = error;
+            if (!signal.aborted) failed?.();
             channel.close();
             throw error;
           } finally {

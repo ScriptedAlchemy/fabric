@@ -7,11 +7,10 @@ import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { connect } from "node:tls";
 import type { TLSSocket } from "node:tls";
-import { sharedProviderLinks } from "./membership-links.ts";
+import { hostLinks, invalidateTransportSelection, selectTransports } from "./transports.ts";
+import type { LinkInterface } from "./transports.ts";
 import { membershipOrigin, membershipProviderId } from "./membership.ts";
 import type { ProviderAddress } from "./membership.ts";
-
-export { interfaceSpeedMbps } from "./membership-links.ts";
 
 export interface IdentityKey { readonly key: string; readonly cert: string }
 
@@ -35,15 +34,21 @@ export class MembershipHttpError extends Error {
   }
 }
 
-type RequestBody = string | Uint8Array | (() => Readable);
-type RequestInput = Pick<RequestOptions, "method" | "headers" | "signal"> & { body?: RequestBody; idleMs?: number };
+export class PinnedRequestDispatched extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
 
-async function pinnedSocket(origin: string, id: ProviderAddress["id"], signal: AbortSignal, key?: IdentityKey) {
+type RequestBody = string | Uint8Array | (() => Readable);
+type RequestInput = Pick<RequestOptions, "method" | "headers" | "signal"> & { body?: RequestBody; idleMs?: number; localLinks?: readonly LinkInterface[] | undefined };
+
+async function pinnedSocket(origin: string, id: ProviderAddress["id"], signal: AbortSignal, key?: IdentityKey, localAddress?: string) {
   signal.throwIfAborted();
   const url = new URL(membershipOrigin(origin));
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const port = Number(url.port || 443);
-  const socket = connect({ ...key, host, port, ...(isIP(host) === 0 && { servername: host }),
+  const socket = connect({ ...key, host, port, ...(localAddress && { localAddress }), ...(isIP(host) === 0 && { servername: host }),
     minVersion: "TLSv1.3", rejectUnauthorized: false });
   try {
     await once(socket, "secureConnect", { signal });
@@ -55,30 +60,29 @@ async function pinnedSocket(origin: string, id: ProviderAddress["id"], signal: A
   }
 }
 
-const routeCache = new WeakMap<ProviderAddress, { urls: readonly string[]; retryAt: Map<string, number> }>();
-
-async function connectProvider(target: ProviderAddress, signal: AbortSignal, key?: IdentityKey) {
-  if (target.links?.length) {
-    let routes = routeCache.get(target);
-    if (!routes) {
-      routes = { urls: sharedProviderLinks(target), retryAt: new Map() };
-      routeCache.set(target, routes);
-    }
-    for (const url of routes.urls) {
-      if ((routes.retryAt.get(url) ?? 0) > performance.now()) continue;
-      try { return await pinnedSocket(url, target.id, AbortSignal.any([signal, AbortSignal.timeout(200)]), key); }
-      catch {
-        signal.throwIfAborted();
-        routes.retryAt.set(url, performance.now() + 2_000);
-      }
+async function connectProvider(target: ProviderAddress, signal: AbortSignal, key?: IdentityKey, localLinks?: readonly LinkInterface[]) {
+  signal.throwIfAborted();
+  const local = localLinks ?? (target.links?.length ? hostLinks() : []);
+  const { candidates: routes } = await selectTransports(local, target, { kind: "tcp" });
+  let failure: unknown;
+  for (const [index, route] of routes.entries()) {
+    if (route.kind !== "tcp") continue;
+    const timeout = AbortSignal.timeout(route.main && index === routes.length - 1 ? 4_000 : 200);
+    try {
+      const connection = await pinnedSocket(route.url, target.id, AbortSignal.any([signal, timeout]), key, route.local);
+      return { ...connection, failed: () => invalidateTransportSelection(local, target, "tcp") };
+    } catch (error) {
+      invalidateTransportSelection(local, target, "tcp");
+      signal.throwIfAborted();
+      failure = error;
     }
   }
-  return pinnedSocket(target.url, target.id, AbortSignal.any([signal, AbortSignal.timeout(4_000)]), key);
+  throw failure;
 }
 
-export async function pinnedRequest(target: ProviderAddress, path: string, { idleMs, ...options }: RequestInput = {}, key?: IdentityKey) {
+export async function pinnedRequest(target: ProviderAddress, path: string, { idleMs, localLinks, ...options }: RequestInput = {}, key?: IdentityKey) {
   const signal = options.signal ?? AbortSignal.timeout(4_000);
-  const { socket, host, port } = await connectProvider(target, signal, key);
+  const { socket, host, port, failed } = await connectProvider(target, signal, key, localLinks);
   const abort = () => socket.destroy();
   signal.addEventListener("abort", abort, { once: true });
   socket.once("close", () => signal.removeEventListener("abort", abort));
@@ -88,16 +92,20 @@ export async function pinnedRequest(target: ProviderAddress, path: string, { idl
     // Supply only the verified socket. The HTTP agent can never reconnect or follow redirects.
     const agent = new Agent();
     agent.createConnection = () => socket;
-    return await httpRequest({ ...options, signal, host, port, path, agent });
+    const response = await httpRequest({ ...options, signal, host, port, path, agent });
+    response.once("aborted", () => { if (!signal.aborted) failed(); });
+    return response;
   } catch (error) {
     socket.destroy();
-    throw error;
+    if (signal.aborted) throw error;
+    failed();
+    throw new PinnedRequestDispatched(error);
   }
 }
 
 /** An HTTP keep-alive connection that can only use its original, verified TLS socket. */
-export async function openPinnedConnection(target: ProviderAddress, signal: AbortSignal, key: IdentityKey) {
-  const { socket, host, port } = await connectProvider(target, signal, key);
+export async function openPinnedConnection(target: ProviderAddress, signal: AbortSignal, key: IdentityKey, localLinks?: readonly LinkInterface[]) {
+  const { socket, host, port, failed } = await connectProvider(target, signal, key, localLinks);
   const agent = new Agent({ keepAlive: true, maxSockets: 1, timeout: 45_000 });
   let attached = false;
   agent.createConnection = (_options, callback) => {
@@ -113,9 +121,17 @@ export async function openPinnedConnection(target: ProviderAddress, signal: Abor
       return { local: socket.localAddress, peer: socket.remoteAddress };
     },
     get closed() { return socket.destroyed || socket.readableEnded || socket.writableEnded; },
-    request(path: string, options: Omit<RequestInput, "idleMs">) {
+    async request(path: string, options: Omit<RequestInput, "idleMs" | "localLinks">) {
       options.signal?.throwIfAborted();
-      return httpRequest({ ...options, host, port, path, agent });
+      try {
+        const response = await httpRequest({ ...options, host, port, path, agent });
+        response.once("aborted", () => { if (!options.signal?.aborted) failed(); });
+        return response;
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        failed();
+        throw new PinnedRequestDispatched(error);
+      }
     },
     close() {
       agent.destroy();

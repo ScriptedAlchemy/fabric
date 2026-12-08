@@ -54,7 +54,7 @@ enum {
     message_bytes = 1 << 20, chunk_bytes = 8 << 20,
     frame_bytes = (1 << 20) + 4096, frame_slot = frame_bytes + 4096,
     depth = 32, setup_ms = 15000, io_ms = 15000,
-    unavailable = 75
+    probe_wait_ms = 60, unavailable = 75
 };
 
 struct link {
@@ -63,8 +63,9 @@ struct link {
 };
 
 struct session {
-    bool receiver, framed, shared_frames;
+    bool receiver, framed, shared_frames, probe;
     size_t bytes;
+    uint64_t probe_ns;
     unsigned links, lanes, raw_bytes, raw_reads;
     uint8_t *mapping;
     uint8_t secret[digest_bytes], archive[digest_bytes], data_key[digest_bytes];
@@ -134,7 +135,7 @@ static bool authenticate(struct session *s, unsigned index, struct credential *v
 }
 
 /* Bind only to IPv4 RoCE v2 GIDs on ports that an unprivileged process can open. */
-static int show_links(void)
+static int show_devices(void)
 {
     int count;
     struct ibv_device **devices = ibv_get_device_list(&count);
@@ -156,7 +157,7 @@ static int show_links(void)
                     if (!IN6_IS_ADDR_V4MAPPED(&address)) continue;
                     char ipv4[INET_ADDRSTRLEN];
                     if (inet_ntop(AF_INET, &address.s6_addr[12], ipv4, sizeof(ipv4))) {
-                        puts(ipv4);
+                        printf("%s %s\n", ipv4, ibv_get_device_name(devices[index]));
                         found = true;
                     }
                 }
@@ -209,7 +210,7 @@ static bool wait_cm(struct rdma_event_channel *events, struct session *s, struct
 static bool expect_cm(struct lane *lane, enum rdma_cm_event_type expected)
 {
     struct rdma_cm_event *event;
-    if (!wait_cm(lane->events, lane->session, &event, deadline(setup_ms))) return false;
+    if (!wait_cm(lane->events, lane->session, &event, deadline(lane->session->probe ? probe_wait_ms : setup_ms))) return false;
     bool matched = event->event == expected && event->status == 0;
     rdma_ack_cm_event(event);
     return matched;
@@ -273,7 +274,7 @@ static bool post_send(struct lane *lane, void *address, uint32_t length, uint32_
 
 static int completions(struct lane *lane, struct ibv_wc *wc, unsigned count)
 {
-    uint64_t until = deadline(io_ms);
+    uint64_t until = deadline(lane->session->probe ? probe_wait_ms : io_ms);
     while (!atomic_load(&lane->session->failed)) {
         int n = ibv_poll_cq(lane->cq, count, wc);
         if (n != 0) return n;
@@ -537,6 +538,29 @@ static bool listen_links(struct session *s, struct rdma_event_channel *events)
     return true;
 }
 
+static struct rdma_cm_id *admit_lane(struct session *s, struct lane *lanes, struct rdma_cm_event *event, unsigned *index)
+{
+    if (event->event != RDMA_CM_EVENT_CONNECT_REQUEST) {
+        rdma_ack_cm_event(event);
+        return NULL;
+    }
+    struct credential auth = { .lane = max_lanes }, expected;
+    struct rdma_cm_id *id = event->id;
+    const struct sockaddr *peer = rdma_get_peer_addr(id);
+    const struct link *link = event->listen_id->context;
+    if (event->param.conn.private_data_len >= sizeof(auth)) memcpy(&auth, event->param.conn.private_data, sizeof(auth));
+    rdma_ack_cm_event(event);
+    if (auth.lane >= s->lanes || lanes[auth.lane].id || link != &s->link[auth.lane % s->links] ||
+        !peer || peer->sa_family != AF_INET || (!s->probe && ((const struct sockaddr_in *)peer)->sin_addr.s_addr != link->peer.sin_addr.s_addr) ||
+        !authenticate(s, auth.lane, &expected) || CRYPTO_memcmp(&auth, &expected, sizeof(auth))) {
+        rdma_reject(id, NULL, 0);
+        rdma_destroy_id(id);
+        return NULL;
+    }
+    *index = auth.lane;
+    return id;
+}
+
 static void accept_lanes(struct session *s, struct lane *lanes, struct rdma_event_channel *events,
     void *(*serve_lane)(void *))
 {
@@ -547,25 +571,10 @@ static void accept_lanes(struct session *s, struct lane *lanes, struct rdma_even
             fail(s, "timed out waiting for authenticated queue pairs");
             return;
         }
-        if (event->event != RDMA_CM_EVENT_CONNECT_REQUEST) {
-            rdma_ack_cm_event(event);
-            continue;
-        }
-        struct credential auth = { .lane = max_lanes }, expected;
-        struct rdma_cm_id *id = event->id;
-        const struct sockaddr *peer = rdma_get_peer_addr(id);
-        const struct link *link = event->listen_id->context;
-        /* CMA may pad private data to its fixed size. */
-        if (event->param.conn.private_data_len >= sizeof(auth)) memcpy(&auth, event->param.conn.private_data, sizeof(auth));
-        rdma_ack_cm_event(event);
-        if (auth.lane >= s->lanes || lanes[auth.lane].id || link != &s->link[auth.lane % s->links] ||
-            !peer || peer->sa_family != AF_INET || ((const struct sockaddr_in *)peer)->sin_addr.s_addr != link->peer.sin_addr.s_addr ||
-            !authenticate(s, auth.lane, &expected) || CRYPTO_memcmp(&auth, &expected, sizeof(auth))) {
-            rdma_reject(id, NULL, 0);
-            rdma_destroy_id(id);
-            continue;
-        }
-        struct lane *lane = &lanes[auth.lane];
+        unsigned index;
+        struct rdma_cm_id *id = admit_lane(s, lanes, event, &index);
+        if (!id) continue;
+        struct lane *lane = &lanes[index];
         lane->id = id;
         lane->events = rdma_create_event_channel();
         if (!lane->events || rdma_migrate_id(id, lane->events) || pthread_create(&lane->thread, NULL, serve_lane, lane)) {
@@ -775,7 +784,8 @@ static int run_channel(struct session *s, struct lane *lanes, void *(*request)(v
     OPENSSL_cleanse(s->secret, sizeof(s->secret));
     OPENSSL_cleanse(s->data_key, sizeof(s->data_key));
     if (atomic_load(&s->failed)) return atomic_load(&s->progress) ? 1 : unavailable;
-    if (!s->framed) printf("OK %llu\n", (unsigned long long)(s->receiver ? 0 : end - atomic_load(&s->start)));
+    if (s->probe) printf("OK %llu\n", (unsigned long long)s->probe_ns);
+    else if (!s->framed) printf("OK %llu\n", (unsigned long long)(s->receiver ? 0 : end - atomic_load(&s->start)));
     return 0;
 }
 
@@ -838,6 +848,7 @@ static void *request_raw_pages(void *opaque)
     uint8_t *request = lane->base + s->raw_bytes;
     *request = 1;
     for (unsigned i = 0; i < s->raw_reads && !atomic_load(&s->failed); i++) {
+        const uint64_t started = s->probe ? now() : 0;
         if (!post_send(lane, request, 1, lane->data->lkey, 0, true) ||
             !raw_completion(lane, s->raw_bytes, false) || lane->base[0] != 0x53 ||
             lane->base[s->raw_bytes - 1] != 0x53 ||
@@ -845,7 +856,9 @@ static void *request_raw_pages(void *opaque)
             fail(s, "raw RoCEv2 page request failed");
             break;
         }
+        if (s->probe) s->probe_ns += now() - started;
     }
+    if (s->probe) s->probe_ns /= s->raw_reads;
     return NULL;
 }
 
@@ -872,6 +885,48 @@ static int raw_pages(int argc, char **argv)
         .session = &s, .index = i, .base = s.mapping + slot * i, .bytes = slot
     };
     return run_channel(&s, requests, request_raw_pages, serve_raw_pages);
+}
+
+static int probe(int argc, char **argv)
+{
+    const uint8_t context[] = "fabric RoCEv2 round trip";
+    const bool listener = !strcmp(argv[1], "probe-listen");
+    struct session s = { .receiver = listener, .probe = true, .links = 1, .lanes = 1, .raw_bytes = 1, .raw_reads = 4, .bytes = 4096 };
+    if (argc != (listener ? 4 : 6) ||
+        !read_link(&s.link[0], argv[2], listener ? "0.0.0.0" : argv[3], listener ? "0" : argv[4], listener) ||
+        !read_secret(&s, context, sizeof(context) - 1)) return 2;
+    const char *floor_text = argv[listener ? 3 : 5];
+    unsigned long long floor = decimal(floor_text);
+    if ((!floor && strcmp(floor_text, "0")) || floor > UINT32_MAX || !memory_available(s.bytes, floor)) return unavailable;
+    s.mapping = mmap(NULL, s.bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (s.mapping == MAP_FAILED) return unavailable;
+    struct lane lane = { .session = &s, .base = s.mapping, .bytes = s.bytes };
+    if (!listener) return run_channel(&s, &lane, request_raw_pages, serve_raw_pages);
+    struct rdma_event_channel *events = rdma_create_event_channel();
+    if (events && listen_links(&s, events)) {
+        struct rdma_cm_event *event;
+        while (!rdma_get_cm_event(events, &event)) {
+            unsigned index;
+            struct rdma_cm_id *id = admit_lane(&s, &lane, event, &index);
+            if (!id) continue;
+            if (!memory_available(s.bytes, floor)) {
+                rdma_reject(id, NULL, 0);
+                rdma_destroy_id(id);
+                continue;
+            }
+            lane.id = id;
+            lane.events = rdma_create_event_channel();
+            if (lane.events && !rdma_migrate_id(id, lane.events)) serve_raw_pages(&lane);
+            else rdma_reject(id, NULL, 0);
+            destroy_lane(&lane);
+            lane = (struct lane) { .session = &s, .base = s.mapping, .bytes = s.bytes };
+            atomic_store(&s.failed, false);
+        }
+    }
+    destroy_listener(&s, events);
+    OPENSSL_cleanse(s.secret, sizeof(s.secret));
+    munmap(s.mapping, s.bytes);
+    return unavailable;
 }
 
 static int frame_channel(int argc, char **argv)
@@ -901,9 +956,10 @@ static int frame_channel(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
-    if (argc == 2 && !strcmp(argv[1], "links")) return show_links();
+    if (argc == 2 && !strcmp(argv[1], "devices")) return show_devices();
     pid_t parent = getppid();
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent || parent == 1) return 1;
+    if (argc >= 2 && (!strcmp(argv[1], "probe-listen") || !strcmp(argv[1], "probe-connect"))) return probe(argc, argv);
     if (argc >= 2 && (!strcmp(argv[1], "listen") || !strcmp(argv[1], "connect"))) return frame_channel(argc, argv);
     if (argc >= 2 && (!strcmp(argv[1], "raw-listen") || !strcmp(argv[1], "raw-connect"))) return raw_pages(argc, argv);
     struct session s = { 0 };

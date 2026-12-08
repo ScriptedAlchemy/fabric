@@ -28,6 +28,10 @@
     "./filesystem-rdma": {
       "types": "./dist/src/filesystem-rdma.d.ts",
       "import": "./src/filesystem-rdma.ts"
+    },
+    "./transports": {
+      "types": "./dist/src/transports.d.ts",
+      "import": "./src/transports.ts"
     }
   },
   "files": ["dist/src", "src"],

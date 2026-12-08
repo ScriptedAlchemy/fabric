@@ -5,7 +5,18 @@ import type { ProviderId } from "./types.ts";
 
 export const jobScopes = ["guest-jobs", "workspace-commands"] as const;
 export type JobScope = typeof jobScopes[number];
-export interface ProviderLink { readonly url: string; readonly mbps: number }
+export interface RoceProbe {
+  readonly port: number;
+  readonly token: string;
+}
+
+export interface ProviderLink {
+  readonly url: string;
+  readonly prefix: number;
+  readonly mbps: number | null;
+  readonly roce?: string;
+  readonly roceProbe?: RoceProbe;
+}
 export interface ProviderLocation { readonly url: string; readonly links?: readonly ProviderLink[] }
 export interface ProviderAddress extends ProviderLocation { readonly id: ProviderId }
 export interface Member extends ProviderAddress { readonly name: string; readonly scopes: readonly JobScope[] }
@@ -103,15 +114,28 @@ function providerLinks(value: unknown, origin: string) {
   if (!Array.isArray(value) || value.length > maxProviderLinks) return invalid("links");
   const { port } = new URL(origin);
   const links = list(value, item => {
-    const { url, mbps } = object(item, "url", "mbps");
+    const { url, mbps, prefix, roce, roceProbe } = shape(item, ["url", "mbps", "prefix"], ["roce", "roceProbe"]);
     const link = membershipOrigin(url, "links.url");
     const endpoint = new URL(link);
     if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(endpoint.hostname) || endpoint.port !== port) {
       return invalid("links.url");
     }
-    return { url: link, mbps: integer(mbps, "links.mbps", 1) };
+    const mask = integer(prefix, "links.prefix", 1);
+    if (mask > 32) return invalid("links.prefix");
+    const device = roce === undefined ? undefined : bytes(roce, /^[A-Za-z0-9_.-]{1,63}$/, "links.roce");
+    if (device && /^(0|127|22[4-9]|2[3-5][0-9])\./.test(endpoint.hostname)) return invalid("links.roce");
+    let probe: RoceProbe | undefined;
+    if (roceProbe !== undefined) {
+      if (!device) return invalid("links.roceProbe");
+      const { port, token } = object(roceProbe, "port", "token");
+      const number = integer(port, "links.roceProbe.port", 1);
+      if (number > 65535) return invalid("links.roceProbe.port");
+      probe = { port: number, token: digest(token) };
+    }
+    return { url: link, prefix: mask, mbps: mbps === null ? null : integer(mbps, "links.mbps", 1),
+      ...(device && { roce: device }), ...(probe && { roceProbe: probe }) };
   });
-  if (new Set([origin, ...links.map(link => link.url)]).size !== links.length + 1) return invalid("links");
+  if (new Set(links.map(link => link.url)).size !== links.length) return invalid("links");
   return links;
 }
 
@@ -208,8 +232,11 @@ function snapshot(value: unknown) {
 }
 
 function local(value: unknown) {
-  const { origin, enrollment: entry } = object(value, "origin", "enrollment");
-  return { origin: membershipOrigin(origin), enrollment: enrollment(entry) };
+  const { enrollment: entry, self } = object(value, "enrollment", "self");
+  const declared = providerAddress(self);
+  const parsed = enrollment(entry);
+  if (declared.id !== parsed.access.id) return invalid("self");
+  return { origin: declared.url, enrollment: parsed, self: declared };
 }
 
 function revoked(value: unknown) {

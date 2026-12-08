@@ -19,7 +19,7 @@ import { mountChannel, openMountChannel } from "../packages/cli/src/mounted-rdma
 
 const secret = "a".repeat(64);
 const writeFlags = { read: true, write: true, truncate: false, append: false };
-const interfaces = [{ address: "10.80.0.1", netmask: "255.255.255.252", mbps: 200_000 }];
+const interfaces = [{ address: "10.80.0.1", prefix: 30, mbps: 200_000, roce: "mlx5_0" }];
 
 function rdmaFilesystemFrame(metadata, body) {
   return Buffer.concat([rdmaFilesystemHeader(metadata, body.length), body]);
@@ -70,8 +70,14 @@ if (mode === 'listen') {
   server.on("secureConnection", () => { tlsConnections++; });
   await files.publish({ name: "first", directory: root, mode: "rw", ttlMs: 60_000, allow: "enrolled" });
   await files.publish({ name: "second", directory: second, mode: "ro", ttlMs: 60_000, allow: "enrolled" });
-  const target = { id: exporter.id, url, links: [{ url: `https://10.80.0.1:${server.address().port}`, mbps: 200_000 }] };
-  const remote = { path: helperPath, interfaces: [{ ...interfaces[0], address: "10.80.0.2" }] };
+  const target = { id: exporter.id, url, links: [
+    { url: `https://10.80.1.1:${server.address().port}`, mbps: 400_000, prefix: 30, roce: "mlx5_1" },
+    { url: `https://10.80.0.1:${server.address().port}`, mbps: 200_000, prefix: 30, roce: "mlx5_0" },
+  ] };
+  const remote = { path: helperPath, interfaces: [
+    { address: "10.80.1.2", mbps: 400_000, prefix: 30, roce: "mlx5_1" },
+    { ...interfaces[0], address: "10.80.0.2" },
+  ] };
   const job = randomUUID();
   const firstGrant = await requestFileGrant(target, runner, { export: "first", audience: runner.id, mode: "rw", job }, t.signal);
   const secondGrant = await requestFileGrant(target, runner, { export: "second", audience: runner.id, mode: "ro", job }, t.signal);
@@ -87,6 +93,7 @@ if (mode === 'listen') {
   const count = tlsConnections;
   const channel = await openMountChannel(target, runner, firstGrant, remote, 0, t.signal);
   assert.ok(channel);
+  assert.deepEqual(channel.link, { sender: "10.80.0.2", receiver: "10.80.0.1" });
   try {
     const mount = grant => openSharedFilesystem(grant, { ...grant, fetch: channel.bind(grant, t.signal), signal: t.signal });
     const first = mount(firstGrant), otherMount = mount(secondGrant);
@@ -108,7 +115,7 @@ if (mode === 'listen') {
     accepted.add(runner.id);
     await first.close();
     await otherMount.close();
-    assert.equal(tlsConnections, count + 1);
+    assert.equal(tlsConnections, count + 2);
     assert.deepEqual(await readFile(join(root, "payload")), Buffer.from(bytes));
   } finally { await channel.close(); }
 

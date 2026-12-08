@@ -162,7 +162,7 @@ test("a shared link keeps the pin, falls back before dispatch, and never replays
   await once(server, "listening");
   const { port } = server.address();
   // The numbered loopback origin uses the default TLS context. The named origin uses SNI.
-  const target = { id: key.id, url: `https://localhost:${port}`, links: [{ url: `https://127.0.0.1:${port}`, mbps: 200_000 }] };
+  const target = { id: key.id, url: `https://localhost:${port}`, links: [{ url: `https://127.0.0.1:${port}`, mbps: 200_000, prefix: 8 }] };
   const post = (path, address = target) => pinnedRequest(address, path, { method: "POST", body: "fixture" });
   assert.equal(await outcome(await post("/ok"), 200), "ok");
   await assert.rejects(post("/lost"));
@@ -173,20 +173,20 @@ test("a shared link keeps the pin, falls back before dispatch, and never replays
   assert.deepEqual(received, [`127.0.0.1:${port}`, `127.0.0.1:${port}`, `localhost:${port}`]);
 });
 
-test("advertised links survive membership persistence and snapshots preserve the original format for older clients", async t => {
+test("declared transports survive membership persistence and appear in every snapshot", async t => {
   const { dir, seed, seedKey, authority, member, reader } = await enrollment(t);
   const beta = await member("beta", ["guest-jobs"]);
   const host = new URL(beta.peer.address.url);
-  const links = [{ url: `https://10.203.12.1:${host.port}`, mbps: 200_000 }];
+  const links = [{ url: `https://10.203.12.1:${host.port}`, mbps: 200_000, prefix: 30 }];
   const address = { ...beta.peer.address, links };
   const invite = { ...beta.invite, code: await authority.invite(["guest-jobs"]) };
   const joined = await redeemInvite(invite, seed.address, address, "beta", beta.key);
   const client = membershipClient(joined, direct, beta.key);
   const persisted = await MemberStore.open(join(dir, "authority.json"), seedKey.id, "fixture");
-  assert.deepEqual(persisted.providers(true), [address]);
+  assert.deepEqual(persisted.providers(), [address]);
   assert.deepEqual(await reader.providers(), [seed.address, address]);
-  const legacy = await request(seed.address, "/v1/membership/providers", authority.self.credential);
-  assert.deepEqual(membershipWire.snapshot(await readMembershipBody(legacy, 65536)).providers, [beta.peer.address]);
+  const snapshot = await request(seed.address, "/v1/membership/providers", authority.self.credential);
+  assert.deepEqual(membershipWire.snapshot(await readMembershipBody(snapshot, 65536)).providers, [address]);
   await client.register(beta.peer.address.url);
   assert.deepEqual(await reader.providers(), [seed.address, beta.peer.address]);
   await client.register(address.url, links);
@@ -662,7 +662,7 @@ test("fleet queue deadline identifies only unplaced work and includes refusal an
 async function installedFabric(t, home, origin, access, onRequest = () => {}) {
   const socket = createServer((request, response) => {
     if (request.method === "GET" && request.url === "/") {
-      response.end(JSON.stringify({ origin, enrollment: { schema: 1, fabricName: "fixture", seed: access.seed, access: access.self } }));
+      response.end(JSON.stringify({ self: { url: origin, id: access.self.id }, enrollment: { schema: 1, fabricName: "fixture", seed: access.seed, access: access.self } }));
     } else onRequest(request, response);
   });
   t.after(() => socket[Symbol.asyncDispose]());
@@ -721,7 +721,8 @@ test("installed fabric ls prints each provider's backends after its ID", { skip:
   const rows = async () => {
     const listed = await call("ls");
     assert.equal(listed.code, 0, listed.stderr);
-    return listed.stdout.trim().split("\n").map(line => line.split(/\s+/));
+    assert.match(listed.stdout, /^  Offers .*TCP/m);
+    return listed.stdout.trim().split("\n").filter(line => !line.startsWith(" ")).map(line => line.split(/\s+/));
   };
   const ready = await rows();
   assert.deepEqual(ready[0], ["PROVIDER", "STATE", "ID", "BACKENDS"]);
@@ -729,6 +730,11 @@ test("installed fabric ls prints each provider's backends after its ID", { skip:
     ["beta", "ready", beta.key.id, "wasm,process"],
     ["seed", "ready", seed.address.id, "wasm,process"],
   ]);
+  const transport = await call("route", "beta");
+  assert.equal(transport.code, 0, transport.stderr);
+  const choice = JSON.parse(transport.stdout);
+  assert.equal(choice.provider, beta.key.id);
+  assert.deepEqual(choice.selected, { kind: "tcp", remote: "127.0.0.1", url: beta.peer.address.url });
   // A fresh ls never saw the stopped provider's capabilities, so it has neither its name nor its backends.
   await beta.peer.close();
   assert.deepEqual((await rows()).find(row => row[2] === beta.key.id), [beta.key.id, "unreachable", beta.key.id, "-"]);

@@ -130,12 +130,16 @@ async function doctor() {
   } else {
     process.stdout.write(`native-vm (native) unavailable. ${native.value.reason}\n`);
   }
-  if (process.platform === "linux" && process.arch === "arm64") {
-    const rdma = await (await import("@fabric/guest/rdma")).rootRdmaHelper(nodeAssetBase);
-    process.stdout.write(rdma
-      ? `RoCEv2 root transfer ready on ${rdma.interfaces.map(link => link.address).join(", ")}\n`
-      : "RoCEv2 root transfer unavailable: the fabric-rdma helper is not built or no RoCEv2 interface is active. Fleet roots travel over pinned TLS.\n");
+  const [{ detectRdma }, { hostLinks }, { describeTransportLink }] = await Promise.all([
+    import("@fabric/guest/rdma"), import("@fabric/contract/transports"), import("./src/membership.ts"),
+  ]);
+  const { helper, reason } = await detectRdma(nodeAssetBase);
+  const devices = new Map(helper?.interfaces.map(link => [link.address, link.roce]));
+  for (const link of hostLinks()) {
+    const roce = devices.get(link.address);
+    process.stdout.write(`Transport ${describeTransportLink(link.address, { ...link, ...(roce && { roce }) })}\n`);
   }
+  if (!helper) process.stdout.write(`RoCEv2 unavailable. ${reason}. Fleet roots and mounts use pinned TLS.\n`);
   if (installed && !native.value.available) {
     const image = `build/native-vm/${nativeImageArch}`;
     process.stdout.write(process.platform === "darwin"

@@ -1,20 +1,25 @@
-import { guestRootOfferHeader, rootRdmaHeader } from "@fabric/contract";
+import { guestRootOfferHeader } from "@fabric/contract";
 import { EventEmitter, once } from "node:events";
 import { workspaceOwners } from "@fabric/contract";
 import type { ProviderId, ProviderView } from "@fabric/contract";
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
+import type { LinkInterface } from "@fabric/contract/transports";
 import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
 import type { membershipClient } from "./discovery-enrollment.ts";
 
 type RegistryOptions = {
   client: ReturnType<typeof membershipClient>;
   selfId?: ProviderId;
+  onAddress?: (address: ProviderAddress) => void;
+  localLinks?: readonly LinkInterface[];
 };
 
 export class ProviderRegistry {
   readonly #client: RegistryOptions["client"];
   readonly #selfId: RegistryOptions["selfId"];
+  readonly #onAddress: RegistryOptions["onAddress"];
+  readonly #localLinks: RegistryOptions["localLinks"];
   readonly #views = new Map<ProviderId, ProviderView>();
   readonly #addresses = new Map<ProviderId, ProviderAddress>();
   readonly #lastSeen = new Map<ProviderId, number>();
@@ -23,9 +28,11 @@ export class ProviderRegistry {
   readonly #probing = new Map<ProviderId, Promise<void>>();
   #timer: ReturnType<typeof setInterval> | undefined;
 
-  constructor({ client, selfId }: RegistryOptions) {
+  constructor({ client, selfId, onAddress, localLinks }: RegistryOptions) {
     this.#client = client;
     this.#selfId = selfId;
+    this.#onAddress = onAddress;
+    this.#localLinks = localLinks;
   }
 
   list(): readonly ProviderView[] { return [...this.#views.values()]; }
@@ -92,6 +99,7 @@ export class ProviderRegistry {
       if (!active.has(id)) this.#unreachable(id, "Provider is no longer enrolled");
     }
     await Promise.all(providers.flatMap(address => {
+      this.#onAddress?.(address);
       const waited = waitForUnreachable || this.#views.get(address.id)?.state !== "unreachable";
       const probe = this.#probe(address);
       return waited ? [probe] : [];
@@ -114,7 +122,8 @@ export class ProviderRegistry {
     try {
       const token = await this.#client.grant(id, "discovery");
       const response = await pinnedRequest(address, "/v1/membership/view", {
-        headers: { authorization: `Bearer ${token}`, [guestRootOfferHeader]: "1", [rootRdmaHeader]: "1" },
+        localLinks: this.#localLinks,
+        headers: { authorization: `Bearer ${token}`, [guestRootOfferHeader]: "1" },
       });
       const { capabilities, offer } = await membershipReply(response, membershipWire.view, membershipBodyLimit);
       if (capabilities.id !== id) throw new Error("Provider capability identity mismatch");

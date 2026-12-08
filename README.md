@@ -176,6 +176,10 @@ FABRIC_HOME=$PWD/.a fabric ls
 
 Each provider prints `Fabric lab provider NAME SHA256:… at https://…` when ready. `fabric ls` lists every provider that passed its TLS identity check and capability probe, with the backends from its capability document. A provider lists `native-vm` only when its native VM probe passes.
 
+`fabric doctor` lists TCP and RoCEv2 on local links and explains when RoCEv2 is unavailable. `fabric ls` shows each reachable peer's link declaration and preferred route. `fabric route PROVIDER` prints the selected route and ordered candidates as JSON. It accepts a provider name or ID. A RoCEv2 route includes the local address, remote address and local verbs device. A TCP route includes its URL.
+
+Roots and mounted exports prefer shared RoCEv2. Pinned TLS uses TCP. Within either transport, Fabric orders links by the measured round trip. The TCP probe times a connection handshake. The RoCEv2 probe averages four one-byte round trips after the queue pair connects. Selection waits up to 4 ms for the first samples and caches later samples as they arrive. When a link has no sample, Fabric uses its advertised speed among shared links and keeps the main address as a fallback. A failed setup can try another candidate. A failed request after dispatch ends that request.
+
 ```text
 PROVIDER  STATE  ID  BACKENDS
 alpha  ready  SHA256:0648007f…83b9  wasm,native-vm,process

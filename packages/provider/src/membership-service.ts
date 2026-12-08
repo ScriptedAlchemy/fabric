@@ -3,7 +3,7 @@ import { TLSSocket } from "node:tls";
 import { locationWithLinks, membershipBodyLimit, membershipLinksHeader, membershipWire } from "@fabric/contract/membership";
 import type { GrantScope, ProviderAddress } from "@fabric/contract/membership";
 import { tlsPeerId, readMembershipBody } from "@fabric/contract/membership-tls";
-import { guestRootOfferHeader, rootRdmaHeader } from "@fabric/contract";
+import { guestRootOfferHeader } from "@fabric/contract";
 import type { Offer, ProviderCapabilities, ProviderId } from "@fabric/contract";
 import type { JobMembership } from "./job-server.ts";
 import { LocalMemberScopes, MemberStore, MembershipError } from "./membership-store.ts";
@@ -37,7 +37,7 @@ interface MembershipOptions {
   readonly id: ProviderId;
   readonly address: () => ProviderAddress;
   readonly capabilities: () => ProviderCapabilities;
-  readonly offer: (withRoots: boolean, withRdma: boolean) => Offer;
+  readonly offer: (withRoots: boolean) => Offer;
   readonly hostSample?: () => Promise<ReturnType<typeof membershipWire.hostSample>>;
   readonly authority: MemberStore | undefined;
   readonly localScopes?: LocalMemberScopes;
@@ -71,7 +71,7 @@ export function computeMembership({ id, address, capabilities, offer, hostSample
       let result: unknown;
       if (method === "GET" && path === "/v1/membership/view") {
         await verify(bearer(request), "discovery");
-        result = { capabilities: capabilities(), offer: offer(request.headers[guestRootOfferHeader] === "1", request.headers[rootRdmaHeader] === "1") };
+        result = { capabilities: capabilities(), offer: offer(request.headers[guestRootOfferHeader] === "1") };
       } else if (method === "GET" && path === "/v1/membership/host" && hostSample) {
         await verify(bearer(request), "discovery");
         result = await hostSample();
@@ -82,10 +82,7 @@ export function computeMembership({ id, address, capabilities, offer, hostSample
         result = await authority.join(code, fabricName, { id: identity(request), name, ...registeredLocation(url, request) });
       } else if (method === "GET" && path === "/v1/membership/providers") {
         authority.authenticate(bearer(request));
-        const withLinks = request.headers[membershipLinksHeader] === "1";
-        const { id: seedId, url, links } = address();
-        const self = { id: seedId, url, ...(withLinks && links?.length && { links }) };
-        result = { fabricName: authority.fabricName, self, providers: authority.providers(withLinks) };
+        result = { fabricName: authority.fabricName, self: address(), providers: authority.providers() };
       } else if (method === "POST" && path === "/v1/membership/grants") {
         const { audience, scope } = await requestDocument(request, membershipWire.grantRequest);
         result = { token: authority.issue(bearer(request), audience, scope) };

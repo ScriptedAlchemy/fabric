@@ -2,6 +2,7 @@ import { filesystemChunkBytes, parseExportName, parseMountGrant, parseProviderId
 import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
+import type { LinkInterface } from "@fabric/contract/transports";
 import { openPinnedConnection, pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 import { untilAbort } from "./abort.ts";
@@ -63,7 +64,7 @@ export async function requestFileGrant(target: ProviderAddress, key: IdentityKey
 }
 
 /** Fetch over a mount-owned HTTP connection that presents this provider's TLS key. */
-export function memberFetch(target: ProviderAddress, key: IdentityKey, onConnect?: (local: string, peer: string) => void) {
+export function memberFetch(target: ProviderAddress, key: IdentityKey, onConnect?: (local: string, peer: string) => void, localLinks?: readonly LinkInterface[]) {
   const lifetime = new AbortController();
   let connection: Awaited<ReturnType<typeof openPinnedConnection>> | undefined;
   let tail: Promise<unknown> = Promise.resolve();
@@ -85,7 +86,7 @@ export function memberFetch(target: ProviderAddress, key: IdentityKey, onConnect
         signal.throwIfAborted();
         try {
           if (!connection || connection.closed) {
-            connection = await openPinnedConnection(target, signal, key);
+            connection = await openPinnedConnection(target, signal, key, localLinks);
             const { local, peer } = connection.addresses;
             if (local && peer) onConnect?.(local, peer);
           }

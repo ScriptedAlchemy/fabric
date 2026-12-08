@@ -2,13 +2,14 @@ import { createReadStream } from "node:fs";
 import { cachedRootSource, inspectRootArchive } from "@fabric/guest/root-image";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { rootRdmaHelper, selectRootRdmaLinks, startRootRdma } from "@fabric/guest/rdma";
+import { probeTransports, rootRdmaHelper, startRootRdma } from "@fabric/guest/rdma";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
 import { nodeAssetBase } from "./build-dir.ts";
 import { parseArgs } from "node:util";
 import { parseFleetJobJson } from "@fabric/contract";
 import type { GuestJob, JobEvent, Mount } from "@fabric/contract";
+import { declaredLinks, invalidateTransportSelection, selectTransports } from "@fabric/contract/transports";
 import { membershipWire } from "@fabric/contract/membership";
 import type { EnrolledProviderPool, ScheduledJob } from "@fabric/client/provider-pool";
 import { enrolledPool } from "./membership.ts";
@@ -110,41 +111,47 @@ type FleetRootTransfer = NonNullable<NonNullable<Parameters<EnrolledProviderPool
 export async function scheduleFleetGuest({ command, size, cwd, env, user, timeoutMs, root: archive }: GuestRequest,
   { signal, mounts, home, deadlineMs = 60_000, onRootTransfer, onEvent }: { signal: AbortSignal; mounts?: readonly Mount[]; home?: string;
     deadlineMs?: number; onRootTransfer?: FleetRootTransfer; onEvent?: (event: JobEvent) => void }) {
-  const pool = await enrolledPool(home);
   const helper = archive === undefined ? undefined : await rootRdmaHelper(nodeAssetBase, signal);
+  const probe = probeTransports(helper, defaultMemoryFloorMiB());
+  const pool = await enrolledPool(home, helper && probe);
   const cached = archive === undefined || !helper ? undefined :
     await cachedRootSource(archive, join(home ?? fabricHome(), "roots")).catch(() => undefined);
   const root = archive === undefined ? undefined : cached?.root ?? await inspectRootArchive(archive, signal);
+  const local = declaredLinks(pool.self);
   const rootRdma: NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>["rootRdma"] =
-    archive === undefined || !helper ? undefined : (offer, root) => {
-      const links = selectRootRdmaLinks(helper.interfaces, offer.addresses);
-      if (!links.length) return;
+    archive === undefined || !helper ? undefined : async (offer, root, target, signal) => {
+      const { candidates } = await selectTransports(local, target, { kind: "rocev2", probe });
+      signal.throwIfAborted();
       const image = cached?.builder === offer.builder ? cached : undefined;
-      return {
-        request: { links, ...(image && { builder: image.builder }) },
-        async send(ports, secret, signal) {
-          const child = startRootRdma(helper.path, ["send", image?.image ?? archive, String(image ? root.imageBytes : root.archiveBytes),
-            root.sha256, String(defaultMemoryFloorMiB()), ...links.flatMap((link, index) =>
-              [link.sender, link.receiver, String(ports[index])])], secret, signal);
-          try {
-            const line = await child.lines.next();
-            const result = await child.completion;
-            signal.throwIfAborted();
-            const ns = /^OK ([0-9]+)$/.exec(line.value ?? "")?.[1];
-            return result.code === 0 && ns ? { transferMs: Number(ns) / 1e6 }
-              : { reason: result.reason || "The RDMA sender did not verify the transfer" };
-          } finally {
-            child.stop();
-            await child.completion;
-          }
-        },
-      };
+      return candidates.flatMap(candidate => {
+        if (candidate.kind !== "rocev2") return [];
+        const link = { sender: candidate.local, receiver: candidate.remote };
+        return [{
+          request: { links: [link], ...(image && { builder: image.builder }) },
+          failed: () => invalidateTransportSelection(local, target, "rocev2"),
+          async send(ports: readonly number[], secret: string, signal: AbortSignal) {
+            const child = startRootRdma(helper.path, ["send", image?.image ?? archive, String(image ? root.imageBytes : root.archiveBytes),
+              root.sha256, String(defaultMemoryFloorMiB()), link.sender, link.receiver, String(ports[0])], secret, signal);
+            try {
+              const line = await child.lines.next();
+              const result = await child.completion;
+              signal.throwIfAborted();
+              const ns = /^OK ([0-9]+)$/.exec(line.value ?? "")?.[1];
+              return result.code === 0 && ns ? { transferMs: Number(ns) / 1e6 }
+                : { reason: result.reason || "The RDMA sender did not verify the transfer", ...(result.code === 75 && { notDispatched: true as const }) };
+            } finally {
+              child.stop();
+              await child.completion;
+            }
+          },
+        }];
+      });
     };
   const guest = { ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(cwd !== undefined && { cwd }),
     ...(env !== undefined && { env }), ...(user !== undefined && { user }), ...(timeoutMs !== undefined && { timeoutMs }) };
   const [job] = await pool.schedule([mounts?.length ? { ...guest, mounts } : guest], { signal, deadlineMs,
     ...(archive !== undefined && { rootArchive: () => createReadStream(archive, { highWaterMark: 1024 * 1024, signal }) }),
-    ...(rootRdma && { rootRdma }),
+    ...(rootRdma && { rootRdma, ...(cached && { rootBuilder: cached.builder }) }),
     ...(onRootTransfer && { onRootTransfer }),
     ...(onEvent && { onEvent: (_index: number, event: JobEvent) => onEvent(event) }),
   });

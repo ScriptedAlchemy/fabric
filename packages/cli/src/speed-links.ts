@@ -139,7 +139,8 @@ export async function measureLink({ session, pool, rows, kernels, source, destin
           continue;
         }
         try {
-          const response = await requester.request({ op: "filesystem", peer: destination.target.id, url, sizeMiB: fabricSize, rdma, name }, signal);
+          const target = { id: destination.target.id, url, ...(rdma && { links: destination.target.links?.filter(link => link.url === url) }) };
+          const response = await requester.request({ op: "filesystem", target, local: link.source, sizeMiB: fabricSize, rdma, name }, signal);
           if (isRecord(response) && typeof response.reason === "string" && response.reason.startsWith("needs RDMA")) {
             skip(path, "bulk read", enrolledLimits, response.reason);
             for (const { size, requesters } of pageWork) for (const metric of ["latency", "rate"]) {

@@ -6,7 +6,7 @@ import { parseRdmaFilesystemRequest, rdmaFilesystemHeader } from "@fabric/contra
 import { membershipWire } from "@fabric/contract/membership";
 import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import { readMembershipBody, tlsPeerId } from "@fabric/contract/membership-tls";
-import { sharesRdmaSubnet } from "@fabric/guest/rdma";
+import { sharesIpv4Subnet } from "@fabric/contract/transports";
 import type { rootRdmaHelper } from "@fabric/guest/rdma";
 import { startRdmaChannel } from "@fabric/guest/rdma-channel";
 import { createFilesystemServer, filesystemAccessError, filesystemFailure } from "./filesystem-provider.ts";
@@ -198,7 +198,7 @@ export function createFileExports(options: {
     const link = parseRdmaLink((await readMembershipBody(request, 512)).toString());
     if (!link.ok) return json(response, 400, { error: link.error.message });
     const { sender, receiver } = link.value;
-    if (!rdma.helper.interfaces.some(local => local.address === receiver && sharesRdmaSubnet(local, sender))) {
+    if (!rdma.helper.interfaces.some(local => local.address === receiver && sharesIpv4Subnet(local, sender))) {
       return json(response, 404, { error: "No shared RoCEv2 link" });
     }
     if (channels.size >= maxChannels || closing) return json(response, 503, { error: "RoCEv2 channel capacity reached" });

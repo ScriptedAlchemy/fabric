@@ -6,7 +6,7 @@ import { rootRdmaHelper, startRootRdma } from "@fabric/guest/rdma";
 import { bytesPerMiB, maximumSpeedMiB, minimumMemoryMiB } from "@fabric/bench/speed";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { httpRequest, membershipReply } from "@fabric/contract/membership-tls";
-import { membershipBodyLimit, membershipOrigin, membershipProviderId, membershipWire } from "@fabric/contract/membership";
+import { membershipBodyLimit, membershipOrigin, membershipProviderId, providerAddress, membershipWire } from "@fabric/contract/membership";
 import { parseExportName, parseJobId } from "@fabric/contract";
 import { nodeAssetBase } from "./build-dir.ts";
 import { discardSpeedRoot, speedRootTransfer } from "./speed-root.ts";
@@ -98,14 +98,14 @@ export async function runSpeedWorker(lifetime: AbortSignal) {
       publish(await speedRootTransfer(target, sizeMiB, rdma === true ? { sender: local, receiver: destination } : undefined,
         signal, (root, job, owner) => publish({ rootStage: { digest: root.sha256, job, owner } })));
     } else if (input.op === "export" || input.op === "filesystem") {
-      const { name, peer, url, rdma } = input as Record<string, unknown>;
-      const target = membershipProviderId(peer);
+      const { name, peer, target, local, rdma } = input as Record<string, unknown>;
       const parsed = parseExportName(name);
       if (!parsed.ok) throw new Error(parsed.error.message);
       if (input.op === "export") {
-        await publishSpeedFiles(sizeMiB, target, parsed.value, signal, () => publish({ ready: true }));
+        await publishSpeedFiles(sizeMiB, membershipProviderId(peer), parsed.value, signal, () => publish({ ready: true }));
       } else {
-        publish(await useSpeedFiles({ id: target, url: membershipOrigin(url) }, parsed.value, sizeMiB, rdma === true, signal));
+        if (typeof local !== "string" || !isIPv4(local)) throw new Error("Invalid filesystem benchmark source");
+        publish(await useSpeedFiles(providerAddress(target), parsed.value, sizeMiB, rdma === true, local, signal));
       }
     } else {
       throw new Error("Unknown speed operation");

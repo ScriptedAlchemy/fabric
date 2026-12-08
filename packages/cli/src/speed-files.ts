@@ -35,20 +35,21 @@ export async function publishSpeedFiles(sizeMiB: number, peer: string, name: str
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
-export async function useSpeedFiles(target: ProviderAddress, name: string, sizeMiB: number, rdma: boolean, signal: AbortSignal) {
+export async function useSpeedFiles(target: ProviderAddress, name: string, sizeMiB: number, rdma: boolean, local: string, signal: AbortSignal) {
   const key = await providerIdentity();
   const exportName = parseExportName(name);
   if (!exportName.ok) throw new Error(exportName.error.message);
   const nameValue = exportName.value;
 
   const helper = rdma ? await rootRdmaHelper(nodeAssetBase, signal) : undefined;
-  if (rdma && !helper) return { reason: "needs RDMA: Fabric helper or active RoCEv2 interface unavailable" };
+  const bound = helper?.interfaces.filter(link => link.address === local);
+  if (rdma && !bound?.length) return { reason: "needs RDMA: Fabric helper or active RoCEv2 interface unavailable" };
 
   async function openLane() {
     const job = parseJobId(randomUUID());
     if (!job.ok) throw new Error(job.error.message);
     const grant = await requestFileGrant(target, key, { audience: key.id, job: job.value, export: nameValue, mode: "ro" }, signal);
-    const channel = helper && await openMountChannel(target, key, grant, helper, minimumMemoryMiB, signal);
+    const channel = helper && await openMountChannel(target, key, grant, helper, minimumMemoryMiB, signal, bound);
     if (rdma && !channel) throw new Error("needs RDMA: could not open the selected Fabric RoCEv2 channel");
     const fetch = memberFetch(target, key);
     const data: FilesystemFetch = channel?.bind(grant, signal) ?? ((url, init) => {

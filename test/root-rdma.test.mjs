@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { guestRootHeader, guestRootOfferHeader, parseRootRdmaFrame, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
-import { selectRootRdmaLinks, rootRdmaHelper, startRootRdma } from "@fabric/guest/rdma";
+import { listenRdmaProbes, probeTransports, rootRdmaHelper, startRootRdma } from "@fabric/guest/rdma";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
 import { stageGuestRoot } from "../packages/client/src/guest-root-upload.ts";
 import { events, providerFixture, wasmBackend } from "./provider-fixture.mjs";
@@ -18,18 +18,12 @@ import { events, providerFixture, wasmBackend } from "./provider-fixture.mjs";
 const identity = "a".repeat(64);
 const archive = { sha256: identity, archiveBytes: 16, imageBytes: 4096 };
 const interfaces = [
-  { address: "10.80.0.1", netmask: "255.255.255.252", mbps: 100_000 },
-  { address: "10.80.0.5", netmask: "255.255.255.252", mbps: 100_000 },
+  { address: "10.80.0.1", prefix: 30, mbps: 100_000, roce: "mlx5_0" },
+  { address: "10.80.0.5", prefix: 30, mbps: 100_000, roce: "mlx5_0" },
 ];
 const links = [{ sender: "10.80.0.2", receiver: "10.80.0.1" }];
 
-test("RDMA root staging selects shared IPv4 subnets and checks every wire frame", () => {
-  assert.deepEqual(selectRootRdmaLinks(interfaces, ["192.168.231.2", "10.80.0.6", "10.80.0.2"]), [
-    { sender: "10.80.0.1", receiver: "10.80.0.2" },
-    { sender: "10.80.0.5", receiver: "10.80.0.6" },
-  ]);
-  assert.deepEqual(selectRootRdmaLinks(interfaces, ["192.168.231.2"]), []);
-  assert.deepEqual(selectRootRdmaLinks(interfaces, ["10.80.0.1"]), []);
+test("RDMA root staging validates endpoints and wire frames", () => {
   for (const bad of [[], [...links, ...links], [{ ...links[0], sender: "127.0.0.1" }]]) {
     assert.equal(parseRootRdmaRequest(JSON.stringify({ links: bad })).ok, false);
   }
@@ -73,9 +67,7 @@ else if (mode === "wait") {
     guestBackends: [wasmBackend, backend],
     startGuest: ({ root }) => { disk = root.image; return { backend }; },
   });
-  const old = await provider.request("/v1/membership/view", { headers: { [guestRootOfferHeader]: "1" } });
-  assert.equal((await old.json()).offer.roots.rdma, undefined);
-  const view = await provider.request("/v1/membership/view", { headers: { [guestRootOfferHeader]: "1", [rootRdmaHeader]: "1" } });
+  const view = await provider.request("/v1/membership/view", { headers: { [guestRootOfferHeader]: "1" } });
   const { offer } = await view.json();
   const { builder } = offer.roots.rdma;
   const unauthorized = await provider.request(`/v1/guest-roots/${provider.key.id}/${randomUUID()}`, { method: "POST", headers: {
@@ -83,27 +75,30 @@ else if (mode === "wait") {
   } });
   assert.equal(unauthorized.status, 401);
   await unauthorized.text();
-  assert.deepEqual(offer.roots.rdma.addresses, interfaces.map(link => link.address));
+  assert.deepEqual(offer.roots.rdma, { builder });
 
-  const start = (request, { signal = t.signal, sent = () => ({ transferMs: 0.5 }), fallback } = {}) => {
+  const start = (request, { signal = t.signal, sent = () => ({ transferMs: 0.5 }), fallback, second } = {}) => {
     const id = randomUUID();
     let streamed = 0;
     const transfer = stageGuestRoot(provider.address, provider.token, id, archive, () => {
       assert.ok(fallback, "A failed authenticated transfer must not replay over TLS");
       streamed++;
       return Readable.from([Buffer.alloc(archive.archiveBytes)]);
-    }, signal, { request, async send(ports, secret) {
+    }, signal, [{ request, async send(ports, secret) {
       assert.deepEqual(ports, [31337]);
       assert.match(secret, /^[a-f0-9]{64}$/);
       return sent(secret);
-    } });
+    } }, ...(second ? [second] : [])]);
     return { id, transfer, streamed: () => streamed };
   };
 
   await writeFile(mode, "early");
-  const fallback = start({ links, builder }, { fallback: true });
+  const fallback = start({ links, builder }, { fallback: true, sent: () => ({ reason: "setup failed", notDispatched: true }) });
   assert.equal((await fallback.transfer).status, "failed");
   assert.equal(fallback.streamed(), 1);
+  const uncertain = start({ links, builder });
+  assert.match((await uncertain.transfer).reason, /may have dispatched/);
+  assert.equal(uncertain.streamed(), 0);
 
   await writeFile(mode, "mismatch");
   const incompatible = start({ links, builder: "b".repeat(64) }, { fallback: true, sent: () => assert.fail("builder mismatch") });
@@ -125,7 +120,10 @@ else if (mode === "wait") {
   assert.match(uncheckedArchive.reason, /not an uncompressed tar/);
   assert.deepEqual(await readdir(storage), []);
 
-  const built = start({ links, builder });
+  const built = start({ links: [{ sender: "10.90.0.2", receiver: "10.80.0.1" }], builder }, {
+    sent: () => assert.fail("the first route was refused before dispatch"),
+    second: { request: { links, builder }, async send() { return { transferMs: 0.5 }; } },
+  });
   const outcome = await built.transfer;
   assert.deepEqual(outcome, { status: "ready", transfer: { bytes: archive.imageBytes, transferMs: 0.5, buildMs: 0, protocol: "rdma", kind: "image" } });
   const guest = await events(await provider.submit({ root: archive }, { id: built.id }));
@@ -154,11 +152,31 @@ test("the RoCEv2 helper builds with its own OpenSSL declarations, and doctor rep
   const built = join(directory, "fabric-rdma");
   await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-DFABRIC_RDMA_OWN_OPENSSL_DECLARATIONS",
     fileURLToPath(new URL("../native/rdma/fabric-rdma.c", import.meta.url)), ...flags, "-l:libcrypto.so.3", "-o", built]);
-  assert.equal(await run(built, ["links"]), await run(helper.path, ["links"]));
+  assert.equal(await run(built, ["devices"]), await run(helper.path, ["devices"]));
 
   const doctor = await run(process.execPath, [bin, "doctor"]);
-  assert.match(doctor, new RegExp(`^RoCEv2 root transfer ready on ${helper.interfaces.map(link => link.address.replaceAll(".", "\\.")).join(", ")}$`, "m"));
+  for (const link of helper.interfaces) {
+    assert.ok(doctor.includes(`Transport ${link.address} TCP and RoCEv2 on ${link.roce}`));
+  }
 });
+
+test("the RoCEv2 round trip responder measures two exchanges and rejects a wrong probe token",
+  { skip: !helper && "needs RDMA", timeout: 15_000 }, async t => {
+    const control = new AbortController();
+    t.after(() => control.abort());
+    const [link] = helper.interfaces;
+    const ports = await listenRdmaProbes({ ...helper, interfaces: [link] }, 0, control.signal);
+    const probe = ports.get(link.address);
+    assert.ok(probe);
+    const candidate = { kind: "rocev2", local: link.address, remote: link.address, device: link.roce, probe };
+    const measure = probeTransports(helper, 0);
+    const bad = { ...candidate, probe: { ...probe, token: "c".repeat(64) } };
+    assert.equal(await measure(bad, AbortSignal.timeout(1_000)), undefined);
+    for (let trial = 0; trial < 2; trial++) {
+      const rtt = await measure(candidate, AbortSignal.timeout(1_000));
+      assert.ok(rtt > 0, `got ${rtt} ms`);
+    }
+  });
 
 test("RoCEv2 helper rejects a wrong token and authenticates the received bytes", { skip: !helper && "needs RDMA", timeout: 20_000 }, async t => {
   const directory = await mkdtemp(join("/dev/shm", "fabric-rdma-test-"));

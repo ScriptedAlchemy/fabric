@@ -3,19 +3,29 @@ import { guestRootHeader, parseJobOutcomeJson, parseRootRdmaFrame, readLines, ro
 import type { GuestRoot, JobId, RootRdmaRequest } from "@fabric/contract";
 import { membershipBodyLimit } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
+import type { LinkInterface } from "@fabric/contract/transports";
 import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
 
 type Transfer = { transferMs: number; buildMs: number; bytes: number; protocol: "tls" | "rdma"; kind: "archive" | "image" };
 type StageResult = { status: "ready"; transfer?: Transfer } | { status: "busy" | "failed"; reason: string };
 
 export async function stageGuestRoot(target: ProviderAddress, grant: string, id: JobId, root: GuestRoot,
-  archive: () => Readable, signal: AbortSignal, rdma?: RdmaRootSource): Promise<StageResult> {
-  if (rdma) {
-    const prepared = await stageRdmaRoot(target, grant, id, root, rdma, signal);
-    if (prepared !== undefined) return prepared;
+  archive: () => Readable, signal: AbortSignal, rdma: readonly RdmaRootSource[] = [], localLinks?: readonly LinkInterface[]): Promise<StageResult> {
+  for (const source of rdma) {
+    try {
+      const prepared = await stageRdmaRoot(target, grant, id, root, source, signal, localLinks);
+      if (prepared !== undefined) {
+        if (prepared.status === "failed") source.failed?.();
+        return prepared;
+      }
+    } catch (error) {
+      if (!signal.aborted) source.failed?.();
+      throw error;
+    }
+    source.failed?.();
   }
   let sending = false;
-  const response = await pinnedRequest(target, `/v1/guest-roots/${target.id}/${id}`, { signal, method: "PUT",
+  const response = await pinnedRequest(target, `/v1/guest-roots/${target.id}/${id}`, { signal, localLinks, method: "PUT",
     headers: { authorization: `Bearer ${grant}`, expect: "100-continue", "content-type": "application/octet-stream",
       "content-length": root.archiveBytes, [guestRootHeader]: JSON.stringify(root) },
     body: () => { sending = true; return archive(); },
@@ -35,11 +45,12 @@ export async function stageGuestRoot(target: ProviderAddress, grant: string, id:
 
 export interface RdmaRootSource {
   request: RootRdmaRequest;
-  send(ports: readonly number[], secret: string, signal: AbortSignal): Promise<{ transferMs: number } | { reason: string }>;
+  failed?(): void;
+  send(ports: readonly number[], secret: string, signal: AbortSignal): Promise<{ transferMs: number } | { reason: string; notDispatched?: true }>;
 }
 
-async function stageRdmaRoot(target: ProviderAddress, grant: string, id: JobId, root: GuestRoot, source: RdmaRootSource, signal: AbortSignal): Promise<StageResult | undefined> {
-  const response = await pinnedRequest(target, `/v1/guest-roots/${target.id}/${id}`, { signal, method: "POST",
+async function stageRdmaRoot(target: ProviderAddress, grant: string, id: JobId, root: GuestRoot, source: RdmaRootSource, signal: AbortSignal, localLinks?: readonly LinkInterface[]): Promise<StageResult | undefined> {
+  const response = await pinnedRequest(target, `/v1/guest-roots/${target.id}/${id}`, { signal, localLinks, method: "POST",
     headers: { authorization: `Bearer ${grant}`, [guestRootHeader]: JSON.stringify(root), [rootRdmaHeader]: JSON.stringify(source.request) } });
   try {
     if (response.statusCode === 204) return { status: "ready" as const };
@@ -55,7 +66,10 @@ async function stageRdmaRoot(target: ProviderAddress, grant: string, id: JobId, 
     const sent = await source.send(first.value.ports, first.value.secret, signal);
     const last = parseRootRdmaFrame((await lines.next()).value ?? "");
     if (!last.ok || !(await lines.next()).done || !response.complete) throw new Error("The RDMA root staging result was lost");
-    if (last.value.status === "fallback") return undefined;
+    if (last.value.status === "fallback") {
+      if ("reason" in sent && sent.notDispatched) return undefined;
+      return { status: "failed", reason: "The RoCEv2 root transfer may have dispatched before the receiver failed" };
+    }
     if (last.value.status === "failed") return last.value;
     if ("reason" in sent) return { status: "failed" as const, reason: sent.reason };
     if (last.value.status !== "ready") throw new Error("Invalid RDMA root staging result");

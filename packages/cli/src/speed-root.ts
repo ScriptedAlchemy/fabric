@@ -58,12 +58,12 @@ export async function speedRootTransfer(target: ProviderAddress, sizeMiB: number
         try {
           const ns = /^OK (\d+)$/.exec((await child.lines.next()).value ?? "")?.[1];
           const result = await child.completion;
-          return result.code === 0 && ns ? { transferMs: Number(ns) / 1e6 } : { reason: result.reason || "RoCEv2 sender failed" };
+          return result.code === 0 && ns ? { transferMs: Number(ns) / 1e6 } : { reason: result.reason || "RoCEv2 sender failed", ...(result.code === 75 && { notDispatched: true as const }) };
         } finally { child.stop(); await child.completion; }
       },
     } : undefined;
     staged(root, request.value, key.id);
-    const result = await stageGuestRoot(target, grant, request.value, root, () => createReadStream(archive, { signal }), signal, rdma);
+    const result = await stageGuestRoot(target, grant, request.value, root, () => createReadStream(archive, { signal }), signal, rdma && [rdma]);
     if (result.status !== "ready") throw new Error(result.reason);
     if (!result.transfer) throw new Error("Cold root archive had no transfer timing");
     return { ...result.transfer, root };

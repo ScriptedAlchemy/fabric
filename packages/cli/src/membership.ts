@@ -11,9 +11,11 @@ import { parseArgs } from "node:util";
 import { guestRootBuilder, parseJobId, parseProviderCapabilities, parseSha256 } from "@fabric/contract";
 import { FabricUnavailableError } from "@fabric/guest/errors";
 import type { GuestExecutionContext, GuestExecutionJob, GuestExecutionResult } from "@fabric/provider/job-server";
-import { maxProviderLinks, membershipBodyLimit, membershipLinksHeader, membershipName, membershipOrigin, membershipProviderId, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
-import type { Enrollment, GrantScope, ProviderAddress } from "@fabric/contract/membership";
-import { httpRequest, interfaceSpeedMbps, membershipReply, MembershipHttpError, readMembershipBody } from "@fabric/contract/membership-tls";
+import { maxProviderLinks, membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
+import type { Enrollment, GrantScope, ProviderAddress, RoceProbe } from "@fabric/contract/membership";
+import { httpRequest, membershipReply, MembershipHttpError, PinnedRequestDispatched, readMembershipBody } from "@fabric/contract/membership-tls";
+import { declaredLinks, hostLinks, interfaceSpeedMbps, selectTransports, transportProbeBudgetMs } from "@fabric/contract/transports";
+import type { LinkInterface, MeasuredTransport, TransportProbe } from "@fabric/contract/transports";
 import { announceProvider, browseProviders } from "@fabric/client/discovery-announcement";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
@@ -27,7 +29,7 @@ import { providerMemoryLimits } from "@fabric/provider/memory-budget";
 import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
-import { rootRdmaHelper } from "@fabric/guest/rdma";
+import { listenRdmaProbes, probeTransports, rootRdmaHelper } from "@fabric/guest/rdma";
 import { nativeOptions, nodeAssetBase, nodeBuildDir } from "./build-dir.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
@@ -54,12 +56,13 @@ export async function listenAddress(
   interfaces?: ReturnType<typeof networkInterfaces>,
   routeSource = defaultRouteSource,
   speed = interfaceSpeedMbps,
-): Promise<{ host: string; port: number; advertise: string; links?: readonly { address: string; mbps: number }[] }> {
+): Promise<{ host: string; port: number; advertise: string; links: readonly LinkInterface[] }> {
   const match = /^([^:]+):(\d+)$/.exec(value);
   const host = match?.[1];
   const port = Number(match?.[2]);
   if (!host || !isIPv4(host) || !Number.isSafeInteger(port) || port > 65535) throw new Error("--listen requires IPv4:PORT");
-  if (host !== "0.0.0.0") return { host, port, advertise: host };
+  const available = hostLinks(interfaces, speed);
+  if (host !== "0.0.0.0") return { host, port, advertise: host, links: available.filter(link => link.address === host) };
   const addresses = Object.entries(interfaces ?? networkInterfaces()).flatMap(([name, entries]) =>
     (entries ?? []).filter(entry => entry.family === "IPv4" && !entry.internal).map(entry => ({ name, address: entry.address })));
   // A VPN tunnel can own the default route while peers sit on the LAN, and
@@ -70,13 +73,11 @@ export async function listenAddress(
   const primary = candidates.find(entry => entry.address === source)
     ?? candidates.find(entry => privateLan.test(entry.address)) ?? candidates[0];
   const advertise = primary?.address ?? "127.0.0.1";
-  const primarySpeed = primary ? speed(primary.name) ?? 0 : 0;
-  const links = physical.flatMap(({ name, address }) => {
-    const mbps = speed(name);
-    return address !== advertise && mbps !== undefined && mbps > primarySpeed ? [{ address, mbps }] : [];
-  }).sort((a, b) => b.mbps - a.mbps);
-  const distinct = links.filter((link, index) => links.findIndex(entry => entry.address === link.address) === index).slice(0, maxProviderLinks);
-  return { host, port, advertise, ...(distinct.length && { links: distinct }) };
+  const advertised = new Set([advertise, ...physical.map(link => link.address)]);
+  const links = available.filter(link => advertised.delete(link.address))
+    .sort((a, b) => Number(b.address === advertise) - Number(a.address === advertise) || (b.mbps ?? 0) - (a.mbps ?? 0))
+    .slice(0, maxProviderLinks);
+  return { host, port, advertise, links };
 }
 
 const virtualInterface = /^(utun|tun|tap|wg|tailscale|zt|ppp|ipsec|gif|stf|awdl|llw|anpi|docker|br-|veth|virbr|vmnet|vboxnet|bridge|cni|flannel|podman)/;
@@ -176,6 +177,8 @@ async function launch({ command, args, home }: Launch) {
   let localScopes: LocalMemberScopes | undefined;
   let client: ReturnType<typeof membershipClient> | undefined;
   let rdma: MountedRdma | undefined;
+  let localLinks: readonly LinkInterface[] = links;
+  let probes: ReadonlyMap<string, RoceProbe> | undefined;
   const files = createFileExports({
     exporter: id,
     origin() {
@@ -185,7 +188,7 @@ async function launch({ command, args, home }: Launch) {
     async accepted() {
       if (authority) return new Set([id, ...authority.providers().map(provider => provider.id)]);
       if (!client) throw new MembershipError(503, "The provider is joining");
-      return new Set((await client.providers(false)).map(provider => provider.id));
+      return new Set((await client.providers()).map(provider => provider.id));
     },
     rdma: () => rdma,
     signal: stop.signal,
@@ -196,11 +199,10 @@ async function launch({ command, args, home }: Launch) {
       if (stop.signal.aborted || !enrollment) throw new MembershipError(503, "The provider is unavailable");
       if (request.method === "GET" && request.url === "/") {
         const seed = client?.seedAddress() ?? enrollment.seed;
-        const location = request.headers[membershipLinksHeader] === "1" ? seed : { id: seed.id, url: seed.url };
-        membershipResponse(response, 200, { origin: address.url, enrollment: schema({ ...enrollment, seed: location }) });
+        membershipResponse(response, 200, { self: address, enrollment: schema({ ...enrollment, seed }) });
       } else if (authority && request.method === "POST" && request.url === "/invite") {
         const scopes = await requestDocument(request, membershipWire.inviteRequest);
-        membershipResponse(response, 200, { schema: 1, fabricName: authority.fabricName, seed: { id, url: address.url }, code: await authority.invite(scopes) });
+        membershipResponse(response, 200, { schema: 1, fabricName: authority.fabricName, seed: address, code: await authority.invite(scopes) });
       } else if (request.url?.startsWith("/workspace-access/") && (request.method === "PUT" || request.method === "DELETE")) {
         const member = membershipProviderId(request.url.slice("/workspace-access/".length));
         const allowed = request.method === "PUT";
@@ -275,8 +277,16 @@ async function launch({ command, args, home }: Launch) {
       checkNative(),
       rootRdmaHelper(nodeAssetBase, stop.signal),
     ]);
-    const interfaces = helper?.interfaces.filter(link => host === "0.0.0.0" || link.address === host);
-    if (helper && interfaces?.length) rdma = { helper: { ...helper, interfaces }, floorMiB: memoryFloorMiB ?? defaultMemoryFloorMiB() };
+    const active = new Map(helper?.interfaces.map(link => [link.address, link.roce]));
+    localLinks = links.map(link => {
+      const roce = active.get(link.address);
+      return roce ? { ...link, roce } : link;
+    });
+    const interfaces = helper?.interfaces.filter(link => localLinks.some(local => local.address === link.address));
+    if (helper && interfaces?.length) {
+      rdma = { helper: { ...helper, interfaces }, floorMiB: memoryFloorMiB ?? defaultMemoryFloorMiB() };
+      probes = await listenRdmaProbes(rdma.helper, rdma.floorMiB, stop.signal);
+    }
     const artifactManifest = createHash("sha256").update(manifest).digest("hex");
     // A native VM guest may take the whole guest-RAM budget. Without one, every guest is a Wasm guest.
     const maxMemoryMiB = native.available ? memoryLimits.memoryBudgetMiB : Math.min(memoryLimits.memoryBudgetMiB, wasmGuestMaximumMiB);
@@ -317,10 +327,10 @@ async function launch({ command, args, home }: Launch) {
       const routes = benchmarkMounts && job.mounts?.length ? [] as MountRoute[] : undefined;
       const result = job.mounts?.length
         ? await runMountedGuest(machine, kernel, identity, job, context, async () =>
-          authority ? [address, ...authority.providers(true)] : await client?.providers().catch(() => []) ?? [], rdma, routes && (route => {
+          authority ? [address, ...authority.providers()] : await client?.providers().catch(() => []) ?? [], rdma, routes && (route => {
             if (!routes.some(entry => entry.at === route.at && entry.protocol === route.protocol &&
                 entry.local === route.local && entry.peer === route.peer)) routes.push(route);
-          }))
+          }), localLinks)
         : await machine.run(job.command, job.args, {
           kernel, cpus: job.cpus, memoryMiB: job.memoryMiB, signal: context.signal, onEvent: context.onEvent,
           input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input,
@@ -349,7 +359,7 @@ async function launch({ command, args, home }: Launch) {
     const membership = computeMembership({
       id, authority, ...(localScopes && { localScopes }), verify, address: () => address, capabilities: () => verifiedCapabilities,
       hostSample: async () => (await import(/* webpackIgnore: true */ "@fabric/bench/fleet")).sampleFleetHost(),
-      offer: (withRoots, withRdma) => ({ ...(withRoots && roots && { roots: roots.offer(withRdma) }), provider: id, freeCores: server?.freeCores() ?? 0, freeSlots: server?.freeSlots() ?? 0,
+      offer: withRoots => ({ ...(withRoots && roots && { roots: roots.offer() }), provider: id, freeCores: server?.freeCores() ?? 0, freeSlots: server?.freeSlots() ?? 0,
         freeMemoryMiB: server?.freeMemoryMiB() ?? 0, freeGuestBudgetMiB: server?.freeGuestBudgetMiB() ?? 0, at: Date.now() }),
     });
     server = await createWorkspaceServer({
@@ -368,7 +378,10 @@ async function launch({ command, args, home }: Launch) {
       await privateWrite(portPath, `${bound.port}\n`);
     }
     const origin = (ip: string) => membershipOrigin(new URL(`https://${ip}:${bound.port}`).origin);
-    address = { id, url: origin(advertise), ...(links?.length && { links: links.map(link => ({ url: origin(link.address), mbps: link.mbps })) }) };
+    address = { id, url: origin(advertise), ...(localLinks.length && { links: localLinks.map(({ address, ...link }) => {
+      const roceProbe = probes?.get(address);
+      return { ...link, url: origin(address), ...(roceProbe && { roceProbe }) };
+    }) }) };
     const locate = locator(advertise);
     if (!values["no-announce"]) {
       try { stopAnnouncing = await announceProvider(address, advertise); }
@@ -381,7 +394,7 @@ async function launch({ command, args, home }: Launch) {
       if (invite) {
         try { joined = await redeemInvite(invite, invite.seed, address, name, identity); }
         catch (error) {
-          if (error instanceof MembershipHttpError) throw error;
+          if (error instanceof MembershipHttpError || error instanceof PinnedRequestDispatched) throw error;
           const found = await locator(onLoopback(invite.seed.url) ? "127.0.0.1" : advertise)(invite.seed);
           if (found.url === invite.seed.url) throw error;
           joined = await redeemInvite(invite, found, address, name, identity);
@@ -389,7 +402,7 @@ async function launch({ command, args, home }: Launch) {
         await privateWrite(statePath, JSON.stringify(schema(joined)));
       }
       if (!joined || joined.access.id !== id) throw new Error("Enrollment does not belong to this provider identity");
-      client = membershipClient(joined, locate, identity);
+      client = membershipClient(joined, locate, identity, localLinks);
       if (!invite) await client.register(address.url, address.links);
       await client.providers().catch(() => {});
       enrollment = joined;
@@ -409,30 +422,35 @@ async function launch({ command, args, home }: Launch) {
 
 function localControl<T>(home: string, method: string, path: string, decode: (bytes: Uint8Array) => T, body?: unknown) {
   return httpRequest({ socketPath: join(home, "control.sock"), method, path,
-    headers: path === "/" ? { [membershipLinksHeader]: "1" } : {},
     signal: AbortSignal.timeout(4_000), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
     .then(response => membershipReply(response, decode, membershipBodyLimit));
 }
 
-export async function enrolledPool(home = fabricHome()) {
-  const { origin, enrollment } = await localControl(home, "GET", "/", membershipWire.local).catch(error => {
+export async function enrolledPool(home = fabricHome(), probe?: TransportProbe) {
+  const { origin, enrollment, self } = await localControl(home, "GET", "/", membershipWire.local).catch(error => {
     if (["ENOENT", "ECONNREFUSED"].includes(error?.code)) throw new Error(`No running Fabric provider at ${home}. Start fabric up or fabric join.`, { cause: error });
     throw error;
   });
-  const client = membershipClient(enrollment, locator(new URL(origin).hostname));
+  const local = declaredLinks(self);
+  const client = membershipClient(enrollment, locator(new URL(origin).hostname), undefined, local);
   const identity = await providerIdentity(home);
-  return new EnrolledProviderPool(new ProviderRegistry({ client, selfId: enrollment.access.id }), client, identity);
+  return new EnrolledProviderPool(new ProviderRegistry({ client, selfId: enrollment.access.id, localLinks: local,
+    ...(probe && { onAddress: peer => { void selectTransports(local, peer, { kind: "rocev2", probe }); } }),
+  }), client, identity, self);
 }
 
-export async function discoverMembership(home = fabricHome()) {
-  const { origin, enrollment } = await localControl(home, "GET", "/", membershipWire.local).catch(error => {
+export async function discoverMembership(home = fabricHome(), probe?: TransportProbe) {
+  const { origin, enrollment, self } = await localControl(home, "GET", "/", membershipWire.local).catch(error => {
     if (["ENOENT", "ECONNREFUSED"].includes(error?.code)) throw new Error(`No running Fabric provider at ${home}. Start fabric up or fabric join.`, { cause: error });
     throw error;
   });
-  const client = membershipClient(enrollment, locator(new URL(origin).hostname));
-  const registry = new ProviderRegistry({ client, selfId: enrollment.access.id });
+  const local = declaredLinks(self);
+  const client = membershipClient(enrollment, locator(new URL(origin).hostname), undefined, local);
+  const registry = new ProviderRegistry({ client, selfId: enrollment.access.id, localLinks: local,
+    ...(probe && { onAddress: peer => { void selectTransports(local, peer, { probe }); } }),
+  });
   await registry.refresh();
-  return { registry, client, enrollment };
+  return { registry, client, enrollment, self };
 }
 
 /** The rows fabric ls prints. */
@@ -440,6 +458,18 @@ export function providerRows(registry: ProviderRegistry) {
   return registry.list().map(view => view.state === "ready"
     ? { name: view.capabilities.name, state: "ready", id: view.capabilities.id, backends: view.capabilities.backends.map(backend => backend.kind) }
     : { name: view.name, state: "unreachable", id: view.id, backends: [] });
+}
+
+export function describeTransportLink(address: string, { mbps, roce }: Pick<LinkInterface, "mbps" | "roce">) {
+  return `${address} TCP${roce ? ` and RoCEv2 on ${roce}` : ""}${mbps === null ? "" : ` at ${mbps} Mb/s`}`;
+}
+
+function describeRoute(route: MeasuredTransport) {
+  const choice = route.kind === "rocev2" ? `RoCEv2 ${route.local} to ${route.remote} on ${route.device}` : `TCP ${route.url}`;
+  const reason = route.rttMs !== undefined ? `${route.rttMs.toFixed(3)} ms RTT`
+    : route.kind === "rocev2" ? "shared RoCEv2 link, RTT unavailable"
+      : route.main ? "main address, RTT unavailable" : "shared subnet, RTT unavailable";
+  return `${choice} with ${reason}`;
 }
 
 export async function membershipCommand(command: string, args: string[]) {
@@ -477,12 +507,41 @@ export async function membershipCommand(command: string, args: string[]) {
       throw new Error(`No ${workspace ? "matching workspace member" : "enrolled member"} ${id}`);
     }
     process.stdout.write(`${command === "approve" ? "Approved" : "Revoked"} ${id}${workspace ? " for workspace commands on this provider" : ""}\n`);
-  } else if (command === "ls") {
-    if (args.length) throw new Error("fabric ls takes no arguments");
-    const { registry } = await discoverMembership(home);
+  } else if (command === "ls" || command === "route") {
+    if (command === "ls" && args.length) throw new Error("fabric ls takes no arguments");
+    if (command === "route" && args.length !== 1) throw new Error("Use fabric route PROVIDER");
+    const helper = await rootRdmaHelper(nodeAssetBase);
+    const probe = probeTransports(helper, defaultMemoryFloorMiB());
+    const { registry, self } = await discoverMembership(home, probe);
+    const local = declaredLinks(self);
+    const rows = providerRows(registry);
+    if (command === "route") {
+      const matches = rows.filter(row => row.id === args[0] || row.name === args[0]);
+      if (matches.length !== 1 || !matches[0]?.id) throw new Error("Use a unique enrolled provider name or ID from fabric ls");
+      const target = registry.target(matches[0].id);
+      if (!target) throw new Error("The enrolled provider is unreachable");
+      const { candidates: routes, probeWaitMs } = await selectTransports(local, target, { probe });
+      const candidates = routes.map(route => route.kind === "rocev2"
+        ? { kind: route.kind, local: route.local, remote: route.remote, device: route.device, rttMs: route.rttMs }
+        : { kind: route.kind, local: route.local, remote: route.remote, url: route.url, rttMs: route.rttMs });
+      process.stdout.write(`${JSON.stringify({ provider: target.id, probeBudgetMs: transportProbeBudgetMs, probeWaitMs, selected: candidates[0], candidates })}\n`);
+      return 0;
+    }
     process.stdout.write("PROVIDER  STATE  ID  BACKENDS\n");
-    for (const { name, state, id, backends } of providerRows(registry)) {
+    for (const { name, state, id, backends } of rows) {
       process.stdout.write(`${name}  ${state}  ${id}  ${backends.join(",") || "-"}\n`);
+      if (!id) continue;
+      const target = registry.target(id);
+      if (!target) continue;
+      const advertised = target.links?.map(link => describeTransportLink(new URL(link.url).hostname, link)).join(", ");
+      process.stdout.write(`  Offers ${advertised || `TCP ${target.url}`}\n`);
+      if (id === self.id) continue;
+      const began = performance.now();
+      const { candidates: routes, probeWaitMs } = await selectTransports(local, target, { probe });
+      const used = performance.now() - began;
+      const best = routes[0];
+      if (best) process.stdout.write(`  Selects ${describeRoute(best)}. Initial probe took ${probeWaitMs.toFixed(3)} ms. Lookup took ${used.toFixed(3)} ms.\n`);
+      for (const route of routes.slice(1)) process.stdout.write(`  Alternate ${describeRoute(route)}\n`);
     }
   } else {
     throw new Error(`Unknown membership command ${command}`);

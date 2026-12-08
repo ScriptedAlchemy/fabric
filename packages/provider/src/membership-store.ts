@@ -49,8 +49,8 @@ export class MemberStore {
 
   get self() { return this.#state.self; }
   get fabricName() { return this.#state.fabricName; }
-  providers(withLinks = false): ProviderAddress[] {
-    return this.#state.accepted.map(({ id, url, links }) => ({ id, url, ...(withLinks && links?.length && { links }) }));
+  providers(): ProviderAddress[] {
+    return this.#state.accepted.map(({ id, url, links }) => ({ id, url, ...(links?.length && { links }) }));
   }
 
   #change<T>(update: (state: AuthorityState) => { state: AuthorityState; value: T }) {

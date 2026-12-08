@@ -1,11 +1,12 @@
 export class UsageError extends Error {}
 
-export const membershipCommands = ["up", "invite", "join", "ls", "approve", "revoke"] as const;
+export const membershipCommands = ["up", "invite", "join", "ls", "route", "approve", "revoke"] as const;
 
 export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--max-jobs N] [--no-announce]
   fabric invite --out FILE [--workspace-commands]
   fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--max-jobs N] [--no-announce]
   fabric ls
+  fabric route PROVIDER
   fabric approve PROVIDER_ID --workspace-commands
   fabric revoke PROVIDER_ID [--workspace-commands]`;
 

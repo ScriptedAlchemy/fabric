@@ -7,7 +7,8 @@ import type { IncomingMessage } from "node:http";
 import { parseSha256 } from "@fabric/contract";
 import type { GuestReceipt, GuestRoot, GuestRootOffer, JobId, ProviderId, RootRdmaFrame, RootRdmaRequest, Sha256 } from "@fabric/contract";
 import { buildFleetRoot, RootArchiveError, rootBuilderIdentity } from "@fabric/guest/root-image";
-import { sharesRdmaSubnet, startRootRdma } from "@fabric/guest/rdma";
+import { startRootRdma } from "@fabric/guest/rdma";
+import { sharesIpv4Subnet } from "@fabric/contract/transports";
 import type { rootRdmaHelper } from "@fabric/guest/rdma";
 
 const MiB = 2 ** 20;
@@ -75,7 +76,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
   let preparing: Promise<void> | undefined;
   let pinnedMiB = 0;
   const flushes = new Set<Promise<void>>();
-  const rdmaOffer = memory && rdma && { addresses: rdma.helper.interfaces.map(link => link.address), builder: rootBuilderIdentity(rdma.nativeDigest) };
+  const rdmaOffer = memory && rdma && { builder: rootBuilderIdentity(rdma.nativeDigest) };
 
   function freeBytes() {
     const { bavail, bsize } = statfsSync(directory);
@@ -162,8 +163,8 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
   }
 
   return {
-    offer(withRdma = false): GuestRootOffer {
-      return { cached: [...images.keys()], stagingBytes: preparing ? 0 : freeBytes(), ...(withRdma && rdmaOffer && { rdma: rdmaOffer }) };
+    offer(): GuestRootOffer {
+      return { cached: [...images.keys()], stagingBytes: preparing ? 0 : freeBytes(), ...(rdmaOffer && { rdma: rdmaOffer }) };
     },
     pinnedMiB: () => pinnedMiB,
     async settled() {
@@ -219,7 +220,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       headroomMiB: number, memoryFloorMiB: number, connect: (frame: Extract<RootRdmaFrame, { status: "connect" }>) => void): Promise<Staged | string> {
       const fallback = { status: "fallback", reason: "RoCE is unavailable for this root" } as const;
       if (!rdma || !memory || !rdmaOffer || (request.builder && request.builder !== rdmaOffer.builder) || !request.links.every(link =>
-        rdma.helper.interfaces.some(local => local.address === link.receiver && sharesRdmaSubnet(local, link.sender)))) return fallback;
+        rdma.helper.interfaces.some(local => local.address === link.receiver && sharesIpv4Subnet(local, link.sender)))) return fallback;
       const bytes = request.builder ? root.imageBytes : root.archiveBytes;
       const reserve = Math.ceil(bytes / MiB);
       const { bavail, bsize } = statfsSync(memory);

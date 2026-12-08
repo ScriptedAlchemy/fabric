@@ -6,7 +6,6 @@ export const rootRdmaHeader = "x-fabric-root-rdma";
 export const maxRootRdmaLinks = 2;
 
 export interface RootRdmaOffer {
-  readonly addresses: readonly string[];
   readonly builder: Sha256;
 }
 
@@ -53,12 +52,10 @@ function listAt<T>(value: unknown, path: string, parse: (value: unknown, path: s
 export function rootRdmaOfferAt(value: unknown, path: string): ParseResult<RootRdmaOffer> {
   const record = recordAt(value, path);
   if (!record.ok) return record;
-  const extra = onlyFields(record.value, ["addresses", "builder"], path);
+  const extra = onlyFields(record.value, ["builder"], path);
   if (extra) return extra;
-  const addresses = listAt(record.value.addresses, child(path, "addresses"), ipv4At, 32);
-  if (!addresses.ok) return addresses;
   const builder = sha256At(record.value.builder, child(path, "builder"));
-  return builder.ok ? ok({ addresses: addresses.value, builder: builder.value }) : builder;
+  return builder.ok ? ok({ builder: builder.value }) : builder;
 }
 
 function linkAt(value: unknown, path: string): ParseResult<RootRdmaLink> {

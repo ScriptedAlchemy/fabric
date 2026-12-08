@@ -5,6 +5,7 @@ import { untilAbort } from "@fabric/client/abort";
 import { parseMountGrant } from "@fabric/contract";
 import type { GuestExecutionJob } from "@fabric/provider/job-server";
 import type { ProviderAddress } from "@fabric/contract/membership";
+import type { LinkInterface } from "@fabric/contract/transports";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 import type { rootRdmaHelper } from "@fabric/guest/rdma";
 import { openMountChannel } from "./mounted-rdma.ts";
@@ -33,6 +34,7 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
   providers?: () => Promise<readonly ProviderAddress[]>,
   rdma?: MountedRdma,
   observeRoute?: (route: MountRoute) => void,
+  localLinks?: readonly LinkInterface[],
 ) {
   const mounts = job.mounts ?? [];
   signal.throwIfAborted();
@@ -58,10 +60,10 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
       const endpoint = new URL(grant.value.url);
       const links = locations.find(location => location.id === grant.value.exporter && location.url === endpoint.origin)?.links;
       const target = { id: grant.value.exporter, url: endpoint.origin, ...(links && { links }) };
-      const fetch = memberFetch(target, key, (local, peer) => observeRoute?.({ at: mount.at, protocol: "tls", local, peer }));
+      const fetch = memberFetch(target, key, (local, peer) => observeRoute?.({ at: mount.at, protocol: "tls", local, peer }), localLinks);
       const peer = `${target.id}@${target.url}`;
       if (rdma && !channels.has(peer)) {
-        channels.set(peer, await openMountChannel(target, key, grant.value, rdma.helper, rdma.floorMiB, signal));
+        channels.set(peer, await openMountChannel(target, key, grant.value, rdma.helper, rdma.floorMiB, signal, localLinks));
       }
       const observed = channels.get(peer)?.link;
       if (observed) observeRoute?.({ at: mount.at, protocol: "rdma", local: observed.sender, peer: observed.receiver });
