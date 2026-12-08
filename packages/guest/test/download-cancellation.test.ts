@@ -11,20 +11,17 @@ import type { PlatformBootOptions } from "../src/boot-options.ts";
 import { boot as nodeBoot } from "../src/node.ts";
 import { boot as webBoot, readAsset as readWebAsset } from "../src/web.ts";
 
-// The exposes use build-time aliases. Keep their real asset loading paths, but
-// fail explicitly if a cancelled download ever reaches the inline guest engine.
+// The exposes use build-time aliases. Keep their real asset loading paths.
 const guestSource = new URL("../src/", import.meta.url).href;
 const aliases = new Map([
   ["#unkernel-fabric", new URL("../src/node.ts", import.meta.url).href],
   ["#unkernel-saved-state", "data:text/javascript,export default 'saved.bin'"],
-  ["#unkernel-inline", "data:text/javascript,export function createKernelOn() { throw new Error('cancelled download started a guest'); }"],
 ]);
 const hooks = registerHooks({ resolve(specifier, context, next) {
   const url = context.parentURL?.startsWith(guestSource) ? aliases.get(specifier) : undefined;
   return url ? { url, shortCircuit: true } : next(specifier, context);
 } });
 after(() => hooks.deregister());
-const machine = await import("../src/machine.ts");
 const saved = await import("../src/saved-machine.ts");
 
 const definedGlobals = new WeakMap<TestContext, Set<string>>();
@@ -95,11 +92,6 @@ test("local restore and CPU-online boot cancel explicit kernel URL downloads", {
   for (const option of options) {
     await cancelledDownload(t, (base, signal) => nodeBoot(new URL("kernel.wasm", base), { ...option, signal }));
   }
-});
-
-test("a grant-enabled boot cancels its inline kernel download", { timeout: 3000 }, async t => {
-  defineGlobal(t, "__UNKERNEL_USER_PAGE_GRANTS__", true);
-  await cancelledDownload(t, (_base, signal) => machine.boot({ signal, cpus: 1, userPageGrant: () => true }));
 });
 
 test("saved-state loading and resume cancel the snapshot download", { timeout: 4000 }, async t => {

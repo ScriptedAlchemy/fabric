@@ -46,14 +46,6 @@ export async function boot(kernelOrOptions?: KernelSource | BootOptions, options
   }
   options ??= {};
   options.signal?.throwIfAborted();
-  if (__UNKERNEL_USER_PAGE_GRANTS__) {
-    if (typeof options.userPageGrant !== "function") throw new TypeError("This kernel requires a userPageGrant callback");
-    const { createKernelOn } = await import("#unkernel-inline");
-    const image = kernel ?? await host.readAsset("unkernel.wasm", undefined, options.signal);
-    options.signal?.throwIfAborted();
-    return createKernelOn({ defaultKernel: () => image }, { ...options, kernel: image });
-  }
-  if (options.userPageGrant) throw new FabricUnavailableError("user-page-grants", "choose a remote built with user-page grant checks");
   return host.boot(kernel, options);
 }
 

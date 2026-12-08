@@ -1,0 +1,754 @@
+{
+  "date": "2026-12-08",
+  "scope": "One coherent 6-vCPU, 1536 MiB Linux guest on three physical ARM hosts: CPUs 0-1 on the Acer primary (which also runs the page directory), CPUs 2-3 on node-beta and CPUs 4-5 on node-alpha. Members link to the primary over authenticated TCP on direct 10.203.12.0/30 and 10.203.13.0/30 links; RDMA was disabled for this run. This is hardware, not a local socket. It proves one boot ID across every member's CPUs, a NUMA node per member, per-CPU pinning, a shared heap atomic counter with a thread pinned to every CPU, fabric-map children landing exactly on member ranges, and an ordinary awk workload reproducing a host-computed sha256 in every arm. It does not show performance at scale: arms ran once or twice each in one guest at 2 vCPUs per host with other host load present, and differences between arms (5.3 to 8.1 s) are within run-to-run spread, so no arm is shown faster. The RDMA bridge was not demonstrated (see rdmaAttempt).",
+  "method": [
+    "Runtime: historical pre-lab stage /mnt/spark-shared/ff-stage (dist built 2026-12-04, Node 26.12.1, unkernel 0.3.0-261130-3ef745b), read-only; harness copied into an isolated stage subdirectory and deleted afterwards.",
+    "Kernel: built on the Mac from `git archive 4cfcff8 scripts third_party/unkernel` with the stage's node_modules/unkernel/dist/unkernel.wasm as userland, `KERNEL_OUT=... scripts/build-kernel.sh --fabric-group` (adds fabric-member-pages.patch). The image exports kw_fabric_members and kw_fabric_layout; its map has per-CPU kw_irq_slots. 4cfcff8 is the commit whose scripts/build-kernel.sh is byte-identical to the stage's.",
+    "Guest tools: static AArch64 gcc -O2 -static builds on the Acer of the stage's demos/cluster/threads.c (sha256 a909bedc...), demos/fabric/pin.c (e6ffdff0...) and this repo's demos/cluster/locality/fabric-map.c (bdc291b2...).",
+    "Command, on the Acer: `cd <stage>/three-host && <stage>/bin/node launch.mjs trial.json` with lab/three-host/launch.mjs and group-run.mjs; the trial file is under official.trial. requireNumaPerMember was set, so the run fails unless the guest NUMA nodes and fabric-map affinity equal the member ranges.",
+    "Order in one boot: boot, per-CPU pin check, threads all, fabric-map affinity (18 children), then workload arms free, member, map, map, member, free (18 items x 60000 awk iterations each).",
+    "Cleanup: every role ran in its own setsid session under timeout; after exit the launcher sent SIGTERM then SIGKILL to each recorded session and listed what remained (ownedCleanup.left null = nothing)."
+  ],
+  "kernelSha256": "9b9465eda3cdda2cb234ef2694ac2709f89a919a0d2070e150959066bf319988",
+  "kernels": {
+    "official": "9b9465eda3cdda2cb234ef2694ac2709f89a919a0d2070e150959066bf319988",
+    "plumbingOnly": "cd7b67c7aba8e81c170c69ff803e0d954f2426c8b040d744b5aceae5ec6d96aa"
+  },
+  "guestTools": {
+    "threads": "7693faea984041254491b6efe983174854bd863087013d6471334ba350c1d093",
+    "pin": "bd64f90f659f66030e1247d05c641f62af49b49e04fe310dafc6651fc9c33b15",
+    "fabricMap": "0e986f67bda9e742715e68ee3304914b5613626cc77d93489fe45c36e67515f6"
+  },
+  "network": "hardware",
+  "official": {
+    "runId": "official-2x3-tcp-2026-12-08T02-21-19-533Z",
+    "kernelSha256": "9b9465eda3cdda2cb234ef2694ac2709f89a919a0d2070e150959066bf319988",
+    "boot": {
+      "bootMs": 3804,
+      "bootId": "40acf4db-27a7-432e-8d0e-be7d91539261",
+      "online": "0-5",
+      "numaNodes": [
+        "0 0-1",
+        "1 2-3",
+        "2 4-5"
+      ],
+      "hosts": [
+        {
+          "name": "primary",
+          "host": "node-gamma",
+          "first": 0,
+          "count": 2
+        },
+        {
+          "name": "node-beta",
+          "host": "node-beta",
+          "first": 2,
+          "count": 2,
+          "link": "tcp"
+        },
+        {
+          "name": "node-alpha",
+          "host": "node-alpha",
+          "first": 4,
+          "count": 2,
+          "link": "tcp"
+        }
+      ]
+    },
+    "perCpu": [
+      {
+        "cpu": 0,
+        "bootId": "40acf4db-27a7-432e-8d0e-be7d91539261",
+        "ranOn": 0,
+        "host": "primary"
+      },
+      {
+        "cpu": 1,
+        "bootId": "40acf4db-27a7-432e-8d0e-be7d91539261",
+        "ranOn": 1,
+        "host": "primary"
+      },
+      {
+        "cpu": 2,
+        "bootId": "40acf4db-27a7-432e-8d0e-be7d91539261",
+        "ranOn": 2,
+        "host": "node-beta"
+      },
+      {
+        "cpu": 3,
+        "bootId": "40acf4db-27a7-432e-8d0e-be7d91539261",
+        "ranOn": 3,
+        "host": "node-beta"
+      },
+      {
+        "cpu": 4,
+        "bootId": "40acf4db-27a7-432e-8d0e-be7d91539261",
+        "ranOn": 4,
+        "host": "node-alpha"
+      },
+      {
+        "cpu": 5,
+        "bootId": "40acf4db-27a7-432e-8d0e-be7d91539261",
+        "ranOn": 5,
+        "host": "node-alpha"
+      }
+    ],
+    "counter": {
+      "output": "6 CPUs updated one heap counter to 6144",
+      "ms": 453
+    },
+    "fabricMap": {
+      "affinity": [
+        "0-1",
+        "2-3",
+        "0-1",
+        "0-1",
+        "4-5",
+        "4-5",
+        "2-3",
+        "0-1",
+        "0-1",
+        "2-3",
+        "0-1",
+        "0-1",
+        "4-5",
+        "2-3",
+        "4-5",
+        "0-1",
+        "0-1",
+        "2-3"
+      ],
+      "memberLists": [
+        "0-1",
+        "2-3",
+        "4-5"
+      ],
+      "distinct": [
+        "0-1",
+        "2-3",
+        "4-5"
+      ],
+      "numaPerMember": true,
+      "mapMatchesMembers": true
+    },
+    "workload": {
+      "items": 18,
+      "iterations": 60000,
+      "digest": "590111f747c6abc9339b8524ec0ce26005b8316c06da0a695de8e59841288f6b",
+      "memberMasks": [
+        "3",
+        "c",
+        "30"
+      ],
+      "runs": [
+        {
+          "arm": "free",
+          "ms": 6078,
+          "digestOk": true
+        },
+        {
+          "arm": "member",
+          "ms": 8059,
+          "digestOk": true
+        },
+        {
+          "arm": "map",
+          "ms": 6240,
+          "digestOk": true
+        },
+        {
+          "arm": "map",
+          "ms": 8007,
+          "digestOk": true
+        },
+        {
+          "arm": "member",
+          "ms": 6039,
+          "digestOk": true
+        },
+        {
+          "arm": "free",
+          "ms": 5300,
+          "digestOk": true
+        }
+      ]
+    },
+    "members": [
+      {
+        "host": "node-alpha",
+        "kernelSha256": "9b9465eda3cdda2cb234ef2694ac2709f89a919a0d2070e150959066bf319988",
+        "link": "tcp",
+        "linkReason": "this host: RDMA disabled by this host; peer: RDMA disabled by this host; both hosts declared a private link, using authenticated TCP",
+        "wallMs": 47820,
+        "pageRequestsSent": 38903,
+        "pageRequestsReceived": 75670,
+        "invalidations": 69082,
+        "wireBytesSent": 159346688,
+        "wireBytesReceived": 309944320,
+        "receipts": [
+          {
+            "channel": "control",
+            "sent": 1872,
+            "received": 633
+          },
+          {
+            "channel": "paging",
+            "sent": 64,
+            "received": 33
+          }
+        ]
+      },
+      {
+        "host": "node-beta",
+        "kernelSha256": "9b9465eda3cdda2cb234ef2694ac2709f89a919a0d2070e150959066bf319988",
+        "link": "tcp",
+        "linkReason": "this host: RDMA disabled by this host; peer: RDMA disabled by this host; both hosts declared a private link, using authenticated TCP",
+        "wallMs": 47846,
+        "pageRequestsSent": 55931,
+        "pageRequestsReceived": 87424,
+        "invalidations": 79709,
+        "wireBytesSent": 229093376,
+        "wireBytesReceived": 358088704,
+        "receipts": [
+          {
+            "channel": "control",
+            "sent": 1871,
+            "received": 631
+          },
+          {
+            "channel": "paging",
+            "sent": 64,
+            "received": 33
+          }
+        ]
+      }
+    ],
+    "primaryLinkReceipts": {
+      "members": [
+        {
+          "host": "node-beta",
+          "first": 0,
+          "count": 2,
+          "link": "tcp"
+        },
+        {
+          "host": "node-alpha",
+          "first": 2,
+          "count": 2,
+          "link": "tcp"
+        }
+      ],
+      "receipts": [
+        [],
+        [
+          {
+            "channel": "control",
+            "sent": 631,
+            "received": 1871
+          },
+          {
+            "channel": "paging",
+            "sent": 360214041,
+            "received": 231218744
+          }
+        ],
+        [
+          {
+            "channel": "control",
+            "sent": 633,
+            "received": 1872
+          },
+          {
+            "channel": "paging",
+            "sent": 311649793,
+            "received": 161052192
+          }
+        ]
+      ]
+    },
+    "exits": [
+      {
+        "name": "node-beta",
+        "code": 0
+      },
+      {
+        "name": "node-alpha",
+        "code": 0
+      },
+      {
+        "name": "primary",
+        "code": 0
+      }
+    ],
+    "ownedCleanup": [
+      {
+        "name": "node-beta",
+        "session": 2221786,
+        "left": null
+      },
+      {
+        "name": "node-alpha",
+        "session": 1942035,
+        "left": null
+      },
+      {
+        "name": "primary",
+        "session": 880444,
+        "left": null
+      }
+    ],
+    "trial": {
+      "trial": "official-2x3-tcp",
+      "stage": "/mnt/spark-shared/ff-stage",
+      "runDir": "/mnt/spark-shared/ff-stage/three-host-20261207/runs",
+      "program": "three-host-20261207/official/group-run.mjs",
+      "timeoutS": 2400,
+      "spec": {
+        "kernel": "/mnt/spark-shared/ff-stage/three-host-20261207/kernel/fabric-group-4cfcff8.wasm",
+        "memoryMiB": 1536,
+        "policy": {
+          "placement": "numa"
+        },
+        "cpus": 6,
+        "primaryCpus": 2,
+        "requireNumaPerMember": true,
+        "tools": {
+          "threads": "/mnt/spark-shared/ff-stage/three-host-20261207/tools/threads",
+          "pin": "/mnt/spark-shared/ff-stage/three-host-20261207/tools/pin",
+          "fabricMap": "/mnt/spark-shared/ff-stage/three-host-20261207/tools/fabric-map"
+        },
+        "workload": {
+          "items": 18,
+          "iterations": 60000,
+          "order": [
+            "free",
+            "member",
+            "map",
+            "map",
+            "member",
+            "free"
+          ]
+        }
+      },
+      "primary": {
+        "command": [
+          "sh",
+          "-c"
+        ]
+      },
+      "members": [
+        {
+          "name": "node-beta",
+          "command": [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "node-beta"
+          ],
+          "cpus": 2,
+          "transport": {
+            "kind": "auto",
+            "rdma": false,
+            "encryption": "off",
+            "address": "10.203.12.1"
+          }
+        },
+        {
+          "name": "node-alpha",
+          "command": [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "node-alpha"
+          ],
+          "cpus": 2,
+          "transport": {
+            "kind": "auto",
+            "rdma": false,
+            "encryption": "off",
+            "address": "10.203.13.1"
+          }
+        }
+      ]
+    }
+  },
+  "armTimesMs": {
+    "free": [
+      6078,
+      5300
+    ],
+    "member": [
+      8059,
+      6039
+    ],
+    "map": [
+      6240,
+      8007
+    ]
+  },
+  "plumbing": {
+    "note": "Launcher check before the group image was built. Used the 2026-12-02 fabric-group image cd7b67c7..., 1+1+1 vCPUs, 1024 MiB, TCP. All checks passed, but that image exposed only two NUMA nodes (0 = primary, 1 = both GX10s), so fabric-map grouped both members together. That is why the official run requires one node per member.",
+    "runId": "plumb-1x3-tcp-2026-12-08T02-13-05-158Z",
+    "kernelSha256": "cd7b67c7aba8e81c170c69ff803e0d954f2426c8b040d744b5aceae5ec6d96aa",
+    "boot": {
+      "bootMs": 19564,
+      "bootId": "bd4e759d-9c83-48c0-b590-d45d1e007242",
+      "online": "0-2",
+      "numaNodes": [
+        "0 0",
+        "1 1-2"
+      ],
+      "hosts": [
+        {
+          "name": "primary",
+          "host": "node-gamma",
+          "first": 0,
+          "count": 1
+        },
+        {
+          "name": "node-beta",
+          "host": "node-beta",
+          "first": 1,
+          "count": 1,
+          "link": "tcp"
+        },
+        {
+          "name": "node-alpha",
+          "host": "node-alpha",
+          "first": 2,
+          "count": 1,
+          "link": "tcp"
+        }
+      ]
+    },
+    "perCpu": [
+      {
+        "cpu": 0,
+        "bootId": "bd4e759d-9c83-48c0-b590-d45d1e007242",
+        "ranOn": 0,
+        "host": "primary"
+      },
+      {
+        "cpu": 1,
+        "bootId": "bd4e759d-9c83-48c0-b590-d45d1e007242",
+        "ranOn": 1,
+        "host": "node-beta"
+      },
+      {
+        "cpu": 2,
+        "bootId": "bd4e759d-9c83-48c0-b590-d45d1e007242",
+        "ranOn": 2,
+        "host": "node-alpha"
+      }
+    ],
+    "counter": {
+      "output": "3 CPUs updated one heap counter to 3072",
+      "ms": 1194
+    },
+    "fabricMap": {
+      "affinity": [
+        "0",
+        "0",
+        "1-2",
+        "0",
+        "1-2",
+        "1-2"
+      ],
+      "memberLists": [
+        "0",
+        "1",
+        "2"
+      ],
+      "distinct": [
+        "0",
+        "1-2"
+      ],
+      "numaPerMember": null,
+      "mapMatchesMembers": null
+    },
+    "workload": {
+      "items": 6,
+      "iterations": 20000,
+      "digest": "6394b2f5b4aa48b94c5fee07863b08ca67358d48028d75b326f212be90edcd4d",
+      "memberMasks": [
+        "1",
+        "2",
+        "4"
+      ],
+      "runs": [
+        {
+          "arm": "free",
+          "ms": 7022,
+          "digestOk": true
+        },
+        {
+          "arm": "member",
+          "ms": 6576,
+          "digestOk": true
+        },
+        {
+          "arm": "map",
+          "ms": 5178,
+          "digestOk": true
+        }
+      ]
+    },
+    "members": [
+      {
+        "host": "node-alpha",
+        "kernelSha256": "cd7b67c7aba8e81c170c69ff803e0d954f2426c8b040d744b5aceae5ec6d96aa",
+        "link": "tcp",
+        "linkReason": "this host: RDMA disabled by this host; peer: RDMA disabled by this host; both hosts declared a private link, using authenticated TCP",
+        "wallMs": 54485,
+        "pageRequestsSent": 44288,
+        "pageRequestsReceived": 52452,
+        "invalidations": 47894,
+        "wireBytesSent": 181403648,
+        "wireBytesReceived": 214843392,
+        "receipts": [
+          {
+            "channel": "control",
+            "sent": 1822,
+            "received": 374
+          },
+          {
+            "channel": "paging",
+            "sent": 64,
+            "received": 33
+          }
+        ]
+      },
+      {
+        "host": "node-beta",
+        "kernelSha256": "cd7b67c7aba8e81c170c69ff803e0d954f2426c8b040d744b5aceae5ec6d96aa",
+        "link": "tcp",
+        "linkReason": "this host: RDMA disabled by this host; peer: RDMA disabled by this host; both hosts declared a private link, using authenticated TCP",
+        "wallMs": 54465,
+        "pageRequestsSent": 36550,
+        "pageRequestsReceived": 53766,
+        "invalidations": 50052,
+        "wireBytesSent": 149708800,
+        "wireBytesReceived": 220225536,
+        "receipts": [
+          {
+            "channel": "control",
+            "sent": 2094,
+            "received": 374
+          },
+          {
+            "channel": "paging",
+            "sent": 64,
+            "received": 33
+          }
+        ]
+      }
+    ],
+    "primaryLinkReceipts": {
+      "members": [
+        {
+          "host": "node-beta",
+          "first": 0,
+          "count": 1,
+          "link": "tcp"
+        },
+        {
+          "host": "node-alpha",
+          "first": 1,
+          "count": 1,
+          "link": "tcp"
+        }
+      ],
+      "receipts": [
+        [],
+        [
+          {
+            "channel": "control",
+            "sent": 374,
+            "received": 2094
+          },
+          {
+            "channel": "paging",
+            "sent": 221569009,
+            "received": 151052304
+          }
+        ],
+        [
+          {
+            "channel": "control",
+            "sent": 374,
+            "received": 1822
+          },
+          {
+            "channel": "paging",
+            "sent": 216270841,
+            "received": 182831128
+          }
+        ]
+      ]
+    },
+    "exits": [
+      {
+        "name": "node-beta",
+        "code": 0
+      },
+      {
+        "name": "node-alpha",
+        "code": 0
+      },
+      {
+        "name": "primary",
+        "code": 0
+      }
+    ],
+    "ownedCleanup": [
+      {
+        "name": "node-beta",
+        "session": 2059834,
+        "left": null
+      },
+      {
+        "name": "node-alpha",
+        "session": 1813139,
+        "left": null
+      },
+      {
+        "name": "primary",
+        "session": 759181,
+        "left": null
+      }
+    ]
+  },
+  "rdmaAttempt": {
+    "runId": "official-2x3-rdma-2026-12-08T02-22-56-412Z",
+    "trial": {
+      "trial": "official-2x3-rdma",
+      "stage": "/mnt/spark-shared/ff-stage",
+      "runDir": "/mnt/spark-shared/ff-stage/three-host-20261207/runs",
+      "program": "three-host-20261207/official/group-run.mjs",
+      "timeoutS": 2400,
+      "spec": {
+        "kernel": "/mnt/spark-shared/ff-stage/three-host-20261207/kernel/fabric-group-4cfcff8.wasm",
+        "memoryMiB": 1536,
+        "policy": {
+          "placement": "numa"
+        },
+        "cpus": 6,
+        "primaryCpus": 2,
+        "requireNumaPerMember": true,
+        "tools": {
+          "threads": "/mnt/spark-shared/ff-stage/three-host-20261207/tools/threads",
+          "pin": "/mnt/spark-shared/ff-stage/three-host-20261207/tools/pin",
+          "fabricMap": "/mnt/spark-shared/ff-stage/three-host-20261207/tools/fabric-map"
+        },
+        "workload": {
+          "items": 18,
+          "iterations": 60000,
+          "order": [
+            "free",
+            "member",
+            "map",
+            "map",
+            "member",
+            "free"
+          ]
+        }
+      },
+      "primary": {
+        "command": [
+          "sh",
+          "-c"
+        ]
+      },
+      "members": [
+        {
+          "name": "node-beta",
+          "command": [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "node-beta"
+          ],
+          "cpus": 2,
+          "transport": {
+            "kind": "auto",
+            "encryption": "off",
+            "device": "rocep1s0f0",
+            "port": 1,
+            "gidIndex": 5,
+            "address": "10.203.12.1",
+            "peerAddress": "10.203.12.2"
+          },
+          "primaryTransport": {
+            "kind": "auto",
+            "encryption": "off",
+            "device": "rocep1s0f1",
+            "port": 1,
+            "gidIndex": 5,
+            "address": "10.203.12.2",
+            "peerAddress": "10.203.12.1"
+          }
+        },
+        {
+          "name": "node-alpha",
+          "command": [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "node-alpha"
+          ],
+          "cpus": 2,
+          "transport": {
+            "kind": "auto",
+            "encryption": "off",
+            "device": "rocep1s0f0",
+            "port": 1,
+            "gidIndex": 5,
+            "address": "10.203.13.1",
+            "peerAddress": "10.203.13.2"
+          },
+          "primaryTransport": {
+            "kind": "auto",
+            "encryption": "off",
+            "device": "rocep1s0f0",
+            "port": 1,
+            "gidIndex": 5,
+            "address": "10.203.13.2",
+            "peerAddress": "10.203.13.1"
+          }
+        }
+      ]
+    },
+    "outcome": "Failed. Same guest and kernel with transport auto plus RDMA on the direct RoCE v2 links (Acer rocep1s0f1 <-> node-beta rocep1s0f0, Acer rocep1s0f0 <-> node-alpha rocep1s0f0, gid index 5, paging bridge). No role wrote anything to stderr, not even guest console output, and no RESULT line arrived between 18:22:57 and 18:32:10 local time. The primary then ended from a signal (exit code null) and both members exited 0. The cause was not diagnosed: the physical window was reserved, so the RDMA path was not retried.",
+    "exits": [
+      {
+        "name": "node-beta",
+        "code": 0
+      },
+      {
+        "name": "node-alpha",
+        "code": 0
+      },
+      {
+        "name": "primary",
+        "code": null
+      }
+    ],
+    "ownedCleanup": [
+      {
+        "name": "node-beta",
+        "session": 2254605,
+        "left": null
+      },
+      {
+        "name": "node-alpha",
+        "session": 1968589,
+        "left": null
+      },
+      {
+        "name": "primary",
+        "session": 932983,
+        "left": null
+      }
+    ]
+  }
+}

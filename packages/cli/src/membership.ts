@@ -13,7 +13,7 @@ import { parseProviderCapabilities, parseSha256 } from "@fabric/contract";
 import { sampleFleetHost } from "@fabric/bench/fleet";
 import { FabricUnavailableError } from "@fabric/guest";
 import type { GuestExecutionContext, GuestExecutionJob, GuestExecutionResult } from "@fabric/provider/job-server";
-import { membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire } from "@fabric/contract/membership";
+import { membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { Enrollment, GrantScope, ProviderAddress } from "@fabric/contract/membership";
 import { httpRequest, membershipReply, MembershipHttpError, readMembershipBody } from "@fabric/contract/membership-tls";
 import { announceProvider, browseProviders } from "@fabric/client/discovery-announcement";
@@ -24,7 +24,7 @@ import { createFileExports } from "@fabric/provider/file-exports";
 import { computeMembership, membershipResponse, requestDocument } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
-import { nativeVmUnsupported } from "@fabric/provider/job-server";
+import { nativeVmUnsupported, wasmUnsupported } from "@fabric/provider/job-server";
 import { providerMemoryLimits } from "@fabric/provider/memory-budget";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { nodeBuildDir } from "./build-dir.ts";
@@ -266,7 +266,8 @@ async function launch({ command, args, home }: Launch) {
       checkNative(),
     ]);
     const artifactManifest = createHash("sha256").update(manifest).digest("hex");
-    const { maxMemoryMiB } = memoryLimits;
+    // A native VM guest may take the whole guest-RAM budget. Without one, every guest is a Wasm guest.
+    const maxMemoryMiB = native.available ? memoryLimits.memoryBudgetMiB : Math.min(memoryLimits.memoryBudgetMiB, wasmGuestMaximumMiB);
     const maxSeconds = 3600;
     const capabilities = parseProviderCapabilities({
       schema: 1, id, name, platform: process.platform,
@@ -291,7 +292,7 @@ async function launch({ command, args, home }: Launch) {
       if (job.backend !== "wasm" && why === undefined) {
         try { return await nativeJob(job, context, maxSeconds); }
         catch (error) {
-          if (!(error instanceof FabricUnavailableError) || error.capability !== "native-vm" || job.backend === "native-vm") throw error;
+          if (!(error instanceof FabricUnavailableError) || error.capability !== "native-vm" || job.backend === "native-vm" || wasmUnsupported(job)) throw error;
           why = error.reason;
         }
       }
@@ -322,7 +323,7 @@ async function launch({ command, args, home }: Launch) {
         freeMemoryMiB: server?.freeMemoryMiB() ?? 0, freeGuestBudgetMiB: server?.freeGuestBudgetMiB() ?? 0, at: Date.now() }),
     });
     server = await createWorkspaceServer({
-      membership, providerId: id, name, cpus, maxJobCpus, concurrency, workspaces, ...memoryLimits, maxSeconds, guestBackends, files, startGuest,
+      membership, providerId: id, name, cpus, maxJobCpus, concurrency, workspaces, ...memoryLimits, maxMemoryMiB, maxSeconds, guestBackends, files, startGuest,
       ...(memoryFloorMiB !== undefined && { memoryFloorMiB }),
       tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
     });

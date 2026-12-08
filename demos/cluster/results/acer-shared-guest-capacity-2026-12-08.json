@@ -1,0 +1,505 @@
+{
+  "scope": "Single Linux guest across an Acer GN100 primary and two physical GX10 members on private TCP links. Two guest CPUs per host, 1536 MiB, historical residency kernel. Inside-guest capacity and placement tests. No physical CXL or RDMA performance is measured here.",
+  "kernelSha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e",
+  "method": [
+    "Use lab/three-host/launch.mjs and group-run.mjs with the named residency image, two CPUs per member and two on the primary, and policy placement=residency. The primary is the Acer. The first leaf connects to 10.203.12.1, the second to 10.203.13.1. Both use authenticated TCP over separate physical links.",
+    "Each boot verifies all six CPUs have the same boot ID and pinned threads increment one shared word to 6144. Independent, deterministic awk sums are checked with SHA-256. Every timed arm and each boot URL-free transport receipt is included.",
+    "The 15000-iteration boot uses free, map, map, free. Each 60000-iteration boot runs primary, pair, free, map, map, free, pair, primary. Primary runs xargs with two slots on the Acer CPUs, pair runs four slots on Acer and the first GX10, free and map use all six. This changes the CPUs available to the work inside the same distributed kernel."
+  ],
+  "limitations": [
+    "The first capacity boot overlapped another shared-guest trial on these hosts. The subsequent capacity boot began after that trial exited. Other machine load was uncontrolled.",
+    "An earlier startup attempt closed the control channel before the guest reported a boot. Shortening the staging/run path allowed the same guest settings to boot. The original transport error does not identify a cause.",
+    "Affinity observations come from a separate preflight. One guest sees the same heap through software page coherence. The machines do not share physical DRAM."
+  ],
+  "boots": [
+    {
+      "trial": "cap-2026-12-08T02-21-10-345Z",
+      "bootMs": 4803.351181,
+      "bootId": "a6c2e7db-a0e8-45a5-a2f6-4cfe8566ef82",
+      "hosts": [
+        {
+          "name": "primary",
+          "host": "node-gamma",
+          "first": 0,
+          "count": 2
+        },
+        {
+          "name": "node-beta",
+          "host": "node-beta",
+          "first": 2,
+          "count": 2,
+          "link": "tcp"
+        },
+        {
+          "name": "node-alpha",
+          "host": "node-alpha",
+          "first": 4,
+          "count": 2,
+          "link": "tcp"
+        }
+      ],
+      "online": "0-5",
+      "nodes": "0 0-1\n1 2-3\n2 4-5",
+      "perCpu": [
+        {
+          "cpu": 0,
+          "bootId": "a6c2e7db-a0e8-45a5-a2f6-4cfe8566ef82",
+          "ranOn": 0,
+          "host": "primary"
+        },
+        {
+          "cpu": 1,
+          "bootId": "a6c2e7db-a0e8-45a5-a2f6-4cfe8566ef82",
+          "ranOn": 1,
+          "host": "primary"
+        },
+        {
+          "cpu": 2,
+          "bootId": "a6c2e7db-a0e8-45a5-a2f6-4cfe8566ef82",
+          "ranOn": 2,
+          "host": "node-beta"
+        },
+        {
+          "cpu": 3,
+          "bootId": "a6c2e7db-a0e8-45a5-a2f6-4cfe8566ef82",
+          "ranOn": 3,
+          "host": "node-beta"
+        },
+        {
+          "cpu": 4,
+          "bootId": "a6c2e7db-a0e8-45a5-a2f6-4cfe8566ef82",
+          "ranOn": 4,
+          "host": "node-alpha"
+        },
+        {
+          "cpu": 5,
+          "bootId": "a6c2e7db-a0e8-45a5-a2f6-4cfe8566ef82",
+          "ranOn": 5,
+          "host": "node-alpha"
+        }
+      ],
+      "counter": "6 CPUs updated one heap counter to 6144",
+      "affinity": [
+        "4-5",
+        "0-1",
+        "0-1",
+        "2-3",
+        "0-1",
+        "4-5",
+        "2-3",
+        "0-1",
+        "0-1",
+        "4-5",
+        "2-3",
+        "4-5"
+      ],
+      "workload": {
+        "items": 12,
+        "iterations": 60000,
+        "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+        "memberMasks": [
+          "3",
+          "c",
+          "30"
+        ],
+        "runs": [
+          {
+            "arm": "primary",
+            "ms": 5665.721251000001,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          },
+          {
+            "arm": "pair",
+            "ms": 4821.329948999999,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          },
+          {
+            "arm": "free",
+            "ms": 4811.015675000002,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          },
+          {
+            "arm": "map",
+            "ms": 5989.809520999999,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          },
+          {
+            "arm": "map",
+            "ms": 6045.052430999996,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          },
+          {
+            "arm": "free",
+            "ms": 7115.752827999997,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          },
+          {
+            "arm": "pair",
+            "ms": 4934.843293999998,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          },
+          {
+            "arm": "primary",
+            "ms": 5720.505769999996,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          }
+        ]
+      },
+      "transportReceipts": [
+        [],
+        [
+          {
+            "channel": "control",
+            "sent": 631,
+            "received": 1873
+          },
+          {
+            "channel": "paging",
+            "sent": 384044465,
+            "received": 264130000
+          }
+        ],
+        [
+          {
+            "channel": "control",
+            "sent": 633,
+            "received": 1833
+          },
+          {
+            "channel": "paging",
+            "sent": 332813785,
+            "received": 268994040
+          }
+        ]
+      ],
+      "allRolesExitedZero": true,
+      "ownedSessionsRemaining": 0
+    },
+    {
+      "trial": "cap-2026-12-08T02-22-19-301Z",
+      "bootMs": 5934.04686,
+      "bootId": "f8237bce-b002-4d54-91ef-dc5b0c5cf811",
+      "hosts": [
+        {
+          "name": "primary",
+          "host": "node-gamma",
+          "first": 0,
+          "count": 2
+        },
+        {
+          "name": "node-beta",
+          "host": "node-beta",
+          "first": 2,
+          "count": 2,
+          "link": "tcp"
+        },
+        {
+          "name": "node-alpha",
+          "host": "node-alpha",
+          "first": 4,
+          "count": 2,
+          "link": "tcp"
+        }
+      ],
+      "online": "0-5",
+      "nodes": "0 0-1\n1 2-3\n2 4-5",
+      "perCpu": [
+        {
+          "cpu": 0,
+          "bootId": "f8237bce-b002-4d54-91ef-dc5b0c5cf811",
+          "ranOn": 0,
+          "host": "primary"
+        },
+        {
+          "cpu": 1,
+          "bootId": "f8237bce-b002-4d54-91ef-dc5b0c5cf811",
+          "ranOn": 1,
+          "host": "primary"
+        },
+        {
+          "cpu": 2,
+          "bootId": "f8237bce-b002-4d54-91ef-dc5b0c5cf811",
+          "ranOn": 2,
+          "host": "node-beta"
+        },
+        {
+          "cpu": 3,
+          "bootId": "f8237bce-b002-4d54-91ef-dc5b0c5cf811",
+          "ranOn": 3,
+          "host": "node-beta"
+        },
+        {
+          "cpu": 4,
+          "bootId": "f8237bce-b002-4d54-91ef-dc5b0c5cf811",
+          "ranOn": 4,
+          "host": "node-alpha"
+        },
+        {
+          "cpu": 5,
+          "bootId": "f8237bce-b002-4d54-91ef-dc5b0c5cf811",
+          "ranOn": 5,
+          "host": "node-alpha"
+        }
+      ],
+      "counter": "6 CPUs updated one heap counter to 6144",
+      "affinity": [
+        "0-1",
+        "0-1",
+        "0-1",
+        "2-3",
+        "0-1",
+        "2-3",
+        "0-1",
+        "4-5",
+        "4-5",
+        "2-3",
+        "2-3",
+        "0-1"
+      ],
+      "workload": {
+        "items": 12,
+        "iterations": 60000,
+        "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+        "memberMasks": [
+          "3",
+          "c",
+          "30"
+        ],
+        "runs": [
+          {
+            "arm": "primary",
+            "ms": 5337.4347910000015,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          },
+          {
+            "arm": "pair",
+            "ms": 4263.445497999999,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          },
+          {
+            "arm": "free",
+            "ms": 6185.4946409999975,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          },
+          {
+            "arm": "map",
+            "ms": 4836.558767999999,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          },
+          {
+            "arm": "map",
+            "ms": 6891.466029000003,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          },
+          {
+            "arm": "free",
+            "ms": 5055.706697000001,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          },
+          {
+            "arm": "pair",
+            "ms": 3915.0720990000045,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          },
+          {
+            "arm": "primary",
+            "ms": 5298.568999000003,
+            "digest": "4b70f3b7b02ed9b0d611983e79e27c0989ac9fb834b0c14360a222d619000b21",
+            "ok": true
+          }
+        ]
+      },
+      "transportReceipts": [
+        [],
+        [
+          {
+            "channel": "control",
+            "sent": 633,
+            "received": 1866
+          },
+          {
+            "channel": "paging",
+            "sent": 282598841,
+            "received": 175074776
+          }
+        ],
+        [
+          {
+            "channel": "control",
+            "sent": 631,
+            "received": 2053
+          },
+          {
+            "channel": "paging",
+            "sent": 361479689,
+            "received": 259526184
+          }
+        ]
+      ],
+      "allRolesExitedZero": true,
+      "ownedSessionsRemaining": 0
+    },
+    {
+      "trial": "six-2026-12-08T02-20-17-035Z",
+      "bootMs": 4424.707238,
+      "bootId": "97044aa5-cd81-4a48-9295-621ca40327e3",
+      "hosts": [
+        {
+          "name": "primary",
+          "host": "node-gamma",
+          "first": 0,
+          "count": 2
+        },
+        {
+          "name": "node-beta",
+          "host": "node-beta",
+          "first": 2,
+          "count": 2,
+          "link": "tcp"
+        },
+        {
+          "name": "node-alpha",
+          "host": "node-alpha",
+          "first": 4,
+          "count": 2,
+          "link": "tcp"
+        }
+      ],
+      "online": "0-5",
+      "nodes": "0 0-1\n1 2-3\n2 4-5",
+      "perCpu": [
+        {
+          "cpu": 0,
+          "bootId": "97044aa5-cd81-4a48-9295-621ca40327e3",
+          "ranOn": 0,
+          "host": "primary"
+        },
+        {
+          "cpu": 1,
+          "bootId": "97044aa5-cd81-4a48-9295-621ca40327e3",
+          "ranOn": 1,
+          "host": "primary"
+        },
+        {
+          "cpu": 2,
+          "bootId": "97044aa5-cd81-4a48-9295-621ca40327e3",
+          "ranOn": 2,
+          "host": "node-beta"
+        },
+        {
+          "cpu": 3,
+          "bootId": "97044aa5-cd81-4a48-9295-621ca40327e3",
+          "ranOn": 3,
+          "host": "node-beta"
+        },
+        {
+          "cpu": 4,
+          "bootId": "97044aa5-cd81-4a48-9295-621ca40327e3",
+          "ranOn": 4,
+          "host": "node-alpha"
+        },
+        {
+          "cpu": 5,
+          "bootId": "97044aa5-cd81-4a48-9295-621ca40327e3",
+          "ranOn": 5,
+          "host": "node-alpha"
+        }
+      ],
+      "counter": "6 CPUs updated one heap counter to 6144",
+      "affinity": [
+        "0-1",
+        "2-3",
+        "0-1",
+        "0-1",
+        "2-3",
+        "2-3",
+        "0-1",
+        "4-5",
+        "4-5",
+        "0-1",
+        "2-3",
+        "2-3"
+      ],
+      "workload": {
+        "items": 12,
+        "iterations": 15000,
+        "digest": "7111a46262f2266329ab4b0fd82e9e418a0ccc720b5dc15e5a9055ffd9c53c3a",
+        "memberMasks": [
+          "3",
+          "c",
+          "30"
+        ],
+        "runs": [
+          {
+            "arm": "free",
+            "ms": 4214.797904999999,
+            "digest": "7111a46262f2266329ab4b0fd82e9e418a0ccc720b5dc15e5a9055ffd9c53c3a",
+            "ok": true
+          },
+          {
+            "arm": "map",
+            "ms": 5315.777750000001,
+            "digest": "7111a46262f2266329ab4b0fd82e9e418a0ccc720b5dc15e5a9055ffd9c53c3a",
+            "ok": true
+          },
+          {
+            "arm": "map",
+            "ms": 2849.846967999998,
+            "digest": "7111a46262f2266329ab4b0fd82e9e418a0ccc720b5dc15e5a9055ffd9c53c3a",
+            "ok": true
+          },
+          {
+            "arm": "free",
+            "ms": 3250.1055159999996,
+            "digest": "7111a46262f2266329ab4b0fd82e9e418a0ccc720b5dc15e5a9055ffd9c53c3a",
+            "ok": true
+          }
+        ]
+      },
+      "transportReceipts": [
+        [],
+        [
+          {
+            "channel": "control",
+            "sent": 633,
+            "received": 1862
+          },
+          {
+            "channel": "paging",
+            "sent": 169446857,
+            "received": 93748712
+          }
+        ],
+        [
+          {
+            "channel": "control",
+            "sent": 631,
+            "received": 1830
+          },
+          {
+            "channel": "paging",
+            "sent": 201754545,
+            "received": 159897552
+          }
+        ]
+      ],
+      "allRolesExitedZero": true,
+      "ownedSessionsRemaining": 0
+    }
+  ]
+}

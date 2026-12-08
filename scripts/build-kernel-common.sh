@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Shared Docker build body. Callers select the output and an ordered patch list.
 set -euo pipefail
-: "${BASE:?}" "${OUTPUT:?}" "${CPU_ONLINE:?}" "${KERNEL_PATCHES-x}"
+: "${OUTPUT:?}" "${CPU_ONLINE:?}" "${KERNEL_PATCHES-x}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="${KERNEL_OUT:-$root/build}"
 mkdir -p "$out"
 node "$root/scripts/extract-userland.mjs" "$root/node_modules/unkernel/dist/unkernel.wasm" "$out/userland"
 
 docker run --rm --platform linux/arm64 \
-  -e JOBS="${JOBS:-10}" -e OUTPUT="$OUTPUT" -e BASE="$BASE" -e CPU_ONLINE="$CPU_ONLINE" \
+  -e JOBS="${JOBS:-10}" -e OUTPUT="$OUTPUT" -e CPU_ONLINE="$CPU_ONLINE" \
   -e KERNEL_PATCHES="$KERNEL_PATCHES" \
   -v "${KERNEL_VOLUME:-unkernel-build}":/work -v "$root:/lab:ro" -v "$out:/out" \
   debian:trixie bash -euxo pipefail -c '
@@ -47,12 +47,6 @@ if [ "$(cat vendor/.series 2>/dev/null)" != "$series" ]; then
 fi
 kernel/build.sh toolchain
 kernel/build.sh binaryen
-if [ "$BASE" = unkernel-user-page-grants.wasm ]; then
-  KWEMU_USER_PAGE_GRANTS=1 kernel/build.sh kernel
-  node kernel/tools/bundle.mjs vendor/build/kernel/vmlinux32.wasm /out/userland/initrd.cpio.gz \
-    -o "/out/$OUTPUT" --smp-cpus 1 --cmdline "$(cat /out/userland/cmdline.txt)" --datadisk /out/userland/kwdata.kwsparse.gz
-  exit 0
-fi
 kernel/build.sh kernel
 if [ "$CPU_ONLINE" = 1 ]; then
   scratch="$(mktemp -d /work/unkernel-cpu-online.XXXXXXXX)"

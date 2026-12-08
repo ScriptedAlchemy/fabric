@@ -224,6 +224,20 @@ test("typed membership offers carry finite guest RAM and fleet placement honors 
   }
 });
 
+test("a guest above the wasm limit is placed only where a native VM can run it", () => {
+  const id = "SHA256:" + "a".repeat(64);
+  const view = backends => ({ state: "ready",
+    capabilities: { id, name: "big", backends, limits: { cores: 8, capacitySlots: 8, maxGuestMemoryMiB: 65_536 } },
+    offer: { provider: id, freeCores: 8, freeSlots: 8, freeMemoryMiB: 60_000, freeGuestBudgetMiB: 65_536, at: 0 } });
+  const wasm = { kind: "wasm" }, native = { kind: "native-vm" };
+  const job = { isolation: "guest", where: { kind: "any" }, command: "true", memoryMiB: 32_768 };
+  assert.equal(placeFleetJob(job, [view([wasm, native])]).memoryMiB, 32_768);
+  assert.equal(placeFleetJob(job, [view([wasm])]), undefined);
+  assert.equal(placeFleetJob({ ...job, backend: "wasm" }, [view([wasm, native])]), undefined);
+  assert.equal(placeFleetJob({ ...job, mounts: [{ export: "x", path: "/x", mode: "ro" }] }, [view([wasm, native])]), undefined);
+  assert.equal(placeFleetJob({ ...job, memoryMiB: 2048, backend: "wasm" }, [view([wasm, native])]).memoryMiB, 2048);
+});
+
 test("typed workspace processes do not reserve guest RAM", { skip: process.platform === "win32", timeout: 10000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), "fabric-process-budget-"));
   const finish = join(directory, "finish");

@@ -7,6 +7,7 @@ import { browserBenchmarkCommand } from "@fabric/bench/browser";
 import { runBenchCommand } from "@fabric/bench/cli";
 import { runMountCommand } from "@fabric/bench/mount";
 import { parseReceipt } from "@fabric/contract";
+import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import { FabricUnavailableError } from "@fabric/guest";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { mountAcrossCommand } from "./bench-mount.ts";
@@ -14,6 +15,7 @@ import { fleetBenchCommand } from "./bench-fleet.ts";
 import { benchLocations, buildDir, installed, location, nativeImageArch, resultsDir } from "./build-dir.ts";
 import { batchCommand, queueDeadline, runFleet } from "./fleet.ts";
 import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
+import type { GuestSize } from "./local.ts";
 import { membershipCommand, membershipCommands, membershipUsage } from "./membership.ts";
 import { serviceCommand, serviceNotes, serviceUsage } from "./service.ts";
 import { openCommand, startBrowserUi } from "./open.ts";
@@ -47,7 +49,7 @@ fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage er
 and 3 when an arm was skipped. The report says why an arm was skipped.`;
 
 const synopsis = `Usage
-  fabric run [--preset local|portable|fleet] [--mount NAME:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] -- COMMAND [ARG ...]
+  fabric run [--preset local|portable|fleet] [--cpus N] [--memory-mib N] [--mount NAME:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] -- COMMAND [ARG ...]
   fabric batch FILE [--deadline DURATION] [--json]
   fabric doctor
   fabric open [--build-dir DIR] [--no-browser]
@@ -63,6 +65,8 @@ const notes = `local prefers a native VM and reports when it falls back to Wasm.
 portable always uses Wasm.
 fleet picks a ready enrolled provider with room for the guest. That provider runs it in its native VM
 when it can, otherwise in Wasm, and the receipt says why it fell back.
+--cpus and --memory-mib size the guest. A native VM guest may be as large as its host allows, and a
+wasm guest takes at most 2048 MiB. Without them a guest gets 2048 MiB.
 --deadline sets how long a fleet run or batch waits for a provider with room, 60s by default.
 Batch files accept guest shell commands or JSON objects, one job per line.
 In input order, each job's status line is followed by its output, each line prefixed with the job number, provider and stream. --json emits job records and a summary as JSON Lines.
@@ -109,6 +113,8 @@ function parseRunArgs(args: string[]) {
         mount: { type: "string", multiple: true },
         "report-fd": { type: "string" },
         deadline: { type: "string" },
+        cpus: { type: "string" },
+        "memory-mib": { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     }).values;
@@ -125,6 +131,18 @@ function parseRunArgs(args: string[]) {
   if (mounts.length && preset !== "fleet") throw new UsageError(processMountRefusal);
   if (flags.deadline !== undefined && preset !== "fleet") throw new UsageError("--deadline applies only to --preset fleet.");
   const deadlineMs = flags.deadline === undefined ? 60_000 : queueDeadline(flags.deadline);
+  const size: GuestSize = {};
+  for (const [flag, key, minimum] of [["cpus", "cpus", 1], ["memory-mib", "memoryMiB", 64]] as const) {
+    const value = flags[flag];
+    if (value === undefined) continue;
+    if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < minimum) {
+      throw new UsageError(`--${flag} needs a whole number of at least ${minimum}.`);
+    }
+    size[key] = Number(value);
+  }
+  if (preset === "portable" && (size.memoryMiB ?? 0) > wasmGuestMaximumMiB) {
+    throw new UsageError(`The portable preset runs a wasm guest, which takes at most ${wasmGuestMaximumMiB} MiB. Use the local or fleet preset for a larger guest.`);
+  }
   const [file, ...argv] = delimiter === -1 ? [] : args.slice(delimiter + 1);
   if (!file) throw new UsageError("Pass a Linux command after --.");
   const reportFd = flags["report-fd"] === undefined ? 2 : Number(flags["report-fd"]);
@@ -142,7 +160,7 @@ function parseRunArgs(args: string[]) {
       throw new UsageError(`Report descriptor ${reportFd} is not writable.`);
     }
   }
-  return { help: false, preset, command: [file, ...argv], reportFd, mounts, deadlineMs } as const;
+  return { help: false, preset, command: [file, ...argv], reportFd, mounts, deadlineMs, size } as const;
 }
 
 async function withJobSignals(execute: (signal: AbortSignal) => Promise<number>) {
@@ -167,7 +185,7 @@ async function run(args: string[], signal: AbortSignal) {
     process.stdout.write(commandUsage("run"));
     return 0;
   }
-  const { command, preset, reportFd, mounts, deadlineMs } = options;
+  const { command, preset, reportFd, mounts, deadlineMs, size } = options;
   let stderrEndsMidLine = false;
   const stdout = (chunk: Uint8Array) => { process.stdout.write(chunk); };
   const stderr = (chunk: Uint8Array) => {
@@ -183,7 +201,7 @@ async function run(args: string[], signal: AbortSignal) {
   };
 
   try {
-    if (preset === "fleet") return await runFleet(command, signal, stdout, stderr, report, { mounts, deadlineMs });
+    if (preset === "fleet") return await runFleet(command, signal, stdout, stderr, report, { mounts, deadlineMs, size });
     const { id } = await providerIdentity().catch(error => {
       throw new Error(`Could not initialize Fabric provider identity. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     });
@@ -191,13 +209,13 @@ async function run(args: string[], signal: AbortSignal) {
     let native;
     if (preset === "local") {
       try {
-        native = await localNative(command, signal, stdout, stderr);
+        native = await localNative(command, signal, stdout, stderr, size);
       } catch (error) {
         if (!(error instanceof FabricUnavailableError) || error.capability !== "native-vm") throw error;
         report(`fabric: native-vm unavailable. ${error.reason}. Falling back to wasm (emulated).`);
       }
     }
-    const result = native ?? await localWasm(command, signal, stdout, stderr);
+    const result = native ?? await localWasm(command, signal, stdout, stderr, size);
     const { observed, timings, backend } = result;
     const exitCode = result.exitCode ?? (result.signalNumber == null ? undefined : 128 + result.signalNumber);
     if (exitCode === undefined) throw new Error("The guest did not report an exit status.");

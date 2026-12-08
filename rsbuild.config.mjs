@@ -23,11 +23,9 @@ const kernelAsset = { from: kernelFile, to: "unkernel.wasm" };
 
 const stateFile = process.env.UNKERNEL_STATE_FILE && realpathSync(process.env.UNKERNEL_STATE_FILE);
 const startupFile = process.env.UNKERNEL_STARTUP_FILE && realpathSync(process.env.UNKERNEL_STARTUP_FILE);
-const inlineAlias = { "#unkernel-inline": resolve("third_party/unkernel/js/core/instance.ts") };
 const stateAlias = stateFile ? { "#unkernel-saved-state": stateFile } : {};
 
 const bundledModule = new WebAssembly.Module(readFileSync(kernelFile));
-const userPageGrants = WebAssembly.Module.imports(bundledModule).some(i => i.module === "unkernel" && i.name === "kw_host_user_page_grant");
 const hasSmpPatch = WebAssembly.Module.customSections(bundledModule, "unkernel.kernel.smp.kwpatch").length !== 0;
 const smpAssetName = hasSmpPatch ? "unkernel-smp.wasm.gz" : kernelAsset.to;
 const kernelAssets = [kernelAsset];
@@ -56,7 +54,6 @@ if (!cpuSection) {
 }
 const bundledCpuLimit = new DataView(cpuSection).getUint32(0, true);
 const nodeAliases = {
-  ...inlineAlias,
   ...stateAlias,
   "#unkernel-core": join(sdkDist, "_chunks/core.mjs"),
   "#unkernel-banked": join(sdkDist, "node.mjs"),
@@ -88,7 +85,7 @@ function remote(environment, target, exposes, extra = {}) {
 }
 
 export const fabricConfig = ({ nodeExposes = {}, define = {} } = {}) => defineConfig({
-  source: { entry: {}, define: { __UNKERNEL_BANKED_IMAGE__: JSON.stringify(bankedImage), __UNKERNEL_BUNDLED_SMP_ASSET__: JSON.stringify(smpAssetName), __UNKERNEL_USER_PAGE_GRANTS__: JSON.stringify(userPageGrants), __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit), ...define } },
+  source: { entry: {}, define: { __UNKERNEL_BANKED_IMAGE__: JSON.stringify(bankedImage), __UNKERNEL_BUNDLED_SMP_ASSET__: JSON.stringify(smpAssetName), __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit), ...define } },
   output: { cleanDistPath: !process.env.UNKERNEL_BUILD_DIR },
   server: { cors: { origin: /^https?:\/\/127\.0\.0\.1(:\d+)?$/ } },
   environments: {
@@ -102,7 +99,7 @@ export const fabricConfig = ({ nodeExposes = {}, define = {} } = {}) => defineCo
       output: { target: "node", module: false, copy: kernelAssets, distPath: { root: join(dist, "node") } },
     },
     web: {
-      resolve: { alias: { ...inlineAlias, ...stateAlias, "#unkernel-banked": join(sdkDist, "web.mjs"), "#unkernel-fabric": resolve("packages/guest/src/web.ts") } },
+      resolve: { alias: { ...stateAlias, "#unkernel-banked": join(sdkDist, "web.mjs"), "#unkernel-fabric": resolve("packages/guest/src/web.ts") } },
       // An ES module container: standard consumers import() it and preload its
       // module chunks with modulepreload, each resolved from the entry's URL.
       plugins: [remote("web", "web", {},
@@ -139,10 +136,6 @@ export const fabricConfig = ({ nodeExposes = {}, define = {} } = {}) => defineCo
       if (stateFile) config.module.rules.push({
         include: [stateFile], type: "asset/resource",
         generator: { filename: "state/[contenthash].uks", publicPath: "" },
-      });
-      if (userPageGrants) config.module.rules.push({
-        include: [resolve("third_party/unkernel/js/core/gl.ts")],
-        parser: { importDynamic: false },
       });
       config.module.rules.push({
         test: /(?:unkernel|sdk-[^/\\]+)[\\/]dist[\\/](node|web)\.mjs$/,

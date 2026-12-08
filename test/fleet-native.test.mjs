@@ -191,6 +191,17 @@ test("a fleet job runs in the provider's native VM, and jobs native-vm cannot ru
   assert.equal(pinned.outcome.status, "queued");
   assert.ok(pinned.refusals.some(refusal => /native-vm guest needs at least 128 MiB/.test(refusal.why)), JSON.stringify(pinned));
 
+  // A guest above the wasm limit runs in the native VM with the CPUs and RAM it asked for, and is never offered to wasm.
+  const big = await fabric.run(["run", "--preset", "fleet", "--cpus", "2", "--memory-mib", "4096", "--",
+    "/bin/sh", "-c", "cat /sys/devices/system/cpu/online; awk '/MemTotal/ { print ($2 > 3500000) }' /proc/meminfo"]);
+  assert.equal(big.stdout, "0-1\n1\n");
+  assert.equal(receipt(big.stderr).backend.kind, "native-vm");
+  await writeFile(jobs, JSON.stringify({ command: "true", backend: "wasm", memoryMiB: 4096 }) + "\n");
+  const tooBig = await fabric.run(["batch", jobs, "--json", "--deadline", "1s"]).catch(error => error);
+  const [refused] = tooBig.stdout.trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(refused.outcome.status, "queued");
+  assert.match(refused.outcome.reason[0].why, /wasm guest, which takes at most 2048 MiB/);
+
   // A mounted Fabric export needs the Wasm guest.
   const shared = await temporary(t, "fabric-native-share-");
   await writeFile(join(shared, "hello"), "hello");

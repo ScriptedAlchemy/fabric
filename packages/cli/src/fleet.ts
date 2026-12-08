@@ -5,7 +5,7 @@ import type { GuestJob, Mount } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
 import type { ScheduledJob } from "@fabric/client/provider-pool";
 import { enrolledPool } from "./membership.ts";
-import type { Command } from "./local.ts";
+import type { Command, GuestSize } from "./local.ts";
 import { processMountRefusal } from "./share.ts";
 import { UsageError } from "./usage.ts";
 
@@ -104,19 +104,19 @@ export async function batchCommand(args: string[], signal: AbortSignal) {
 }
 
 /** Schedules one guest job with this machine's enrollment, as fabric run --preset fleet does. */
-export async function scheduleFleetGuest(command: Command, { signal, mounts, home, deadlineMs = 60_000 }: {
-  signal: AbortSignal; mounts?: readonly Mount[]; home?: string; deadlineMs?: number;
+export async function scheduleFleetGuest(command: Command, { signal, mounts, home, deadlineMs = 60_000, size }: {
+  signal: AbortSignal; mounts?: readonly Mount[]; home?: string; deadlineMs?: number; size?: GuestSize;
 }) {
   const pool = await enrolledPool(home);
-  const guest = fleetGuest(command[0], command.slice(1));
+  const guest = { ...fleetGuest(command[0], command.slice(1)), ...size };
   const [job] = await pool.schedule([mounts?.length ? { ...guest, mounts } : guest], { signal, deadlineMs });
   if (!job) throw new Error("The scheduler returned no outcome.");
   return job;
 }
 
 export async function runFleet(command: Command, signal: AbortSignal, stdout: (chunk: Uint8Array) => void,
-  stderr: (chunk: Uint8Array) => void, report: (line: string) => void, { mounts, deadlineMs }: { mounts: readonly Mount[]; deadlineMs: number }) {
-  const job = await scheduleFleetGuest(command, { signal, mounts, deadlineMs });
+  stderr: (chunk: Uint8Array) => void, report: (line: string) => void, { mounts, deadlineMs, size }: { mounts: readonly Mount[]; deadlineMs: number; size: GuestSize }) {
+  const job = await scheduleFleetGuest(command, { signal, mounts, deadlineMs, size });
   const { outcome } = job;
   if (outcome.status === "done" || outcome.status === "killed") {
     stdout(Buffer.from(outcome.stdout));

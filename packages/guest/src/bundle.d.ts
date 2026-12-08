@@ -13,20 +13,12 @@ declare module "#unkernel-fabric" {
 declare module "#unkernel-banked" {
   export { createKernel } from "unkernel";
 }
-declare module "#unkernel-inline" {
-  import type { KernelSource, KernelHandle } from "unkernel";
-  export function createKernelOn(
-    platform: { defaultKernel(): KernelSource },
-    options: import("./boot-options.ts").BootOptions,
-  ): Promise<KernelHandle>;
-}
 declare module "#unkernel-saved-state" {
   const asset: string;
   export default asset;
 }
 
 declare const __UNKERNEL_BUNDLED_SMP_ASSET__: string;
-declare const __UNKERNEL_USER_PAGE_GRANTS__: boolean;
 declare const __UNKERNEL_BUNDLED_CPU_LIMIT__: number;
 declare const __webpack_public_path__: string;
 declare const __webpack_require__: undefined | ((id: string) => unknown) & {

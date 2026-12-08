@@ -19,6 +19,9 @@ export interface AuthorityState {
 export const membershipBodyLimit = 64 * 1024;
 export const membershipProtocol = 1;
 
+/** The most RAM an emulated Wasm guest is given. A larger guest runs only in a native VM. */
+export const wasmGuestMaximumMiB = 2048;
+
 export function guestWorkingSetMiB(declaredMiB: number) {
   return Math.min(256, declaredMiB);
 }

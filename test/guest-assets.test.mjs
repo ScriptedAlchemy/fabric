@@ -14,7 +14,7 @@ import { hostKey, resolveNative } from "@fabric/guest/native";
 // cache. Substitute VM creation so cancellation needs neither a guest image
 // nor a running hypervisor. All HTTP requests and body reads remain real.
 const fixtureKey = "guestAssets_" + randomUUID().replaceAll("-", "");
-const fixture = globalThis[fixtureKey] = { boots: [], inline: [] };
+const fixture = globalThis[fixtureKey] = { boots: [] };
 const dataModule = source => "data:text/javascript," + encodeURIComponent(source);
 const sdk = dataModule(`
   export { loadBytes, encodeSnapshot, decodeSnapshot } from ${JSON.stringify(import.meta.resolve("unkernel"))};
@@ -23,18 +23,11 @@ const sdk = dataModule(`
     return Promise.resolve({ stop: async () => {} });
   }
 `);
-const inline = dataModule(`
-  export function createKernelOn(platform, options) {
-    globalThis[${JSON.stringify(fixtureKey)}].inline.push(options);
-    return Promise.resolve({ stop: async () => {} });
-  }
-`);
 const nodeUrl = import.meta.resolve("@fabric/guest/node");
 const webUrl = import.meta.resolve("@fabric/guest/web");
 const machineUrl = import.meta.resolve("@fabric/guest/machine");
 const hooks = registerHooks({ resolve(specifier, context, next) {
   if (specifier === "#unkernel-fabric") return next(context.parentURL.endsWith("?web") ? webUrl : nodeUrl, context);
-  if (specifier === "#unkernel-inline") return { url: inline, shortCircuit: true };
   if (specifier === "#unkernel-banked") return { url: sdk, shortCircuit: true };
   if (specifier === "unkernel" && [nodeUrl, webUrl, machineUrl, machineUrl + "?web"].includes(context.parentURL)) {
     return { url: sdk, shortCircuit: true };
@@ -46,15 +39,15 @@ const browserMachine = await import(machineUrl + "?web");
 const web = await import(webUrl);
 after(() => { hooks.deregister(); delete globalThis[fixtureKey]; });
 
-function globals(t, base, overrides = {}) {
+function globals(t, base) {
   for (const [key, value] of Object.entries({ __webpack_public_path__: base.href,
     __UNKERNEL_BUNDLED_CPU_LIMIT__: 16, __UNKERNEL_BUNDLED_SMP_ASSET__: "unkernel-smp.wasm.gz",
-    __UNKERNEL_USER_PAGE_GRANTS__: false, __UNKERNEL_BANKED_IMAGE__: null, ...overrides })) {
+    __UNKERNEL_BANKED_IMAGE__: null })) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
     t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : delete globalThis[key]);
   }
-  fixture.boots.length = fixture.inline.length = 0;
+  fixture.boots.length = 0;
 }
 
 async function server(t, handler) {
@@ -117,7 +110,7 @@ test("already-cancelled public boots and artifact reads do not fetch or create a
     () => web.readAsset("ignored", undefined, signal),
     () => resolveNative("tool", { signal }),
   ]) await assert.rejects(operation(), error => error === reason);
-  assert.equal(fixture.boots.length + fixture.inline.length, 0);
+  assert.equal(fixture.boots.length, 0);
 });
 
 test("cancelling public Node boot closes the default kernel body before VM creation", { timeout: 5000 }, async t => {
@@ -149,22 +142,6 @@ for (const options of [{ onlineCpus: 1 }, { restore: { memory: new ArrayBuffer(0
     await rejected;
     await closed.promise;
     assert.equal(fixture.boots.length, 0);
-  });
-}
-
-for (const [platform, exposed] of [["Node", machine], ["browser", browserMachine]]) {
-  test(`public ${platform} inline boot cancels its default kernel body before VM creation`, { timeout: 5000 }, async t => {
-    const closed = Promise.withResolvers();
-    const { base } = await server(t, (_, response) => heldBody(response, closed));
-    globals(t, base, { __UNKERNEL_USER_PAGE_GRANTS__: true });
-    const [reading] = bodyReads(t, "/unkernel.wasm");
-    const controller = new AbortController(), reason = new Error("cancel inline kernel body");
-    const rejected = assert.rejects(exposed.boot({ signal: controller.signal, userPageGrant: () => true }), error => error === reason);
-    await reading;
-    controller.abort(reason);
-    await rejected;
-    await closed.promise;
-    assert.equal(fixture.inline.length, 0);
   });
 }
 

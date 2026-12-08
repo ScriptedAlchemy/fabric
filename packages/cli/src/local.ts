@@ -5,12 +5,15 @@ import { sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { loadNodeRemote } from "@fabric/client/node";
+import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import { probeNativeJob, runNativeJob } from "@fabric/guest";
 import { guestProbe, kernelCpuLimit, parseGuestProbe } from "@fabric/guest/kernel-info";
 import { installed, manifestUrl, nativeImageDir as imageDir, nodeBuildDir } from "./build-dir.ts";
 
 const assetBase = pathToFileURL(nodeBuildDir + sep);
 const resources = { cpus: availableParallelism(), memoryMiB: 2048 };
+/** The guest size a caller asked for. Without one a guest gets every host CPU its backend offers and 2048 MiB. */
+export interface GuestSize { cpus?: number; memoryMiB?: number }
 const nativeOptions = { assetBase, imageDir, checkoutHints: !installed };
 const [shell, [, probeScript]] = guestProbe;
 const execCommand = 'exec -- "$@"';
@@ -58,11 +61,15 @@ export async function prepareWasm() {
   }
 }
 
-export async function localWasm(command: Command, signal: AbortSignal, stdout: WriteOutput, stderr: WriteOutput) {
+export async function localWasm(command: Command, signal: AbortSignal, stdout: WriteOutput, stderr: WriteOutput, size: GuestSize = {}) {
   const started = performance.now();
-  const { machine, kernel, cpus, wasmKernel } = await prepareWasm();
+  if ((size.memoryMiB ?? 0) > wasmGuestMaximumMiB) {
+    throw new Error(`A wasm guest takes at most ${wasmGuestMaximumMiB} MiB and this run asked for ${size.memoryMiB} MiB`);
+  }
+  const { machine, kernel, cpus: limit, wasmKernel } = await prepareWasm();
+  if ((size.cpus ?? 1) > limit) throw new Error(`The wasm guest brings up at most ${limit} CPUs here and this run asked for ${size.cpus}`);
   signal.throwIfAborted();
-  const vm = await machine.boot(kernel, { ...resources, cpus, signal });
+  const vm = await machine.boot(kernel, { memoryMiB: size.memoryMiB ?? resources.memoryMiB, cpus: size.cpus ?? limit, signal });
   let result, observed, jit, bootMs, execMs, stopMs;
   try {
     const probe = await vm.exec(...guestProbe, { signal });
@@ -134,6 +141,6 @@ ${execCommand}`, "fabric", ...command], {
   } as const;
 }
 
-export function localNative(command: Command, signal: AbortSignal, stdout: WriteOutput, stderr: WriteOutput) {
-  return nativeGuest(command, { ...resources, signal, maxOutputBytes: 0, onStdout: stdout, onStderr: stderr });
+export function localNative(command: Command, signal: AbortSignal, stdout: WriteOutput, stderr: WriteOutput, size: GuestSize = {}) {
+  return nativeGuest(command, { ...resources, ...size, signal, maxOutputBytes: 0, onStdout: stdout, onStderr: stderr });
 }

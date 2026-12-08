@@ -18,61 +18,20 @@ The more recent workload records help distinguish demonstrated gains from unreso
 
 Pager wait seconds sum concurrent waits and can exceed elapsed time. Guest busy jiffies also include time when a vCPU waits for a remote page or its host thread is not scheduled; they are not a measurement of physical host CPU consumption. Separating file caches can reduce fetches without proving that disk I/O is local to each host or that a workload finishes sooner.
 
-## Experimental shared-guest placement
+## Historical: Last shared-guest trials
 
-The [locality launcher and reproduction commands](locality/README.md) exercise ordinary Linux executables inside a single guest on two physical RDMA members. The [page-placement experiments](page-placement/README.md) cover the historical pager and upstream Linux memory tiers. The [Acer enrollment receipt](results/acer-seed-two-gx10-pinned-2026-12-08.json) separately verifies one native guest per provider under an Acer seed.
+These trials closed the question of one Linux guest spanning hosts. The guest was the emulated Wasm guest with software page coherence between hosts, run from a historical stage because its runtime and pager are no longer in this tree. The harnesses were deleted after these records.
 
-## Historical: Reproducing the page-locality workloads
+| Trial | Recorded times | What it shows |
+| --- | --- | --- |
+| [Two GX10s over direct RDMA, four guest vCPUs](results/shared-guest-locality-2026-12-08.json) | 16 integer sums: 30.97 and 28.69 s on the primary's two CPUs, 13.19 and 13.80 s on both members, 13.42 and 13.15 s with each process tree pinned to one member. 12 ordinary executables: 9.25 and 8.77 s, 4.28 and 4.70 s, 4.55 and 4.47 s | Independent processes used both members. Pinning a process tree to a member cut page traffic by about a quarter without a consistent time gain. The one-member arm still paged across hosts, so it is not a standalone two-core machine |
+| [Acer and two GX10s over TCP, six guest vCPUs](results/acer-shared-guest-capacity-2026-12-08.json) | 12 integer jobs: 5.34 and 5.30 s on the Acer's two CPUs, 4.26 and 3.92 s with the first GX10, 6.19 and 5.06 s on all three, 4.84 and 6.89 s on all three with pinned process trees | The third host gave no consistent gain. Other host load was uncontrolled |
+| [The same three hosts, functional checks](results/three-host-coherent.json) | One boot ID on all six CPUs, a NUMA node per host, six pinned threads adding one heap word to 6,144, arms between 5.3 and 8.1 s | One kernel ran correctly across three machines. No arm was faster than another, and the RDMA bridge did not come up on three hosts |
+| [Foreground latency on the Acer while both GX10s work](results/acer-guest-responsiveness-2026-12-08.json) | Wake lateness p95 and p99 under load: 110 and 195 ms in the shared guest, 0.63 and 1.14 ms with one Wasm guest per host, 0.26 and 0.45 ms with one native VM per host. Slowest worker: 22.5 s, 6.9 s and 3.5 s | In a shared guest the foreground waits on the other hosts. With a guest per host it does not, and the work finishes sooner. The native workers overlapped only about half of each timed window |
+| [Read-ahead switch in the pager](results/hotbox-pager-ablation.json) | 2.41 to 2.62 s in every arm | The switch engaged and changed nothing measurable |
+| [Linux memory tiering in one x86-64 KVM guest](results/tpp-numa-tiering.json) | 8,192 pages promoted with tiering on, none with it off | Upstream tiering moves pages inside one kernel. Both tiers were host RAM, so this is not a remote-memory timing |
 
-Use the historical shared stage containing `demos/fabric/local-pair.mjs`, `dist/node/mf-manifest.json`, the static arm64 `pin` executable, and the residency kernel identified in the [receipt](results/shared-guest-locality-2026-12-08.json). Both endpoints must see the stage at the same path. Copy the [locality directory](locality/README.md) into the stage as `locality`. From the primary's stage root, compile the launcher and set the link parameters for the leaf.
-
-```sh
-ln -s ../demos/fabric/local-pair.mjs locality/pair-driver.mjs
-cc -Wall -Wextra -Werror -O2 -static -o locality/fabric-map locality/fabric-map.c
-cc -O2 -static -o locality/map-control locality/fabric-map.c locality/affinity-control.c -Wl,--wrap=sched_setaffinity
-export CPUS_PER_MEMBER=2 PAIR_MEMORY_MIB=768 PLACEMENT=residency
-export PAIR_POLICY='{"predictor":"window","holdUs":200}'
-export PAIR_REMOTE='ssh -o BatchMode=yes 10.203.0.2'
-export PAIR_REMOTE_STAGE="$PWD" PAIR_REMOTE_ADDRESS=10.203.0.2
-export PAIR_RDMA='{"device":"rocep1s0f1","port":1,"gidIndex":5,"address":"10.203.0.1"}'
-kernel=build/unkernel-numa-residency.wasm
-bin/node locality/measure.mjs "$kernel"
-bin/node locality/measure-map.mjs "$kernel"
-for HOME_FIRST in 0 1 0 1; do
-  export HOME_FIRST
-  bin/node locality/measure-compression.mjs "$kernel"
-done
-```
-
-## Historical: Replaying the pager feedback trial
-
-The [HotBox-inspired trial](page-placement/README.md) changes speculative neighbor reads. In the staged historical checkout, save the following as `run-feedback.sh` and run it with the manifest and treatment for each arm.
-
-```sh
-#!/bin/sh
-# Run on the primary from the historical stage shared with the peer.
-set -eu
-manifest=${1:?usage: run-feedback.sh relative-manifest window|off|0|1}
-case "$manifest" in /*) echo "manifest must be relative to the stage" >&2; exit 2;; esac
-[ -f "$manifest" ] || { echo "manifest missing: $manifest" >&2; exit 2; }
-case ${2:-} in
-window|off) predictor=$2; throttle=0 ;;
-0|1) predictor=window; throttle=$2 ;;
-*) echo "select window, off, 0, or 1" >&2; exit 2 ;;
-esac
-: "${HOTBOX_RDMA:?set the RDMA device, port, GID index and primary address as JSON}"
-: "${HOTBOX_PEER_STAGE:?set the peer stage path}"
-: "${HOTBOX_PEER_ADDRESS:?set the peer address}"
-: "${HOTBOX_SSH_TARGET:?set the SSH target}"
-printf '%s  %s\n' 045b8bf0acaff8c8c21f23dcad27ad3b96f9f3ac6bd7a2f1b3dc864bc5252f0c demos/fabric/scenarios.mjs | sha256sum --check --status
-printf '%s  %s\n' 4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e build/unkernel-numa-residency.wasm | sha256sum --check --status
-export FABRIC_TRIAL_THROTTLE="$throttle" GUEST_JIT=1 KERNEL_ARGS=""
-export CPUS_PER_MEMBER=2 PAIR_MEMORY_MIB=768 PLACEMENT=residency PAIR_TIMEOUT_S=180 SCENARIOS=cpu ARMS=two ROUNDS=1
-export PAIR_POLICY="{\"predictor\":\"$predictor\",\"holdUs\":200}"
-export PAIR_RDMA="$HOTBOX_RDMA" PAIR_REMOTE_STAGE="$HOTBOX_PEER_STAGE" PAIR_REMOTE_ADDRESS="$HOTBOX_PEER_ADDRESS"
-export PAIR_REMOTE="ssh -o BatchMode=yes $HOTBOX_SSH_TARGET 'export FABRIC_TRIAL_THROTTLE=$throttle;'"
-timeout 300 bin/node demos/fabric/scenarios.mjs build/unkernel-numa-residency.wasm pin "$manifest"
-```
+Two transport checks ran on the same hardware and their scripts were also deleted. NCCL completed one all-reduce on the three GPUs over RoCE, and a UCX program moved a 462,376-byte file between CPU processes over `rc_mlx5` on each of the three direct links with matching digests. Both show that the direct links carry RDMA. Neither runs a guest.
 
 ## Native VM on the ARM fleet
 

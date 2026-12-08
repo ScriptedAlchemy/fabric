@@ -10,7 +10,7 @@ import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
 import { captureOutput, parseJobId, parseJobJson, parseMountGrant, parseProviderId, parseReceipt } from "@fabric/contract";
 import type { GuestJob, Mount, MountGrant } from "@fabric/contract";
-import { guestWorkingSetMiB, membershipWire } from "@fabric/contract/membership";
+import { guestWorkingSetMiB, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
 import { defaultMemoryFloorMiB, hostMemorySampler } from "./host-memory.ts";
 import { field } from "@fabric/contract/wire";
@@ -196,6 +196,14 @@ export function nativeVmUnsupported(job: { readonly mounts?: readonly unknown[] 
   return undefined;
 }
 
+/** Why a guest job needs a native VM, or undefined. Decided before the job starts. */
+export function wasmUnsupported(job: { readonly memoryMiB?: number | undefined }) {
+  if (job.memoryMiB !== undefined && job.memoryMiB > wasmGuestMaximumMiB) {
+    return `A wasm guest takes at most ${wasmGuestMaximumMiB} MiB and this job asked for ${job.memoryMiB} MiB`;
+  }
+  return undefined;
+}
+
 /** Serve only the current contract endpoints, authenticated by enrolled membership over TLS. */
 export function createJobServer({ membership, providerId, startGuest, limits, allowOrigins = [], tls, log = () => {},
   host = {}, workspaceStream, guestBackends, files, readAvailableMemoryMiB }: JobServerOptions) {
@@ -330,6 +338,13 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       }
       const nativeLimit = job.backend === "native-vm" ? nativeVmUnsupported(job) : undefined;
       if (nativeLimit) throw bad(`${nativeLimit}. Use the wasm backend`);
+      const wasmLimit = wasmUnsupported(job);
+      if (wasmLimit) {
+        if (job.backend === "wasm") throw bad(`${wasmLimit}. Use the native-vm backend`);
+        if (!guest.backends.some(backend => backend.kind === "native-vm")) throw bad(`${wasmLimit}. This provider has no native-vm backend`);
+        const needsWasm = nativeVmUnsupported(job);
+        if (needsWasm) throw bad(`${wasmLimit}. ${needsWasm}`);
+      }
       const grants = request.headers["x-fabric-mount-grants"];
       const memoryMiB = job.memoryMiB ?? Math.min(2048, config.maxMemoryMiB);
       if (memoryMiB < 64 || memoryMiB > config.maxMemoryMiB) throw bad(`memoryMiB must be 64 to ${config.maxMemoryMiB}`);

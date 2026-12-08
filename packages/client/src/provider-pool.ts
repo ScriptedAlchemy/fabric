@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Cause, Effect, Exit } from "effect";
 import { parseJob, parseJobId } from "@fabric/contract";
 import type { ExportName, GuestJob, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
-import { guestWorkingSetMiB, membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
+import { guestWorkingSetMiB, membershipBodyLimit, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
@@ -94,6 +94,9 @@ function fit(job: GuestJob, view: ReadyProviderView, offer: Offer) {
     return { why: `No ${job.backend ?? "guest"} backend` };
   }
   if (memoryMiB > capabilities.limits.maxGuestMemoryMiB) return { why: `Admits up to ${capabilities.limits.maxGuestMemoryMiB} MiB per guest` };
+  if (memoryMiB > wasmGuestMaximumMiB && (job.backend === "wasm" || job.mounts?.length || !backends.some(backend => backend.kind === "native-vm"))) {
+    return { why: `Would run this job in a wasm guest, which takes at most ${wasmGuestMaximumMiB} MiB` };
+  }
   if (cpus > capabilities.limits.cores) return { why: `Admits up to ${capabilities.limits.cores} vCPUs per guest` };
   const workingSet = guestWorkingSetMiB(memoryMiB);
   if (memoryMiB > offer.freeGuestBudgetMiB) {
