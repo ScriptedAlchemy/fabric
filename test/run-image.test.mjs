@@ -1,0 +1,210 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
+import { parseReceipt } from "@fabric/contract";
+import { checkNative } from "../packages/cli/src/local.ts";
+import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
+import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { busyboxRoot, cpioFile } from "./root-tar.mjs";
+
+const bin = fileURLToPath(new URL("../packages/cli/src/main.ts", import.meta.url));
+const image = "fabric-test/image:current";
+const identity = revision => `sha256:${revision.repeat(64)}`;
+const probe = await checkNative();
+
+async function fixture(t) {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-run-image-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const home = join(directory, "home"), temp = join(directory, "temp");
+  await mkdir(temp);
+  const log = join(directory, "docker.log"), revision = join(directory, "revision");
+  await writeFile(revision, "a");
+  await writeFile(join(directory, "docker"), `#!${process.execPath}
+import { appendFileSync, copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const args = process.argv.slice(2);
+const directory = ${JSON.stringify(directory)};
+appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+if (process.env.FABRIC_TEST_DOCKER === "offline") {
+  console.error("Cannot connect to the Docker daemon");
+  process.exit(1);
+}
+const current = readFileSync(join(directory, "revision"), "utf8");
+switch (args[0]) {
+  case "image":
+    console.log(JSON.stringify([{
+      Id: "sha256:" + current.repeat(64), Os: "linux", Architecture: process.arch === "x64" ? "amd64" : process.arch,
+      Config: { User: "dev:team", WorkingDir: "/work/default", Env: ["LABEL=image", "HOME=/image-home"],
+        Entrypoint: ["/bin/sh", "-c", 'printf "%s %s %s %s %s\\\\n" "$LABEL" "$PWD" "$(id -u):$(id -g)" "$HOME" "$1"; cat /generation', "image"],
+        Cmd: ["default"] },
+    }]));
+    break;
+  case "create": writeFileSync(join(directory, args[args.indexOf("--name") + 1]), args.at(-1)); break;
+  case "cp": writeFileSync(args.at(-1), "team:x:2002:\\n"); break;
+  case "export": {
+    const archive = args[args.indexOf("--output") + 1];
+    if (process.env.FABRIC_TEST_DOCKER === "fail" || process.env.FABRIC_TEST_DOCKER === "interrupt") {
+      writeFileSync(archive, "partial");
+      if (process.env.FABRIC_TEST_DOCKER === "interrupt") {
+        console.error("export waiting");
+        setInterval(() => {}, 1_000);
+      } else {
+        console.error("export failed");
+        process.exit(1);
+      }
+    } else {
+      const version = readFileSync(join(directory, args.at(-1)), "utf8").at(-1);
+      copyFileSync(join(directory, version + (process.env.FABRIC_TEST_DOCKER === "alternate" ? "-alternate" : "") + ".tar"), archive);
+    }
+    break;
+  }
+  case "rm": rmSync(join(directory, args.at(-1))); break;
+  default: throw new Error("unexpected Docker arguments " + args);
+}
+`, { mode: 0o700 });
+  const commands = async () => (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  const run = (args, { state, fleet, interrupt } = {}) => {
+    const child = spawn(process.execPath, [bin, "run", ...args], { cwd: directory, signal: t.signal,
+      env: { ...process.env, FABRIC_HOME: fleet ?? home, PATH: `${directory}:${process.env.PATH}`, TMPDIR: temp, FABRIC_TEST_DOCKER: state ?? "" },
+      stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+    const completed = once(child, "close").then(([status]) => {
+      const line = /^fabric: receipt (.*)$/m.exec(stderr)?.[1];
+      const receipt = line && parseReceipt(JSON.parse(line));
+      if (receipt) assert.equal(receipt.ok, true, line);
+      return { status, stdout, stderr, receipt: receipt?.value };
+    });
+    if (!interrupt) return completed;
+    return (async () => {
+      // Wait for the simulated export to have created its partial file.
+      while (!(await readdir(join(home, "roots"))).some(name => existsSync(join(home, "roots", name, "root.tar")))) {
+        t.signal.throwIfAborted();
+        if (child.exitCode !== null) return completed;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      child.kill("SIGINT");
+      return completed;
+    })();
+  };
+  const clean = async () => {
+    assert.deepEqual((await readdir(directory)).filter(name => name.startsWith("fabric-image-")), []);
+    assert.deepEqual(await readdir(temp), []);
+    const roots = join(home, "roots");
+    if (existsSync(roots)) for (const name of await readdir(roots)) {
+      assert.match(name, /^[a-f0-9]{64}$/);
+      assert.deepEqual((await readdir(join(roots, name))).sort(), ["root.img", "root.json"]);
+    }
+  };
+  return { home, directory, revision, temp, run, clean, commands };
+}
+
+async function archives(directory) {
+  const busybox = cpioFile(gunzipSync(await readFile(join(probe.imageDir, "initramfs.cpio.gz"))), "bin/busybox");
+  for (const revision of ["a", "b"]) {
+    for (const [suffix, mtime] of [["", 123], ["-alternate", 456]]) {
+      await writeFile(join(directory, `${revision}${suffix}.tar`), busyboxRoot(busybox, [
+        { path: "generation", data: `${revision}\n` },
+        { path: ".dockerenv", mtime },
+        { path: "work/default", type: "dir", mtime },
+      ]));
+    }
+  }
+}
+
+test("a missing Docker daemon names the prepared-archive alternative", async t => {
+  const { run, clean } = await fixture(t);
+  const result = await run(["--image", image], { state: "offline" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /needs Docker and a reachable daemon.*Use --root/);
+  await clean();
+});
+
+test("a Docker image supplies its defaults and a content-addressed native root", { skip: !probe.available && "needs KVM", timeout: 120_000 }, async t => {
+  const { directory, revision, run, commands, clean } = await fixture(t);
+  await archives(directory);
+  const args = ["--cpus", "2", "--memory-mib", "512", "--image", image];
+  const first = await run(args);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.stdout, "image /work/default 1000:2002 /image-home default\na\n");
+  assert.equal(first.receipt.root.cache, "miss");
+  assert.deepEqual(first.receipt.root.image, { reference: image, identity: identity("a") });
+  const second = await run([...args, "--env", "LABEL=explicit", "--cwd", "/tmp", "--user", "0",
+    "--", "/bin/sh", "-c", 'echo "$LABEL $PWD $(id -u)"; cat /generation']);
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(second.stdout, "explicit /tmp 0\na\n");
+  assert.deepEqual(second.receipt.root, { sha256: first.receipt.root.sha256, image: first.receipt.root.image, cache: "hit" });
+  assert.equal((await commands()).filter(([action]) => action === "export").length, 1);
+  await writeFile(revision, "b");
+  const rebuilt = await run(args);
+  assert.equal(rebuilt.status, 0, rebuilt.stderr);
+  assert.equal(rebuilt.stdout, "image /work/default 1000:2002 /image-home default\nb\n");
+  assert.equal(rebuilt.receipt.root.cache, "miss");
+  assert.equal(rebuilt.receipt.root.image.identity, identity("b"));
+  assert.notEqual(rebuilt.receipt.root.sha256, first.receipt.root.sha256);
+  await clean();
+});
+
+test("failed and interrupted image exports remove their container and staging files", { skip: !probe.available && "needs KVM", timeout: 60_000 }, async t => {
+  const { run, clean, commands } = await fixture(t);
+  const args = ["--image", image, "--user", "0", "--", "true"];
+  const failed = await run(args, { state: "fail" });
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stderr, /export failed/);
+  await clean();
+  const interrupted = await run(args, { state: "interrupt", interrupt: true });
+  assert.equal(interrupted.status, 130, interrupted.stderr);
+  await clean();
+  assert.equal((await commands()).filter(([action]) => action === "rm").length, 2);
+});
+
+test("native local mounts read and write live files inside the root, with an explicit read-only mode", {
+  skip: !probe.available && "needs KVM", timeout: 120_000,
+}, async t => {
+  const { directory, run, clean } = await fixture(t);
+  await archives(directory);
+  const source = join(directory, "src");
+  await mkdir(source);
+  await writeFile(join(source, "in"), "first\n");
+  const first = await run(["--root", "a.tar", "--memory-mib", "512", "--cpus", "2", "--mount", "./src:/work",
+    "--cwd", "/work", "--", "sh", "-ec", "cat /generation in; echo guest > out"]);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.stdout, "a\nfirst\n");
+  assert.equal(await readFile(join(source, "out"), "utf8"), "guest\n");
+  await writeFile(join(source, "in"), "second\n");
+  const second = await run(["--image", image, "--user", "0", "--memory-mib", "512", "--cpus", "2", "--mount", `${source}:/work:ro`, "--cwd", "/work",
+    "--", "sh", "-ec", "cat /generation in; if (echo guest > forbidden); then exit 99; fi"]);
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(second.stdout, "a\nsecond\n");
+  assert.equal(existsSync(join(source, "forbidden")), false);
+  await clean();
+});
+
+test("fleet uses image defaults and reuses a provider's root across fresh exports", {
+  skip: !probe.available ? "needs KVM" : unixSocketUnavailable || (!existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url)) && "needs a built checkout"),
+  timeout: 120_000,
+}, async t => {
+  const { directory, run, clean } = await fixture(t);
+  await archives(directory);
+  await using cluster = await startLoopbackFleet(t.signal);
+  const args = ["--preset", "fleet", "--image", image, "--memory-mib", "512", "--cpus", "2"];
+  const first = await run(args, { fleet: cluster.home });
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.stdout, "image /work/default 1000:2002 /image-home default\na\n");
+  assert.equal(first.receipt.root.cache, "miss");
+  assert.deepEqual(first.receipt.root.image, { reference: image, identity: identity("a") });
+  await clean();
+  const second = await run(args, { fleet: cluster.home, state: "alternate" });
+  assert.equal(second.status, 0, second.stderr);
+  assert.deepEqual(second.receipt.root, { sha256: first.receipt.root.sha256, image: first.receipt.root.image, cache: "hit" });
+  assert.doesNotMatch(second.stderr, /received .*root archive bytes/);
+  await clean();
+});

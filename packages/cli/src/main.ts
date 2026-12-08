@@ -16,6 +16,7 @@ import { providerIdentity } from "@fabric/provider/provider-identity";
 import { mountAcrossCommand } from "./bench-mount.ts";
 import { fleetBenchCommand } from "./bench-fleet.ts";
 import { benchLocations, buildDir, installed, location, nativeImageArch, nodeAssetBase, resultsDir } from "./build-dir.ts";
+import { imageUser, inspectContainerImage, withImageArchive } from "./container-image.ts";
 import { batchCommand, duration, runFleet } from "./fleet.ts";
 import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
 import type { GuestRequest } from "./local.ts";
@@ -52,7 +53,7 @@ fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage er
 and 3 when an arm was skipped. The report says why an arm was skipped.`;
 
 const synopsis = `Usage
-  fabric run [--preset local|portable|fleet] [--cpus N] [--memory-mib N] [--root ARCHIVE.tar] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount NAME:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] -- COMMAND [ARG ...]
+  fabric run [--preset local|portable|fleet] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]
   fabric batch FILE [--deadline DURATION] [--json]
   fabric doctor
   fabric open [--build-dir DIR] [--no-browser]
@@ -70,6 +71,10 @@ fleet picks a ready enrolled provider with room for the guest. That provider run
 when it can, otherwise in Wasm, and the receipt says why it fell back.
 --cpus and --memory-mib size the guest. A native VM guest may be as large as its host allows, and a
 wasm guest takes at most 2048 MiB. Without them a guest gets 2048 MiB.
+--image starts a native VM from a Docker image. Use --root with a prepared uncompressed tar.
+The image supplies environment, cwd, user and, when no command is passed, entrypoint and command.
+--mount .:/work shares a live directory with a local native VM. Append :ro for read-only access.
+A bare mount source still names a Fabric export in the fleet preset.
 --root starts the guest in the root filesystem of an uncompressed tar, such as docker export writes.
 The first local run of an archive builds a read-only image from it under FABRIC_HOME/roots, and later runs
 reuse the image, so a run unpacks nothing. What the guest writes stays in its RAM and is gone when it stops.
@@ -128,6 +133,7 @@ function parseRunArgs(args: string[]) {
         cpus: { type: "string" },
         "memory-mib": { type: "string" },
         root: { type: "string" },
+        image: { type: "string" },
         cwd: { type: "string" },
         env: { type: "string", multiple: true },
         user: { type: "string" },
@@ -141,16 +147,35 @@ function parseRunArgs(args: string[]) {
   if (flags.help) return { help: true } as const;
   const preset = flags.preset;
   if (preset !== "local" && preset !== "portable" && preset !== "fleet") throw new UsageError(`Unknown preset "${preset}". Use local, portable, or fleet.`);
-  const mounts = (flags.mount ?? []).map(argument => {
-    try { return parseMountArgument(argument); }
-    catch (error) { throw new UsageError(error instanceof Error ? error.message : String(error)); }
-  });
-  const { root, cwd, user } = flags;
-  if (root !== undefined) {
-    if (mounts.length) {
-      throw new UsageError("--root and --mount cannot be combined. A root runs in a native-vm guest, which mounts no Fabric export. Put the files in the root archive.");
+  const mounts = [];
+  const localMounts = [];
+  for (const argument of flags.mount ?? []) {
+    const separator = argument.indexOf(":");
+    const source = separator < 0 ? argument : argument.slice(0, separator);
+    if (source.includes("/") || source === "." || source === "..") {
+      const parts = /^([^:]+):(\/[^:]+)(?::(ro|rw))?$/.exec(argument);
+      if (!parts || parts[1]!.includes("\0") || parts[2]!.includes("\0") ||
+          parts[2]!.slice(1).split("/").some(part => !part || part === "." || part === "..")) {
+        throw new UsageError("Use --mount ./directory:/guest/path[:ro|rw] for a live local directory.");
+      }
+      localMounts.push({ host: parts[1]!, guest: parts[2]!, readOnly: parts[3] === "ro" });
+    } else {
+      try { mounts.push(parseMountArgument(argument)); }
+      catch (error) { throw new UsageError(error instanceof Error ? error.message : String(error)); }
     }
-    if (preset === "portable") throw new UsageError("The portable preset runs a wasm guest, which cannot start from a root archive. Use the local or fleet preset.");
+  }
+  if (localMounts.length && preset !== "local") {
+    throw new UsageError("A live local directory mount needs --preset local. For a fleet native VM, include the files in --image or --root. For a fleet Wasm job, mount a Fabric export by name.");
+  }
+  const { root, image, cwd, user } = flags;
+  if (image !== undefined && (!image || /[\s\0]/.test(image))) throw new UsageError("--image needs a Docker image reference.");
+  if (root !== undefined && image !== undefined) throw new UsageError("Choose either --image or --root.");
+  if (root !== undefined || image !== undefined) {
+    if (mounts.length) {
+      if (root !== undefined) throw new UsageError("--root and --mount cannot be combined. A root runs in a native-vm guest, which mounts no Fabric export. Put the files in the root archive.");
+      throw new UsageError("--image and a Fabric export mount cannot be combined. Use a directory path with --preset local or include the files in the image.");
+    }
+    if (preset === "portable") throw new UsageError(`The portable preset runs a wasm guest, which cannot start from ${image === undefined ? "a root archive" : "a Docker image"}. Use the local or fleet preset.`);
   }
   if (mounts.length && preset !== "fleet") throw new UsageError(processMountRefusal);
   if (flags.deadline !== undefined && preset !== "fleet") throw new UsageError("--deadline applies only to --preset fleet.");
@@ -175,7 +200,7 @@ function parseRunArgs(args: string[]) {
     throw new UsageError(`The portable preset runs a wasm guest, which takes at most ${wasmGuestMaximumMiB} MiB. Use the local or fleet preset for a larger guest.`);
   }
   const [file, ...argv] = delimiter === -1 ? [] : args.slice(delimiter + 1);
-  if (!file) throw new UsageError("Pass a Linux command after --.");
+  if (!file && (image === undefined || file === "")) throw new UsageError("Pass a Linux command after --.");
   const reportFd = flags["report-fd"] === undefined ? 2 : Number(flags["report-fd"]);
   if (flags["report-fd"] !== undefined) {
     if (!/^\d+$/.test(flags["report-fd"]) || !Number.isSafeInteger(reportFd) ||
@@ -191,10 +216,11 @@ function parseRunArgs(args: string[]) {
       throw new UsageError(`Report descriptor ${reportFd} is not writable.`);
     }
   }
-  const request: GuestRequest = { command: [file, ...argv], size, ...(root !== undefined && { root }), ...(cwd !== undefined && { cwd }),
+  const request: Omit<GuestRequest, "command"> & { command?: GuestRequest["command"] } = {
+    ...(file && { command: [file, ...argv] }), size, ...(root !== undefined && { root }), ...(cwd !== undefined && { cwd }),
     ...(env && { env: Object.fromEntries(env) }), ...(user !== undefined && { user }),
     ...(flags.timeout !== undefined && { timeoutMs: duration("timeout", flags.timeout) }) };
-  return { help: false, preset, request, reportFd, mounts, deadlineMs } as const;
+  return { help: false, preset, request, image, localMounts, reportFd, mounts, deadlineMs } as const;
 }
 
 async function withJobSignals(execute: (signal: AbortSignal) => Promise<number>) {
@@ -219,7 +245,7 @@ async function run(args: string[], signal: AbortSignal) {
     process.stdout.write(commandUsage("run"));
     return 0;
   }
-  const { request, preset, reportFd, mounts, deadlineMs } = options;
+  const { request: requested, image: reference, preset, localMounts, reportFd, mounts, deadlineMs } = options;
   let stderrEndsMidLine = false;
   const stdout = (chunk: Uint8Array) => { process.stdout.write(chunk); };
   const stderr = (chunk: Uint8Array) => {
@@ -237,18 +263,34 @@ async function run(args: string[], signal: AbortSignal) {
   const io = { signal, stdout, stderr, report };
 
   try {
-    if (preset === "fleet") return await runFleet(request, io, { mounts, deadlineMs });
-    const { id } = await providerIdentity().catch(error => {
+    const { id } = preset === "fleet" ? { id: undefined } : await providerIdentity().catch(error => {
       throw new Error(`Could not initialize Fabric provider identity. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     });
     signal.throwIfAborted();
-    let native;
+    const image = reference === undefined ? undefined : await inspectContainerImage(reference, signal);
+    const command = requested.command ?? image?.command;
+    if (!command) throw new UsageError(`Image ${reference} has no default command. Pass a Linux command after --.`);
+    const request: GuestRequest = { ...requested, command };
+    if (image) {
+      if (!requested.cwd && image.cwd) request.cwd = image.cwd;
+      request.env = { ...image.env, ...requested.env };
+      const user = await imageUser(image, requested.user ?? image.user, signal);
+      if (user !== undefined) request.user = user;
+    }
+    const imageReceipt = image && { reference: image.reference, identity: image.identity };
+    if (preset === "fleet") {
+      return image && imageReceipt
+        ? await withImageArchive(image, signal, root => runFleet({ ...request, root }, io, { mounts, deadlineMs, image: imageReceipt }))
+        : await runFleet(request, io, { mounts, deadlineMs });
+    }
+    let native: Awaited<ReturnType<typeof localNative>> | undefined;
     if (preset === "local") {
       try {
-        native = await localNative(request, io);
+        native = await localNative(request, io, localMounts, image);
       } catch (error) {
         if (!(error instanceof FabricUnavailableError) || error.capability !== "native-vm") throw error;
         if (request.root !== undefined) throw new Error(`--root needs the native-vm guest, which is unavailable here. ${error.reason}.`, { cause: error });
+        if (image || localMounts.length) throw new Error(`${image ? "--image" : "A live local directory mount"} needs the native-vm guest, which is unavailable here. ${error.reason}.`, { cause: error });
         report(`fabric: native-vm unavailable. ${error.reason}. Falling back to wasm (emulated).`);
       }
     }
@@ -264,19 +306,19 @@ async function run(args: string[], signal: AbortSignal) {
       placement: { onlineCpus: observed.onlineCpus, cpuList: observed.online, memoryMiB: observed.linuxMemTotalMiB },
       timings,
       decided: { provider: "pinned", backend: preset === "portable" ? "pinned" : "provider-rule" },
-      ...("root" in result && { root: result.root }),
+      ...(native && "root" in native && { root: { ...native.root, ...(imageReceipt && { image: imageReceipt }) } }),
     });
     if (!receipt.ok) throw new Error(`Invalid local guest receipt at ${receipt.error.path}. ${receipt.error.message}`);
     report(`fabric: receipt ${JSON.stringify(receipt.value)}`);
     return exitCode;
   } catch (error) {
     signal.throwIfAborted();
-    if (error instanceof Error && error.name === "TimeoutError" && request.timeoutMs !== undefined) {
-      report(`fabric: The command exceeded its ${durationText(request.timeoutMs)} timeout. Pass --timeout to allow longer.`);
+    if (error instanceof Error && error.name === "TimeoutError" && requested.timeoutMs !== undefined) {
+      report(`fabric: The command exceeded its ${durationText(requested.timeoutMs)} timeout. Pass --timeout to allow longer.`);
     } else if (error instanceof Error && error.name === "TimeoutError") {
       report("fabric: The command ran for an hour, the limit for a local native VM run. Pass --timeout to allow longer.");
     } else report(`fabric: ${error instanceof Error ? error.message : String(error)}`);
-    return error instanceof RootArchiveError ? 2 : 1;
+    return error instanceof RootArchiveError || error instanceof UsageError ? 2 : 1;
   }
 }
 

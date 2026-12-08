@@ -1,0 +1,134 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { decodeJsonText } from "@fabric/contract";
+import type { GuestReceipt } from "@fabric/contract";
+import { isRecord } from "@fabric/contract/wire";
+import { normalizeContainerArchive } from "@fabric/guest/root-image";
+import type { Command } from "./local.ts";
+
+const architecture = process.arch === "x64" ? "amd64" : process.arch;
+const platform = `linux/${architecture}`;
+
+function docker(args: string[], signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const child = spawn("docker", args, { detached: true, signal, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    let failure: Error | undefined;
+    child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", chunk => { stderr = (stderr + chunk).slice(-32_768); });
+    child.on("error", error => { failure = error; });
+    child.once("close", code => {
+      if (signal?.aborted) reject(signal.reason);
+      else if (failure) reject(failure);
+      else if (code !== 0) reject(new Error(stderr.trim() || `Docker exited with status ${code}.`));
+      else resolve(stdout);
+    });
+  });
+}
+
+function strings(value: unknown): string[] {
+  if (value == null) return [];
+  if (!Array.isArray(value) || !value.every(entry => typeof entry === "string" && !entry.includes("\0"))) {
+    throw new Error("Docker returned an invalid image configuration.");
+  }
+  return value;
+}
+
+export async function inspectContainerImage(reference: string, signal: AbortSignal) {
+  const inspect = () => docker(["image", "inspect", "--", reference], signal);
+  const output = await inspect().catch(async error => {
+    signal.throwIfAborted();
+    try {
+      await docker(["info", "--format", "{{.OSType}}"], signal);
+    } catch (cause) {
+      signal.throwIfAborted();
+      throw new Error("--image needs Docker and a reachable daemon. Use --root with a prepared uncompressed tar instead.", { cause });
+    }
+    if (!/no such (image|object)/i.test(error instanceof Error ? error.message : "")) throw error;
+    await docker(["pull", "--platform", platform, "--", reference], signal);
+    return inspect();
+  });
+  const decoded = decodeJsonText(output);
+  const value: unknown = decoded.ok && Array.isArray(decoded.value) ? decoded.value[0] : undefined;
+  if (!isRecord(value) || !isRecord(value.Config) || typeof value.Id !== "string" || !/^sha256:[a-f0-9]{64}$/.test(value.Id)) {
+    throw new Error("Docker returned an invalid image description.");
+  }
+  if (value.Os !== "linux" || value.Architecture !== architecture) {
+    throw new Error(`Docker image ${reference} is ${value.Os}/${value.Architecture}. Use an image for ${platform}.`);
+  }
+  const { Entrypoint, Cmd, Env, User, WorkingDir } = value.Config;
+  const env = Object.fromEntries(strings(Env).map(entry => {
+    const equals = entry.indexOf("=");
+    if (equals < 1) throw new Error("Docker returned an invalid image environment variable.");
+    return [entry.slice(0, equals), entry.slice(equals + 1)];
+  }));
+  const [file, ...args] = [...strings(Entrypoint), ...strings(Cmd)];
+  const command: Command | undefined = file ? [file, ...args] : undefined;
+  if (User != null && (typeof User !== "string" || User.includes("\0")) ||
+      WorkingDir != null && (typeof WorkingDir !== "string" || WorkingDir !== "" && !WorkingDir.startsWith("/") || WorkingDir.includes("\0"))) {
+    throw new Error("Docker returned an invalid image configuration.");
+  }
+  const identity: ContainerImageReceipt["identity"] = `sha256:${value.Id.slice(7)}`;
+  return { reference, identity, command, env, user: User || undefined, cwd: WorkingDir || undefined };
+}
+
+export type ContainerImage = Awaited<ReturnType<typeof inspectContainerImage>>;
+export type ContainerImageReceipt = NonNullable<NonNullable<GuestReceipt["root"]>["image"]>;
+
+async function withContainer<T>(image: ContainerImageReceipt, signal: AbortSignal, use: (name: string) => Promise<T>) {
+  const name = `fabric-image-${randomUUID()}`;
+  signal.throwIfAborted();
+  try {
+    // Let create settle before cleanup even on interrupt. The daemon may already have allocated the name.
+    await docker(["create", "--platform", platform, "--name", name, "--entrypoint", "/bin/true", image.identity]);
+    signal.throwIfAborted();
+    return await use(name);
+  } finally {
+    await docker(["rm", "--force", "--volumes", name]).catch(error => {
+      if (!/no such container/i.test(error instanceof Error ? error.message : "")) throw error;
+    });
+  }
+}
+
+export async function exportContainerImage(image: ContainerImage, archive: string, signal: AbortSignal) {
+  await withContainer(image, signal, async name => {
+    await docker(["export", "--output", archive, name], signal);
+  });
+  await normalizeContainerArchive(archive, image.cwd, signal);
+}
+
+export async function withImageArchive<T>(image: ContainerImage, signal: AbortSignal, use: (archive: string) => Promise<T>) {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-image-"));
+  try {
+    const archive = join(directory, "root.tar");
+    await exportContainerImage(image, archive, signal);
+    return await use(archive);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+/** Docker permits a named group. The native agent takes an explicit numeric GID. */
+export async function imageUser(image: ContainerImageReceipt, user: string | undefined, signal: AbortSignal) {
+  if (user === undefined) return user;
+  const separator = user.indexOf(":");
+  if (separator < 0) return user;
+  const group = user.slice(separator + 1);
+  if (!group || /^\d+$/.test(group)) return user;
+  return withContainer(image, signal, async name => {
+    const directory = await mkdtemp(join(tmpdir(), "fabric-image-group-"));
+    try {
+      const file = join(directory, "group");
+      await docker(["cp", "--follow-link", `${name}:/etc/group`, file], signal);
+      const gid = (await readFile(file, "utf8")).split("\n").map(line => line.split(":")).find(([entry]) => entry === group)?.[2];
+      if (!gid || !/^\d+$/.test(gid)) throw new Error(`Docker image ${image.reference} has no group named ${group}.`);
+      return `${user.slice(0, separator)}:${gid}`;
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+}

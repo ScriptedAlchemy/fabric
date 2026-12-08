@@ -26,7 +26,7 @@ test("help works without build artifacts", () => {
     assert.equal(result.status, 0);
     assert.equal(result.stderr, "");
     assert.match(result.stdout, /fabric run --preset portable -- uname -sm/);
-    assert.match(result.stdout, /fabric run .* -- COMMAND/);
+    assert.match(result.stdout, /fabric run .* \[-- COMMAND/);
     assert.match(result.stdout, /fabric doctor/);
     assert.match(result.stdout, /fabric open/);
     assert.match(result.stdout, /fabric share DIR/);
@@ -160,6 +160,13 @@ test("unsupported invocations fail before running a workload", () => {
     [["run", "--preset", "fleet", "--deadline", "soon", "--", "uname"], /positive duration/],
     [["run", "--preset", "portable", "--root", "root.tar", "--", "true"],
       /The portable preset runs a wasm guest, which cannot start from a root archive\. Use the local or fleet preset\./],
+    [["run", "--image", ""], /--image needs a Docker image reference/],
+    [["run", "--root", "root.tar", "--image", "node:24"], /Choose either --image or --root/],
+    [["run", "--preset", "portable", "--image", "node:24"], /cannot start from a Docker image/],
+    [["run", "--preset", "fleet", "--image", "node:24", "--mount", ".:/work"],
+      /live local directory mount needs --preset local.*include the files in --image or --root.*mount a Fabric export by name/],
+    [["run", "--image", "node:24", "--mount", "fixtures:/work"], /--image and a Fabric export mount cannot be combined/],
+    [["run", "--mount", "./fixture:/work:bad", "--", "true"], /live local directory/],
     [["run", "--preset", "fleet", "--root", "root.tar", "--mount", "fixtures:/work", "--", "true"],
       /--root and --mount cannot be combined\. A root runs in a native-vm guest, which mounts no Fabric export\. Put the files in the root archive\./],
     [["run", "--root", "root.tar", "--mount", "fixtures:/work", "--", "true"], /--root and --mount cannot be combined/],

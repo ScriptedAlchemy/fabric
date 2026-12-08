@@ -12,6 +12,7 @@ import type { GuestJob, JobEvent, Mount } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
 import type { EnrolledProviderPool, ScheduledJob } from "@fabric/client/provider-pool";
 import { enrolledPool } from "./membership.ts";
+import type { ContainerImageReceipt } from "./container-image.ts";
 import type { GuestIo, GuestRequest } from "./local.ts";
 import { processMountRefusal } from "./share.ts";
 import { UsageError } from "./usage.ts";
@@ -164,7 +165,7 @@ export async function scheduleFleetGuest({ command, size, cwd, env, user, timeou
 }
 
 export async function runFleet(request: GuestRequest, { signal, stdout, stderr, report }: GuestIo,
-  { mounts, deadlineMs }: { mounts: readonly Mount[]; deadlineMs: number }) {
+  { mounts, deadlineMs, image }: { mounts: readonly Mount[]; deadlineMs: number; image?: ContainerImageReceipt }) {
   // Output is written as it arrives and in full. The outcome's own copy is capped, so it is printed only when nothing was streamed.
   let streamed = false;
   const job = await scheduleFleetGuest(request, { signal, mounts, deadlineMs, onRootTransfer: ({ provider, bytes, transferMs, buildMs, protocol, kind }) => {
@@ -181,7 +182,10 @@ export async function runFleet(request: GuestRequest, { signal, stdout, stderr, 
       stdout(Buffer.from(outcome.stdout));
       stderr(Buffer.from(outcome.stderr));
     }
-    report(`fabric: receipt ${JSON.stringify(outcome.receipt)}`);
+    const { receipt } = outcome;
+    report(`fabric: receipt ${JSON.stringify(image && receipt.kind === "guest" && receipt.root
+      ? { ...receipt, root: { ...receipt.root, image } }
+      : receipt)}`);
     if (!streamed && (outcome.truncated.stdout || outcome.truncated.stderr)) report("fabric: The provider truncated the captured output.");
   }
   if (outcome.status !== "done") report(`fabric: ${describe(job)}`);

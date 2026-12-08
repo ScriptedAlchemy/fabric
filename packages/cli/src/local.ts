@@ -7,9 +7,11 @@ import { loadNodeRemote } from "@fabric/client/node";
 import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import { FabricUnavailableError, probeNativeJob, runNativeJob } from "@fabric/guest";
 import { guestProbe, kernelCpuLimit, parseGuestProbe } from "@fabric/guest/kernel-info";
-import { prepareRoot } from "@fabric/guest/root-image";
+import { prepareContainerRoot, prepareRoot } from "@fabric/guest/root-image";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { installed, manifestUrl, nativeOptions, nodeAssetBase as assetBase } from "./build-dir.ts";
+import { exportContainerImage } from "./container-image.ts";
+import type { ContainerImage } from "./container-image.ts";
 
 const resources = { cpus: availableParallelism(), memoryMiB: 2048 };
 /** The guest size a caller asked for. Without one a guest gets every host CPU its backend offers and 2048 MiB. */
@@ -123,7 +125,7 @@ export async function localWasm({ command, size, cwd, env, user, timeoutMs }: Gu
   };
 }
 
-type NativeGuestOptions = Omit<NonNullable<Parameters<typeof runNativeJob>[2]>, "assetBase" | "imageDir" | "mounts" | "hosts">;
+type NativeGuestOptions = Omit<NonNullable<Parameters<typeof runNativeJob>[2]>, "assetBase" | "imageDir" | "hosts">;
 
 /** Run one command in a native VM. The guest's agent reports what it observed of its own size. */
 export async function nativeGuest([file, ...args]: Command, options: NativeGuestOptions & { signal: AbortSignal }) {
@@ -145,17 +147,21 @@ export async function nativeGuest([file, ...args]: Command, options: NativeGuest
 const localNativeTimeoutMs = 3_600_000;
 
 export async function localNative({ command, size, root, cwd, env, user, timeoutMs = localNativeTimeoutMs }: GuestRequest,
-  { signal, stdout, stderr, report }: GuestIo) {
+  { signal, stdout, stderr, report }: GuestIo, mounts?: NativeGuestOptions["mounts"], image?: ContainerImage) {
   let prepared;
-  if (root !== undefined) {
+  if (root !== undefined || image !== undefined) {
     // Reading a large archive to build its image is wasted on a host that cannot boot the guest.
     const probe = await checkNative();
     if (!probe.available) throw new FabricUnavailableError("native-vm", probe.reason);
-    prepared = await prepareRoot(root, { ...nativeOptions, cacheDir: join(fabricHome(), "roots"), signal,
-      onBuild: () => report(`fabric: building a root image from ${root}. Later runs reuse it.`) });
+    const options = { ...nativeOptions, cacheDir: join(fabricHome(), "roots"), signal,
+      onBuild: () => report(`fabric: building a root image from ${image?.reference ?? root}. Later runs reuse it.`) };
+    prepared = image
+      ? await prepareContainerRoot(image.identity, image.reference, archive => exportContainerImage(image, archive, signal), options)
+      : await prepareRoot(root!, options);
     if (prepared.cache === "miss") report(`fabric: built the root image in ${(prepared.buildMs / 1000).toFixed(1)} s.`);
   }
   const result = await nativeGuest(command, { ...resources, ...size, signal, timeoutMs, maxOutputBytes: 0, onStdout: stdout, onStderr: stderr,
+    ...(mounts?.length && { mounts }),
     ...(cwd !== undefined && { cwd }), ...(env !== undefined && { env }), ...(user !== undefined && { user }),
     ...(prepared && { root: prepared }) });
   if (!prepared) return result;

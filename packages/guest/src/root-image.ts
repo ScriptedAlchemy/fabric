@@ -94,7 +94,7 @@ function paxRecords(data: Buffer) {
  * One pass over an uncompressed tar: its SHA-256, its entry count, and the owner of every symbolic
  * link. BusyBox tar, which unpacks the archive, creates each link as root and never changes it.
  */
-async function scanArchive(archive: string, signal?: AbortSignal): Promise<ArchiveScan> {
+async function scanArchive(archive: string, signal?: AbortSignal, onHeader?: (data: Buffer, path: string, offset: number) => void): Promise<ArchiveScan> {
   const hash = createHash("sha256");
   const symlinks = new Map<string, string>();
   const refuse = (why: string) => new RootArchiveError(`${archive} ${why}`);
@@ -124,6 +124,7 @@ async function scanArchive(archive: string, signal?: AbortSignal): Promise<Archi
     }
     const prefix = text(data, 345, 155);
     const path = (pax.get("path") ?? longName ?? (prefix ? `${prefix}/` : "") + text(data, 0, 100)).replace(/^(\.?\/)+/, "");
+    onHeader?.(data, path, offset);
     for (const key of ["size", "uid", "gid"]) {
       if (pax.has(key)) throw refuse(`holds ${JSON.stringify(path)} with a pax ${key} record, which the image builder cannot unpack.`);
     }
@@ -168,6 +169,42 @@ async function scanArchive(archive: string, signal?: AbortSignal): Promise<Archi
   if (entries === 0) throw notTar(pending);
   if (!ended && (skip > 0 || pending.length > 0)) throw refuse("is truncated: it ends inside an entry.");
   return { sha256: hash.digest("hex"), entries, symlinks };
+}
+
+// Docker's empty container layer adds these paths or changes their directory mtimes.
+// Keep the exported image's other timestamps and metadata intact.
+const containerStubs = new Set([
+  ".dockerenv", "dev", "dev/console", "dev/pts", "dev/shm", "etc", "etc/hostname", "etc/hosts", "etc/mtab", "etc/resolv.conf", "proc", "sys",
+]);
+
+export async function normalizeContainerArchive(archive: string, workingDir?: string, signal?: AbortSignal) {
+  const directories = new Set<string>();
+  let parent = "";
+  for (const part of workingDir?.split("/").filter(Boolean) ?? []) {
+    parent = parent ? `${parent}/${part}` : part;
+    directories.add(parent);
+  }
+  const headers = new Map<number, Buffer>();
+  await scanArchive(archive, signal, (raw, path, offset) => {
+    const name = path.replace(/\/$/, "");
+    if (!containerStubs.has(name) && !(raw[156] === 0x35 && directories.has(name))) return;
+    const header = Buffer.from(raw);
+    header.write("00000000000\0", 136, "ascii");
+    header.fill(32, 148, 156);
+    const checksum = header.reduce((total, byte) => total + byte, 0);
+    header.write(checksum.toString(8).padStart(6, "0") + "\0 ", 148, "ascii");
+    headers.set(offset, header);
+  });
+  const file = await open(archive, "r+");
+  try {
+    for (const [offset, header] of headers) {
+      signal?.throwIfAborted();
+      const { bytesWritten } = await file.write(header, 0, block, offset);
+      if (bytesWritten !== block) throw new RootArchiveError(`Could not normalize Docker's exported archive ${archive}.`);
+    }
+  } finally {
+    await file.close();
+  }
 }
 
 /** `chown -h` lines for a shell. A path is bytes, quoted so that no byte in it reaches the shell as syntax. */
@@ -358,13 +395,40 @@ async function sweep(cacheDir: string, key: string, source: string) {
  * under `cacheDir`. A later call for the same path, size and mtime returns the image without
  * reading the archive.
  */
-export async function prepareRoot(archive: string, { cacheDir, onBuild, signal, ...native }: PrepareRootOptions): Promise<PreparedRoot> {
+export async function prepareRoot(archive: string, options: PrepareRootOptions): Promise<PreparedRoot> {
   const unreadable = (error: unknown) => new RootArchiveError(`Cannot read the root archive ${archive}: ${String(field(error, "code") ?? error)}`);
   const source = await realpath(archive).catch(error => { throw unreadable(error); });
   const facts = () => stat(source, { bigint: true }).catch(error => { throw unreadable(error); });
   const info = await facts();
   if (!info.isFile()) throw new RootArchiveError(`${archive} is not a regular file. A root is an uncompressed tar archive.`);
-  const key = localRootKey(source, info);
+  return prepare(localRootKey(source, info), source, archive, (_partial, use) =>
+    use(source, info, async () => {
+      const now = await facts();
+      if (now.size !== info.size || now.mtimeNs !== info.mtimeNs) throw new RootArchiveError(`${archive} changed while its root image was being built.`);
+    }), options);
+}
+
+/** An immutable container image can be reused before its filesystem is exported. */
+export async function prepareContainerRoot(identity: string, reference: string, exportArchive: (archive: string) => Promise<void>,
+  options: PrepareRootOptions): Promise<PreparedRoot> {
+  const source = `docker:${identity}`;
+  const key = createHash("sha256").update(`fabric-container-root-1\0${source}`).digest("hex");
+  return prepare(key, source, reference, async (partial, use) => {
+    const archive = join(partial, "root.tar");
+    try {
+      await exportArchive(archive);
+      return await use(archive, await stat(archive, { bigint: true }));
+    } finally {
+      await rm(archive, { force: true });
+    }
+  }, options);
+}
+
+type UseArchive = (archive: string, facts: { size: bigint; mtimeNs: bigint }, verify?: () => Promise<void>) => Promise<RootManifest>;
+
+async function prepare(key: string, source: string, label: string,
+  withArchive: (partial: string, use: UseArchive) => Promise<RootManifest>,
+  { cacheDir, onBuild, signal, ...native }: PrepareRootOptions): Promise<PreparedRoot> {
   const directory = join(cacheDir, key);
   await mkdir(cacheDir, { recursive: true, mode: 0o700 });
   const hit = async (): Promise<PreparedRoot | undefined> => {
@@ -387,27 +451,30 @@ export async function prepareRoot(archive: string, { cacheDir, onBuild, signal, 
     const started = performance.now();
     await rm(partial, { recursive: true, force: true });
     await mkdir(partial, { mode: 0o700 });
-    const scan = await scanArchive(source, signal);
-    const size = imageSize(Number(info.size), scan.entries);
-    const image = join(partial, "root.img");
-    const file = await open(image, "wx", 0o600);
-    try {
-      await file.truncate(size.bytes);
-      const build = await buildImage(source, archive, image, size.bytesPerInode, scan, { ...native, ...(signal && { signal }) });
-      const now = await facts();
-      if (now.size !== info.size || now.mtimeNs !== info.mtimeNs) throw new RootArchiveError(`${archive} changed while its root image was being built.`);
-      await file.sync();
-      const manifest: RootManifest = { format: 1, architecture: build.receipt.architecture, filesystem: "ext2",
-        source: { path: source, bytes: Number(info.size), mtimeNs: String(info.mtimeNs), sha256: scan.sha256, entries: scan.entries },
-        image: { bytes: size.bytes }, builtWith: build.imageDigest, buildMs: Math.round(performance.now() - started), builtAt: new Date().toISOString() };
-      await writeFile(join(partial, "root.json"), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
-      await rm(directory, { recursive: true, force: true });
-      await rename(partial, directory);
-      await sweep(cacheDir, basename(directory), source);
-      return { image: join(directory, "root.img"), sha256: scan.sha256, cache: "miss", buildMs: manifest.buildMs };
-    } finally {
-      await file.close();
-    }
+    const manifest = await withArchive(partial, async (archive, info, verify) => {
+      const scan = await scanArchive(archive, signal);
+      const size = imageSize(Number(info.size), scan.entries);
+      const image = join(partial, "root.img");
+      const file = await open(image, "wx", 0o600);
+      try {
+        await file.truncate(size.bytes);
+        const build = await buildImage(archive, label, image, size.bytesPerInode, scan, { ...native, ...(signal && { signal }) });
+        await verify?.();
+        await file.sync();
+        const manifest: RootManifest = { format: 1, architecture: build.receipt.architecture, filesystem: "ext2",
+          source: { path: source, bytes: Number(info.size), mtimeNs: String(info.mtimeNs), sha256: scan.sha256, entries: scan.entries },
+          image: { bytes: size.bytes }, builtWith: build.imageDigest, buildMs: Math.round(performance.now() - started), builtAt: new Date().toISOString() };
+        await writeFile(join(partial, "root.json"), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
+        return manifest;
+      } finally {
+        await file.close();
+      }
+    });
+    signal?.throwIfAborted();
+    await rm(directory, { recursive: true, force: true });
+    await rename(partial, directory);
+    await sweep(cacheDir, basename(directory), source);
+    return { image: join(directory, "root.img"), sha256: manifest.source.sha256, cache: "miss", buildMs: manifest.buildMs };
   } finally {
     await rm(partial, { recursive: true, force: true });
     await unlock();

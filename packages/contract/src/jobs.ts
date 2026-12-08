@@ -518,19 +518,37 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
       if (!cacheField.ok) return cacheField;
       const cache = literalAt(cacheField.value, ["hit", "miss"] as const, child(rootPath, "cache"));
       if (!cache.ok) return cache;
-      const unexpectedRoot = onlyFields(rootRecord.value, cache.value === "miss" ? ["sha256", "cache", "buildMs"] : ["sha256", "cache"], rootPath);
+      const unexpectedRoot = onlyFields(rootRecord.value, cache.value === "miss" ? ["sha256", "cache", "buildMs", "image"] : ["sha256", "cache", "image"], rootPath);
       if (unexpectedRoot) return unexpectedRoot;
       const digestField = fieldAt(rootRecord.value, "sha256", rootPath);
       if (!digestField.ok) return digestField;
       const digest = sha256At(digestField.value, child(rootPath, "sha256"));
       if (!digest.ok) return digest;
+      let image: NonNullable<GuestReceipt["root"]>["image"];
+      if (Object.hasOwn(rootRecord.value, "image")) {
+        const imagePath = child(rootPath, "image");
+        const description = recordAt(rootRecord.value.image, imagePath);
+        if (!description.ok) return description;
+        const unexpectedImage = onlyFields(description.value, ["reference", "identity"], imagePath);
+        if (unexpectedImage) return unexpectedImage;
+        const reference = textWithoutNulAt(description.value.reference, child(imagePath, "reference"));
+        if (!reference.ok) return reference;
+        if (!reference.value || /\s/.test(reference.value)) return fail(child(imagePath, "reference"), "invalid-value", "Expected an image reference.");
+        const identity = description.value.identity;
+        if (typeof identity !== "string" || !identity.startsWith("sha256:")) {
+          return fail(child(imagePath, "identity"), "invalid-value", "Expected a sha256-prefixed image identity.");
+        }
+        const imageDigest = sha256At(identity.slice(7), child(imagePath, "identity"));
+        if (!imageDigest.ok) return imageDigest;
+        image = { reference: reference.value, identity: `sha256:${imageDigest.value}` };
+      }
       if (cache.value === "miss") {
         const buildField = fieldAt(rootRecord.value, "buildMs", rootPath);
         if (!buildField.ok) return buildField;
         const buildMs = numberAt(buildField.value, child(rootPath, "buildMs"), { minimum: 0 });
         if (!buildMs.ok) return buildMs;
-        root = { sha256: digest.value, cache: "miss", buildMs: buildMs.value };
-      } else root = { sha256: digest.value, cache: "hit" };
+        root = { sha256: digest.value, cache: "miss", buildMs: buildMs.value, ...(image && { image }) };
+      } else root = { sha256: digest.value, cache: "hit", ...(image && { image }) };
     }
     const receipt: GuestReceipt = {
       ...common.value,

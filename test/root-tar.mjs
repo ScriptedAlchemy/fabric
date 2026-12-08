@@ -2,7 +2,7 @@
 // Owners, modes, device numbers and link targets are whatever the entry says, so no test needs root.
 const types = { file: "0", link: "1", symlink: "2", char: "3", dir: "5", fifo: "6", pax: "x" };
 
-function header({ path, type = "file", mode = type === "dir" ? 0o755 : 0o644, uid = 0, gid = 0, size = 0, target = "", major = 0, minor = 0, uname = "" }) {
+function header({ path, type = "file", mode = type === "dir" ? 0o755 : 0o644, uid = 0, gid = 0, size = 0, target = "", major = 0, minor = 0, uname = "", mtime = 0 }) {
   const block = Buffer.alloc(512);
   const octal = (value, at, length) => block.write(value.toString(8).padStart(length - 1, "0"), at, "latin1");
   block.write(path, 0, 100, "latin1");
@@ -10,7 +10,7 @@ function header({ path, type = "file", mode = type === "dir" ? 0o755 : 0o644, ui
   octal(uid, 108, 8);
   octal(gid, 116, 8);
   octal(size, 124, 12);
-  octal(0, 136, 12);
+  octal(mtime, 136, 12);
   block.write(types[type], 156, "latin1");
   block.write(target, 157, 100, "latin1");
   block.write("ustar\x0000", 257, "latin1");

@@ -183,9 +183,9 @@ export interface GuestReceipt extends ReceiptCommon {
    * Present when a native VM guest ran in a root filesystem built from an archive. `sha256` is the
    * archive's. A miss built the root image for this run and says how long that took.
    */
-  readonly root?:
+  readonly root?: { readonly image?: { readonly reference: string; readonly identity: `sha256:${string}` } } & (
     | { readonly sha256: Sha256; readonly cache: "hit" }
-    | { readonly sha256: Sha256; readonly cache: "miss"; readonly buildMs: number };
+    | { readonly sha256: Sha256; readonly cache: "miss"; readonly buildMs: number });
 }
 
 export interface ProcessReceipt extends ReceiptCommon {
