@@ -175,6 +175,13 @@ export interface GuestReceipt extends ReceiptCommon {
   };
   /** Present when the provider rule preferred native-vm and ran the job in Wasm instead. */
   readonly fallback?: { readonly from: "native-vm"; readonly why: string };
+  /**
+   * Present when a native VM guest ran in a root filesystem built from an archive. `sha256` is the
+   * archive's. A miss built the root image for this run and says how long that took.
+   */
+  readonly root?:
+    | { readonly sha256: Sha256; readonly cache: "hit" }
+    | { readonly sha256: Sha256; readonly cache: "miss"; readonly buildMs: number };
 }
 
 export interface ProcessReceipt extends ReceiptCommon {

@@ -9,13 +9,14 @@ import { runMountCommand } from "@fabric/bench/mount";
 import { parseReceipt } from "@fabric/contract";
 import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import { FabricUnavailableError } from "@fabric/guest";
+import { RootArchiveError } from "@fabric/guest/root-image";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { mountAcrossCommand } from "./bench-mount.ts";
 import { fleetBenchCommand } from "./bench-fleet.ts";
 import { benchLocations, buildDir, installed, location, nativeImageArch, resultsDir } from "./build-dir.ts";
-import { batchCommand, queueDeadline, runFleet } from "./fleet.ts";
+import { batchCommand, duration, runFleet } from "./fleet.ts";
 import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
-import type { GuestSize } from "./local.ts";
+import type { GuestRequest } from "./local.ts";
 import { membershipCommand, membershipCommands, membershipUsage } from "./membership.ts";
 import { serviceCommand, serviceNotes, serviceUsage } from "./service.ts";
 import { openCommand, startBrowserUi } from "./open.ts";
@@ -49,7 +50,7 @@ fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage er
 and 3 when an arm was skipped. The report says why an arm was skipped.`;
 
 const synopsis = `Usage
-  fabric run [--preset local|portable|fleet] [--cpus N] [--memory-mib N] [--mount NAME:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] -- COMMAND [ARG ...]
+  fabric run [--preset local|portable|fleet] [--cpus N] [--memory-mib N] [--root ARCHIVE.tar] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount NAME:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] -- COMMAND [ARG ...]
   fabric batch FILE [--deadline DURATION] [--json]
   fabric doctor
   fabric open [--build-dir DIR] [--no-browser]
@@ -67,6 +68,14 @@ fleet picks a ready enrolled provider with room for the guest. That provider run
 when it can, otherwise in Wasm, and the receipt says why it fell back.
 --cpus and --memory-mib size the guest. A native VM guest may be as large as its host allows, and a
 wasm guest takes at most 2048 MiB. Without them a guest gets 2048 MiB.
+--root starts the guest in the root filesystem of an uncompressed tar, such as docker export writes.
+The first run of an archive builds a read-only image from it under FABRIC_HOME/roots, and later runs
+reuse the image, so a run unpacks nothing. What the guest writes stays in its RAM and is gone when it stops.
+--root needs the local preset and a native VM: such a run never falls back to wasm.
+--cwd, --env and --user set the command's working directory, environment and user. Repeat --env to set
+several variables. With --root, the user is looked up in the root's /etc/passwd and HOME comes from that entry.
+--timeout stops the command after a duration in ms, s, m or h. Without it a local native VM run is
+stopped after one hour.
 --deadline sets how long a fleet run or batch waits for a provider with room, 60s by default.
 Batch files accept guest shell commands or JSON objects, one job per line.
 In input order, each job's status line is followed by its output, each line prefixed with the job number, provider and stream. --json emits job records and a summary as JSON Lines.
@@ -115,6 +124,11 @@ function parseRunArgs(args: string[]) {
         deadline: { type: "string" },
         cpus: { type: "string" },
         "memory-mib": { type: "string" },
+        root: { type: "string" },
+        cwd: { type: "string" },
+        env: { type: "string", multiple: true },
+        user: { type: "string" },
+        timeout: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     }).values;
@@ -128,10 +142,25 @@ function parseRunArgs(args: string[]) {
     try { return parseMountArgument(argument); }
     catch (error) { throw new UsageError(error instanceof Error ? error.message : String(error)); }
   });
+  const { root, cwd, user } = flags;
+  if (root !== undefined) {
+    if (mounts.length) {
+      throw new UsageError("--root and --mount cannot be combined. A root runs only in a local native-vm guest, which mounts no Fabric export. Put the files in the root archive.");
+    }
+    if (preset === "portable") throw new UsageError("The portable preset runs a wasm guest, which cannot start from a root archive. Use the local preset.");
+    if (preset === "fleet") throw new UsageError("The fleet preset cannot start a guest from a root archive yet. Use the local preset on the machine that holds the archive.");
+  }
   if (mounts.length && preset !== "fleet") throw new UsageError(processMountRefusal);
   if (flags.deadline !== undefined && preset !== "fleet") throw new UsageError("--deadline applies only to --preset fleet.");
-  const deadlineMs = flags.deadline === undefined ? 60_000 : queueDeadline(flags.deadline);
-  const size: GuestSize = {};
+  const deadlineMs = flags.deadline === undefined ? 60_000 : duration("deadline", flags.deadline);
+  if (cwd !== undefined && !cwd.startsWith("/")) throw new UsageError("--cwd needs an absolute path in the guest.");
+  if (user === "") throw new UsageError("--user needs a user name or a numeric uid.");
+  const env = flags.env?.map(entry => {
+    const equals = entry.indexOf("=");
+    if (equals < 1) throw new UsageError("--env needs KEY=VALUE.");
+    return [entry.slice(0, equals), entry.slice(equals + 1)] as const;
+  });
+  const size: GuestRequest["size"] = {};
   for (const [flag, key, minimum] of [["cpus", "cpus", 1], ["memory-mib", "memoryMiB", 64]] as const) {
     const value = flags[flag];
     if (value === undefined) continue;
@@ -160,7 +189,10 @@ function parseRunArgs(args: string[]) {
       throw new UsageError(`Report descriptor ${reportFd} is not writable.`);
     }
   }
-  return { help: false, preset, command: [file, ...argv], reportFd, mounts, deadlineMs, size } as const;
+  const request: GuestRequest = { command: [file, ...argv], size, ...(root !== undefined && { root }), ...(cwd !== undefined && { cwd }),
+    ...(env && { env: Object.fromEntries(env) }), ...(user !== undefined && { user }),
+    ...(flags.timeout !== undefined && { timeoutMs: duration("timeout", flags.timeout) }) };
+  return { help: false, preset, request, reportFd, mounts, deadlineMs } as const;
 }
 
 async function withJobSignals(execute: (signal: AbortSignal) => Promise<number>) {
@@ -185,7 +217,7 @@ async function run(args: string[], signal: AbortSignal) {
     process.stdout.write(commandUsage("run"));
     return 0;
   }
-  const { command, preset, reportFd, mounts, deadlineMs, size } = options;
+  const { request, preset, reportFd, mounts, deadlineMs } = options;
   let stderrEndsMidLine = false;
   const stdout = (chunk: Uint8Array) => { process.stdout.write(chunk); };
   const stderr = (chunk: Uint8Array) => {
@@ -200,8 +232,10 @@ async function run(args: string[], signal: AbortSignal) {
     } else writeSync(reportFd, line + "\n");
   };
 
+  const io = { signal, stdout, stderr, report };
+
   try {
-    if (preset === "fleet") return await runFleet(command, signal, stdout, stderr, report, { mounts, deadlineMs, size });
+    if (preset === "fleet") return await runFleet(request, io, { mounts, deadlineMs });
     const { id } = await providerIdentity().catch(error => {
       throw new Error(`Could not initialize Fabric provider identity. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     });
@@ -209,13 +243,14 @@ async function run(args: string[], signal: AbortSignal) {
     let native;
     if (preset === "local") {
       try {
-        native = await localNative(command, signal, stdout, stderr, size);
+        native = await localNative(request, io);
       } catch (error) {
         if (!(error instanceof FabricUnavailableError) || error.capability !== "native-vm") throw error;
+        if (request.root !== undefined) throw new Error(`--root needs the native-vm guest, which is unavailable here. ${error.reason}.`, { cause: error });
         report(`fabric: native-vm unavailable. ${error.reason}. Falling back to wasm (emulated).`);
       }
     }
-    const result = native ?? await localWasm(command, signal, stdout, stderr, size);
+    const result = native ?? await localWasm(request, io);
     const { observed, timings, backend } = result;
     const exitCode = result.exitCode ?? (result.signalNumber == null ? undefined : 128 + result.signalNumber);
     if (exitCode === undefined) throw new Error("The guest did not report an exit status.");
@@ -227,15 +262,25 @@ async function run(args: string[], signal: AbortSignal) {
       placement: { onlineCpus: observed.onlineCpus, cpuList: observed.online, memoryMiB: observed.linuxMemTotalMiB },
       timings,
       decided: { provider: "pinned", backend: preset === "portable" ? "pinned" : "provider-rule" },
+      ...("root" in result && { root: result.root }),
     });
     if (!receipt.ok) throw new Error(`Invalid local guest receipt at ${receipt.error.path}. ${receipt.error.message}`);
     report(`fabric: receipt ${JSON.stringify(receipt.value)}`);
     return exitCode;
   } catch (error) {
     signal.throwIfAborted();
-    report(`fabric: ${error instanceof Error ? error.message : String(error)}`);
-    return 1;
+    if (error instanceof Error && error.name === "TimeoutError" && request.timeoutMs !== undefined) {
+      report(`fabric: The command exceeded its ${durationText(request.timeoutMs)} timeout. Pass --timeout to allow longer.`);
+    } else if (error instanceof Error && error.name === "TimeoutError") {
+      report("fabric: The command ran for an hour, the limit for a local native VM run. Pass --timeout to allow longer.");
+    } else report(`fabric: ${error instanceof Error ? error.message : String(error)}`);
+    return error instanceof RootArchiveError ? 2 : 1;
   }
+}
+
+function durationText(ms: number) {
+  for (const [unit, size] of [["h", 3_600_000], ["m", 60_000], ["s", 1000]] as const) if (ms % size === 0) return `${ms / size}${unit}`;
+  return `${ms}ms`;
 }
 
 async function doctor() {

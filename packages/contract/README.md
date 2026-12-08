@@ -114,6 +114,8 @@ parseReceipt({
 
 A Wasm guest receipt carries `fallback: { from: "native-vm", why }` when the provider rule preferred native-vm and could not use it for this job.
 
+A native-vm guest receipt carries `root` when the guest ran in a root filesystem built from an archive: `{ sha256, cache: "hit" }`, or `{ sha256, cache: "miss", buildMs }` when this run built the image. `sha256` is the archive's digest.
+
 A `lost` outcome means that the provider confirmed the start and then vanished. An `unknown` outcome means that the job may have started. Fabric never replays either outcome automatically.
 
 `Offer.freeMemoryMiB` is the smaller of remaining declared guest RAM and live host memory headroom. `Offer.freeGuestBudgetMiB` is the unreserved portion of the declared budget. The provider decides admission for each job.

@@ -5,7 +5,7 @@ import type { GuestJob, Mount } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
 import type { ScheduledJob } from "@fabric/client/provider-pool";
 import { enrolledPool } from "./membership.ts";
-import type { Command, GuestSize } from "./local.ts";
+import type { GuestIo, GuestRequest } from "./local.ts";
 import { processMountRefusal } from "./share.ts";
 import { UsageError } from "./usage.ts";
 
@@ -34,12 +34,14 @@ function jobsFromFile(text: string) {
   });
 }
 
-export function queueDeadline(value: string) {
-  const match = /^(\d+)(ms|s|m)?$/.exec(value);
-  const unit = match?.[2] ?? "s";
-  const ms = Number(match?.[1]) * (unit === "ms" ? 1 : unit === "m" ? 60_000 : 1000);
+const durationUnits = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
+
+/** The milliseconds a duration flag such as --deadline 90s or --timeout 30m names. */
+export function duration(flag: string, value: string) {
+  const match = /^(\d+)(ms|s|m|h)?$/.exec(value);
+  const ms = Number(match?.[1]) * durationUnits[(match?.[2] ?? "s") as keyof typeof durationUnits];
   if (!Number.isSafeInteger(ms) || ms < 1 || ms > 2_147_483_647) {
-    throw new UsageError("--deadline needs a positive duration in ms, s, or m. A bare number is seconds.");
+    throw new UsageError(`--${flag} needs a positive duration in ms, s, m, or h. A bare number is seconds.`);
   }
   return ms;
 }
@@ -62,7 +64,7 @@ export async function batchCommand(args: string[], signal: AbortSignal) {
     deadline: { type: "string", default: "60s" }, json: { type: "boolean" },
   } });
   if (positionals.length !== 1 || !positionals[0]) throw new UsageError("Use fabric batch FILE [--deadline DURATION] [--json].");
-  const deadlineMs = queueDeadline(values.deadline);
+  const deadlineMs = duration("deadline", values.deadline);
   const text = new TextDecoder("utf-8", { fatal: true }).decode(await readFile(positionals[0]));
   const jobs = jobsFromFile(text);
   if (!jobs.length) throw new UsageError("The batch file contains no jobs.");
@@ -104,19 +106,19 @@ export async function batchCommand(args: string[], signal: AbortSignal) {
 }
 
 /** Schedules one guest job with this machine's enrollment, as fabric run --preset fleet does. */
-export async function scheduleFleetGuest(command: Command, { signal, mounts, home, deadlineMs = 60_000, size }: {
-  signal: AbortSignal; mounts?: readonly Mount[]; home?: string; deadlineMs?: number; size?: GuestSize;
-}) {
+export async function scheduleFleetGuest({ command, size, cwd, env, user, timeoutMs }: Omit<GuestRequest, "root">,
+  { signal, mounts, home, deadlineMs = 60_000 }: { signal: AbortSignal; mounts?: readonly Mount[]; home?: string; deadlineMs?: number }) {
   const pool = await enrolledPool(home);
-  const guest = { ...fleetGuest(command[0], command.slice(1)), ...size };
+  const guest = { ...fleetGuest(command[0], command.slice(1)), ...size, ...(cwd !== undefined && { cwd }),
+    ...(env !== undefined && { env }), ...(user !== undefined && { user }), ...(timeoutMs !== undefined && { timeoutMs }) };
   const [job] = await pool.schedule([mounts?.length ? { ...guest, mounts } : guest], { signal, deadlineMs });
   if (!job) throw new Error("The scheduler returned no outcome.");
   return job;
 }
 
-export async function runFleet(command: Command, signal: AbortSignal, stdout: (chunk: Uint8Array) => void,
-  stderr: (chunk: Uint8Array) => void, report: (line: string) => void, { mounts, deadlineMs, size }: { mounts: readonly Mount[]; deadlineMs: number; size: GuestSize }) {
-  const job = await scheduleFleetGuest(command, { signal, mounts, deadlineMs, size });
+export async function runFleet(request: Omit<GuestRequest, "root">, { signal, stdout, stderr, report }: GuestIo,
+  { mounts, deadlineMs }: { mounts: readonly Mount[]; deadlineMs: number }) {
+  const job = await scheduleFleetGuest(request, { signal, mounts, deadlineMs });
   const { outcome } = job;
   if (outcome.status === "done" || outcome.status === "killed") {
     stdout(Buffer.from(outcome.stdout));

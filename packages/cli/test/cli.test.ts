@@ -54,7 +54,8 @@ test("a batch line beginning with a brace explains the JSON interpretation", () 
 
 test("each subcommand's help prints only its own usage and notes", () => {
   for (const [args, notes] of [
-    [["run", "--help"], [/^local prefers a native VM/m, /^Run reports go to stderr/m]],
+    [["run", "--help"], [/^local prefers a native VM/m, /^Run reports go to stderr/m, /^--root starts the guest in the root filesystem/m,
+      /--root needs the local preset and a native VM: such a run never falls back to wasm/, /a local native VM run is\nstopped after one hour/]],
     [["run", "--preset", "fleet", "-h"], [/^fleet picks a ready enrolled provider/m]],
     [["batch", "--help"], [/^Batch files accept/m, /--json emits job records/]],
     [["doctor", "-h"], []],
@@ -157,6 +158,19 @@ test("unsupported invocations fail before running a workload", () => {
     [["run", "--memory-mib", "32", "--", "uname"], /--memory-mib needs a whole number of at least 64/],
     [["run", "--preset", "portable", "--memory-mib", "4096", "--", "uname"], /wasm guest, which takes at most 2048 MiB/],
     [["run", "--preset", "fleet", "--deadline", "soon", "--", "uname"], /positive duration/],
+    [["run", "--preset", "portable", "--root", "root.tar", "--", "true"],
+      /The portable preset runs a wasm guest, which cannot start from a root archive\. Use the local preset\./],
+    [["run", "--preset", "fleet", "--root", "root.tar", "--", "true"],
+      /The fleet preset cannot start a guest from a root archive yet\. Use the local preset on the machine that holds the archive\./],
+    [["run", "--preset", "fleet", "--root", "root.tar", "--mount", "fixtures:/work", "--", "true"],
+      /--root and --mount cannot be combined\. A root runs only in a local native-vm guest, which mounts no Fabric export\. Put the files in the root archive\./],
+    [["run", "--root", "root.tar", "--mount", "fixtures:/work", "--", "true"], /--root and --mount cannot be combined/],
+    [["run", "--cwd", "work", "--", "true"], /--cwd needs an absolute path in the guest\./],
+    [["run", "--env", "CI", "--", "true"], /--env needs KEY=VALUE\./],
+    [["run", "--env", "=1", "--", "true"], /--env needs KEY=VALUE\./],
+    [["run", "--user", "", "--", "true"], /--user needs a user name or a numeric uid\./],
+    [["run", "--timeout", "soon", "--", "true"], /--timeout needs a positive duration in ms, s, m, or h\. A bare number is seconds\./],
+    [["run", "--timeout", "0", "--", "true"], /--timeout needs a positive duration/],
     [["batch"], /Use fabric batch FILE/],
     [["batch", "jobs.txt", "--deadline", "0"], /positive duration/],
     [["open", "--not-a-flag"], /Unknown option/],
@@ -268,9 +282,15 @@ const guestFixture = `
   export const checkNative = () => {};
   export const prepareWasm = () => {};
   export const nativeGuest = () => {};
-  export function localNative([, output], _signal, stdout) {
-    stdout(Buffer.from(output));
-    return { exitCode: 7 };
+  export function localNative(request, { stdout }) {
+    stdout(Buffer.from(JSON.stringify(request)));
+    return {
+      exitCode: 7,
+      backend: { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "${"a".repeat(64)}" },
+      timings: { queuedMs: 0, bootMs: 1, execMs: 2, stopMs: 3 },
+      observed: { online: "0-1", onlineCpus: 2, linuxMemTotalMiB: 480 },
+      ...(request.root && { root: { sha256: "${"b".repeat(64)}", cache: "miss", buildMs: 1250 } }),
+    };
   }
   export const localWasm = localNative;
 `;
@@ -301,3 +321,36 @@ for (const preset of ["local", "portable"]) {
   });
 }
 
+
+test("fabric run hands its flags to the guest as one request and reports the root in the receipt", t => {
+  const home = mkdtempSync(join(tmpdir(), "fabric-cli-request-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const run = (...args: string[]) => {
+    const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(guestLoader)}`, bin, "run", ...args],
+      { encoding: "utf8", env: { ...process.env, FABRIC_HOME: home } });
+    assert.equal(result.status, 7, result.stderr);
+    const receipt = /^fabric: receipt (.*)$/m.exec(result.stderr)?.[1];
+    assert.ok(receipt, result.stderr);
+    return { request: JSON.parse(result.stdout), receipt: JSON.parse(receipt) };
+  };
+  const rooted = run("--root", "/data/root.tar", "--cpus", "20", "--memory-mib", "49152", "--user", "1000", "--cwd", "/work",
+    "--env", "CI=1", "--env", "FLAGS=a=b", "--timeout", "30m", "--", "pnpm", "-r", "test");
+  assert.deepEqual(rooted.request, { command: ["pnpm", "-r", "test"], size: { cpus: 20, memoryMiB: 49152 }, root: "/data/root.tar",
+    cwd: "/work", env: { CI: "1", FLAGS: "a=b" }, user: "1000", timeoutMs: 1_800_000 });
+  assert.deepEqual(rooted.receipt.root, { sha256: "b".repeat(64), cache: "miss", buildMs: 1250 });
+  const plain = run("--preset", "portable", "--timeout", "2h", "--", "true");
+  assert.deepEqual(plain.request, { command: ["true"], size: {}, timeoutMs: 7_200_000 });
+  assert.equal("root" in plain.receipt, false);
+});
+
+test("fabric run --root refuses to fall back to wasm when the native VM is unavailable", t => {
+  const home = mkdtempSync(join(tmpdir(), "fabric-cli-root-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const result = spawnSync(process.execPath, [bin, "run", "--root", join(home, "root.tar"), "--", "true"], {
+    encoding: "utf8", env: { ...process.env, FABRIC_HOME: home, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /^fabric: --root needs the native-vm guest, which is unavailable here\. \S/m);
+  assert.doesNotMatch(result.stderr, /Falling back/);
+});

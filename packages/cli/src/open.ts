@@ -79,7 +79,7 @@ function fabricApi(home: string, token: string, origin: () => string) {
         reply(response, 200, { available: true, fabricName: enrollment.fabricName, providers: providerRows(registry), workspaces });
       } else if (path === "/api/fleet") {
         const { script } = await readCommand(request);
-        const job = await scheduleFleetGuest(["/bin/sh", "-ec", script], { signal: stop.signal, home });
+        const job = await scheduleFleetGuest({ command: ["/bin/sh", "-ec", script], size: {} }, { signal: stop.signal, home });
         const refusals = job.refusals.map(refusal => `${refusal.name} (${refusal.state}): ${refusal.why}`);
         reply(response, 200, pageResult(job.outcome, () => [describe(job), ...refusals].join("\n")));
       } else if (path === "/api/workspace") {

@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { probeNativeJob } from "@fabric/guest/native-job";
+import { busyboxRoot, cpioFile } from "./root-tar.mjs";
+
+const bin = fileURLToPath(new URL("../packages/cli/src/main.ts", import.meta.url));
+const probe = await probeNativeJob();
+
+/** Run the real CLI and return its status with both streams, whatever the status is. */
+function fabric(home, ...args) {
+  return new Promise(resolve => {
+    execFile(process.execPath, [bin, "run", ...args], { encoding: "utf8", env: { ...process.env, FABRIC_HOME: home } },
+      (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr,
+        receipt: JSON.parse(/^fabric: receipt (.*)$/m.exec(stderr)?.[1] ?? "null") }));
+  });
+}
+
+test("fabric run --root runs a command in a root built from a tar and caches the image", {
+  skip: probe.available ? false : probe.reason, timeout: 300_000,
+}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "run-root-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const home = join(directory, "home"), archive = join(directory, "root.tar");
+  const busybox = cpioFile(gunzipSync(await readFile(join(probe.imageDir, "initramfs.cpio.gz"))), "bin/busybox");
+  await writeFile(archive, busyboxRoot(busybox));
+  const sha256 = createHash("sha256").update(await readFile(archive)).digest("hex");
+
+  // The root's /bin/sh rejects `exec --` as dash does, so this fails if the CLI wraps the command in a shell.
+  const first = await fabric(home, "--root", archive, "--cpus", "2", "--memory-mib", "512", "--user", "dev", "--cwd", "/work",
+    "--env", "GREETING=hello", "--env", "FLAGS=a=b", "--timeout", "2m", "--",
+    "sh", "-c", 'echo "$GREETING $FLAGS $(id -u):$(id -g) $PWD $HOME"; nproc; cat /etc/os-release; echo to-stderr >&2; exit 5');
+  assert.equal(first.status, 5, first.stderr);
+  assert.equal(first.stdout, "hello a=b 1000:1000 /work /home/dev\n2\nID=fabric-test-root\n");
+  assert.match(first.stderr, /^to-stderr$/m);
+  assert.match(first.stderr, new RegExp(`^fabric: building a root image from ${archive.replaceAll(".", "\\.")}\\. Later runs reuse it\\.$`, "m"));
+  assert.match(first.stderr, /^fabric: built the root image in \d+\.\d s\.$/m);
+  assert.equal(first.receipt.backend.kind, "native-vm");
+  assert.equal(first.receipt.backend.nativeLinuxImage, probe.imageDigest);
+  assert.deepEqual(first.receipt.placement.onlineCpus, 2);
+  assert.deepEqual(Object.keys(first.receipt.root), ["sha256", "cache", "buildMs"]);
+  assert.deepEqual([first.receipt.root.sha256, first.receipt.root.cache], [sha256, "miss"]);
+  assert.ok(first.receipt.root.buildMs > 0);
+
+  const second = await fabric(home, "--root", archive, "--", "tool");
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(second.stdout, "tool ran\n");
+  assert.doesNotMatch(second.stderr, /building|built/);
+  assert.deepEqual(second.receipt.root, { sha256, cache: "hit" });
+  assert.equal((await readdir(join(home, "roots"))).length, 1);
+
+  const missingCommand = await fabric(home, "--root", archive, "--", "pnpm", "-r", "test");
+  assert.equal(missingCommand.status, 127);
+  assert.match(missingCommand.stderr, /^fabric: pnpm: command not found$/m);
+  assert.deepEqual(missingCommand.receipt.root, { sha256, cache: "hit" });
+
+  const slow = await fabric(home, "--root", archive, "--timeout", "1s", "--", "sleep", "30");
+  assert.equal(slow.status, 1);
+  assert.match(slow.stderr, /^fabric: The command exceeded its 1s timeout\. Pass --timeout to allow longer\.$/m);
+  assert.equal(slow.receipt, null);
+
+  const noUser = await fabric(home, "--root", archive, "--user", "ghost", "--", "true");
+  assert.equal(noUser.status, 1);
+  assert.equal(noUser.stderr, 'fabric: user: the root has no user "ghost"; pass a numeric uid\n');
+  const noDirectory = await fabric(home, "--root", archive, "--cwd", "/nowhere", "--", "true");
+  assert.equal(noDirectory.stderr, "fabric: cwd: /nowhere is not a directory in the guest\n");
+
+  const absent = await fabric(home, "--root", join(directory, "absent.tar"), "--", "true");
+  assert.equal(absent.status, 2);
+  assert.match(absent.stderr, /^fabric: Cannot read the root archive .*absent\.tar: ENOENT$/m);
+  await writeFile(join(directory, "root.tar.gz"), gzipSync(await readFile(archive)));
+  const zipped = await fabric(home, "--root", join(directory, "root.tar.gz"), "--", "true");
+  assert.equal(zipped.status, 2);
+  assert.match(zipped.stderr, /root\.tar\.gz is gzip-compressed\. A root archive is an uncompressed tar, so decompress it first\.$/m);
+  assert.equal(zipped.stdout, "");
+
+  const withoutRoot = await fabric(home, "--", "sh", "-c", 'echo "$PATH"; ls /init');
+  assert.equal(withoutRoot.stdout, "/bin\n/init\n", withoutRoot.stderr);
+  assert.equal("root" in withoutRoot.receipt, false);
+});

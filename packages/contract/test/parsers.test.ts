@@ -189,6 +189,17 @@ test("parseReceipt separates guest and process observations", () => {
   errorAt(parseReceipt({ ...processReceipt, fallback: fellBack.fallback }), "$.fallback");
   const nativeBackend = { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: guestReceipt.backend.wasmKernel };
   errorAt(parseReceipt({ ...fellBack, backend: nativeBackend }), "$.fallback");
+
+  const rooted = { ...guestReceipt, backend: nativeBackend, root: { sha256: guestReceipt.backend.wasmKernel, cache: "hit" } };
+  assert.deepEqual(parseReceipt(rooted), { ok: true, value: rooted });
+  const built = { ...rooted, root: { ...rooted.root, cache: "miss", buildMs: 1250 } };
+  assert.deepEqual(parseReceipt(built), { ok: true, value: built });
+  errorAt(parseReceipt({ ...rooted, root: { ...rooted.root, buildMs: 1250 } }), "$.root.buildMs");
+  errorAt(parseReceipt({ ...built, root: { sha256: rooted.root.sha256, cache: "miss" } }), "$.root.buildMs");
+  errorAt(parseReceipt({ ...rooted, root: { ...rooted.root, cache: "stale" } }), "$.root.cache");
+  errorAt(parseReceipt({ ...rooted, root: { sha256: "9c1f", cache: "hit" } }), "$.root.sha256");
+  errorAt(parseReceipt({ ...guestReceipt, root: rooted.root }), "$.root");
+  errorAt(parseReceipt({ ...processReceipt, root: rooted.root }), "$.root");
 });
 
 test("parseJobOutcome handles every terminal state", () => {

@@ -445,7 +445,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
   const commonFields = ["kind", "job", "provider", "backend", "timings", "decided"] as const;
   const unexpected = onlyFields(
     record.value,
-    kind.value === "guest" ? [...commonFields, "placement", "fallback"] : [...commonFields, "cwd"],
+    kind.value === "guest" ? [...commonFields, "placement", "fallback", "root"] : [...commonFields, "cwd"],
     path,
   );
   if (unexpected) return unexpected;
@@ -497,12 +497,37 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
       if (!why.ok) return why;
       fallback = { from: from.value, why: why.value };
     }
+    let root: GuestReceipt["root"];
+    if (Object.hasOwn(record.value, "root")) {
+      const rootPath = child(path, "root");
+      if (backend.value.kind !== "native-vm") return fail(rootPath, "invalid-value", "Only a native-vm guest receipt records a root.");
+      const rootRecord = recordAt(record.value.root, rootPath);
+      if (!rootRecord.ok) return rootRecord;
+      const cacheField = fieldAt(rootRecord.value, "cache", rootPath);
+      if (!cacheField.ok) return cacheField;
+      const cache = literalAt(cacheField.value, ["hit", "miss"] as const, child(rootPath, "cache"));
+      if (!cache.ok) return cache;
+      const unexpectedRoot = onlyFields(rootRecord.value, cache.value === "miss" ? ["sha256", "cache", "buildMs"] : ["sha256", "cache"], rootPath);
+      if (unexpectedRoot) return unexpectedRoot;
+      const digestField = fieldAt(rootRecord.value, "sha256", rootPath);
+      if (!digestField.ok) return digestField;
+      const digest = sha256At(digestField.value, child(rootPath, "sha256"));
+      if (!digest.ok) return digest;
+      if (cache.value === "miss") {
+        const buildField = fieldAt(rootRecord.value, "buildMs", rootPath);
+        if (!buildField.ok) return buildField;
+        const buildMs = numberAt(buildField.value, child(rootPath, "buildMs"), { minimum: 0 });
+        if (!buildMs.ok) return buildMs;
+        root = { sha256: digest.value, cache: "miss", buildMs: buildMs.value };
+      } else root = { sha256: digest.value, cache: "hit" };
+    }
     const receipt: GuestReceipt = {
       ...common.value,
       kind: "guest",
       backend: backend.value,
       placement: { onlineCpus: onlineCpus.value, cpuList: cpuList.value, memoryMiB: memoryMiB.value },
       ...(fallback && { fallback }),
+      ...(root && { root }),
     };
     return ok(receipt);
   }

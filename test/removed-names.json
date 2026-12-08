@@ -1,7 +1,8 @@
 {
   "entries": [
-    {"name": "scripts/build-vitest-disk.sh", "pattern": "(?<![\\w.-])scripts/build-vitest-disk\\.sh(?![\\w.-])", "kind": "script", "commit": "guest-suite", "why": "Replaced the retired workload-specific image builder with the native guest suite demo."},
+    {"name": "scripts/build-vitest-disk.sh", "pattern": "(?<![\\w.-])scripts/build-vitest-disk\\.sh(?![\\w.-])", "kind": "script", "commit": "guest-suite", "why": "Deleted the retired workload-specific image builder."},
     {"name": "scripts/vitest-guest/", "pattern": "(?<![\\w.-])scripts/vitest-guest/", "kind": "script", "commit": "guest-suite", "why": "Deleted the retired shared guest test runner."},
+    {"name": "demos/guest-suite/", "pattern": "(?<![\\w.-])demos/guest-suite/", "kind": "script", "commit": "run-root", "why": "fabric run --root starts a native guest in a root archive, which the library harness did by unpacking the archive on every run."},
     {"name": "bootBrowserMachine", "pattern": "\\bbootBrowserMachine\\b", "kind": "export", "commit": "scoped-browser-guest", "why": "browserMachine owns guest shutdown through its Effect scope."},
     {"name": "x-fabric-guest-memory-offer", "pattern": "(?<![\\w-])x-fabric-guest-memory-offer(?![\\w-])", "kind": "endpoint", "commit": "offer-budget-required", "why": "Every membership offer carries freeGuestBudgetMiB; the opt-in header for older clients is gone."},
     {"name": "guestMemoryOfferHeader", "pattern": "(?<![\\w-])guestMemoryOfferHeader(?![\\w-])", "kind": "export", "commit": "offer-budget-required", "why": "Every membership offer carries freeGuestBudgetMiB; the opt-in header for older clients is gone."},

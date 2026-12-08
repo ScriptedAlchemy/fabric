@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
-import { sep } from "node:path";
+import { join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { loadNodeRemote } from "@fabric/client/node";
 import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
-import { probeNativeJob, runNativeJob } from "@fabric/guest";
+import { FabricUnavailableError, probeNativeJob, runNativeJob } from "@fabric/guest";
 import { guestProbe, kernelCpuLimit, parseGuestProbe } from "@fabric/guest/kernel-info";
+import { prepareRoot } from "@fabric/guest/root-image";
+import { fabricHome } from "@fabric/provider/provider-identity";
 import { installed, manifestUrl, nativeImageDir as imageDir, nodeBuildDir } from "./build-dir.ts";
 
 const assetBase = pathToFileURL(nodeBuildDir + sep);
@@ -20,6 +22,27 @@ const execCommand = 'exec -- "$@"';
 
 export type Command = readonly [file: string, ...args: string[]];
 type WriteOutput = (bytes: Uint8Array) => void;
+
+/** One guest run, as `fabric run` describes it. */
+export interface GuestRequest {
+  command: Command;
+  size: GuestSize;
+  /** An uncompressed root filesystem tar. Only a local native VM starts from one. */
+  root?: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  user?: string;
+  /** How long the command may run. A local native VM allows one hour when this is absent. */
+  timeoutMs?: number;
+}
+
+/** Where a local run's output goes, and what cancels it. `report` takes lines about the run itself. */
+export interface GuestIo {
+  signal: AbortSignal;
+  stdout: WriteOutput;
+  stderr: WriteOutput;
+  report: (line: string) => void;
+}
 type Machine = typeof import("@fabric/guest/machine");
 
 export function digest(bytes: Uint8Array) {
@@ -61,8 +84,10 @@ export async function prepareWasm() {
   }
 }
 
-export async function localWasm(command: Command, signal: AbortSignal, stdout: WriteOutput, stderr: WriteOutput, size: GuestSize = {}) {
+export async function localWasm({ command, size, cwd, env, user, timeoutMs }: GuestRequest, { signal: cancelled, stdout, stderr }: GuestIo) {
   const started = performance.now();
+  const timeout = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
+  const signal = timeout ? AbortSignal.any([cancelled, timeout]) : cancelled;
   if ((size.memoryMiB ?? 0) > wasmGuestMaximumMiB) {
     throw new Error(`A wasm guest takes at most ${wasmGuestMaximumMiB} MiB and this run asked for ${size.memoryMiB} MiB`);
   }
@@ -79,10 +104,14 @@ export async function localWasm(command: Command, signal: AbortSignal, stdout: W
     jit = stats.enabled && stats.requested;
     const begin = performance.now();
     bootMs = begin - started;
-    result = await vm.exec(shell, ["-c", execCommand, "fabric", ...command], { signal, encoding: "buffer" });
+    result = await vm.exec(shell, ["-c", execCommand, "fabric", ...command], { signal, encoding: "buffer",
+      ...(cwd !== undefined && { cwd }), ...(env !== undefined && { env }), ...(user !== undefined && { user }) });
     execMs = performance.now() - begin;
     stdout(result.stdout);
     stderr(result.stderr);
+  } catch (error) {
+    // The guest reports an aborted exec as a kill. Say that the limit ended it.
+    throw timeout?.aborted && !cancelled.aborted ? timeout.reason : error;
   } finally {
     const begin = performance.now();
     await vm.stop();
@@ -115,6 +144,24 @@ export async function nativeGuest([file, ...args]: Command, options: NativeGuest
   } as const;
 }
 
-export function localNative(command: Command, signal: AbortSignal, stdout: WriteOutput, stderr: WriteOutput, size: GuestSize = {}) {
-  return nativeGuest(command, { ...resources, ...size, signal, maxOutputBytes: 0, onStdout: stdout, onStderr: stderr });
+/** A real build or test suite outlasts the 60 s a native job gets by default. */
+const localNativeTimeoutMs = 3_600_000;
+
+export async function localNative({ command, size, root, cwd, env, user, timeoutMs = localNativeTimeoutMs }: GuestRequest,
+  { signal, stdout, stderr, report }: GuestIo) {
+  let prepared;
+  if (root !== undefined) {
+    // Reading a large archive to build its image is wasted on a host that cannot boot the guest.
+    const probe = await checkNative();
+    if (!probe.available) throw new FabricUnavailableError("native-vm", probe.reason);
+    prepared = await prepareRoot(root, { ...nativeOptions, cacheDir: join(fabricHome(), "roots"), signal,
+      onBuild: () => report(`fabric: building a root image from ${root}. Later runs reuse it.`) });
+    if (prepared.cache === "miss") report(`fabric: built the root image in ${(prepared.buildMs / 1000).toFixed(1)} s.`);
+  }
+  const result = await nativeGuest(command, { ...resources, ...size, signal, timeoutMs, maxOutputBytes: 0, onStdout: stdout, onStderr: stderr,
+    ...(cwd !== undefined && { cwd }), ...(env !== undefined && { env }), ...(user !== undefined && { user }),
+    ...(prepared && { root: prepared }) });
+  if (!prepared) return result;
+  const { sha256, cache } = prepared;
+  return { ...result, root: prepared.cache === "miss" ? { sha256, cache, buildMs: prepared.buildMs } : { sha256, cache } };
 }

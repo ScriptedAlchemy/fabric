@@ -397,7 +397,7 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
         hello = { kernel: readiness.kernel, arch: readiness.arch };
         bootMs = performance.now() - start;
         clearTimeout(bootTimer);
-        runTimer = setTimeout(() => stop(new Error("Native VM command timed out")), timeoutMs);
+        runTimer = setTimeout(() => stop(Object.assign(new Error("Native VM command timed out"), { name: "TimeoutError" })), timeoutMs);
         emit("booted", { bootMs });
         emit("exec", { command, args });
         sending = true;
@@ -435,7 +435,8 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     const error = failure instanceof Error ? failure :
       new Error(failure === undefined ? "Native VM exited before reporting a command result" : String(failure));
     const consoleTail = tail.toString();
-    if (consoleTail) error.message += "\nVM console tail:\n" + consoleTail;
+    // The agent's own failure frame says what went wrong. Any other failure is explained by the console.
+    if (consoleTail && field(error, "stage") === undefined) error.message += "\nVM console tail:\n" + consoleTail;
     throw Object.assign(error, { consoleTail });
   }
   const now = performance.now();
