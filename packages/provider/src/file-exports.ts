@@ -115,10 +115,6 @@ interface Issued {
   readonly expiresAt: number;
 }
 
-function peer(request: IncomingMessage) {
-  return request.socket instanceof TLSSocket ? tlsPeerId(request.socket) : undefined;
-}
-
 function json(response: ServerResponse, status: number, body: unknown) {
   if (response.headersSent || response.destroyed) return;
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
@@ -140,7 +136,18 @@ export function createFileExports(options: {
   const retiring = new Set<Promise<void>>();
   const grants = new Map<string, Issued>();
   const holders = new Map<ExportName, ServerResponse>();
+  const tlsIdentities = new WeakMap<TLSSocket, ProviderId>();
   let closing = false;
+
+  function peer({ socket }: IncomingMessage) {
+    if (!(socket instanceof TLSSocket)) return undefined;
+    if (socket.getProtocol() !== "TLSv1.3") return tlsPeerId(socket);
+    const known = tlsIdentities.get(socket);
+    if (known) return known;
+    const id = tlsPeerId(socket);
+    if (id) tlsIdentities.set(socket, id);
+    return id;
+  }
 
   function forgetExpired(now: number) {
     for (const [scope, grant] of grants) if (grant.expiresAt <= now) grants.delete(scope);

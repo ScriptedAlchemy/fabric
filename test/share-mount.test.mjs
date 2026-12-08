@@ -183,6 +183,18 @@ test("a fleet job on another provider mounts with a grant bound to that provider
     tls: { cert: seedKey.cert, key: seedKey.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
     startGuest: () => { throw new Error("The export host was not asked to run this job"); },
   });
+  let certificateReads = 0;
+  const observedSockets = new WeakSet();
+  seed.prependListener("request", request => {
+    const { socket } = request;
+    if (!request.url?.endsWith("/v1/filesystem") || observedSockets.has(socket)) return;
+    observedSockets.add(socket);
+    const certificate = socket.getPeerCertificate.bind(socket);
+    socket.getPeerCertificate = (...args) => {
+      certificateReads++;
+      return certificate(...args);
+    };
+  });
   t.after(async () => {
     await files.close();
     if (seed.listening) await seed[Symbol.asyncDispose]();
@@ -198,12 +210,20 @@ test("a fleet job on another provider mounts with a grant bound to that provider
     assert.equal(mount?.mode, "ro");
     const filesystem = new URL("v1/filesystem", mount.grant.url);
     const fetch = memberFetch({ id: seedKey.id, url: new URL(mount.grant.url).origin }, runner.key);
-    const denied = await posted(memberFetch({ id: seedKey.id, url: new URL(mount.grant.url).origin }, seedKey), filesystem, mount.grant.token);
-    assert.equal(denied.status, 403);
-    assert.equal(denied.body.error.message, "wrong recipient");
-    const read = await posted(fetch, filesystem, mount.grant.token);
-    assert.equal(read.status, 200, JSON.stringify(read.body));
-    assert.equal(read.body.result.size, 5);
+    const wrong = memberFetch({ id: seedKey.id, url: filesystem.origin }, seedKey);
+    try {
+      const denied = await posted(wrong, filesystem, mount.grant.token);
+      assert.equal(denied.status, 403);
+      assert.equal(denied.body.error.message, "wrong recipient");
+      for (let i = 0; i < 2; i++) {
+        const read = await posted(fetch, filesystem, mount.grant.token);
+        assert.equal(read.status, 200, JSON.stringify(read.body));
+        assert.equal(read.body.result.size, 5);
+      }
+    } finally {
+      wrong.close();
+      fetch.close();
+    }
     return { exitCode: 0, stdout: "hello\n", stderr: "", placement: { mode: "local", guest: { onlineCpus: 1, online: "0", linuxMemTotalMiB: 48 } },
       timing: { bootMs: 1, execMs: 2, stopMs: 3 } };
   });
@@ -224,6 +244,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
   assert.equal(served.provider.id, runner.address.id);
   assert.equal(placed.outcome.status, "done", JSON.stringify(placed));
   assert.equal(placed.provider.id, runner.address.id);
+  assert.equal(certificateReads, 4, "each mount connection extracts its TLS identity once");
   assert.deepEqual(runs, ["cat", "cat"]);
   assert.equal(refused.outcome.status, "refused");
   assert.equal(refused.provider, undefined);
