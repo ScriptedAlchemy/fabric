@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Data from "effect/Data";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as FiberSet from "effect/FiberSet";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import { parseJob, parseJobId } from "@fabric/contract";
 import type { ExportName, GuestJob, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
 import { guestWorkingSetMiB, membershipBodyLimit, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
@@ -49,37 +56,22 @@ interface Exporter {
 
 const ready = (view: ProviderView): view is ReadyProviderView => view.state === "ready";
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-const interrupted = (cause: Cause.Cause<unknown>) => cause.reasons.length > 0 && cause.reasons.every(Cause.isInterruptReason);
 
-/** Resolves undefined when the budget elapses or `signal` aborts. The loser releases its timer or abort listener. */
-function bounded<A>(limitMs: number, signal: AbortSignal | undefined, task: (stop: AbortSignal) => Promise<A>) {
-  if (limitMs <= 0 || signal?.aborted) return Effect.succeed<A | undefined>(undefined);
-  const work = Effect.tryPromise({
-    try: (stop: AbortSignal) => task(stop),
-    catch: (cause: unknown) => cause,
-  });
-  const expired = Effect.sleep(limitMs).pipe(Effect.as<A | undefined>(undefined));
-  return signal
-    ? Effect.raceAllFirst([work, expired, whenAborted(signal).pipe(Effect.as<A | undefined>(undefined))])
-    : Effect.raceAllFirst([work, expired]);
-}
+/** A membership or exporter request that failed, or a mount no exporter grants. A promise caller receives `cause`. */
+class Unavailable extends Data.TaggedError("Unavailable")<{ readonly cause: unknown }> {}
+const unavailable = (cause: unknown) => new Unavailable({ cause });
 
-function whenAborted(signal: AbortSignal) {
-  return Effect.callback<void>((resume, interrupt) => {
-    if (signal.aborted || interrupt.aborted) {
-      resume(Effect.void);
-      return;
-    }
-    const abort = () => resume(Effect.void);
-    signal.addEventListener("abort", abort, { once: true });
-    interrupt.addEventListener("abort", () => signal.removeEventListener("abort", abort), { once: true });
-  });
-}
+/** Interrupting the Effect aborts the request's signal. */
+const request = <A>(send: (stop: AbortSignal) => Promise<A>) => Effect.tryPromise({ try: stop => send(stop), catch: unavailable });
 
-function waitProgress(limitMs: number, signal: AbortSignal | undefined, jobs: readonly Promise<void>[]) {
-  const progress = jobs.length === 0 ? Effect.never : Effect.promise(() => Promise.race(jobs));
-  const pause = Effect.raceAllFirst([Effect.sleep(Math.max(0, limitMs)), progress]);
-  return signal === undefined ? pause : Effect.raceAllFirst([pause, whenAborted(signal)]);
+/** Runs a pool Effect for a promise caller. An abort rejects with the signal's reason and interrupts every request in flight. */
+async function settle<A>(effect: Effect.Effect<A, Unavailable>, signal: AbortSignal | undefined): Promise<A> {
+  signal?.throwIfAborted();
+  const exit = await Effect.runPromiseExit(effect, { signal });
+  if (Exit.isSuccess(exit)) return exit.value;
+  signal?.throwIfAborted();
+  const failure = Cause.squash(exit.cause);
+  throw failure instanceof Unavailable ? failure.cause : failure;
 }
 
 const identity = ({ capabilities: { id, name } }: ReadyProviderView) => ({ id, name });
@@ -149,74 +141,72 @@ export class EnrolledProviderPool {
     return membershipReply(response, membershipWire.hostSample, membershipBodyLimit);
   }
 
-  /** Finds the one ready provider publishing each export, and who may receive its grants. A string says why there is none. */
-  async #exports(names: readonly ExportName[], signal?: AbortSignal) {
-    const key = this.#key;
-    if (!key) throw new Error("A mounted fleet job needs the submitting provider's TLS key");
-    const found = new Map<ExportName, Exporter[]>();
-    for (const view of this.registry.list().filter(ready)) {
-      const target = this.registry.target(view.capabilities.id);
-      if (!target) continue;
-      let listed: Awaited<ReturnType<typeof listFileExports>> = [];
-      try { listed = await listFileExports(target, key, signal); }
-      catch (error) {
-        if (!message(error).includes("HTTP 404")) throw error;
-      }
-      for (const item of listed) {
-        if (names.includes(item.name)) found.set(item.name, [...found.get(item.name) ?? [], { target, allow: item.allow }]);
-      }
-    }
-    return { key, exports: new Map(names.map((name): [ExportName, Exporter | string] => {
-      const exporters = found.get(name) ?? [];
-      return [name, exporters.length === 1 ? exporters[0]! :
-        exporters.length === 0 ? `unknown export ${name}` : `Export ${name} is published by more than one provider`];
-    })) };
+  /** Asks every ready provider at once which exports it publishes, and who may receive their grants. A string says why an export has no single publisher. */
+  #exports(names: readonly ExportName[]) {
+    return Effect.suspend(() => {
+      const key = this.#key;
+      if (!key) return Effect.fail(unavailable(new Error("A mounted fleet job needs the submitting provider's TLS key")));
+      const targets = this.registry.list().filter(ready).flatMap(view => this.registry.target(view.capabilities.id) ?? []);
+      return Effect.forEach(targets, target => request(stop => listFileExports(target, key, stop)).pipe(
+        Effect.catch(error => message(error.cause).includes("HTTP 404") ? Effect.succeed([]) : Effect.fail(error)),
+        Effect.map(listed => listed.filter(item => names.includes(item.name)).map(item => ({ name: item.name, target, allow: item.allow }))),
+      ), { concurrency: "unbounded" }).pipe(Effect.map(published => {
+        const found = Map.groupBy(published.flat(), exporter => exporter.name);
+        return { key, exports: new Map(names.map((name): [ExportName, Exporter | string] => {
+          const exporters = found.get(name) ?? [];
+          return [name, exporters.length === 1 ? exporters[0]! :
+            exporters.length === 0 ? `unknown export ${name}` : `Export ${name} is published by more than one provider`];
+        })) };
+      }));
+    });
   }
 
-  async mountGrants(mounts: readonly Mount[], audience: ProviderId, job: JobId, signal?: AbortSignal) {
-    const { key, exports } = await this.#exports(mounts.map(mount => mount.export), signal);
-    const grants = [];
-    for (const mount of mounts) {
+  #mountGrants(mounts: readonly Mount[], audience: ProviderId, job: JobId) {
+    return Effect.flatMap(this.#exports(mounts.map(mount => mount.export)), ({ key, exports }) => Effect.forEach(mounts, mount => {
       const exporter = exports.get(mount.export);
-      if (typeof exporter !== "object") throw new Error(exporter ?? `unknown export ${mount.export}`);
-      grants.push(await requestFileGrant(exporter.target, key, { export: mount.export, audience, job, mode: mount.mode }, signal));
-    }
-    return grants;
+      if (typeof exporter !== "object") return Effect.fail(unavailable(new Error(exporter ?? `unknown export ${mount.export}`)));
+      return request(stop => requestFileGrant(exporter.target, key, { export: mount.export, audience, job, mode: mount.mode }, stop));
+    }));
+  }
+
+  mountGrants(mounts: readonly Mount[], audience: ProviderId, job: JobId, signal?: AbortSignal) {
+    return settle(this.#mountGrants(mounts, audience, job), signal);
   }
 
   /**
    * Restricts each mount job to providers that can receive a grant for every export it mounts.
    * Returns a refusal for a job that no ready provider, or not its pinned provider, may run.
    */
-  async #mountPlacement(jobs: readonly GuestJob[], candidates: () => readonly ReadyProviderView[], signal: AbortSignal) {
+  #mountPlacement(jobs: readonly GuestJob[], candidates: () => readonly ReadyProviderView[]) {
     const names = [...new Set(jobs.flatMap(job => job.mounts?.map(mount => mount.export) ?? []))];
-    let exports: ReadonlyMap<ExportName, Exporter | string> | string;
-    try {
-      await this.registry.refresh();
-      ({ exports } = await this.#exports(names, signal));
-    } catch (error) { exports = message(error); }
-    const known = new Map(this.registry.list().map(view => view.state === "unreachable" ? [view.id, view.name] : [view.capabilities.id, view.capabilities.name]));
-    const named = (ids: readonly ProviderId[]) => ids.map(id => known.get(id) ?? id).join(", ");
-    return jobs.map(job => {
-      const limits: { export: ExportName; ids: readonly ProviderId[] }[] = [];
-      for (const mount of job.mounts ?? []) {
-        const exporter = typeof exports === "string" ? exports : exports.get(mount.export);
-        if (typeof exporter !== "object") return { refusal: { export: mount.export, why: exporter ?? `unknown export ${mount.export}` } };
-        if (Array.isArray(exporter.allow)) limits.push({ export: mount.export, ids: exporter.allow });
-      }
-      const [first] = limits;
-      if (!first) return {};
-      const audience = limits.map(limit => `${limit.export} may be mounted by ${named(limit.ids)}.`).join(" ");
-      if (job.where.kind === "provider") {
-        const { id } = job.where;
-        const denied = limits.find(limit => !limit.ids.includes(id));
-        return denied ? { refusal: { export: denied.export, why: `${named([id])} may not mount ${denied.export}. ${audience}` } } : {};
-      }
-      const mountable = new Set(candidates().map(view => view.capabilities.id).filter(id => limits.every(limit => limit.ids.includes(id))));
-      if (!mountable.size) {
-        return { refusal: { export: first.export, why: `No ready provider may mount ${limits.map(limit => limit.export).join(" and ")}. ${audience}` } };
-      }
-      return { mountable };
+    const published = request(() => this.registry.refresh()).pipe(
+      Effect.andThen(this.#exports(names)),
+      Effect.match({ onSuccess: found => found.exports, onFailure: error => message(error.cause) }),
+    );
+    return Effect.map(published, exports => {
+      const known = new Map(this.registry.list().map(view => view.state === "unreachable" ? [view.id, view.name] : [view.capabilities.id, view.capabilities.name]));
+      const named = (ids: readonly ProviderId[]) => ids.map(id => known.get(id) ?? id).join(", ");
+      return jobs.map(job => {
+        const limits: { export: ExportName; ids: readonly ProviderId[] }[] = [];
+        for (const mount of job.mounts ?? []) {
+          const exporter = typeof exports === "string" ? exports : exports.get(mount.export);
+          if (typeof exporter !== "object") return { refusal: { export: mount.export, why: exporter ?? `unknown export ${mount.export}` } };
+          if (Array.isArray(exporter.allow)) limits.push({ export: mount.export, ids: exporter.allow });
+        }
+        const [first] = limits;
+        if (!first) return {};
+        const audience = limits.map(limit => `${limit.export} may be mounted by ${named(limit.ids)}.`).join(" ");
+        if (job.where.kind === "provider") {
+          const { id } = job.where;
+          const denied = limits.find(limit => !limit.ids.includes(id));
+          return denied ? { refusal: { export: denied.export, why: `${named([id])} may not mount ${denied.export}. ${audience}` } } : {};
+        }
+        const mountable = new Set(candidates().map(view => view.capabilities.id).filter(id => limits.every(limit => limit.ids.includes(id))));
+        if (!mountable.size) {
+          return { refusal: { export: first.export, why: `No ready provider may mount ${limits.map(limit => limit.export).join(" and ")}. ${audience}` } };
+        }
+        return { mountable };
+      });
     });
   }
 
@@ -239,123 +229,114 @@ export class EnrolledProviderPool {
     const views = () => self.registry.list().filter(view => allowed(view.state === "unreachable" ? view.id : view.capabilities.id));
     const deadlineAt = performance.now() + deadlineMs;
     const remaining = () => deadlineAt - performance.now();
-    const stopRun = signal ?? new AbortController().signal;
-    const tracked = new Map<Reservation, Promise<void>>();
+    /** None once the queue deadline passes. A request still in flight is aborted then, and none starts after it. */
+    const beforeDeadline = <A, E>(work: Effect.Effect<A, E>) => Effect.suspend(() => {
+      const left = remaining();
+      return left > 0 ? Effect.timeoutOption(work, left) : Effect.succeedNone;
+    });
+    const reserved = new Set<Reservation>();
     let probeFailure: string | undefined;
-    const mounted = [...pending.values()].filter(work => work.job.mounts?.length);
-    if (mounted.length && remaining() > 0 && !signal?.aborted) {
-      const placements = await Effect.runPromise(bounded(remaining(), signal,
-        stop => self.#mountPlacement(mounted.map(work => work.job), () => views().filter(ready), stop)));
-      if (placements) mounted.forEach((work, at) => {
-        const placed = placements[at];
-        if (!placed) return;
-        const { refusal, mountable } = placed;
-        work.mountable = mountable;
-        if (!refusal) return;
-        pending.delete(work.index);
-        results[work.index] = { index: work.index, outcome: { status: "refused", reason: { kind: "mount-denied", ...refusal } }, refusals: [] };
-      });
-    }
 
-    const start = (work: Queued, provider: ReturnType<typeof identity>, reservation: Reservation) => {
+    /** One admission attempt. Its reservation lasts until pre-dispatch is abandoned or the guest settles. */
+    const attempt = (work: Queued, provider: ReturnType<typeof identity>, reservation: Reservation) => Effect.gen(function*() {
       const started = performance.now();
-      const attempt = Promise.withResolvers<void>();
+      const park = () => { pending.set(work.index, work); };
       const retry = (state: string, why: string) => {
         work.refusals.set(JSON.stringify([provider.id, state, why]), { provider: provider.id, name: provider.name, state, why });
         work.retryAt.set(provider.id, performance.now() + 500);
-        pending.set(work.index, work);
+        park();
       };
-      const park = () => pending.set(work.index, work);
-      const fiber = Effect.runPromise(Effect.scoped(Effect.gen(function*() {
-        // The reservation lives until this attempt ends: pre-dispatch abandoned, or the guest settled.
-        yield* Effect.acquireRelease(
-          Effect.sync(() => { tracked.set(reservation, attempt.promise); return reservation; }),
-          () => Effect.sync(() => { tracked.delete(reservation); }),
-        );
-        const target = self.registry.target(provider.id);
-        if (!target) { retry("pre-dispatch", "Provider is no longer ready"); return; }
-        const grantExit = yield* Effect.exit(bounded(remaining(), signal, stop => self.#client.grant(provider.id, "guest-jobs", stop)));
-        if (Exit.isFailure(grantExit)) {
-          if (interrupted(grantExit.cause)) park();
-          else retry("pre-dispatch", message(Cause.squash(grantExit.cause)));
+      const target = self.registry.target(provider.id);
+      if (!target) return retry("pre-dispatch", "Provider is no longer ready");
+      const grant = yield* Effect.result(beforeDeadline(request(stop => self.#client.grant(provider.id, "guest-jobs", stop))));
+      if (Result.isFailure(grant)) return retry("pre-dispatch", message(grant.failure.cause));
+      if (Option.isNone(grant.success) || remaining() <= 0) return park();
+      const token = grant.success.value;
+      if (self.registry.target(provider.id)?.url !== target.url) return retry("pre-dispatch", "Provider address changed before dispatch");
+      const id = parseJobId(randomUUID());
+      if (!id.ok) return yield* Effect.die(new Error(id.error.message));
+      let grants: readonly MountGrant[] = [];
+      const requested = work.job.mounts;
+      if (requested?.length) {
+        const named = requested[0];
+        if (!named) return yield* Effect.die(new Error("A mount is missing its export"));
+        const granted = yield* Effect.result(beforeDeadline(self.#mountGrants(requested, provider.id, id.value)));
+        if (remaining() <= 0) return park();
+        if (Result.isFailure(granted)) {
+          results[work.index] = { index: work.index, provider, refusals: [...work.refusals.values()], elapsedMs: performance.now() - started,
+            outcome: { status: "refused", reason: { kind: "mount-denied", export: named.export, why: message(granted.failure.cause) } } };
           return;
         }
-        const grant = grantExit.value;
-        if (!grant || signal?.aborted || remaining() <= 0) { park(); return; }
-        if (self.registry.target(provider.id)?.url !== target.url) {
-          retry("pre-dispatch", "Provider address changed before dispatch");
-          return;
-        }
-        const id = parseJobId(randomUUID());
-        if (!id.ok) return yield* Effect.die(new Error(id.error.message));
-        let grants: readonly MountGrant[] = [];
-        const requested = work.job.mounts;
-        if (requested?.length) {
-          const named = requested[0];
-          if (!named) return yield* Effect.die(new Error("A mount is missing its export"));
-          const granted = yield* Effect.exit(bounded(remaining(), signal, stop => self.mountGrants(requested, provider.id, id.value, stop)));
-          if (Exit.isFailure(granted)) {
-            if (interrupted(granted.cause) || signal?.aborted || remaining() <= 0) { park(); return; }
-            results[work.index] = { index: work.index, provider, refusals: [...work.refusals.values()], elapsedMs: performance.now() - started,
-              outcome: { status: "refused", reason: { kind: "mount-denied", export: named.export, why: message(Cause.squash(granted.cause)) } } };
-            return;
-          }
-          if (granted.value === undefined || signal?.aborted || remaining() <= 0) { park(); return; }
-          grants = granted.value;
-        }
-        if (signal?.aborted || remaining() <= 0) { park(); return; }
-        const outcome = yield* Effect.promise(() => runEnrolledGuest(target, grant, { ...work.job, cpus: reservation.cpus, memoryMiB: reservation.memoryMiB }, stopRun, event => {
-          if (event.type === "accepted") reservation.accepted = true;
-          try { onEvent?.(work.index, event); } catch { /* Observers do not control admission. */ }
-        }, { id: id.value, grants }));
-        if (outcome.status === "refused") {
-          const why = outcome.reason.kind === "no-fit" ? outcome.reason.providers.map(entry => entry.why).join("; ") : outcome.reason.kind;
-          retry("refused", why);
-          return;
-        }
-        results[work.index] = { index: work.index, provider, outcome, refusals: [...work.refusals.values()], elapsedMs: performance.now() - started };
-      })));
-      void fiber.then(() => attempt.resolve(), error => attempt.reject(error));
-      return attempt.promise;
-    };
+        if (Option.isNone(granted.success)) return park();
+        grants = granted.success.value;
+      }
+      if (remaining() <= 0) return park();
+      // The queue deadline ends here. Only the caller's abort, which interrupts this fiber, stops a submitted guest.
+      const outcome = yield* Effect.promise(stop => runEnrolledGuest(target, token, { ...work.job, cpus: reservation.cpus, memoryMiB: reservation.memoryMiB }, stop, event => {
+        if (stop.aborted) return;
+        if (event.type === "accepted") reservation.accepted = true;
+        try { onEvent?.(work.index, event); } catch { /* Observers do not control admission. */ }
+      }, { id: id.value, grants }));
+      if (outcome.status === "refused") {
+        const why = outcome.reason.kind === "no-fit" ? outcome.reason.providers.map(entry => entry.why).join("; ") : outcome.reason.kind;
+        return retry("refused", why);
+      }
+      results[work.index] = { index: work.index, provider, outcome, refusals: [...work.refusals.values()], elapsedMs: performance.now() - started };
+    }).pipe(Effect.ensuring(Effect.sync(() => { reserved.delete(reservation); })));
 
-    while (pending.size || tracked.size) {
-      if (signal?.aborted) break;
-      if (pending.size && remaining() > 0) {
-        const observed = new Set([...tracked.keys()].filter(job => job.accepted));
-        const refreshed = await Effect.runPromise(bounded(remaining(), signal, () => self.registry.refresh().then(() => true, error => {
-          probeFailure = message(error);
-          return false;
-        })));
-        if (refreshed) {
-          probeFailure = undefined;
-          const offers = views().filter(ready);
-          const reservations = [...tracked.keys()].filter(job => !observed.has(job));
-          for (const [index, work] of [...pending].sort(([a], [b]) => a - b)) {
-            if (signal?.aborted || remaining() <= 0) break;
-            const now = performance.now();
-            const coolingDown = new Set([...work.retryAt].filter(([, until]) => until > now).map(([id]) => id));
-            const { mountable } = work;
-            const placement = placeFleetJob(work.job, mountable ? offers.filter(view => mountable.has(view.capabilities.id)) : offers,
-              reservations, coolingDown);
-            if (!placement) continue;
-            const { view, cpus, memoryMiB } = placement;
-            const provider = identity(view);
-            const reservation = { provider: provider.id, cpus, memoryMiB, accepted: false };
-            pending.delete(index);
-            reservations.push(reservation);
-            const attempt = start(work, provider, reservation);
-            if (!tracked.has(reservation)) await attempt;
+    const queue = Effect.gen(function*() {
+      // Attempts belong to this scope: the caller's abort interrupts them all, and a defect in one fails the schedule.
+      const attempts = yield* FiberSet.make<void, never>();
+      const failed = FiberSet.join(attempts);
+      const mounted = [...pending.values()].filter(work => work.job.mounts?.length);
+      if (mounted.length) {
+        const placements = yield* beforeDeadline(self.#mountPlacement(mounted.map(work => work.job), () => views().filter(ready)));
+        if (Option.isSome(placements)) mounted.forEach((work, at) => {
+          const placed = placements.value[at];
+          if (!placed) return;
+          const { refusal, mountable } = placed;
+          work.mountable = mountable;
+          if (!refusal) return;
+          pending.delete(work.index);
+          results[work.index] = { index: work.index, outcome: { status: "refused", reason: { kind: "mount-denied", ...refusal } }, refusals: [] };
+        });
+      }
+
+      while (pending.size || reserved.size) {
+        if (pending.size) {
+          const observed = new Set([...reserved].filter(job => job.accepted));
+          const probe = yield* beforeDeadline(Effect.match(request(() => self.registry.refresh()), {
+            onSuccess: () => undefined, onFailure: error => message(error.cause) }));
+          if (Option.isSome(probe)) probeFailure = probe.value;
+          if (Option.isSome(probe) && probe.value === undefined) {
+            const offers = views().filter(ready);
+            const reservations = [...reserved].filter(job => !observed.has(job));
+            for (const [index, work] of [...pending].sort(([a], [b]) => a - b)) {
+              if (remaining() <= 0) break;
+              const now = performance.now();
+              const coolingDown = new Set([...work.retryAt].filter(([, until]) => until > now).map(([id]) => id));
+              const { mountable } = work;
+              const placement = placeFleetJob(work.job, mountable ? offers.filter(view => mountable.has(view.capabilities.id)) : offers,
+                reservations, coolingDown);
+              if (!placement) continue;
+              const { view, cpus, memoryMiB } = placement;
+              const reservation = { provider: view.capabilities.id, cpus, memoryMiB, accepted: false };
+              pending.delete(index);
+              reservations.push(reservation);
+              reserved.add(reservation);
+              yield* FiberSet.run(attempts, attempt(work, identity(view), reservation));
+            }
           }
         }
+        if (remaining() <= 0) break;
+        // Place again when an attempt ends, or after a pause that lets offers and cool-downs change.
+        yield* Effect.raceAllFirst([Effect.sleep(Math.max(0, Math.min(250, remaining()))), failed, ...Array.from(attempts, Fiber.await)]);
       }
-      if (signal?.aborted || remaining() <= 0) break;
-      if (pending.size || tracked.size) {
-        await Effect.runPromise(Effect.exit(waitProgress(Math.min(250, remaining()), signal, [...tracked.values()])));
-      }
-    }
-    await Promise.all([...tracked.values()]);
+      yield* Effect.raceFirst(FiberSet.awaitEmpty(attempts), failed);
+    });
+    await settle(Effect.scoped(queue), signal);
     signal?.throwIfAborted();
+
     for (const work of pending.values()) {
       const reason = views().map(view => view.state === "ready"
         ? { provider: view.capabilities.id, name: view.capabilities.name, state: view.state,

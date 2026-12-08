@@ -458,6 +458,31 @@ test("queue deadline does not cancel an accepted guest", { timeout: 10_000 }, as
   assert.deepEqual(seed.runs, ["hold"]);
 });
 
+test("aborting a fleet schedule rejects with the caller's reason, stops the accepted guest and starts nothing else", { timeout: 10_000 }, async t => {
+  const { seed, reader } = await enrollment(t);
+  const stop = new AbortController();
+  const accepted = Promise.withResolvers();
+  const events = [];
+  const batch = pool(reader).schedule([guest("hold"), guest()], { deadlineMs: 5_000, signal: stop.signal, onEvent(index, event) {
+    events.push([index, event.type]);
+    if (event.type === "accepted") accepted.resolve();
+  } });
+  await accepted.promise;
+  const aborted = performance.now();
+  stop.abort(new Error("caller stopped the batch"));
+  await assert.rejects(batch, /caller stopped the batch/);
+  assert.ok(performance.now() - aborted < 1_000, "the schedule kept running after its caller aborted");
+  // Nothing releases the held guest: its slot returns because the provider saw the submission close.
+  for (const deadline = performance.now() + 2_000; seed.server.active.size && performance.now() < deadline;) await delay(10);
+  assert.equal(seed.server.active.size, 0);
+  await delay(600);
+  assert.deepEqual(seed.runs, ["hold"]);
+  assert.deepEqual(events, [[0, "accepted"]]);
+
+  await assert.rejects(pool(reader).schedule([guest()], { signal: AbortSignal.abort(new Error("stopped before placement")) }), /stopped before placement/);
+  assert.deepEqual(seed.runs, ["hold"]);
+});
+
 test("a job queued on a provider below its memory floor names live headroom as the reason", { timeout: 10_000 }, async t => {
   const { seed, reader } = await enrollment(t, { readAvailableMemoryMiB: () => 1000 });
   const [result] = await pool(reader).schedule([guest()], { deadlineMs: 500 });
