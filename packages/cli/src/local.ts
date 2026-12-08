@@ -15,7 +15,7 @@ const resources = { cpus: availableParallelism(), memoryMiB: 2048 };
 /** The guest size a caller asked for. Without one a guest gets every host CPU its backend offers and 2048 MiB. */
 export interface GuestSize { cpus?: number; memoryMiB?: number }
 const nativeOptions = { assetBase, imageDir, checkoutHints: !installed };
-const [shell, [, probeScript]] = guestProbe;
+const [shell] = guestProbe;
 const execCommand = 'exec -- "$@"';
 
 export type Command = readonly [file: string, ...args: string[]];
@@ -99,45 +99,19 @@ export async function localWasm(command: Command, signal: AbortSignal, stdout: W
 
 type NativeGuestOptions = Omit<NonNullable<Parameters<typeof runNativeJob>[2]>, "assetBase" | "imageDir" | "mounts" | "hosts">;
 
-/**
- * Run one command in a native VM after the guest reports what it observed. The probe's
- * stderr is stripped from both the streamed and the collected output.
- */
-export async function nativeGuest(command: Command, { onStderr, ...options }: NativeGuestOptions & { signal: AbortSignal }) {
-  const probeChunks: Buffer[] = [];
-  let observed: ReturnType<typeof parseGuestProbe> | undefined;
-  const result = await runNativeJob(shell, ["-ec", `{ ${probeScript}
-printf '\\000'
-} >&2
-${execCommand}`, "fabric", ...command], {
-    ...nativeOptions,
-    ...options,
-    onStderr(bytes) {
-      if (observed !== undefined) {
-        onStderr?.(bytes);
-        return;
-      }
-      const delimiter = bytes.indexOf(0);
-      if (delimiter === -1) {
-        probeChunks.push(bytes);
-        return;
-      }
-      probeChunks.push(bytes.subarray(0, delimiter));
-      observed = parseGuestProbe(Buffer.concat(probeChunks).toString("utf8"));
-      onStderr?.(bytes.subarray(delimiter + 1));
-    },
-  });
-  if (observed === undefined) throw new Error("The native guest did not report its CPU and memory.");
+/** Run one command in a native VM. The guest's agent reports what it observed of its own size. */
+export async function nativeGuest([file, ...args]: Command, options: NativeGuestOptions & { signal: AbortSignal }) {
+  const result = await runNativeJob(file, args, { ...nativeOptions, ...options });
   const { bootMs, execMs, stopMs } = result.timing;
   return {
     exitCode: result.exitCode,
     signal: result.signal,
     signalNumber: result.signalNumber,
     stdout: result.stdout,
-    stderr: result.stderr.subarray(result.stderr.indexOf(0) + 1),
+    stderr: result.stderr,
     backend: { kind: result.backend, cost: "native", hypervisor: result.hypervisor, nativeLinuxImage: result.imageDigest },
     timings: { queuedMs: 0, bootMs, execMs, stopMs },
-    observed,
+    observed: result.observed,
   } as const;
 }
 

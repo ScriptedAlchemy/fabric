@@ -89,8 +89,12 @@ printf '%s\\n' "$online" "$memory" "$present"`]];
  */
 export function parseGuestProbe(stdout: string) {
   const [online = "", memory = "", present = ""] = stdout.trim().split("\n");
-  const kib = Number(/MemTotal:\s+(\d+)/.exec(memory)?.[1]);
+  return guestObservation(online, present, Number(/MemTotal:\s+(\d+)/.exec(memory)?.[1]));
+}
+
+/** What a guest saw of its own size: its CPU lists from sysfs and MemTotal from /proc/meminfo. */
+export function guestObservation(online: string, present: string, memTotalKiB: number) {
   const onlineCpus = countCpuList(online), presentCpus = countCpuList(present);
-  return { online: online.trim(), onlineCpus, linuxMemTotalMiB: Number.isFinite(kib) ? Math.round(kib / 1024) : undefined,
+  return { online: online.trim(), onlineCpus, linuxMemTotalMiB: Number.isFinite(memTotalKiB) ? Math.round(memTotalKiB / 1024) : undefined,
     ...(presentCpus && { present: present.trim(), presentCpus, reservedCpus: presentCpus - onlineCpus }) };
 }

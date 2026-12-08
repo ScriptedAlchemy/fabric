@@ -339,3 +339,37 @@ vm("the guest's loopback interface has ::1 and a process lists its children", as
   assert.match(address, /^00000000000000000000000000000001 01 80 10 80 +lo$/);
   assert.match(children, /^(\d+ )+$/);
 });
+
+vm("PID 1 reaps a process the command orphaned and still reports the command's own status", async () => {
+  const result = await runNativeJob("sh", ["-c", `( sleep 0.3 & echo $! ) > /tmp/orphan
+pid=$(cat /tmp/orphan)
+grep PPid /proc/$pid/status
+sleep 1
+if [ -e /proc/$pid ]; then echo "left in state $(cut -d' ' -f3 /proc/$pid/stat)"; else echo reaped; fi
+exit 7`]);
+  assert.equal(result.stdout.toString(), "PPid:\t1\nreaped\n", result.stderr.toString());
+  assert.equal(result.exitCode, 7);
+  assert.equal(result.signal, null);
+});
+
+vm("the guest mounts cgroup v2 and its agent reports the CPUs and memory the guest sees", async () => {
+  const result = await runNativeJob("cat", ["/proc/self/cgroup", "/sys/fs/cgroup/cgroup.controllers"], { cpus: 2, memoryMiB: 512 });
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+  const [membership, controllers] = result.stdout.toString().split("\n");
+  assert.equal(membership, "0::/");
+  for (const controller of ["cpuset", "memory", "pids"]) assert.ok(controllers.split(" ").includes(controller), controllers);
+  const { online, onlineCpus, linuxMemTotalMiB } = result.observed;
+  assert.deepEqual([online, onlineCpus], ["0-1", 2]);
+  assert.ok(linuxMemTotalMiB > 384 && linuxMemTotalMiB <= 512, `MemTotal ${linuxMemTotalMiB} MiB`);
+});
+
+vm("a command that is missing or cannot be executed exits as it would under a shell", async () => {
+  const missing = await runNativeJob("no-such-command", [], { cpus: 1 });
+  assert.equal(missing.exitCode, 127);
+  assert.equal(missing.stderr.toString(), "fabric: no-such-command: command not found\n");
+  assert.equal(missing.observed.onlineCpus, 1);
+  assert.equal((await runNativeJob("/bin/missing")).exitCode, 127);
+  const directory = await runNativeJob("./tmp", [], { cwd: "/" });
+  assert.equal(directory.exitCode, 126);
+  assert.equal(directory.stderr.toString(), "fabric: ./tmp: cannot execute\n");
+});

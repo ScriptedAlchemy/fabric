@@ -76,7 +76,7 @@ RUN mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run
       echo '{'; \
       echo '  "format": 1,'; \
       echo "  \"architecture\": \"$TARGETARCH\","; \
-      echo '  "agentProtocol": 1,'; \
+      echo '  "agentProtocol": 2,'; \
       echo "  \"kernel\": \"$kernel\","; \
       echo '  "initramfs": "initramfs.cpio.gz",'; \
       echo '  "files": {'; \

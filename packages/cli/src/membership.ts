@@ -128,11 +128,7 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent }: GuestExecu
   const env = job.env;
   const result = await nativeGuest([job.command, ...job.args], {
     cpus: job.cpus, memoryMiB: job.memoryMiB, signal, timeoutMs: maxSeconds * 1000,
-    // Events name the job's command, not the wrapper that reads what the guest observed first.
-    onEvent: event => {
-      void onEvent(event.type === "booted" ? { ...event, backend: "native-vm" }
-        : event.type === "exec" ? { type: "exec", command: job.command, args: job.args } : event);
-    },
+    onEvent: event => { void onEvent(event.type === "booted" ? { ...event, backend: "native-vm" } : event); },
     ...(job.input !== undefined && { input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input }),
     ...(env !== undefined && { env }), ...(job.cwd !== undefined && { cwd: job.cwd }), ...(job.user !== undefined && { user: job.user }),
   });

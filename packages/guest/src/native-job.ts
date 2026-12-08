@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
+import { guestObservation } from "./kernel-info.ts";
 import { kvmUnavailable, qemuArguments } from "./linux-image.ts";
 import type { Disk, Hypervisor, LocalImage } from "./linux-image.ts";
 import type { GuestEvent, LocalPlacement, RunTiming } from "./run.ts";
@@ -39,6 +40,8 @@ export interface NativeJobOutcome {
   stdoutTruncated: boolean;
   stderrTruncated: boolean;
   placement: LocalPlacement;
+  /** The guest's online CPUs and MemTotal, read by its agent before the command started. */
+  observed: ReturnType<typeof guestObservation>;
   timing: RunTiming;
   receipt: NativeJobReceipt;
 }
@@ -146,6 +149,13 @@ function resultFrame(data: Buffer): AgentResult {
   return { wallMs, userMs, systemMs, maxRssKiB, exitCode, signal, signalNumber };
 }
 
+function startedFrame(data: Buffer) {
+  const { pid, observed } = json(data);
+  if ((pid !== undefined && typeof pid !== "number") || !isRecord(observed) || typeof observed.online !== "string" ||
+      typeof observed.present !== "string" || typeof observed.memTotalKiB !== "number") throw new TypeError("Invalid native job start");
+  return { pid, observed: guestObservation(observed.online, observed.present, observed.memTotalKiB) };
+}
+
 export async function probeNativeJob({
   imageDir = resolve("build/native-vm", imageArch), assetBase, signal, checkoutHints = true,
 }: ProbeOptions = {}): Promise<NativeProbe> {
@@ -189,7 +199,7 @@ export async function probeNativeJob({
     const manifest = json(bytes);
     if (manifest.format !== 1 || manifest.architecture !== architecture) throw new Error("Unexpected native image manifest format or architecture");
     const kernel = architecture === "arm64" ? "Image" : "bzImage";
-    if (manifest.kernel !== kernel || manifest.initramfs !== "initramfs.cpio.gz" || manifest.agentProtocol !== 1) {
+    if (manifest.kernel !== kernel || manifest.initramfs !== "initramfs.cpio.gz" || manifest.agentProtocol !== 2) {
       throw new Error("Unexpected native image kernel, initramfs or agent protocol");
     }
     for (const name of [kernel, manifest.initramfs]) {
@@ -340,6 +350,7 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     ? ["pipe", "pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", "pipe"] });
   let tail = Buffer.alloc(0), sending = false;
   let bootMs: number | undefined, hello: AgentHello | undefined, report: AgentResult | undefined;
+  let started: ReturnType<typeof startedFrame> | undefined;
   let failure: unknown, runTimer: ReturnType<typeof setTimeout> | undefined;
   const stop = (error?: unknown) => {
     failure ??= error;
@@ -367,7 +378,7 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     for await (const [kind, data] of frames(reader)) {
       if (kind === "H" && !hello) {
         const readiness = json(data);
-        if (readiness.protocol !== 1) throw new Error("Unsupported native job protocol");
+        if (readiness.protocol !== 2) throw new Error("Unsupported native job protocol");
         if (typeof readiness.kernel !== "string" || typeof readiness.arch !== "string") throw new TypeError("Invalid native job readiness");
         hello = { kernel: readiness.kernel, arch: readiness.arch };
         bootMs = performance.now() - start;
@@ -378,10 +389,10 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
         sending = true;
         sendJob(writer, payload, input).catch(error => { if (!report && child.exitCode === null && child.signalCode === null) stop(error); });
       } else if (!hello) throw new Error("Expected native VM readiness frame");
-      else if (kind === "S") emit("started", json(data));
+      else if (kind === "S") emit("started", started = startedFrame(data));
       else if (kind === "F") {
         const error = json(data);
-        throw Object.assign(new Error(`${error.stage}: ${error.message}`), { code: error.code });
+        throw Object.assign(new Error(`${error.stage}: ${error.message}`), { code: error.code, stage: error.stage });
       } else if (kind === "X") {
         report = resultFrame(data);
         break;
@@ -406,7 +417,7 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     signal?.removeEventListener("abort", abort);
   }
   signal?.throwIfAborted();
-  if (failure || !report || !hello) {
+  if (failure || !report || !hello || !started) {
     const error = failure instanceof Error ? failure :
       new Error(failure === undefined ? "Native VM exited before reporting a command result" : String(failure));
     const consoleTail = tail.toString();
@@ -420,6 +431,7 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     stdoutTruncated: output["1"].truncated, stderrTruncated: output["2"].truncated,
     placement: { mode: "local", memoryMiB,
       hosts: [{ name: hostname(), role: "local", cpus: [0, cpus - 1] }], guest: { requestedCpus: cpus, memoryMiB } },
+    observed: started.observed,
     timing: { bootMs, execMs: report.wallMs, stopMs: now - stopStarted, totalMs: now - start },
     receipt: { kernel: hello.kernel, architecture: hello.arch, userMs: report.userMs,
       systemMs: report.systemMs, maxRssKiB: report.maxRssKiB } };

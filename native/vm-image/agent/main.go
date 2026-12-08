@@ -4,8 +4,9 @@
 //
 // A frame is one type byte, a big-endian uint32 length and that many bytes.
 //
-//	guest to host: H hello (JSON), S started (JSON), 1 stdout, 2 stderr,
-//	               X exit (JSON), F failure before the command ran (JSON)
+//	guest to host: H hello (JSON), S what the guest observed and the pid of
+//	               the started command (JSON), 1 stdout, 2 stderr, X exit (JSON),
+//	               F failure before the command ran (JSON)
 //	host to guest: J job (JSON), I stdin bytes, E end of stdin
 package main
 
@@ -27,7 +28,7 @@ import (
 )
 
 const (
-	protocol    = 1
+	protocol    = 2
 	controlName = "fabric.control"
 	maxFrame    = 1 << 20
 	chunk       = 32 << 10
@@ -48,6 +49,18 @@ type job struct {
 	Stdin  bool     `json:"stdin"`
 	User   string   `json:"user"`
 	Mounts []mount  `json:"mounts"`
+}
+
+// observation is the guest's own view of its size, read before the command starts.
+type observation struct {
+	Online      string `json:"online"`
+	Present     string `json:"present"`
+	MemTotalKiB uint64 `json:"memTotalKiB"`
+}
+
+type started struct {
+	Pid      int         `json:"pid,omitempty"`
+	Observed observation `json:"observed"`
 }
 
 type failure struct {
@@ -157,6 +170,7 @@ func setupSystem() {
 	}{
 		{"proc", "/proc", "proc", "", syscall.MS_NOSUID | syscall.MS_NODEV | syscall.MS_NOEXEC},
 		{"sysfs", "/sys", "sysfs", "", syscall.MS_NOSUID | syscall.MS_NODEV | syscall.MS_NOEXEC},
+		{"cgroup2", "/sys/fs/cgroup", "cgroup2", "", syscall.MS_NOSUID | syscall.MS_NODEV | syscall.MS_NOEXEC},
 		{"devtmpfs", "/dev", "devtmpfs", "mode=0755", syscall.MS_NOSUID},
 		{"devpts", "/dev/pts", "devpts", "mode=0620,ptmxmode=0666", syscall.MS_NOSUID | syscall.MS_NOEXEC},
 		{"tmpfs", "/dev/shm", "tmpfs", "mode=1777", syscall.MS_NOSUID | syscall.MS_NODEV},
@@ -189,6 +203,40 @@ func loopbackUp() {
 	}
 	*(*uint16)(unsafe.Pointer(&request[16])) |= syscall.IFF_UP
 	_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), syscall.SIOCSIFFLAGS, uintptr(unsafe.Pointer(&request)))
+}
+
+func observe() observation {
+	read := func(path string) string {
+		text, _ := os.ReadFile(path)
+		return strings.TrimSpace(string(text))
+	}
+	seen := observation{Online: read("/sys/devices/system/cpu/online"), Present: read("/sys/devices/system/cpu/present")}
+	for _, line := range strings.Split(read("/proc/meminfo"), "\n") {
+		if fields := strings.Fields(line); len(fields) >= 2 && fields[0] == "MemTotal:" {
+			seen.MemTotalKiB, _ = strconv.ParseUint(fields[1], 10, 64)
+		}
+	}
+	return seen
+}
+
+// reap waits as init does. Every process the command orphans becomes a child
+// of this one, so it collects them all and returns when the command exits.
+func reap(command int) (syscall.WaitStatus, syscall.Rusage, error) {
+	for {
+		var status syscall.WaitStatus
+		var usage syscall.Rusage
+		pid, err := syscall.Wait4(-1, &status, 0, &usage)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil || pid == command {
+			return status, usage, err
+		}
+	}
+}
+
+func milliseconds(value syscall.Timeval) float64 {
+	return float64(value.Sec)*1000 + float64(value.Usec)/1000
 }
 
 func uptimeMs() float64 {
@@ -280,9 +328,22 @@ func detach(mounts []mount) {
 	}
 }
 
-func lookPath(file, cwd string, env []string) (string, error) {
+// lookPath finds the command as a shell does. A file that is missing is the
+// shell's exit status 127 and one that cannot be executed is 126.
+func lookPath(file, cwd string, env []string) (string, int) {
 	if strings.Contains(file, "/") {
-		return file, nil
+		path := file
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(cwd, path)
+		}
+		info, err := os.Stat(path)
+		switch {
+		case err != nil:
+			return "", 127
+		case !info.Mode().IsRegular() || info.Mode()&0111 == 0:
+			return "", 126
+		}
+		return file, 0
 	}
 	path := "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	for _, entry := range env {
@@ -296,10 +357,10 @@ func lookPath(file, cwd string, env []string) (string, error) {
 		}
 		candidate := filepath.Join(directory, file)
 		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0 {
-			return candidate, nil
+			return candidate, 0
 		}
 	}
-	return "", syscall.ENOENT
+	return "", 127
 }
 
 func credential(user string) (*syscall.Credential, error) {
@@ -367,14 +428,20 @@ func run(control *port, work job) {
 	for i, entry := range work.Env {
 		env[i] = string(entry)
 	}
-	path, err := lookPath(args[0], string(work.Cwd), env)
-	if err != nil {
-		fail("exec", fmt.Errorf("%s: command not found", args[0]))
-		return
-	}
 	identity, err := credential(work.User)
 	if err != nil {
 		fail("user", err)
+		return
+	}
+	seen := observe()
+	path, shellStatus := lookPath(args[0], string(work.Cwd), env)
+	if shellStatus != 0 {
+		// The job ran and its command could not start, which a shell reports as the command's status.
+		reason := map[int]string{126: "cannot execute", 127: "command not found"}[shellStatus]
+		control.sendJSON('S', started{Observed: seen})
+		_ = control.send('2', []byte(fmt.Sprintf("fabric: %s: %s\n", args[0], reason)))
+		release()
+		control.sendJSON('X', map[string]any{"wallMs": 0, "userMs": 0, "systemMs": 0, "exitCode": shellStatus})
 		return
 	}
 	stdout, stdoutWriter, _ := os.Pipe()
@@ -388,7 +455,7 @@ func run(control *port, work job) {
 		command.Stdin = reader
 		defer reader.Close()
 	}
-	started := time.Now()
+	begun := time.Now()
 	err = command.Start()
 	stdoutWriter.Close()
 	stderrWriter.Close()
@@ -396,7 +463,7 @@ func run(control *port, work job) {
 		fail("exec", err)
 		return
 	}
-	control.sendJSON('S', map[string]any{"pid": command.Process.Pid})
+	control.sendJSON('S', started{Pid: command.Process.Pid, Observed: seen})
 
 	var streams sync.WaitGroup
 	for kind, stream := range map[byte]*os.File{'1': stdout, '2': stderr} {
@@ -432,8 +499,8 @@ func run(control *port, work job) {
 		}
 	}()
 
-	state, err := command.Process.Wait()
-	wallMs := float64(time.Since(started).Microseconds()) / 1000
+	status, usage, err := reap(command.Process.Pid)
+	wallMs := float64(time.Since(begun).Microseconds()) / 1000
 	// The machine exists for this command. Whatever it left running holds the
 	// output pipes open, so end it and then drain what was already written.
 	_ = syscall.Kill(-1, syscall.SIGKILL)
@@ -443,13 +510,8 @@ func run(control *port, work job) {
 		fail("wait", err)
 		return
 	}
-	report := map[string]any{"wallMs": wallMs,
-		"userMs":   float64(state.UserTime().Microseconds()) / 1000,
-		"systemMs": float64(state.SystemTime().Microseconds()) / 1000}
-	if usage, ok := state.SysUsage().(*syscall.Rusage); ok {
-		report["maxRssKiB"] = usage.Maxrss
-	}
-	status := state.Sys().(syscall.WaitStatus)
+	report := map[string]any{"wallMs": wallMs, "userMs": milliseconds(usage.Utime), "systemMs": milliseconds(usage.Stime),
+		"maxRssKiB": usage.Maxrss}
 	if status.Signaled() {
 		number := int(status.Signal())
 		report["signalNumber"] = number
