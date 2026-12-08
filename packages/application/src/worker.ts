@@ -8,6 +8,7 @@ import {
 } from "@fabric/contract/application";
 import type { ApplicationHostDescription, ApplicationHostRequest, ApplicationHostResponse } from "@fabric/contract/application";
 import * as Cause from "effect/Cause";
+import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -36,41 +37,35 @@ export interface WorkerApplicationHost extends ApplicationHost {
   terminate(): Promise<void>;
 }
 
-type UncertainReason = "cancelled" | "timed-out" | "lost";
+/** What a promise caller is rejected with. Effects carry it typed, and the promise boundary throws `cause`. */
+class Rejection extends Data.TaggedError("Rejection")<{ readonly cause: unknown }> {}
+const rejection = (cause: unknown) => new Rejection({ cause });
 
-interface Waiter {
-  readonly deferred: Deferred.Deferred<JsonValue, unknown>;
-  cleanup(): void;
-}
-
-/** Effect's worker frame has no validated host identity, so Fabric keeps its own handshake. */
-function supervisedRunner<A, E>() {
+/**
+ * Runs each call as a fiber that one scope owns, so releasing the session stops every call still waiting.
+ * Effect's worker frame has no validated host identity, so Fabric keeps its own handshake.
+ */
+function supervisedRunner(closed: () => unknown) {
   const scope = Scope.makeUnsafe("sequential");
-  const run = Effect.runSync(Effect.gen(function* () {
-    const fibers = yield* FiberSet.make<A, E>();
-    return yield* FiberSet.runtimePromise(fibers)<never>();
-  }).pipe(Scope.provide(scope)));
+  const fork = Effect.runSync(Scope.provide(FiberSet.makeRuntime<never, unknown, Rejection>(), scope));
   let releasing: Promise<void> | undefined;
   return {
     scope,
-    run,
+    /** An abort rejects with the signal's reason and a release with `closed()`, never with an anonymous interrupt. */
+    run<A>(effect: Effect.Effect<A, Rejection>, signal?: AbortSignal): Promise<A> {
+      const fiber = fork(effect, { signal });
+      return new Promise((resolve, reject) => fiber.addObserver(exit => {
+        if (Exit.isSuccess(exit)) return resolve(exit.value);
+        if (Cause.hasInterruptsOnly(exit.cause)) return reject(signal?.aborted ? signal.reason : closed());
+        const failure = Cause.squash(exit.cause);
+        reject(failure instanceof Rejection ? failure.cause : failure);
+      }));
+    },
     release() {
       releasing ??= Effect.runPromise(Scope.close(scope, Exit.void)).then(() => undefined);
       return releasing;
     },
   };
-}
-
-/** Scope interruption must still reject with the caller's error, not an anonymous interrupt. */
-function publish<A>(
-  run: <E, X>(effect: Effect.Effect<X, E>) => Promise<X>,
-  body: Effect.Effect<A, unknown>,
-  terminal: () => unknown,
-): Promise<A> {
-  return run(Effect.uninterruptibleMask((restore) => Effect.catchCause(restore(body), (cause) => {
-    if (Cause.hasFails(cause) || Cause.hasDies(cause)) return Effect.failCause(cause);
-    return Effect.fail(terminal());
-  })));
 }
 
 export async function createWorkerApplicationHost(options: WorkerApplicationHostOptions): Promise<WorkerApplicationHost> {
@@ -83,43 +78,28 @@ export async function createWorkerApplicationHost(options: WorkerApplicationHost
   const maxPending = positiveLimit(options.maxPending, DEFAULT_MAX_PENDING, "maxPending");
   const bootstrap = { module: module.href, data: options.data ?? null, maxMessageBytes: maxBytes, maxPending };
   messageText(resultResponse("bootstrap", bootstrap), maxBytes);
-  const session = supervisedRunner<unknown, unknown>();
   const worker = new Worker(new URL(import.meta.url.endsWith(".ts") ? "./worker-entry.ts" : "./worker-entry.js", import.meta.url), { workerData: bootstrap });
-  const pending = new Map<string, Waiter>();
+  const pending = new Map<string, (reply: Effect.Effect<JsonValue, Rejection>) => void>();
   let failure: unknown;
   let exited = false;
-  const started = Deferred.makeUnsafe<ApplicationHostDescription, unknown>();
-  const terminal = () => failure ?? new Error("Application worker connection is closed");
+  const started = Deferred.makeUnsafe<ApplicationHostDescription, Rejection>();
+  const session = supervisedRunner(() => failure ?? new Error("Application worker connection is closed"));
+  const within = (what: string) => Effect.timeoutOrElse({
+    duration: timeoutMs, orElse: () => Effect.fail(rejection(new DOMException(what, "TimeoutError"))),
+  });
 
   Effect.runSync(Scope.addFinalizer(session.scope, Effect.promise(async () => {
     if (!exited) await worker.terminate();
   })));
 
-  function postCancel(id: string) {
-    try { if (!exited) worker.postMessage({ schema: 1, id, operation: "cancel" }); } catch { /* Exit also rejects the request. */ }
-  }
-
-  function forget(id: string, error: unknown, reason: UncertainReason) {
-    const waiter = pending.get(id);
-    if (waiter === undefined) return;
-    pending.delete(id);
-    waiter.cleanup();
-    if (reason !== "lost") postCancel(id);
-    Deferred.doneUnsafe(waiter.deferred, Effect.fail(error));
-  }
-
   function fail(error: unknown) {
-    if (failure === undefined) failure = error;
-    Deferred.doneUnsafe(started, Effect.fail(error));
-    for (const id of [...pending.keys()]) forget(id, error, "lost");
+    failure ??= error;
+    Deferred.doneUnsafe(started, Effect.fail(rejection(error)));
+    const waiting = [...pending.values()];
+    pending.clear();
+    for (const resume of waiting) resume(Effect.fail(rejection(error)));
   }
 
-  const startupTimer = setTimeout(() => {
-    Deferred.doneUnsafe(started, Effect.fail(new DOMException("Worker application host startup timed out", "TimeoutError")));
-  }, timeoutMs);
-  startupTimer.unref();
-  const cancelStartup = () => { Deferred.doneUnsafe(started, Effect.fail(options.signal?.reason)); };
-  options.signal?.addEventListener("abort", cancelStartup, { once: true });
   worker.on("message", (value: unknown) => {
     try {
       const response = parsed(parseApplicationHostResponse(value));
@@ -133,12 +113,10 @@ export async function createWorkerApplicationHost(options: WorkerApplicationHost
         }
         return;
       }
-      const waiter = pending.get(response.id);
-      if (waiter === undefined) return; // Ignore late replies to completed or cancelled calls.
+      const resume = pending.get(response.id);
+      if (resume === undefined) return; // Ignore late replies to completed or cancelled calls.
       pending.delete(response.id);
-      waiter.cleanup();
-      try { Deferred.doneUnsafe(waiter.deferred, Effect.succeed(responseValue(response, response.id))); }
-      catch (error) { Deferred.doneUnsafe(waiter.deferred, Effect.fail(error)); }
+      resume(Effect.try({ try: () => responseValue(response, response.id), catch: rejection }));
     } catch (error) {
       fail(error);
       void worker.terminate();
@@ -155,19 +133,23 @@ export async function createWorkerApplicationHost(options: WorkerApplicationHost
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (pending.size >= maxPending) return Promise.reject(new Error("Application worker has too many pending requests"));
     messageText(message, maxBytes);
-    const deferred = Deferred.makeUnsafe<JsonValue, unknown>();
-    const timer = setTimeout(() => forget(message.id, new DOMException("Application worker request timed out; it was not retried", "TimeoutError"), "timed-out"), timeoutMs);
-    timer.unref();
-    const onAbort = () => forget(message.id, signal?.reason, "cancelled");
-    signal?.addEventListener("abort", onAbort, { once: true });
-    pending.set(message.id, { deferred, cleanup() { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); } });
-    try { worker.postMessage(message); } catch (error) { forget(message.id, error, "lost"); }
-    return publish(session.run, Deferred.await(deferred), terminal);
+    const reply = Effect.callback<JsonValue, Rejection>(resume => {
+      pending.set(message.id, resume);
+      try { worker.postMessage(message); } catch (error) {
+        pending.delete(message.id);
+        resume(Effect.fail(rejection(error)));
+      }
+      // A cancelled or timed-out call may still run, so ask the worker to stop it. Its late reply finds no waiter.
+      return Effect.sync(() => {
+        if (!pending.delete(message.id)) return;
+        try { if (!exited) worker.postMessage({ schema: 1, id: message.id, operation: "cancel" }); } catch { /* Exit also rejects the request. */ }
+      });
+    });
+    return session.run(reply.pipe(within("Application worker request timed out; it was not retried")), signal);
   }
 
-  const startup = publish(session.run, Deferred.await(started), terminal);
   try {
-    const description = await startup;
+    const description = await session.run(Deferred.await(started).pipe(within("Worker application host startup timed out")), options.signal);
     if (options.id !== undefined && description.id !== options.id) throw new Error("Application worker identity does not match the configured id");
     const host = remoteApplicationHost(description, "worker", exchange, async () => {
       if (!exited) await exchange({ schema: 1, id: randomUUID(), operation: "shutdown" });
@@ -182,9 +164,6 @@ export async function createWorkerApplicationHost(options: WorkerApplicationHost
     fail(error);
     await session.release();
     throw error;
-  } finally {
-    clearTimeout(startupTimer);
-    options.signal?.removeEventListener("abort", cancelStartup);
   }
 }
 
@@ -204,7 +183,7 @@ export function serveWorkerApplicationHost(host: ApplicationHost, options: Worke
   const port = requireParentPort();
   const maxBytes = positiveLimit(options.maxMessageBytes, DEFAULT_MESSAGE_BYTES, "maxMessageBytes");
   const maxPending = positiveLimit(options.maxPending, DEFAULT_MAX_PENDING, "maxPending");
-  const session = supervisedRunner<void, unknown>();
+  const session = supervisedRunner(() => new Error("Application worker is closing"));
   const active = new Map<string, AbortController>();
   let closing: Promise<void> | undefined;
 
@@ -222,16 +201,15 @@ export function serveWorkerApplicationHost(host: ApplicationHost, options: Worke
     port.postMessage(response);
   }
 
-  function runRequest(request: ApplicationHostRequest, controller: AbortController) {
-    return Effect.ensuring(Effect.gen(function* () {
-      const exit = yield* Effect.exit(Effect.tryPromise({
-        try: () => dispatchApplicationRequest(host, request, controller.signal),
-        catch: (cause) => cause,
-      }));
-      const response = Exit.isSuccess(exit) ? exit.value : errorResponse(request.id, Cause.squash(exit.cause));
-      try { send(response); } catch { port.close(); }
-    }), Effect.sync(() => { active.delete(request.id); }));
-  }
+  /** Answers one request. A failure becomes that request's error response, and its slot is freed however it ends. */
+  const answer = (request: ApplicationHostRequest, controller: AbortController) => Effect.tryPromise({
+    try: () => dispatchApplicationRequest(host, request, controller.signal),
+    catch: rejection,
+  }).pipe(
+    Effect.catch(error => Effect.succeed(errorResponse(request.id, error.cause))),
+    Effect.map(response => { try { send(response); } catch { port.close(); } }),
+    Effect.ensuring(Effect.sync(() => { active.delete(request.id); })),
+  );
 
   port.on("message", (value: unknown) => {
     void (async () => {
@@ -255,7 +233,7 @@ export function serveWorkerApplicationHost(host: ApplicationHost, options: Worke
         if (active.size >= maxPending) throw new Error("Application worker has too many pending requests");
         const controller = new AbortController();
         active.set(id, controller);
-        await session.run(runRequest(request, controller));
+        await session.run(answer(request, controller));
       } catch (error) {
         try { send(errorResponse(id, error)); } catch { port.close(); }
       }
