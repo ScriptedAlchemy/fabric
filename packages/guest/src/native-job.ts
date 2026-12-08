@@ -5,7 +5,7 @@ import { readFile, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
+import { debuglog, promisify } from "node:util";
 import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import { guestObservation } from "./kernel-info.ts";
@@ -133,6 +133,7 @@ interface Output {
 import { resolveNative } from "./native.ts";
 
 const execute = promisify(execFile);
+const debugBoot = debuglog("fabric-native");
 const maxFrame = 1 << 20;
 const defaultOutputLimit = 8 << 20;
 const architecture = process.arch === "x64" ? "amd64" : process.arch;
@@ -390,7 +391,14 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   const start = performance.now();
   const child = spawn(vz ? executable : "setpriv", vmArgs, { stdio: vz
     ? ["pipe", "pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", "pipe"] });
-  let tail = Buffer.alloc(0), sending = false;
+  let bootStage = "starting VM process";
+  const bootProgress = (phase: string) => {
+    bootStage = phase;
+    debugBoot("vm=%s +%dms %s", child.pid, Math.round(performance.now() - start), phase);
+  };
+  child.once("spawn", () => bootProgress(`${hypervisor} process spawned`));
+  child.stdout.once("data", () => bootProgress("first console bytes"));
+  let tail = Buffer.alloc(0), launcherTail = Buffer.alloc(0), sending = false;
   let bootMs: number | undefined, hello: AgentHello | undefined, report: AgentResult | undefined;
   let started: ReturnType<typeof startedFrame> | undefined;
   let failure: unknown, runTimer: ReturnType<typeof setTimeout> | undefined;
@@ -399,15 +407,23 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     child.kill("SIGKILL");
   };
   const abort = () => stop(signal?.reason);
-  const bootTimer = setTimeout(() => stop(new Error("Native VM timed out waiting for readiness")), bootTimeoutMs);
+  const bootTimer = setTimeout(() => {
+    const error = new Error(`Native VM timed out waiting for readiness. Last host step: ${bootStage}`);
+    bootProgress("readiness timed out");
+    stop(error);
+  }, bootTimeoutMs);
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();
   const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
   child.once("error", stop);
-  for (const stream of [child.stdout, child.stderr]) stream.on("data", (data: Buffer) => {
+  child.stdout.on("data", (data: Buffer) => {
     tail = Buffer.concat([tail, data]).subarray(-8192);
     if (tail.includes("Kernel panic - not syncing:")) stop(new Error("Native VM kernel panicked"));
     try { onConsole?.(Buffer.from(data)); } catch (error) { stop(error); }
+  });
+  child.stderr.on("data", (data: Buffer) => {
+    launcherTail = Buffer.concat([launcherTail, data]).subarray(-8192);
+    if (debugBoot.enabled) debugBoot("vm=%s +%dms %s", child.pid, Math.round(performance.now() - start), data.toString().trimEnd());
   });
   // stdio is configured with pipes for the control FD and, on VZ, for its separate response FD.
   const writer = child.stdio[3] as Duplex;
@@ -419,11 +435,13 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   try {
     for await (const [kind, data] of frames(reader)) {
       if (kind === "H" && !hello) {
+        bootProgress("agent hello received");
         const readiness = json(data);
         if (readiness.protocol !== 2) throw new Error("Unsupported native job protocol");
         if (typeof readiness.kernel !== "string" || typeof readiness.arch !== "string") throw new TypeError("Invalid native job readiness");
         hello = { kernel: readiness.kernel, arch: readiness.arch };
         bootMs = performance.now() - start;
+        bootProgress("readiness frame accepted");
         clearTimeout(bootTimer);
         runTimer = setTimeout(() => stop(Object.assign(new Error("Native VM command timed out"), { name: "TimeoutError" })), timeoutMs);
         emit("booted", { bootMs });
@@ -463,8 +481,10 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     const error = failure instanceof Error ? failure :
       new Error(failure === undefined ? "Native VM exited before reporting a command result" : String(failure));
     const consoleTail = tail.toString();
-    // The agent's own failure frame says what went wrong. Any other failure is explained by the console.
-    if (consoleTail && field(error, "stage") === undefined) error.message += "\nVM console tail:\n" + consoleTail;
+    if (field(error, "stage") === undefined) {
+      if (launcherTail.length) error.message += "\nVM launcher tail:\n" + launcherTail.toString();
+      if (consoleTail) error.message += "\nVM console tail:\n" + consoleTail;
+    }
     throw Object.assign(error, { consoleTail });
   }
   const now = performance.now();

@@ -307,7 +307,23 @@ vm("native VM cancels promptly and waits for its helper to disappear", async () 
 vm("native VM bounds command and readiness waits", async () => {
   await assert.rejects(runNativeJob("sleep", ["60"], { timeoutMs: 200 }), /command timed out/);
   await assert.rejects(runNativeJob("true", [], { bootTimeoutMs: 1 }), error =>
-    /timed out waiting for readiness/.test(error.message) && typeof error.consoleTail === "string");
+    /timed out waiting for readiness\. Last host step:/.test(error.message) && typeof error.consoleTail === "string");
+});
+
+test("Apple Virtualization gives the kernel console its own virtio device", {
+  skip: probe.hypervisor === "vz" ? false : probe.reason ?? "needs Apple Virtualization",
+}, async () => {
+  const result = await runNativeJob("sh", ["-ec", `
+    for dev in /sys/bus/virtio/devices/*; do
+      if [ "$(cat "$dev/device")" = 0x0003 ]; then
+        # Bit 1 is the multiport feature.
+        cut -c 2 "$dev/features"
+      fi
+    done
+    cat /sys/class/tty/console/active
+  `]);
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+  assert.deepEqual(result.stdout.toString().trim().split("\n").sort(), ["0", "1", "hvc0"]);
 });
 
 test("a KVM job survives the former readiness cutoff under CPU load", {

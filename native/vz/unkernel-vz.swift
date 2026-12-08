@@ -55,13 +55,11 @@ func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineCon
     }
     let console = VZVirtioConsoleDeviceSerialPortConfiguration()
     console.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: .standardInput, fileHandleForWriting: .standardOutput)
+    // Linux writes to its console during boot. VZ can reject those writes while a multiport console is still closed.
+    config.serialPorts = [console]
     if options["--job"] == "1" {
         guard #available(macOS 13.0, *) else { fail("native jobs require macOS 13 or later") }
         let device = VZVirtioConsoleDeviceConfiguration()
-        let diagnostics = VZVirtioConsolePortConfiguration()
-        diagnostics.isConsole = true
-        diagnostics.attachment = console.attachment
-        device.ports[0] = diagnostics
         let control = VZVirtioConsolePortConfiguration()
         control.name = "fabric.control"
         control.attachment = VZFileHandleSerialPortAttachment(
@@ -78,8 +76,6 @@ func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineCon
                 return device
             }
         }
-    } else {
-        config.serialPorts = [console]
     }
     config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
     try config.validate()
@@ -99,6 +95,13 @@ if args.elementsEqual(["probe"]) {
 }
 guard args.first == "boot" else { fail("expected probe or boot", 2) }
 
+let bootStarted = DispatchTime.now().uptimeNanoseconds
+func bootProgress(_ phase: String) {
+    let milliseconds = (DispatchTime.now().uptimeNanoseconds - bootStarted) / 1_000_000
+    FileHandle.standardError.write(Data("unkernel-vz: +\(milliseconds)ms \(phase)\n".utf8))
+}
+bootProgress("helper started")
+
 // VZ ties the VM to this process. Terminating it also handles a wedged guest.
 let parent = getppid()
 guard parent > 1 else { fail("launcher exited") }
@@ -109,12 +112,16 @@ guard getppid() == parent else { fail("launcher exited") }
 
 do {
     let config = try bootConfiguration(args.dropFirst())
+    bootProgress("configuration validated")
     let vm = VZVirtualMachine(configuration: config, queue: .main)
+    bootProgress("VM created")
     let lifecycle = Lifecycle()
     vm.delegate = lifecycle
     DispatchQueue.main.async {
+        bootProgress("calling VZ start")
         vm.start { result in
             if case .failure(let error) = result { fail(error.localizedDescription) }
+            bootProgress("VZ start completed")
         }
     }
     withExtendedLifetime((vm, lifecycle, launcher)) { dispatchMain() }
