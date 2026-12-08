@@ -32,7 +32,7 @@ Admission reserves each guest's declared RAM before it starts, for both Wasm and
 
 Each starting guest reserves 256 MiB of live headroom, capped at its declared RAM. After boot, a fresh system sample takes over from this estimate. Fleet placement uses the smaller of live headroom and remaining declared budget to rank capacity and checks that each job fits both constraints. An offer can go stale before admission. The provider returns a confirmed refusal in that case, and the fleet can try another provider or wait. A provider whose available memory is below its floor admits no guest. A job that no provider can take stays queued until the queue deadline, 60 s unless `--deadline` sets another for `fabric run --preset fleet` or `fabric batch`, and the result names the short resource, for example `alpha (ready): 0 MiB of live headroom above its memory floor for about 256 MiB`. Lower the floor with `--memory-floor-mib` on a host whose other work leaves less than the default available.
 
-The working-set estimate governs admission only. Guests can grow after admission. Workspace commands run as native processes under CPU and concurrency limits. Operators running multiple providers on one host must divide the host's RAM between their separate declared budgets.
+A KVM guest returns memory it has freed to its host while it keeps running, and admission still counts the guest's declared RAM. The working-set estimate governs admission only. Guests can grow after admission. Workspace commands run as native processes under CPU and concurrency limits. Operators running multiple providers on one host must divide the host's RAM between their separate declared budgets.
 
 ## Grants and provider identity
 

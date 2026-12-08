@@ -241,7 +241,8 @@ export async function validateMounts(mounts: readonly Mount[]) {
 export function qemuJobArguments(arch: string, image: LocalImage, mounts: readonly TransportMount[] = []) {
   const args = qemuArguments(arch, image);
   args.push("-chardev", "socket,id=control,fd=3", "-device", "virtserialport,chardev=control,name=fabric.control",
-    "-object", "rng-random,id=rng,filename=/dev/urandom", "-device", "virtio-rng-pci,rng=rng");
+    "-object", "rng-random,id=rng,filename=/dev/urandom", "-device", "virtio-rng-pci,rng=rng",
+    "-device", "virtio-balloon-pci,free-page-reporting=on");
   for (const { tag, host, readOnly } of mounts) {
     args.push("-fsdev", `local,id=${tag},path=${host.replaceAll(",", ",,")},security_model=none${readOnly ? ",readonly=on" : ""}`,
       "-device", `virtio-9p-pci,fsdev=${tag},mount_tag=${tag}`);

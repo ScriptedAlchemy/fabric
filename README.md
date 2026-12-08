@@ -77,7 +77,7 @@ npx fabric run -- uname -a
 Node.js v26.12.1
 Fabric 0.0.0 from the checkout at /path/to/checkout
 wasm (emulated) ready. Kernel SHA-256 3ab309e0…6c324
-native-vm (native) ready via vz. Image SHA-256 f6215b84…d10b9
+native-vm (native) ready via vz. Image SHA-256 def9f087…221af0
 ```
 
 Without the image, the `native-vm` line names what is missing and the command that builds it, `scripts/build-native-vm-image.sh arm64`. That build uses Docker and takes a few minutes. Until then, `fabric run` says it fell back to Wasm.
@@ -356,7 +356,7 @@ const result = await machine.runNativeJob("sh", ["-c", "printf out; printf err >
 console.log(result.exitCode, result.stdout.toString(), result.stderr.toString());   // 7 out err
 ```
 
-Options: `input`, `env`, `cwd`, `cpus`, `memoryMiB`, `signal`, `timeoutMs`, `maxOutputBytes`, `onStdout`, `onStderr`, and `mounts: [{ host, guest, readOnly }]`. `maxOutputBytes` defaults to 8 MiB per stream, and the result flags a truncated stream. The image is Linux 6.12 from a pinned kernel.org tarball with BusyBox, and each job has no network. On one Apple Silicon Mac with one CPU it took about 190 ms to boot and under 2 ms to run `true`. That does not show build or storage performance. Linux ARM64 KVM job execution is measured in the fleet records above. `test/native-job.test.mjs`, including the 9p host-directory share in both directions, passed on a GX10 with KVM at `a166331`. Built with `scripts/build-native-vm-image.sh x86_64`, the x86-64 image passed the same tests and the full suite on a 96-vCPU x86-64 Ubuntu 24.04 VM with KVM at `df7e242`. There a one-vCPU guest boots in about 0.5 s and a 64-vCPU guest in about 1 s, against about 0.1 s on the GX10.
+Options: `input`, `env`, `cwd`, `cpus`, `memoryMiB`, `signal`, `timeoutMs`, `maxOutputBytes`, `onStdout`, `onStderr`, and `mounts: [{ host, guest, readOnly }]`. `maxOutputBytes` defaults to 8 MiB per stream, and the result flags a truncated stream. The image is Linux 6.12 from a pinned kernel.org tarball with BusyBox, and each job has no network. A KVM guest returns memory it has freed to its host while it keeps running, and admission still counts the RAM the job declared. On one Apple Silicon Mac with one CPU it took about 190 ms to boot and under 2 ms to run `true`. That does not show build or storage performance. Linux ARM64 KVM job execution is measured in the fleet records above. `test/native-job.test.mjs`, including the 9p host-directory share in both directions, passed on a GX10 with KVM at `a166331`. Built with `scripts/build-native-vm-image.sh x86_64`, the x86-64 image passed the same tests and the full suite on a 96-vCPU x86-64 Ubuntu 24.04 VM with KVM at `df7e242`. There a one-vCPU guest boots in about 0.5 s and a 64-vCPU guest in about 1 s, against about 0.1 s on the GX10.
 
 On that same VM, [24 digest-checked native-VM jobs](demos/cluster/results/x86-kvm-loopback-fleet-2026-12-07.json) took a median 5.10 s on one enrolled provider and 5.17 s on two colocated providers (five rounds per arm). A [separate run with manual enrollment](demos/cluster/results/fleet-2026-12-07T20-06-13.696Z-987c4487-2daf-43d3-9b4f-3f8098691129.json) measured 3.65 s and 2.53 s respectively. Both trials used nested KVM and loopback on the same machine. They verify native execution, not repeatable speedup or scaling across physical hosts.
 

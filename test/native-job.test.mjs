@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +13,34 @@ import { frame, frames, jobPayload, probeNativeJob, qemuJobArguments, runNativeJ
 const probe = await probeNativeJob();
 const vm = (name, run) => test(name, { skip: probe.available ? false : probe.reason }, run);
 const digest = data => createHash("sha256").update(data).digest("hex");
+
+function helperPid(helper) {
+  const children = execFileSync("ps", ["-axo", "pid=,ppid=,comm="], { encoding: "utf8" });
+  for (const line of children.split("\n")) {
+    const [child, parent, command] = line.trim().split(/\s+/, 3);
+    if (Number(parent) === process.pid && command?.includes(helper)) return Number(child);
+  }
+  return undefined;
+}
+
+function qemuPidForMemory(memoryMiB) {
+  const children = execFileSync("ps", ["-axo", "pid=,ppid=,args="], { encoding: "utf8" });
+  const marker = new RegExp(`(?:^|\\s)-m ${memoryMiB}(?:\\s|$)`);
+  for (const line of children.split("\n")) {
+    const match = /^(\d+)\s+(\d+)\s+(.*)$/.exec(line.trim());
+    if (match && Number(match[2]) === process.pid && match[3].includes("qemu-system") && marker.test(match[3])) {
+      return Number(match[1]);
+    }
+  }
+  return undefined;
+}
+
+function vmRssKiB(pid) {
+  const status = readFileSync(`/proc/${pid}/status`, "utf8");
+  const rss = /^VmRSS:\s+(\d+)\s+kB$/m.exec(status);
+  if (!rss) throw new Error(`no VmRSS for ${pid}`);
+  return Number(rss[1]);
+}
 
 test("native jobs refuse a hosts option before probing for a VM", async () => {
   await assert.rejects(runNativeJob("true", [], { hosts: 1 }), /takes no hosts option/);
@@ -39,7 +69,68 @@ test("QEMU uses an independent control port, KVM and explicit read-only shares",
     [{ host: "/one,two", tag: "fabric0", readOnly: true }]);
   assert.ok(args.includes("kvm"));
   assert.ok(args.includes("virtserialport,chardev=control,name=fabric.control"));
+  assert.ok(args.includes("virtio-balloon-pci,free-page-reporting=on"));
   assert.ok(args.includes("local,id=fabric0,path=/one,,two,security_model=none,readonly=on"));
+  const x86 = qemuJobArguments("x86_64", { kernel: "bzImage", initrd: "initrd", append: "console=hvc0", cpus: 1, memoryMiB: 768 });
+  assert.ok(x86.includes("virtio-balloon-pci,free-page-reporting=on"));
+});
+
+test("a KVM guest returns memory it has freed to the host", {
+  skip: probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`,
+  timeout: 180_000,
+}, async () => {
+  const gib = 1024 * 1024;
+  let pid;
+  let text = "";
+  let phase = "boot";
+  let peak = 0;
+  let floor = Infinity;
+  let removedAt = 0;
+  let timer;
+  const script = [
+    "set -eu",
+    "mkdir /m",
+    "mount -t tmpfs -o size=3g none /m",
+    "dd if=/dev/zero of=/m/f bs=1M count=2048 2>/dev/null",
+    "/bin/echo SIZE $(stat -c %s /m/f)",
+    "sleep 2",
+    "rm /m/f",
+    "/bin/echo REMOVED",
+    "sleep 25",
+  ].join("\n");
+  try {
+    const result = await runNativeJob("sh", ["-c", script], {
+      cpus: 1, memoryMiB: 4096, timeoutMs: 150_000,
+      onEvent: ({ type }) => {
+        if (type !== "started" || timer) return;
+        timer = setInterval(() => {
+          pid ??= qemuPidForMemory(4096);
+          if (!pid) return;
+          let rss;
+          try { rss = vmRssKiB(pid); } catch { return; }
+          if (phase === "filled") peak = Math.max(peak, rss);
+          if (phase === "removed" && Date.now() - removedAt < 20_000) floor = Math.min(floor, rss);
+        }, 200);
+      },
+      onStdout: chunk => {
+        text += chunk.toString();
+        if (phase === "boot" && text.includes("SIZE ")) phase = "filled";
+        if (phase === "filled" && text.includes("REMOVED\n")) {
+          phase = "removed";
+          removedAt = Date.now();
+        }
+      },
+    });
+    assert.equal(result.exitCode, 0, result.stderr.toString());
+    assert.match(text, /SIZE 2147483648\n/);
+    assert.equal(phase, "removed");
+    assert.ok(pid);
+    assert.ok(peak >= 1.5 * gib, `filled RSS ${peak} KiB never reached 1.5 GiB`);
+    assert.ok(floor < Infinity, "no host RSS sample after the guest freed the file");
+    assert.ok(peak - floor >= gib, `host RSS fell ${peak - floor} KiB after the free, want at least 1 GiB`);
+  } finally {
+    clearInterval(timer);
+  }
 });
 
 test("a KVM probe tells a missing device from a missing permission", { skip: process.getuid?.() === 0 && "root opens any file" }, async () => {
@@ -117,17 +208,12 @@ vm("native VM cancels promptly and waits for its helper to disappear", async () 
   let timer;
   let started;
   let pid;
-  const { execFileSync } = await import("node:child_process");
   try {
     await assert.rejects(runNativeJob("sleep", ["60"], { signal: controller.signal, onEvent: ({ type }) => {
       if (type !== "started") return;
       started = performance.now();
       const helper = probe.hypervisor === "vz" ? "unkernel-vz" : "qemu-system";
-      const children = execFileSync("ps", ["-axo", "pid=,ppid=,comm="], { encoding: "utf8" });
-      for (const line of children.split("\n")) {
-        const [child, parent, path] = line.trim().split(/\s+/, 3);
-        if (Number(parent) === process.pid && path?.includes(helper)) pid = Number(child);
-      }
+      pid = helperPid(helper);
       timer = setTimeout(() => controller.abort(), 200);
     } }), { name: "AbortError" });
     assert.ok(performance.now() - started < 2000);
