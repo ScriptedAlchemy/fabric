@@ -15,8 +15,15 @@ const manifestPath = join(dist, "node/native/manifest.json");
 if (!existsSync(join(dist, "node/mf-manifest.json"))) throw new Error(`Build the federation remote into ${dist} first`);
 mkdirSync(out, { recursive: true });
 
-const rdma = process.platform === "linux" && process.arch === "arm64"
-  ? spawnSync("pkg-config", ["--cflags", "--libs", "libibverbs", "librdmacm", "libcrypto"], { encoding: "utf8" }) : undefined;
+// The helper needs the verbs and connection-manager development files. For OpenSSL it needs only the runtime
+// library: without the development package it declares what it uses and links libcrypto.so.3 by name.
+const pkgConfig = (...names) => spawnSync("pkg-config", ["--cflags", "--libs", ...names], { encoding: "utf8" });
+const rdma = process.platform === "linux" && process.arch === "arm64" ? (() => {
+  const verbs = pkgConfig("libibverbs", "librdmacm");
+  if (verbs.status !== 0) return verbs;
+  const crypto = pkgConfig("libcrypto");
+  return { status: 0, stdout: `${verbs.stdout.trim()} ${crypto.status === 0 ? crypto.stdout.trim() : "-l:libcrypto.so.3"}` };
+})() : undefined;
 const targets = {
   linux: rdma?.status === 0 ? [{
     name: "fabric-rdma", file: "fabric-rdma",

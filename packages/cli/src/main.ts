@@ -10,11 +10,12 @@ import { parseReceipt } from "@fabric/contract";
 import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import { FabricUnavailableError } from "@fabric/guest";
 import { hostPageSize } from "@fabric/guest/native-image";
+import { rootRdmaHelper } from "@fabric/guest/rdma";
 import { RootArchiveError } from "@fabric/guest/root-image";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { mountAcrossCommand } from "./bench-mount.ts";
 import { fleetBenchCommand } from "./bench-fleet.ts";
-import { benchLocations, buildDir, installed, location, nativeImageArch, resultsDir } from "./build-dir.ts";
+import { benchLocations, buildDir, installed, location, nativeImageArch, nodeAssetBase, resultsDir } from "./build-dir.ts";
 import { batchCommand, duration, runFleet } from "./fleet.ts";
 import { checkNative, localNative, localWasm, prepareWasm } from "./local.ts";
 import type { GuestRequest } from "./local.ts";
@@ -300,6 +301,12 @@ async function doctor() {
     }
   } else {
     process.stdout.write(`native-vm (native) unavailable. ${native.value.reason}\n`);
+  }
+  if (process.platform === "linux" && process.arch === "arm64") {
+    const rdma = await rootRdmaHelper(nodeAssetBase);
+    process.stdout.write(rdma
+      ? `RoCEv2 root transfer ready on ${rdma.interfaces.map(link => link.address).join(", ")}\n`
+      : "RoCEv2 root transfer unavailable: the fabric-rdma helper is not built or no RoCEv2 interface is active. Fleet roots travel over pinned TLS.\n");
   }
   if (installed && !native.value.available) {
     const image = `build/native-vm/${nativeImageArch}`;

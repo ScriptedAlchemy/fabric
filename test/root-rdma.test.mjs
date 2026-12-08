@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { guestRootHeader, guestRootOfferHeader, parseRootRdmaFrame, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
 import { selectRootRdmaLinks, rootRdmaHelper, startRootRdma } from "@fabric/guest/rdma";
@@ -141,6 +143,22 @@ else if (mode === "wait") {
 });
 
 const helper = await rootRdmaHelper(new URL("../dist/node/", import.meta.url));
+test("the RoCEv2 helper builds with its own OpenSSL declarations, and doctor reports the transfer", { skip: !helper && "needs RDMA", timeout: 60_000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-rdma-build-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const run = (file, args) => new Promise((resolve, reject) => execFile(file, args, { encoding: "utf8" },
+    (error, stdout, stderr) => error ? reject(new Error(`${file} ${args.join(" ")}: ${stderr || error.message}`)) : resolve(stdout)));
+  // A host with OpenSSL's runtime library and no development package takes this branch on its own.
+  const flags = (await run("pkg-config", ["--cflags", "--libs", "libibverbs", "librdmacm"])).trim().split(/\s+/);
+  const built = join(directory, "fabric-rdma");
+  await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-DFABRIC_RDMA_OWN_OPENSSL_DECLARATIONS",
+    fileURLToPath(new URL("../native/rdma/fabric-rdma.c", import.meta.url)), ...flags, "-l:libcrypto.so.3", "-o", built]);
+  assert.equal(await run(built, ["links"]), await run(helper.path, ["links"]));
+
+  const doctor = await run(process.execPath, [fileURLToPath(new URL("../packages/cli/src/main.ts", import.meta.url)), "doctor"]);
+  assert.match(doctor, new RegExp(`^RoCEv2 root transfer ready on ${helper.interfaces.map(link => link.address.replaceAll(".", "\\.")).join(", ")}$`, "m"));
+});
+
 test("RoCEv2 helper rejects a wrong token and authenticates the received bytes", { skip: !helper && "needs RDMA", timeout: 20_000 }, async t => {
   const directory = await mkdtemp(join("/dev/shm", "fabric-rdma-test-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
