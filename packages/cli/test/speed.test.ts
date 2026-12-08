@@ -79,14 +79,16 @@ test("tiny speed mode records enrolled Wasm and transport work, and removes its 
     assert.equal((await readdir(out)).length, 1);
     assert.deepEqual(await readdir(scratch), []);
     const measured = actual.measurements.filter(row => row.status === "measured");
-    if (!measured.length) {
-      assert.ok(actual.measurements.some(row => row.status === "skipped" && /Needs (20|50) GiB/.test(row.reason)));
-      return;
+    // The mode refuses a phase when this machine has under 20 GiB of memory or 50 GiB of disk free at that moment.
+    // A busy machine can cross that line part-way through, so the rows a refusal removes are required only without one.
+    const refused = actual.measurements.some(row => row.status === "skipped" && /Needs (20|50) GiB/.test(row.reason));
+    if (!measured.length) assert.ok(refused);
+    if (!refused) {
+      assert.ok(actual.kernels.length);
+      assert.ok(measured.some(row => row.path === "host" && row.resource === "sha256"));
+      assert.ok(measured.some(row => row.path === "Wasm mounted export (pinned TLS)" && row.ceiling));
+      assert.ok(measured.some(row => row.path === "Fabric pinned TLS" && row.link?.kind === "local-socket"));
     }
-    assert.ok(actual.kernels.length);
-    assert.ok(measured.some(row => row.path === "host" && row.resource === "sha256"));
-    assert.ok(measured.some(row => row.path === "Wasm mounted export (pinned TLS)" && row.ceiling));
-    assert.ok(measured.some(row => row.path === "Fabric pinned TLS" && row.link?.kind === "local-socket"));
     assert.ok(actual.measurements.some(row => row.status === "skipped" && row.reason.startsWith("needs RDMA")));
     if (process.platform === "darwin") assert.ok(actual.measurements.some(row => row.status === "skipped" && row.reason.startsWith("needs KVM")));
   } finally {

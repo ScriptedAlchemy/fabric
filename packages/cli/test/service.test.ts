@@ -9,6 +9,7 @@ import {
   groupsMissingFrom, groupsThatMatter,
   installService, lastLines, launchdPlist, parseServiceInstall, providerArgs, readServiceRecord, serviceLayout,
   serviceLogText, serviceStatus, systemdUnit, uninstallService,
+  servicePath,
 } from "../src/service.ts";
 import type { CommandResult, CommandRunner, ServiceRecord } from "../src/service.ts";
 
@@ -109,6 +110,12 @@ test("a launchd agent loads at login and stays running", () => {
   ]);
   assert.equal(argv.length, 6);
   assert.match(quoted, /<key>FABRIC_HOME<\/key>\n {4}<string>\/var\/fabric<\/string>/);
+});
+
+test("an installed service finds the Node that runs it on PATH", () => {
+  assert.equal(servicePath("/opt/node/bin/node", "/usr/bin:/bin"), "/opt/node/bin:/usr/bin:/bin");
+  assert.equal(servicePath("/opt/node/bin/node", "/usr/bin:/opt/node/bin:/bin"), "/opt/node/bin:/usr/bin:/bin");
+  assert.equal(servicePath("/opt/node/bin/node", ""), "/opt/node/bin");
 });
 
 test("a saved join drops the invite and keeps the other flags", () => {

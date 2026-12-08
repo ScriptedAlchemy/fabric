@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { access, chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { mainModule } from "./build-dir.ts";
@@ -454,9 +454,19 @@ export async function serviceLogText(deps: ServiceDeps = {}, lines = 50): Promis
   return lastLines(text, lines);
 }
 
+/**
+ * A service manager starts the provider with a short PATH that leaves out the directory of the Node that runs it.
+ * A provider starts commands for its members, such as workspace jobs, and those look `node` up on PATH.
+ */
+export function servicePath(execPath: string, current = process.env.PATH ?? ""): string {
+  const node = dirname(execPath);
+  return [node, ...current.split(delimiter).filter(entry => entry && entry !== node)].join(delimiter);
+}
+
 export async function runInstalledService(recordPath: string): Promise<number> {
   const record = await readServiceRecord(recordPath);
   process.env.FABRIC_HOME = record.home;
+  process.env.PATH = servicePath(record.execPath);
   try {
     await access(record.cwd);
   } catch (error) {
