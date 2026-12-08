@@ -1,0 +1,4070 @@
+{
+  "schema": 2,
+  "mode": "speed",
+  "startedAt": "2026-12-08T23:29:19.723Z",
+  "sizeMiB": 2048,
+  "network": "hardware",
+  "providers": [
+    {
+      "name": "acer",
+      "identity": {
+        "platform": "linux",
+        "architecture": "arm64",
+        "hardwareModel": "Acer Veriton GN100",
+        "cores": 20,
+        "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a"
+      },
+      "load": {
+        "loadAverage": [
+          21.48,
+          18.47,
+          15.97
+        ]
+      },
+      "backends": [
+        "wasm",
+        "native-vm"
+      ]
+    },
+    {
+      "name": "node-beta",
+      "identity": {
+        "platform": "linux",
+        "architecture": "arm64",
+        "hardwareModel": "GX10",
+        "cores": 20,
+        "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af"
+      },
+      "load": {
+        "loadAverage": [
+          3.16,
+          2.37,
+          2.68
+        ]
+      },
+      "backends": [
+        "wasm",
+        "native-vm"
+      ]
+    }
+  ],
+  "hosts": [
+    {
+      "availableMiB": 78611,
+      "freeMiB": 367546,
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "kernel": "7.0.0-1027-nvidia",
+      "swapUsedMiB": 15195.38671875,
+      "pageSize": 4096
+    },
+    {
+      "availableMiB": 88911,
+      "freeMiB": 416463,
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "kernel": "7.0.0-1027-nvidia",
+      "swapUsedMiB": 0.03125,
+      "pageSize": 4096
+    }
+  ],
+  "kernels": [
+    "aca823efd53f63252b9574a17e5f2f04d200117bcf2f9bf1f6f6a12f644a141e",
+    "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270"
+  ],
+  "measurements": [
+    {
+      "id": "SHA256:325247efff4e86e42ef53bfb23e099030c9d77a061014ca845ad9b9093cbcabb",
+      "resource": "SHA256:325247efff4e86e42ef53bfb23e099030c9d77a061014ca845ad9b9093cbcabb",
+      "path": "provider availability",
+      "status": "skipped",
+      "reason": "connect ECONNREFUSED 192.168.231.248:32943",
+      "doesNotShow": "No measurement for this path."
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/disk-buffered-write",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "disk-buffered-write",
+      "path": "host",
+      "doesNotShow": "Direct I/O or multi-file writes. Includes the final fsync.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 1675.5889857484865
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/disk-buffered-read",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "disk-buffered-read",
+      "path": "host",
+      "doesNotShow": "Cold reads. The file was just written and may be in the host cache.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 8838.59135796114
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/disk-direct-write",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "disk-direct-write",
+      "path": "host",
+      "doesNotShow": "Durable-write latency or random I/O. Includes the final fsync.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 1941.3459793217094
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/disk-direct-read",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "disk-direct-read",
+      "path": "host",
+      "doesNotShow": "Random I/O or filesystem metadata performance.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 2756.346644269628
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/memory-copy",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "memory-copy",
+      "path": "host",
+      "doesNotShow": "Memory latency or bandwidth with concurrent cores.",
+      "status": "measured",
+      "bytes": 536870912,
+      "unit": "MiB/s",
+      "value": 7585.822169482296
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/sha256",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "sha256",
+      "path": "host",
+      "doesNotShow": "Parallel hashing or the guest's instruction throughput.",
+      "status": "measured",
+      "bytes": 536870912,
+      "unit": "MiB/s",
+      "value": 1826.7563243427837
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/aes-256-gcm",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "aes-256-gcm",
+      "path": "host",
+      "doesNotShow": "TLS framing, handshakes or AES decryption.",
+      "status": "measured",
+      "bytes": 536870912,
+      "unit": "MiB/s",
+      "value": 2386.5292283128924
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/wasm/sha256",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "sha256",
+      "path": "wasm CPU",
+      "status": "measured",
+      "bytes": 268435456,
+      "unit": "MiB/s",
+      "value": 77.57575757575758,
+      "doesNotShow": "Guest boot, parallel hashing or input from disk. Includes /dev/zero input and the pipe. Timer: guest uptime.",
+      "ceiling": {
+        "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/sha256",
+        "percent": 4.246639606060605
+      }
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/wasm/fill",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "fill",
+      "path": "wasm tmpfs",
+      "status": "measured",
+      "bytes": 67108864,
+      "unit": "ms",
+      "value": 40,
+      "doesNotShow": "Memory bandwidth of a memcpy loop or guest boot time. Fills a file on guest tmpfs. Timer: guest uptime."
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/wasm/copy",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "copy",
+      "path": "wasm tmpfs",
+      "status": "measured",
+      "bytes": 67108864,
+      "unit": "MiB/s",
+      "value": 914.2857142857143,
+      "doesNotShow": "Instruction-level memcpy throughput. Includes the guest tmpfs read and write calls. Timer: guest uptime.",
+      "ceiling": {
+        "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/memory-copy",
+        "percent": 12.052559285714326
+      }
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/wasm/write",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "write",
+      "path": "wasm root filesystem",
+      "status": "measured",
+      "bytes": 67108864,
+      "unit": "MiB/s",
+      "value": 1600,
+      "doesNotShow": "A final sync, cold reads, or multiple writers. Timer: guest uptime.",
+      "ceiling": {
+        "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/disk-buffered-write",
+        "percent": 95.488811015625
+      }
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/wasm/readback",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "readback",
+      "path": "wasm root filesystem",
+      "status": "measured",
+      "bytes": 67108864,
+      "unit": "MiB/s",
+      "value": 3200,
+      "doesNotShow": "Cold reads. The synthetic file is populated immediately before timing. Timer: guest uptime.",
+      "ceiling": {
+        "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/disk-buffered-read",
+        "percent": 36.20486421874997
+      }
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/native-vm/sha256",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "sha256",
+      "path": "native-vm CPU",
+      "status": "measured",
+      "bytes": 268435456,
+      "unit": "MiB/s",
+      "value": 297.6744186046512,
+      "doesNotShow": "Guest boot, parallel hashing or input from disk. Includes /dev/zero input and the pipe. Timer: guest uptime.",
+      "ceiling": {
+        "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/sha256",
+        "percent": 16.295244999999998
+      }
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/native-vm/fill",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "fill",
+      "path": "native-vm tmpfs",
+      "status": "measured",
+      "bytes": 12884901888,
+      "unit": "ms",
+      "value": 44960,
+      "doesNotShow": "Memory bandwidth of a memcpy loop or guest boot time. Fills a file on guest tmpfs. Timer: guest uptime."
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/native-vm/copy",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "copy",
+      "path": "native-vm tmpfs",
+      "status": "measured",
+      "bytes": 268435456,
+      "unit": "MiB/s",
+      "value": 1600,
+      "doesNotShow": "Instruction-level memcpy throughput. Includes the guest tmpfs read and write calls. Timer: guest uptime.",
+      "ceiling": {
+        "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/memory-copy",
+        "percent": 21.091978750000067
+      }
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/native-vm/write",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "write",
+      "path": "native-vm root filesystem",
+      "status": "measured",
+      "bytes": 268435456,
+      "unit": "MiB/s",
+      "value": 2844.4444444444443,
+      "doesNotShow": "A final sync, cold reads, or multiple writers. Timer: guest uptime.",
+      "ceiling": {
+        "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/disk-buffered-write",
+        "percent": 169.75788624999998
+      }
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/native-vm/readback",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "resource": "readback",
+      "path": "native-vm root filesystem",
+      "status": "measured",
+      "bytes": 268435456,
+      "unit": "MiB/s",
+      "value": 6400,
+      "doesNotShow": "Cold reads. The synthetic file is populated immediately before timing. Timer: guest uptime.",
+      "ceiling": {
+        "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/disk-buffered-read",
+        "percent": 72.40972843749994
+      }
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/native-mount/write",
+      "resource": "write",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "path": "native host directory mount",
+      "status": "measured",
+      "value": 64,
+      "bytes": 67108864,
+      "unit": "MiB/s",
+      "doesNotShow": "A final sync, cold reads, or multiple writers. Local host directory. Timer: guest uptime.",
+      "ceiling": {
+        "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/disk-buffered-write",
+        "percent": 3.819552440625
+      }
+    },
+    {
+      "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/native-mount/read",
+      "resource": "read",
+      "host": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+      "path": "native host directory mount",
+      "status": "measured",
+      "value": 65.97938144329896,
+      "bytes": 67108864,
+      "unit": "MiB/s",
+      "doesNotShow": "Cold host disk reads or simultaneous guest readers. Local host directory. Timer: guest uptime.",
+      "ceiling": {
+        "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a/disk-buffered-read",
+        "percent": 0.746492045747422
+      }
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/disk-buffered-write",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "disk-buffered-write",
+      "path": "host",
+      "doesNotShow": "Direct I/O or multi-file writes. Includes the final fsync.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 3419.2120815428057
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/disk-buffered-read",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "disk-buffered-read",
+      "path": "host",
+      "doesNotShow": "Cold reads. The file was just written and may be in the host cache.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 21431.63466036555
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/disk-direct-write",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "disk-direct-write",
+      "path": "host",
+      "doesNotShow": "Durable-write latency or random I/O. Includes the final fsync.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 3562.080520231841
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/disk-direct-read",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "disk-direct-read",
+      "path": "host",
+      "doesNotShow": "Random I/O or filesystem metadata performance.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 5560.394700816785
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/memory-copy",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "memory-copy",
+      "path": "host",
+      "doesNotShow": "Memory latency or bandwidth with concurrent cores.",
+      "status": "measured",
+      "bytes": 536870912,
+      "unit": "MiB/s",
+      "value": 7004.38711304951
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/sha256",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "sha256",
+      "path": "host",
+      "doesNotShow": "Parallel hashing or the guest's instruction throughput.",
+      "status": "measured",
+      "bytes": 536870912,
+      "unit": "MiB/s",
+      "value": 1627.9162868341061
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/aes-256-gcm",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "aes-256-gcm",
+      "path": "host",
+      "doesNotShow": "TLS framing, handshakes or AES decryption.",
+      "status": "measured",
+      "bytes": 536870912,
+      "unit": "MiB/s",
+      "value": 2367.2286743408013
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/wasm/sha256",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "sha256",
+      "path": "wasm CPU",
+      "status": "measured",
+      "bytes": 268435456,
+      "unit": "MiB/s",
+      "value": 78.76923076923077,
+      "doesNotShow": "Guest boot, parallel hashing or input from disk. Includes /dev/zero input and the pipe. Timer: guest uptime.",
+      "ceiling": {
+        "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/sha256",
+        "percent": 4.838653646153846
+      }
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/wasm/fill",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "fill",
+      "path": "wasm tmpfs",
+      "status": "measured",
+      "bytes": 67108864,
+      "unit": "ms",
+      "value": 60,
+      "doesNotShow": "Memory bandwidth of a memcpy loop or guest boot time. Fills a file on guest tmpfs. Timer: guest uptime."
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/wasm/copy",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "copy",
+      "path": "wasm tmpfs",
+      "status": "measured",
+      "bytes": 67108864,
+      "unit": "MiB/s",
+      "value": 1066.6666666666667,
+      "doesNotShow": "Instruction-level memcpy throughput. Includes the guest tmpfs read and write calls. Timer: guest uptime.",
+      "ceiling": {
+        "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/memory-copy",
+        "percent": 15.228551041666664
+      }
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/wasm/write",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "write",
+      "path": "wasm root filesystem",
+      "status": "measured",
+      "bytes": 67108864,
+      "unit": "MiB/s",
+      "value": 1280,
+      "doesNotShow": "A final sync, cold reads, or multiple writers. Timer: guest uptime.",
+      "ceiling": {
+        "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/disk-buffered-write",
+        "percent": 37.4355251875
+      }
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/wasm/readback",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "readback",
+      "path": "wasm root filesystem",
+      "status": "measured",
+      "bytes": 67108864,
+      "unit": "MiB/s",
+      "value": 3200,
+      "doesNotShow": "Cold reads. The synthetic file is populated immediately before timing. Timer: guest uptime.",
+      "ceiling": {
+        "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/disk-buffered-read",
+        "percent": 14.931198906250014
+      }
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/native-vm/sha256",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "sha256",
+      "path": "native-vm CPU",
+      "status": "measured",
+      "bytes": 268435456,
+      "unit": "MiB/s",
+      "value": 301.1764705882353,
+      "doesNotShow": "Guest boot, parallel hashing or input from disk. Includes /dev/zero input and the pipe. Timer: guest uptime.",
+      "ceiling": {
+        "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/sha256",
+        "percent": 18.500734529411762
+      }
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/native-vm/fill",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "fill",
+      "path": "native-vm tmpfs",
+      "status": "measured",
+      "bytes": 12884901888,
+      "unit": "ms",
+      "value": 5510,
+      "doesNotShow": "Memory bandwidth of a memcpy loop or guest boot time. Fills a file on guest tmpfs. Timer: guest uptime."
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/native-vm/copy",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "copy",
+      "path": "native-vm tmpfs",
+      "status": "measured",
+      "bytes": 268435456,
+      "unit": "MiB/s",
+      "value": 1828.5714285714287,
+      "doesNotShow": "Instruction-level memcpy throughput. Includes the guest tmpfs read and write calls. Timer: guest uptime.",
+      "ceiling": {
+        "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/memory-copy",
+        "percent": 26.106087499999997
+      }
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/native-vm/write",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "write",
+      "path": "native-vm root filesystem",
+      "status": "measured",
+      "bytes": 268435456,
+      "unit": "MiB/s",
+      "value": 3200,
+      "doesNotShow": "A final sync, cold reads, or multiple writers. Timer: guest uptime.",
+      "ceiling": {
+        "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/disk-buffered-write",
+        "percent": 93.58881296874999
+      }
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/native-vm/readback",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "resource": "readback",
+      "path": "native-vm root filesystem",
+      "status": "measured",
+      "bytes": 268435456,
+      "unit": "MiB/s",
+      "value": 6400,
+      "doesNotShow": "Cold reads. The synthetic file is populated immediately before timing. Timer: guest uptime.",
+      "ceiling": {
+        "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/disk-buffered-read",
+        "percent": 29.862397812500028
+      }
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/native-mount/write",
+      "resource": "write",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "path": "native host directory mount",
+      "status": "measured",
+      "value": 88.88888888888889,
+      "bytes": 67108864,
+      "unit": "MiB/s",
+      "doesNotShow": "A final sync, cold reads, or multiple writers. Local host directory. Timer: guest uptime.",
+      "ceiling": {
+        "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/disk-buffered-write",
+        "percent": 2.599689249131944
+      }
+    },
+    {
+      "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/native-mount/read",
+      "resource": "read",
+      "host": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+      "path": "native host directory mount",
+      "status": "measured",
+      "value": 101.58730158730158,
+      "bytes": 67108864,
+      "unit": "MiB/s",
+      "doesNotShow": "Cold host disk reads or simultaneous guest readers. Local host directory. Timer: guest uptime.",
+      "ceiling": {
+        "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af/disk-buffered-read",
+        "percent": 0.47400631448412744
+      }
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/TCP stream/bulk read",
+      "resource": "bulk read",
+      "path": "TCP stream",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Concurrent streams, Fabric request parsing or application work. Measures a download on one Node connection.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 1070.2603690963456
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/TLS stream/bulk read",
+      "resource": "bulk read",
+      "path": "TLS stream",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Concurrent streams, Fabric request parsing or application work. Measures a download on one Node connection.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 1033.7779463203756,
+      "ceiling": {
+        "id": "acer@192.168.231.167/node-beta@192.168.231.63/TCP stream/bulk read",
+        "percent": 96.59125724642377
+      }
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/raw RoCEv2/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/raw RoCEv2/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/raw RoCEv2/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/raw RoCEv2/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/raw RoCEv2/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/raw RoCEv2/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/raw RoCEv2/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/raw RoCEv2/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/raw RoCEv2/bulk read",
+      "resource": "bulk read",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric pinned TLS/bulk read",
+      "resource": "bulk read",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 134217728,
+      "unit": "MiB/s",
+      "value": 150.4662722903351,
+      "ceiling": {
+        "id": "acer@192.168.231.167/node-beta@192.168.231.63/TLS stream/bulk read",
+        "percent": 14.554989572558018
+      }
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric pinned TLS/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 3.9458036328125,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric pinned TLS/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 253.43379779069681,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric pinned TLS/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 4.829928472656251,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric pinned TLS/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 828.1696142386502,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric pinned TLS/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 15.495369250000003,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric pinned TLS/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 64.53540950629491,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric pinned TLS/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 18.564455187499988,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric pinned TLS/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 215.46552051219481,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric RoCEv2/bulk read",
+      "resource": "bulk read",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric RoCEv2/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric RoCEv2/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric RoCEv2/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric RoCEv2/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric RoCEv2/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric RoCEv2/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric RoCEv2/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Fabric RoCEv2/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Wasm mounted export (RoCEv2)/bulk read",
+      "resource": "bulk read",
+      "path": "Wasm mounted export (RoCEv2)",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Cold host disk reads or simultaneous guest readers. Timer: guest uptime.",
+      "status": "measured",
+      "bytes": 67108864,
+      "unit": "MiB/s",
+      "value": 128,
+      "ceiling": {
+        "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/bulk read",
+        "percent": 0.9601573000000001
+      }
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/Wasm mounted export (RoCEv2)/bulk write",
+      "resource": "bulk write",
+      "path": "Wasm mounted export (RoCEv2)",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "A final sync, cold reads, or multiple writers. Timer: guest uptime.",
+      "status": "measured",
+      "bytes": 67108864,
+      "unit": "MiB/s",
+      "value": 25.098039215686274,
+      "ceiling": {
+        "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/bulk read",
+        "percent": 0.1885235294117647
+      }
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/fleet root TLS/root transfer",
+      "resource": "root transfer",
+      "path": "fleet root TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Root-image build time, guest boot and execution. Times the verified archive transfer only.",
+      "status": "measured",
+      "bytes": 270417920,
+      "unit": "MiB/s",
+      "value": 576.9365212527964,
+      "ceiling": {
+        "id": "acer@192.168.231.167/node-beta@192.168.231.63/TLS stream/bulk read",
+        "percent": 55.80855379110587
+      }
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/native read-only image/bulk read",
+      "resource": "bulk read",
+      "path": "native read-only image",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Cold host disk reads or simultaneous guest readers. Timer: guest uptime.",
+      "status": "measured",
+      "bytes": 268435456,
+      "unit": "MiB/s",
+      "value": 2327.2727272727275
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/native RAM overlay/bulk write",
+      "resource": "bulk write",
+      "path": "native RAM overlay",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "A final sync, cold reads, or multiple writers. Timer: guest uptime.",
+      "status": "measured",
+      "bytes": 268435456,
+      "unit": "MiB/s",
+      "value": 4266.666666666667
+    },
+    {
+      "id": "acer@192.168.231.167/node-beta@192.168.231.63/fleet root RoCEv2/root transfer",
+      "resource": "root transfer",
+      "path": "fleet root RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "192.168.231.167",
+        "destination": "192.168.231.63",
+        "kind": "lan"
+      },
+      "doesNotShow": "Root-image build time, guest boot and execution. Times the verified archive transfer only.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/TCP stream/bulk read",
+      "resource": "bulk read",
+      "path": "TCP stream",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Concurrent streams, Fabric request parsing or application work. Measures a download on one Node connection.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 3162.881993424168
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/TLS stream/bulk read",
+      "resource": "bulk read",
+      "path": "TLS stream",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Concurrent streams, Fabric request parsing or application work. Measures a download on one Node connection.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 1883.0565674164923,
+      "ceiling": {
+        "id": "acer@10.203.12.2/node-beta@10.203.12.1/TCP stream/bulk read",
+        "percent": 59.53609939705263
+      }
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.006718171875,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 148850.01732707233,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.0096931640625,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 412661.95168147655,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 0.18861387890625,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 5301.83677786006,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 0.6000983125,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 6665.574484514152,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/bulk read",
+      "resource": "bulk read",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 13331.148969028303
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric pinned TLS/bulk read",
+      "resource": "bulk read",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 134217728,
+      "unit": "MiB/s",
+      "value": 185.92881625500922,
+      "ceiling": {
+        "id": "acer@10.203.12.2/node-beta@10.203.12.1/TLS stream/bulk read",
+        "percent": 9.873777531287816
+      }
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric pinned TLS/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 3.5268629140625,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric pinned TLS/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 283.5380972741372,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric pinned TLS/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 4.200987625,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric pinned TLS/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 952.1570537832756,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric pinned TLS/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 10.469994281249996,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric pinned TLS/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 95.51103593158903,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric pinned TLS/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 13.719878562500014,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric pinned TLS/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 291.54777003151014,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric RoCEv2/bulk read",
+      "resource": "bulk read",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 134217728,
+      "unit": "MiB/s",
+      "value": 243.85302858326898,
+      "ceiling": {
+        "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/bulk read",
+        "percent": 1.8291973868854248
+      }
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric RoCEv2/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 3.35358051953125,
+      "unit": "ms",
+      "ceiling": {
+        "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/4 KiB fetch, 1 requester latency",
+        "percent": 49918.05184399588
+      }
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric RoCEv2/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 298.1887550264563,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/4 KiB fetch, 1 requester rate",
+        "percent": 0.20032833074600037
+      }
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric RoCEv2/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 4.16979452734375,
+      "unit": "ms",
+      "ceiling": {
+        "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/4 KiB fetch, 4 requesters latency",
+        "percent": 43017.88869411029
+      }
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric RoCEv2/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 959.279881483294,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/4 KiB fetch, 4 requesters rate",
+        "percent": 0.23246143182682813
+      }
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric RoCEv2/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 8.379848593749998,
+      "unit": "ms",
+      "ceiling": {
+        "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/2 MiB fetch, 1 requester latency",
+        "percent": 4442.858946724265
+      }
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric RoCEv2/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 119.33389831718883,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/2 MiB fetch, 1 requester rate",
+        "percent": 2.250802944660901
+      }
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric RoCEv2/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 11.139790562499996,
+      "unit": "ms",
+      "ceiling": {
+        "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/2 MiB fetch, 4 requesters latency",
+        "percent": 1856.3275934057883
+      }
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/Fabric RoCEv2/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 359.07317804207605,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/2 MiB fetch, 4 requesters rate",
+        "percent": 5.386980205176547
+      }
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/fleet root TLS/root transfer",
+      "resource": "root transfer",
+      "path": "fleet root TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Root-image build time, guest boot and execution. Times the verified archive transfer only.",
+      "status": "measured",
+      "bytes": 270417920,
+      "unit": "MiB/s",
+      "value": 338.88386990801575,
+      "ceiling": {
+        "id": "acer@10.203.12.2/node-beta@10.203.12.1/TLS stream/bulk read",
+        "percent": 17.99647847929264
+      }
+    },
+    {
+      "id": "acer@10.203.12.2/node-beta@10.203.12.1/fleet root RoCEv2/root transfer",
+      "resource": "root transfer",
+      "path": "fleet root RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.12.2",
+        "destination": "10.203.12.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Root-image build time, guest boot and execution. Times the verified archive transfer only.",
+      "status": "measured",
+      "bytes": 270417920,
+      "unit": "MiB/s",
+      "value": 11413.147503366205,
+      "ceiling": {
+        "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/bulk read",
+        "percent": 85.6126319635456
+      }
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/TCP stream/bulk read",
+      "resource": "bulk read",
+      "path": "TCP stream",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Concurrent streams, Fabric request parsing or application work. Measures a download on one Node connection.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 3283.785604998599
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/TLS stream/bulk read",
+      "resource": "bulk read",
+      "path": "TLS stream",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Concurrent streams, Fabric request parsing or application work. Measures a download on one Node connection.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 1788.912414319732,
+      "ceiling": {
+        "id": "acer@10.203.14.2/node-beta@10.203.14.1/TCP stream/bulk read",
+        "percent": 54.47713795920898
+      }
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.0098804765625,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 101209.69304207081,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.00827010546875,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 483669.7687973485,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 0.16859848828125,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 5931.251283415042,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 0.6001718203125,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 6664.758098634592,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/bulk read",
+      "resource": "bulk read",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 13329.516197269184
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric pinned TLS/bulk read",
+      "resource": "bulk read",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 134217728,
+      "unit": "MiB/s",
+      "value": 185.54712179783033,
+      "ceiling": {
+        "id": "acer@10.203.14.2/node-beta@10.203.14.1/TLS stream/bulk read",
+        "percent": 10.372062953590053
+      }
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric pinned TLS/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 3.8742553164062503,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric pinned TLS/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 258.11411957423536,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric pinned TLS/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 4.20730875,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric pinned TLS/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 950.7265184662285,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric pinned TLS/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 11.178568359375006,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric pinned TLS/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 89.45689357093218,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric pinned TLS/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 15.518451749999997,
+      "unit": "ms"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric pinned TLS/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 257.75767224974624,
+      "unit": "pages/s"
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric RoCEv2/bulk read",
+      "resource": "bulk read",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 134217728,
+      "unit": "MiB/s",
+      "value": 214.63471476355184,
+      "ceiling": {
+        "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/bulk read",
+        "percent": 1.6102213432736894
+      }
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric RoCEv2/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 3.7632957734375,
+      "unit": "ms",
+      "ceiling": {
+        "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/4 KiB fetch, 1 requester latency",
+        "percent": 38088.201005613184
+      }
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric RoCEv2/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 265.7245298278992,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/4 KiB fetch, 1 requester rate",
+        "percent": 0.262548498904589
+      }
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric RoCEv2/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 4.340086597656249,
+      "unit": "ms",
+      "ceiling": {
+        "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/4 KiB fetch, 4 requesters latency",
+        "percent": 52479.21703122172
+      }
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric RoCEv2/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 921.6405963328234,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/4 KiB fetch, 4 requesters rate",
+        "percent": 0.19055162339885234
+      }
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric RoCEv2/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 8.456221328124997,
+      "unit": "ms",
+      "ceiling": {
+        "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/2 MiB fetch, 1 requester latency",
+        "percent": 5015.597360528304
+      }
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric RoCEv2/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 118.25612897264725,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/2 MiB fetch, 1 requester rate",
+        "percent": 1.9937804574780855
+      }
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric RoCEv2/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 11.265268437499998,
+      "unit": "ms",
+      "ceiling": {
+        "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/2 MiB fetch, 4 requesters latency",
+        "percent": 1877.0072263030195
+      }
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/Fabric RoCEv2/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 355.0736515682786,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/2 MiB fetch, 4 requesters rate",
+        "percent": 5.327629995168504
+      }
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/fleet root TLS/root transfer",
+      "resource": "root transfer",
+      "path": "fleet root TLS",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Root-image build time, guest boot and execution. Times the verified archive transfer only.",
+      "status": "measured",
+      "bytes": 270417920,
+      "unit": "MiB/s",
+      "value": 434.8914418212479,
+      "ceiling": {
+        "id": "acer@10.203.14.2/node-beta@10.203.14.1/TLS stream/bulk read",
+        "percent": 24.310382014237607
+      }
+    },
+    {
+      "id": "acer@10.203.14.2/node-beta@10.203.14.1/fleet root RoCEv2/root transfer",
+      "resource": "root transfer",
+      "path": "fleet root RoCEv2",
+      "link": {
+        "from": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "to": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "source": "10.203.14.2",
+        "destination": "10.203.14.1",
+        "kind": "direct"
+      },
+      "doesNotShow": "Root-image build time, guest boot and execution. Times the verified archive transfer only.",
+      "status": "measured",
+      "bytes": 270417920,
+      "unit": "MiB/s",
+      "value": 12581.658738567483,
+      "ceiling": {
+        "id": "acer@10.203.14.2/node-beta@10.203.14.1/raw RoCEv2/bulk read",
+        "percent": 94.38946284595899
+      }
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/TCP stream/bulk read",
+      "resource": "bulk read",
+      "path": "TCP stream",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Concurrent streams, Fabric request parsing or application work. Measures a download on one Node connection.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 1009.1087273180696
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/TLS stream/bulk read",
+      "resource": "bulk read",
+      "path": "TLS stream",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Concurrent streams, Fabric request parsing or application work. Measures a download on one Node connection.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 1117.6810723343062,
+      "ceiling": {
+        "id": "node-beta@192.168.231.63/acer@192.168.231.167/TCP stream/bulk read",
+        "percent": 110.759231594874
+      }
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/raw RoCEv2/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/raw RoCEv2/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/raw RoCEv2/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/raw RoCEv2/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/raw RoCEv2/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/raw RoCEv2/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/raw RoCEv2/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/raw RoCEv2/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/raw RoCEv2/bulk read",
+      "resource": "bulk read",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric pinned TLS/bulk read",
+      "resource": "bulk read",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 134217728,
+      "unit": "MiB/s",
+      "value": 445.41790837638086,
+      "ceiling": {
+        "id": "node-beta@192.168.231.63/acer@192.168.231.167/TLS stream/bulk read",
+        "percent": 39.8519684551975
+      }
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric pinned TLS/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.72937518359375,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric pinned TLS/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 1371.0365015064506,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric pinned TLS/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.9725816015625,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric pinned TLS/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 4112.765441556579,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric pinned TLS/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 4.7295111875,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric pinned TLS/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 211.43834116366597,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric pinned TLS/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 9.35388975,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric pinned TLS/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 427.6295858629294,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric RoCEv2/bulk read",
+      "resource": "bulk read",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric RoCEv2/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric RoCEv2/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric RoCEv2/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric RoCEv2/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric RoCEv2/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric RoCEv2/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric RoCEv2/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Fabric RoCEv2/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Wasm mounted export (RoCEv2)/bulk read",
+      "resource": "bulk read",
+      "path": "Wasm mounted export (RoCEv2)",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Cold host disk reads or simultaneous guest readers. Timer: guest uptime.",
+      "status": "measured",
+      "bytes": 67108864,
+      "unit": "MiB/s",
+      "value": 220.68965517241378,
+      "ceiling": {
+        "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/bulk read",
+        "percent": 1.6577068965517239
+      }
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/Wasm mounted export (RoCEv2)/bulk write",
+      "resource": "bulk write",
+      "path": "Wasm mounted export (RoCEv2)",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "A final sync, cold reads, or multiple writers. Timer: guest uptime.",
+      "status": "measured",
+      "bytes": 67108864,
+      "unit": "MiB/s",
+      "value": 95.5223880597015,
+      "ceiling": {
+        "id": "acer@10.203.12.2/node-beta@10.203.12.1/raw RoCEv2/bulk read",
+        "percent": 0.7165352985074628
+      }
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/fleet root TLS/root transfer",
+      "resource": "root transfer",
+      "path": "fleet root TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Root-image build time, guest boot and execution. Times the verified archive transfer only.",
+      "status": "measured",
+      "bytes": 270417920,
+      "unit": "MiB/s",
+      "value": 718.358286908078,
+      "ceiling": {
+        "id": "node-beta@192.168.231.63/acer@192.168.231.167/TLS stream/bulk read",
+        "percent": 64.27220650769077
+      }
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/native read-only image/bulk read",
+      "resource": "bulk read",
+      "path": "native read-only image",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Cold host disk reads or simultaneous guest readers. Timer: guest uptime.",
+      "status": "measured",
+      "bytes": 268435456,
+      "unit": "MiB/s",
+      "value": 2560
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/native RAM overlay/bulk write",
+      "resource": "bulk write",
+      "path": "native RAM overlay",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "A final sync, cold reads, or multiple writers. Timer: guest uptime.",
+      "status": "measured",
+      "bytes": 268435456,
+      "unit": "MiB/s",
+      "value": 6400
+    },
+    {
+      "id": "node-beta@192.168.231.63/acer@192.168.231.167/fleet root RoCEv2/root transfer",
+      "resource": "root transfer",
+      "path": "fleet root RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "192.168.231.63",
+        "destination": "192.168.231.167",
+        "kind": "lan"
+      },
+      "doesNotShow": "Root-image build time, guest boot and execution. Times the verified archive transfer only.",
+      "status": "skipped",
+      "reason": "needs RDMA: both endpoints must advertise active RoCEv2 interfaces on this link"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/TCP stream/bulk read",
+      "resource": "bulk read",
+      "path": "TCP stream",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Concurrent streams, Fabric request parsing or application work. Measures a download on one Node connection.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 3465.8535201179043
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/TLS stream/bulk read",
+      "resource": "bulk read",
+      "path": "TLS stream",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Concurrent streams, Fabric request parsing or application work. Measures a download on one Node connection.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 1866.145211022484,
+      "ceiling": {
+        "id": "node-beta@10.203.12.1/acer@10.203.12.2/TCP stream/bulk read",
+        "percent": 53.84374152543527
+      }
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.00698150390625,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 143235.61419263508,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.0078725703125,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 508093.27084050735,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 0.19447355859375,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 5142.087218597017,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 0.60091875,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 6656.4739409445965,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/bulk read",
+      "resource": "bulk read",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 13312.947881889191
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric pinned TLS/bulk read",
+      "resource": "bulk read",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 134217728,
+      "unit": "MiB/s",
+      "value": 416.3757227749879,
+      "ceiling": {
+        "id": "node-beta@10.203.12.1/acer@10.203.12.2/TLS stream/bulk read",
+        "percent": 22.31207519734493
+      }
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric pinned TLS/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.5523074570312501,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric pinned TLS/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 1810.5857295050412,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric pinned TLS/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.8417726640625001,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric pinned TLS/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 4751.876808039239,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric pinned TLS/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 5.843065734375,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric pinned TLS/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 171.143034403491,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric pinned TLS/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 9.134107562499999,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric pinned TLS/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 437.9190821467842,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric RoCEv2/bulk read",
+      "resource": "bulk read",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 134217728,
+      "unit": "MiB/s",
+      "value": 662.6474716124021,
+      "ceiling": {
+        "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/bulk read",
+        "percent": 4.977466129149814
+      }
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric RoCEv2/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.8725510078125001,
+      "unit": "ms",
+      "ceiling": {
+        "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/4 KiB fetch, 1 requester latency",
+        "percent": 12498.03795184262
+      }
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric RoCEv2/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 1146.06480428808,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/4 KiB fetch, 1 requester rate",
+        "percent": 0.8001255907952874
+      }
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric RoCEv2/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.7024049687500002,
+      "unit": "ms",
+      "ceiling": {
+        "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/4 KiB fetch, 4 requesters latency",
+        "percent": 8922.180950670298
+      }
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric RoCEv2/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 5694.720535816253,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/4 KiB fetch, 4 requesters rate",
+        "percent": 1.120802195706278
+      }
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric RoCEv2/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 3.1584364687500006,
+      "unit": "ms",
+      "ceiling": {
+        "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/2 MiB fetch, 1 requester latency",
+        "percent": 1624.0955796710075
+      }
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric RoCEv2/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 316.6123523123342,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/2 MiB fetch, 1 requester rate",
+        "percent": 6.1572730848917745
+      }
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric RoCEv2/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 3.894863687499999,
+      "unit": "ms",
+      "ceiling": {
+        "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/2 MiB fetch, 4 requesters latency",
+        "percent": 648.151465984378
+      }
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/Fabric RoCEv2/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 1026.993579476843,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/2 MiB fetch, 4 requesters rate",
+        "percent": 15.428492450931252
+      }
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/fleet root TLS/root transfer",
+      "resource": "root transfer",
+      "path": "fleet root TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Root-image build time, guest boot and execution. Times the verified archive transfer only.",
+      "status": "measured",
+      "bytes": 270417920,
+      "unit": "MiB/s",
+      "value": 638.3431311881188,
+      "ceiling": {
+        "id": "node-beta@10.203.12.1/acer@10.203.12.2/TLS stream/bulk read",
+        "percent": 34.20650908716598
+      }
+    },
+    {
+      "id": "node-beta@10.203.12.1/acer@10.203.12.2/fleet root RoCEv2/root transfer",
+      "resource": "root transfer",
+      "path": "fleet root RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.12.1",
+        "destination": "10.203.12.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Root-image build time, guest boot and execution. Times the verified archive transfer only.",
+      "status": "measured",
+      "bytes": 270417920,
+      "unit": "MiB/s",
+      "value": 11673.44300190127,
+      "ceiling": {
+        "id": "node-beta@10.203.12.1/acer@10.203.12.2/raw RoCEv2/bulk read",
+        "percent": 87.68488471123447
+      }
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/TCP stream/bulk read",
+      "resource": "bulk read",
+      "path": "TCP stream",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Concurrent streams, Fabric request parsing or application work. Measures a download on one Node connection.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 3496.515590753024
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/TLS stream/bulk read",
+      "resource": "bulk read",
+      "path": "TLS stream",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Concurrent streams, Fabric request parsing or application work. Measures a download on one Node connection.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 1983.0258083924532,
+      "ceiling": {
+        "id": "node-beta@10.203.14.1/acer@10.203.14.2/TCP stream/bulk read",
+        "percent": 56.71434194764682
+      }
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.0076753203125,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 130287.7221125747,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.0082506953125,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 484807.6251149287,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 0.16839715625,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 5938.342560342375,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 0.6005191875,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 6660.902904122444,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/bulk read",
+      "resource": "bulk read",
+      "path": "raw RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Fabric framing and export processing. Authenticated queue-pair setup is outside the timed loop.",
+      "status": "measured",
+      "bytes": 2147483648,
+      "unit": "MiB/s",
+      "value": 13321.805808244886
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric pinned TLS/bulk read",
+      "resource": "bulk read",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 134217728,
+      "unit": "MiB/s",
+      "value": 455.0803420167688,
+      "ceiling": {
+        "id": "node-beta@10.203.14.1/acer@10.203.14.2/TLS stream/bulk read",
+        "percent": 22.9487856431723
+      }
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric pinned TLS/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.7873913632812499,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric pinned TLS/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 1270.0164703772703,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric pinned TLS/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.8672630039062501,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric pinned TLS/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 4612.211038616371,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric pinned TLS/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 6.505290859374999,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric pinned TLS/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 153.72102825484973,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric pinned TLS/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 9.632810999999997,
+      "unit": "ms"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric pinned TLS/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "Fabric pinned TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 415.2474288138739,
+      "unit": "pages/s"
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric RoCEv2/bulk read",
+      "resource": "bulk read",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 134217728,
+      "unit": "MiB/s",
+      "value": 441.4591505156076,
+      "ceiling": {
+        "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/bulk read",
+        "percent": 3.313808629775911
+      }
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric RoCEv2/4 KiB fetch, 1 requester latency",
+      "resource": "4 KiB fetch, 1 requester latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.52770162109375,
+      "unit": "ms",
+      "ceiling": {
+        "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/4 KiB fetch, 1 requester latency",
+        "percent": 6875.304216741768
+      }
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric RoCEv2/4 KiB fetch, 1 requester rate",
+      "resource": "4 KiB fetch, 1 requester rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 1895.01028616765,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/4 KiB fetch, 1 requester rate",
+        "percent": 1.4544810941819002
+      }
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric RoCEv2/4 KiB fetch, 4 requesters latency",
+      "resource": "4 KiB fetch, 4 requesters latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 0.5588423359375001,
+      "unit": "ms",
+      "ceiling": {
+        "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/4 KiB fetch, 4 requesters latency",
+        "percent": 6773.275642488466
+      }
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric RoCEv2/4 KiB fetch, 4 requesters rate",
+      "resource": "4 KiB fetch, 4 requesters rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 4096,
+      "value": 7157.653854713241,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/4 KiB fetch, 4 requesters rate",
+        "percent": 1.4763905276895024
+      }
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric RoCEv2/2 MiB fetch, 1 requester latency",
+      "resource": "2 MiB fetch, 1 requester latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 3.7597192812499998,
+      "unit": "ms",
+      "ceiling": {
+        "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/2 MiB fetch, 1 requester latency",
+        "percent": 2232.6501022786715
+      }
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric RoCEv2/2 MiB fetch, 1 requester rate",
+      "resource": "2 MiB fetch, 1 requester rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 265.97730447245743,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/2 MiB fetch, 1 requester rate",
+        "percent": 4.478982170020224
+      }
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric RoCEv2/2 MiB fetch, 4 requesters latency",
+      "resource": "2 MiB fetch, 4 requesters latency",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 4.384656124999999,
+      "unit": "ms",
+      "ceiling": {
+        "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/2 MiB fetch, 4 requesters latency",
+        "percent": 730.1442179147688
+      }
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/Fabric RoCEv2/2 MiB fetch, 4 requesters rate",
+      "resource": "2 MiB fetch, 4 requesters rate",
+      "path": "Fabric RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Guest overhead or cold disk. Reads a warm, granted export through the production file client.",
+      "status": "measured",
+      "bytes": 2097152,
+      "value": 912.2722252249602,
+      "unit": "pages/s",
+      "ceiling": {
+        "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/2 MiB fetch, 4 requesters rate",
+        "percent": 13.69592438677275
+      }
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/fleet root TLS/root transfer",
+      "resource": "root transfer",
+      "path": "fleet root TLS",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Root-image build time, guest boot and execution. Times the verified archive transfer only.",
+      "status": "measured",
+      "bytes": 270417920,
+      "unit": "MiB/s",
+      "value": 488.4292140151515,
+      "ceiling": {
+        "id": "node-beta@10.203.14.1/acer@10.203.14.2/TLS stream/bulk read",
+        "percent": 24.630502132047308
+      }
+    },
+    {
+      "id": "node-beta@10.203.14.1/acer@10.203.14.2/fleet root RoCEv2/root transfer",
+      "resource": "root transfer",
+      "path": "fleet root RoCEv2",
+      "link": {
+        "from": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af",
+        "to": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a",
+        "source": "10.203.14.1",
+        "destination": "10.203.14.2",
+        "kind": "direct"
+      },
+      "doesNotShow": "Root-image build time, guest boot and execution. Times the verified archive transfer only.",
+      "status": "measured",
+      "bytes": 270417920,
+      "unit": "MiB/s",
+      "value": 12691.226057850177,
+      "ceiling": {
+        "id": "node-beta@10.203.14.1/acer@10.203.14.2/raw RoCEv2/bulk read",
+        "percent": 95.26655950798772
+      }
+    },
+    {
+      "id": "guest-to-guest",
+      "resource": "kernel-to-kernel page fetch",
+      "path": "single guest spread across machines",
+      "status": "skipped",
+      "reason": "Fabric guests run on one provider and have no guest-to-guest network. The provider page-fetch rows measure the transport between providers.",
+      "doesNotShow": "No measurement for this path."
+    }
+  ],
+  "scope": "Bounded host, link, enrolled Fabric and guest measurements on the available fleet. Rates use binary MiB.",
+  "method": [
+    "fabric bench speed --size-mib 2048",
+    "Check available memory and free disk before starting. Disk scratch and temporary exports are created under FABRIC_HOME.",
+    "Run host probes once per physical host, then ordinary pinned guest jobs. Test each shared advertised IPv4 link in each direction.",
+    "TCP and TLS stream rates are receiver timed. Fabric reads a warm, granted export over the selected link. Page latency is sustained per-requester average; the rate combines requesters.",
+    "Each 2 MiB Fabric fetch uses multiple filesystem byte frames. Raw RoCEv2 uses registered buffers. Fabric reads, mount I/O and root archive payloads are capped at 128, 64 and 256 MiB respectively."
+  ],
+  "doesNotShow": [
+    "Performance after changing sizes, load, kernels or topology. A local-socket run gives no hardware network ceiling."
+  ]
+}
