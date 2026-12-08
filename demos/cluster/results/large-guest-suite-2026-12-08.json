@@ -1,0 +1,1922 @@
+{
+  "scope": "Offline ARM64 validation of a private TypeScript monorepo on a 20-core physical Linux host. Tests used the guest's loopback interface where needed. The measurements do not establish desktop or mobile coverage, live provider connectivity, persistent-disk performance, or scheduling of the large guest through the Fabric fleet. One managed contention run demonstrates concurrent completion for this hash workload. It does not establish an interference bound or fleet admission for the directly launched VM.",
+  "kernelSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+  "method": [
+    "Exported a Debian Bookworm ARM64 container with a committed source archive, Node 26.13.1, pnpm 12.14.0, lockfile dependencies, Rust 1.100.0, cached crates and headless Chromium. Installed lockfile dependencies with lifecycle scripts disabled, then ran offline.",
+    "Passed the tar to demos/guest-suite/run.mjs with 16 vCPUs and 24576 MiB. The guest unpacked it from a read-only 9p share into tmpfs before starting the test commands.",
+    "The Docker baseline used the same tar and chroot setup, 16 CPUs, 24 GiB, and Docker networking set to none. VM and container wall times include tmpfs staging. Timed arms ran sequentially after checking for other Fabric batch or benchmark clients.",
+    "Ran the root recursive test command, two native crate suites (one includes a Node binding test), and a real headless browser scenario against the application dev stack using replay fixtures.",
+    "Sampled MemAvailable and one-minute load on three hosts every second. Guest memory samples are MemTotal minus MemAvailable and include the unpacked files. Elapsed VM wall time includes archive staging and boot.",
+    "For the expanded suite, added a Tini subreaper inside the root filesystem, ran workspace tests using pnpm recursive, ran the subreaper-sensitive provider package separately with a single known timeout case filtered, and selected six web scenarios that had passed in an offline rehearsal.",
+    "A broader local Docker rehearsal selected all 195 web scenarios. It stopped at its explicit limit of four failures, after five passed. Those failures were empty CLI output and UI locators that never matched. The remaining 186 scenarios were not exercised in that rehearsal.",
+    "The fleet batch dispatched 60 one-vCPU native guests using 256 MiB each. Each hashed 256 MiB of zero bytes. Placement was unpinned. The driver recomputed the digest independently and checked every exit code and digest.",
+    "After the serial server run was stopped, reused the existing Debian archive with a checksum-verified Electron runtime added for offline desktop unit setup. The next configuration runs the full server package independently with file parallelism and eight workers, and caps the other workspace tasks at four Vitest workers.",
+    "The final configuration used 20 guest vCPUs and 48 GiB, with 16 server workers and 12 web workers. The Docker baseline used all 20 physical CPU indices and the same 48 GiB limit. Test commands in both chroots ran as UID 1000 under Tini. A separate repeated workload was scoped to server integration, headless browser scenarios and native checks.",
+    "The repeated workload selects five server integration files, 18 provider unit files, two native crate suites (including one Node binding), and six headless scenarios using the real dev stack. It uses the same root tar, 20-CPU allocation, 48 GiB limit and worker settings in both environments. The server files execute in parallel.",
+    "For the contention run, the first batch began when the server integration section started after archive staging. The loop dispatched another batch as soon as the previous one finished while the suite was active. The final in-flight batch was allowed to finish. Batch timings are the enrolled scheduler receipts and exclude CLI startup."
+  ],
+  "runs": [
+    {
+      "order": 1,
+      "arm": "guest",
+      "purpose": "Unfiltered exploratory run without a subprocess reaper",
+      "elapsedSeconds": 233.943,
+      "bootSeconds": 0.239,
+      "guestPeakUsedKiB": 14967904,
+      "recursive": {
+        "seconds": 109.15,
+        "filesPassed": 487,
+        "filesFailed": 2,
+        "testsPassed": 8423,
+        "testsFailed": 10,
+        "testsSkipped": 10,
+        "exitCode": 1
+      },
+      "projectMemory": {
+        "seconds": 11.27,
+        "testsPassed": 12
+      },
+      "resourceMonitor": {
+        "seconds": 2.91,
+        "testsPassed": 21
+      },
+      "headlessScenario": {
+        "seconds": 26.39,
+        "filesPassed": 1,
+        "testsPassed": 1
+      },
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 235,
+          "minMemAvailableKiB": 68749264,
+          "peakLoad1": 13.56
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 233,
+          "minMemAvailableKiB": 83360056,
+          "peakLoad1": 6.85
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 233,
+          "minMemAvailableKiB": 84064004,
+          "peakLoad1": 4.19
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "notes": "Nine process-group assertions saw groups remain observable after the expected exit. One provider startup test hit its existing 60-second deadline. The recursive runner stopped before it ran all workspace test tasks."
+    },
+    {
+      "order": 2,
+      "arm": "docker",
+      "purpose": "Unfiltered exploratory baseline without a subprocess reaper",
+      "elapsedSeconds": 153.042,
+      "recursive": {
+        "seconds": 105.91,
+        "filesPassed": 492,
+        "filesFailed": 1,
+        "testsPassed": 8542,
+        "testsFailed": 1,
+        "testsSkipped": 10,
+        "exitCode": 1
+      },
+      "projectMemory": {
+        "seconds": 12.48,
+        "testsPassed": 12
+      },
+      "resourceMonitor": {
+        "seconds": 3.21,
+        "testsPassed": 21
+      },
+      "headlessScenario": {
+        "seconds": 22.65,
+        "filesPassed": 1,
+        "testsPassed": 1
+      },
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 154,
+          "minMemAvailableKiB": 71337904,
+          "peakLoad1": 24.87
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 153,
+          "minMemAvailableKiB": 77432140,
+          "peakLoad1": 5.55
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 153,
+          "minMemAvailableKiB": 72150072,
+          "peakLoad1": 2.99
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "notes": "The same provider startup test hit its deadline. The nine guest-only process group assertions passed. The recursive runner stopped early in both environments, so their partial passed counts do not establish equivalent selection."
+    },
+    {
+      "order": 3,
+      "arm": "guest",
+      "purpose": "Adjusted harness attempt stopped by telemetry guard",
+      "status": "aborted",
+      "elapsedSecondsApprox": 5,
+      "testsStarted": false,
+      "otherQemuGuestsAtStart": 0,
+      "notes": "The SSH sampling connection to a fleet peer closed. The driver terminated its own VM and resumed only after reestablishing sampling. This attempt has no timing for the test workload."
+    },
+    {
+      "order": 4,
+      "arm": "guest",
+      "purpose": "Expanded exploratory guest run",
+      "elapsedSeconds": 324.411,
+      "bootSeconds": 0.234,
+      "guestPeakUsedKiB": 24360244,
+      "recursive": {
+        "seconds": 166.27,
+        "workspaceTasksStarted": 40,
+        "filesPassed": 1513,
+        "testsPassed": 22588,
+        "testsSkipped": 10,
+        "unhandledBrowserErrors": 1,
+        "exitCode": 1
+      },
+      "separatelyRunWorkspace": {
+        "seconds": 3.76,
+        "filesPassed": 18,
+        "testsPassed": 356,
+        "testsSkipped": 1,
+        "processLedgerTestsPassed": 16
+      },
+      "projectMemory": {
+        "seconds": 14.36,
+        "testsPassed": 12
+      },
+      "resourceMonitor": {
+        "seconds": 3.15,
+        "testsPassed": 21
+      },
+      "headlessScenarios": {
+        "seconds": 52.37,
+        "filesPassed": 6,
+        "testsPassed": 6
+      },
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 326,
+          "minMemAvailableKiB": 41173732,
+          "peakLoad1": 20.84
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 324,
+          "minMemAvailableKiB": 92767556,
+          "peakLoad1": 4.64
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 324,
+          "minMemAvailableKiB": 106823936,
+          "peakLoad1": 1.48
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "notes": "The Chromium renderer crashed during the workspace browser suite. The guest sampled 23.23 GiB used against 24 GiB configured. The subreaper let all 16 process-ledger tests pass. A fleet peer was recovering from a reboot and another operator launched six small jobs and one 4 GiB job during the run. This run is excluded from clean and managed-contention comparisons."
+    },
+    {
+      "order": 5,
+      "arm": "batch-alone",
+      "elapsedSeconds": 4.355,
+      "verifiedJobs": 60,
+      "failedJobs": 0,
+      "queuedJobs": 0,
+      "placements": [
+        20,
+        20,
+        20
+      ],
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 6,
+          "minMemAvailableKiB": 80340236,
+          "peakLoad1": 9.38
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 5,
+          "minMemAvailableKiB": 105140208,
+          "peakLoad1": 3.46
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 5,
+          "minMemAvailableKiB": 119613696,
+          "peakLoad1": 1.01
+        }
+      ],
+      "otherQemuGuestsAtStart": 0
+    },
+    {
+      "order": 6,
+      "arm": "docker",
+      "status": "stopped",
+      "purpose": "Expanded baseline with four Vitest workers and the server default of serial files",
+      "elapsedSeconds": 1310.381,
+      "web": {
+        "filesPassed": 732,
+        "testsPassed": 8665
+      },
+      "serverFilesReportedPassingBeforeStop": 88,
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 1311,
+          "minMemAvailableKiB": 65904944,
+          "peakLoad1": 18.81
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 1306,
+          "minMemAvailableKiB": 90144036,
+          "peakLoad1": 3.46
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 1307,
+          "minMemAvailableKiB": 89222848,
+          "peakLoad1": 1.47
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "notes": "Stopped at the requester\u2019s direction to use parallel server test workers. Desktop setup also tried to fetch its unprovisioned runtime while offline."
+    },
+    {
+      "order": 7,
+      "arm": "guest",
+      "status": "stopped",
+      "purpose": "Focused integration attempt on the first fleet peer",
+      "elapsedSeconds": 102.034,
+      "testsStarted": false,
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 103,
+          "minMemAvailableKiB": 89029232,
+          "peakLoad1": 7.84
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 102,
+          "minMemAvailableKiB": 96946296,
+          "peakLoad1": 2.72
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 102,
+          "minMemAvailableKiB": 105789888,
+          "peakLoad1": 0.78
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "notes": "The requester asked to use parallel workers for the larger suite. The staged guest was stopped before test output. This is not a test timing."
+    },
+    {
+      "order": 8,
+      "arm": "guest",
+      "status": "stopped",
+      "purpose": "Eight-worker server pilot under root",
+      "elapsedSeconds": 240.068,
+      "serverFilesReportedPassingBeforeStop": 60,
+      "serverFilesReportingFailures": 3,
+      "testsReportingFailures": 8,
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 241,
+          "minMemAvailableKiB": 87549548,
+          "peakLoad1": 16.33
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 239,
+          "minMemAvailableKiB": 97923788,
+          "peakLoad1": 2.97
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 240,
+          "minMemAvailableKiB": 96592832,
+          "peakLoad1": 1.33
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "notes": "Stopped after confirming some filesystem permission assertions require a non-root test user. The timed comparison launches the suite as UID 1000 inside both chroots. The stopped run does not establish a complete server outcome."
+    },
+    {
+      "order": 9,
+      "arm": "guest",
+      "status": "stopped",
+      "purpose": "Eight-worker unprivileged server pilot",
+      "elapsedSeconds": 180.053,
+      "serverFilesReportedPassingBeforeStop": 23,
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 181,
+          "minMemAvailableKiB": 67691100,
+          "peakLoad1": 17.47
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 180,
+          "minMemAvailableKiB": 82377748,
+          "peakLoad1": 1.61
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 180,
+          "minMemAvailableKiB": 84021376,
+          "peakLoad1": 0.92
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "notes": "Stopped to raise the CPU, RAM and worker allocations. No failed file had been reported at the stop."
+    },
+    {
+      "order": 10,
+      "label": "full-guest-1",
+      "arm": "guest",
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 909,
+          "minMemAvailableKiB": 60721696,
+          "peakLoad1": 28.36
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 905,
+          "minMemAvailableKiB": 83184796,
+          "peakLoad1": 2.39
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 906,
+          "minMemAvailableKiB": 84749504,
+          "peakLoad1": 1.48
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "elapsedSeconds": 907.829,
+      "exitCode": 1,
+      "suites": {
+        "server-parallel": {
+          "exitCode": 1,
+          "seconds": 440.85,
+          "files": {
+            "passed": 623,
+            "failed": 5,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 12117,
+            "failed": 15,
+            "skipped": 25,
+            "todo": 0
+          }
+        },
+        "recursive": {
+          "exitCode": 1,
+          "seconds": 208.74,
+          "files": {
+            "passed": 1208,
+            "failed": 4,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 16908,
+            "failed": 4,
+            "skipped": 20,
+            "todo": 0
+          },
+          "workspaceTasks": 39
+        },
+        "web": {
+          "exitCode": 0,
+          "seconds": 113.05,
+          "files": {
+            "passed": 732,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 8665,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 4.45,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          }
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 5.01,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 3.06,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 48.15,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "bootSeconds": 0.378,
+      "guestPeakUsedKiB": 25202400
+    },
+    {
+      "order": 11,
+      "label": "full-docker-1",
+      "arm": "docker_baseline",
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 750,
+          "minMemAvailableKiB": 61075600,
+          "peakLoad1": 27.95
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 747,
+          "minMemAvailableKiB": 81987004,
+          "peakLoad1": 3.61
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 747,
+          "minMemAvailableKiB": 80240576,
+          "peakLoad1": 3.26
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "elapsedSeconds": 749.325,
+      "exitCode": 1,
+      "suites": {
+        "server-parallel": {
+          "exitCode": 1,
+          "seconds": 241.23,
+          "files": {
+            "passed": 625,
+            "failed": 3,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 12120,
+            "failed": 12,
+            "skipped": 25,
+            "todo": 0
+          }
+        },
+        "recursive": {
+          "exitCode": 1,
+          "seconds": 246.79,
+          "files": {
+            "passed": 1209,
+            "failed": 3,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 16912,
+            "failed": 2,
+            "skipped": 20,
+            "todo": 0
+          },
+          "workspaceTasks": 39
+        },
+        "web": {
+          "exitCode": 1,
+          "seconds": 157.3,
+          "files": {
+            "passed": 731,
+            "failed": 1,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 8664,
+            "failed": 1,
+            "skipped": 0,
+            "todo": 0
+          }
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 6.27,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          }
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 9.67,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 5.0,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 69.58,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      }
+    },
+    {
+      "order": 12,
+      "label": "subset-guest-1",
+      "arm": "guest",
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 294,
+          "minMemAvailableKiB": 69342564,
+          "peakLoad1": 8.36
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 292,
+          "minMemAvailableKiB": 90581108,
+          "peakLoad1": 3.17
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 292,
+          "minMemAvailableKiB": 84139584,
+          "peakLoad1": 1.58
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "elapsedSeconds": 292.392,
+      "exitCode": 0,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 142.89,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 3.93,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          }
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 4.94,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 2.98,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 47.13,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "bootSeconds": 0.554,
+      "guestPeakUsedKiB": 15329692
+    },
+    {
+      "order": 13,
+      "label": "subset-docker_baseline-1",
+      "arm": "docker_baseline",
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 165,
+          "minMemAvailableKiB": 74805060,
+          "peakLoad1": 6.38
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 164,
+          "minMemAvailableKiB": 91200408,
+          "peakLoad1": 1.87
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 164,
+          "minMemAvailableKiB": 83982592,
+          "peakLoad1": 0.64
+        }
+      ],
+      "otherQemuGuestsAtStart": 1,
+      "elapsedSeconds": 164.04,
+      "exitCode": 0,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 94.66,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 3.74,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          }
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 5.19,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 3.07,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 47.25,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      }
+    },
+    {
+      "order": 14,
+      "label": "subset-guest-2",
+      "arm": "guest",
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 233,
+          "minMemAvailableKiB": 68126016,
+          "peakLoad1": 7.26
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 232,
+          "minMemAvailableKiB": 104317692,
+          "peakLoad1": 1.94
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 232,
+          "minMemAvailableKiB": 99755008,
+          "peakLoad1": 14.31
+        }
+      ],
+      "otherQemuGuestsAtStart": 1,
+      "elapsedSeconds": 231.8,
+      "exitCode": 0,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 95.6,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 3.99,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          }
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 4.93,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 3.01,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 49.86,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "bootSeconds": 0.324,
+      "guestPeakUsedKiB": 13851764,
+      "notes": "The preflight saw one unrelated VM configured for 2 vCPUs and 12 GiB. A later process check found it had exited. No competing Fabric batch or benchmark client was present at launch."
+    },
+    {
+      "order": 15,
+      "label": "subset-docker_baseline-2",
+      "arm": "docker_baseline",
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 203,
+          "minMemAvailableKiB": 69075280,
+          "peakLoad1": 9.68
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 202,
+          "minMemAvailableKiB": 104103220,
+          "peakLoad1": 1.87
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 202,
+          "minMemAvailableKiB": 106427008,
+          "peakLoad1": 3.09
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "elapsedSeconds": 202.088,
+      "exitCode": 0,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 121.8,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 5.06,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          }
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 7.41,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 4.35,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 51.57,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      }
+    },
+    {
+      "order": 16,
+      "label": "subset-guest-3",
+      "arm": "guest",
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 236,
+          "minMemAvailableKiB": 75924428,
+          "peakLoad1": 9.01
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 234,
+          "minMemAvailableKiB": 104316132,
+          "peakLoad1": 0.87
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 235,
+          "minMemAvailableKiB": 103149312,
+          "peakLoad1": 1.34
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "elapsedSeconds": 234.901,
+      "exitCode": 0,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 98.67,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 4.09,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          }
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 5.29,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 2.98,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 47.88,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "bootSeconds": 0.357,
+      "guestPeakUsedKiB": 15344264
+    },
+    {
+      "order": 17,
+      "label": "subset-docker_baseline-3",
+      "arm": "docker_baseline",
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 166,
+          "minMemAvailableKiB": 75012884,
+          "peakLoad1": 9.91
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 165,
+          "minMemAvailableKiB": 104421740,
+          "peakLoad1": 0.59
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 165,
+          "minMemAvailableKiB": 106418112,
+          "peakLoad1": 1.09
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "elapsedSeconds": 165.044,
+      "exitCode": 0,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 95.39,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 4.02,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          }
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 5.39,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 3.21,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 47.69,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      }
+    },
+    {
+      "order": 18,
+      "label": "idle-2",
+      "arm": "batch",
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 6,
+          "minMemAvailableKiB": 86318024,
+          "peakLoad1": 9.35
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 5,
+          "minMemAvailableKiB": 102724736,
+          "peakLoad1": 0.57
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 5,
+          "minMemAvailableKiB": 104890048,
+          "peakLoad1": 0.75
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "batches": [
+        {
+          "elapsedSeconds": 4.461,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        }
+      ]
+    },
+    {
+      "order": 19,
+      "label": "idle-3",
+      "arm": "batch",
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 6,
+          "minMemAvailableKiB": 86132548,
+          "peakLoad1": 9.35
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 5,
+          "minMemAvailableKiB": 102939276,
+          "peakLoad1": 1.12
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 5,
+          "minMemAvailableKiB": 104363456,
+          "peakLoad1": 0.79
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "batches": [
+        {
+          "elapsedSeconds": 4.212,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        }
+      ]
+    },
+    {
+      "order": 20,
+      "label": "idle-4",
+      "arm": "batch",
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 7,
+          "minMemAvailableKiB": 86536348,
+          "peakLoad1": 9.46
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 6,
+          "minMemAvailableKiB": 102545160,
+          "peakLoad1": 2.87
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 6,
+          "minMemAvailableKiB": 104250880,
+          "peakLoad1": 1.47
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "batches": [
+        {
+          "elapsedSeconds": 4.674,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        }
+      ]
+    },
+    {
+      "order": 21,
+      "label": "subset-mixed-1",
+      "arm": "mixed",
+      "hostSamples": [
+        {
+          "host": "test host",
+          "count": 334,
+          "minMemAvailableKiB": 45453756,
+          "peakLoad1": 21.46
+        },
+        {
+          "host": "fleet peer 1",
+          "count": 333,
+          "minMemAvailableKiB": 55723596,
+          "peakLoad1": 9.2
+        },
+        {
+          "host": "fleet peer 2",
+          "count": 333,
+          "minMemAvailableKiB": 56926976,
+          "peakLoad1": 6.0
+        }
+      ],
+      "otherQemuGuestsAtStart": 0,
+      "elapsedSeconds": 332.065,
+      "exitCode": 0,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 129.56,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 7.98,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          }
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 7.63,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 4.16,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 104.93,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "bootSeconds": 0.353,
+      "guestPeakUsedKiB": 15200120,
+      "batches": [
+        {
+          "elapsedSeconds": 5.326,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 5.375,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 6.195,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 6.048,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 5.95,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 5.874,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 5.884,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 6.278,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 6.439,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 6.309,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 6.53,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 6.128,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 6.946,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 6.082,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 7.046,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 6.191,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 6.521,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 6.659,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 8.359,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 7.299,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 9.696,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 7.366,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 7.91,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 9.044,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 10.188,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 10.706,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 8.164,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            20,
+            20,
+            20
+          ]
+        },
+        {
+          "elapsedSeconds": 12.127,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            24,
+            19,
+            17
+          ]
+        },
+        {
+          "elapsedSeconds": 12.517,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            24,
+            18,
+            18
+          ]
+        },
+        {
+          "elapsedSeconds": 12.172,
+          "exitCode": 0,
+          "verifiedJobs": 60,
+          "failedJobs": 0,
+          "queuedJobs": 0,
+          "placements": [
+            23,
+            18,
+            19
+          ]
+        }
+      ]
+    }
+  ],
+  "kernelFileSha256": "0d5ff880d12281630955766296527c430bd1169151907061b2a0732d9b528ee7",
+  "environment": {
+    "architecture": "arm64",
+    "hostCpus": 20,
+    "hostKernel": "7.0.0-1027-nvidia",
+    "guestKernel": "6.12.120",
+    "dockerVersion": "29.6.2",
+    "dockerRunnerImageId": "sha256:1c3ba173e3fb1617630b113a9388a568220cb505b52e5b356d637105925ea999",
+    "pilotGuestMemoryMiB": [
+      24576,
+      32768
+    ],
+    "measuredGuestCpus": 20,
+    "measuredGuestMemoryMiB": 49152,
+    "pilotGuestCpus": 16,
+    "hostPageBytes": 4096,
+    "comparisonRootArchiveSha256": "f573fe31bba7a69c596884666a9e71644ac9afd412f9a8e887a8360d24f66152"
+  },
+  "fullComparison": {
+    "guest": {
+      "wallSeconds": 907.829,
+      "testsPassed": 38085,
+      "testsFailed": 19,
+      "testsSkipped": 46
+    },
+    "docker": {
+      "wallSeconds": 749.325,
+      "testsPassed": 38091,
+      "testsFailed": 15,
+      "testsSkipped": 46
+    },
+    "guestOnlyTestFailures": 5,
+    "dockerOnlyTestFailures": 1,
+    "dockerOnlyRegisteredCases": 2,
+    "notes": [
+      "The guest-only outcomes were an IPv6 loopback timeout, a signal-handling assertion, a unified cgroup-path assertion, and two assertions about stopped child processes.",
+      "The Docker-only outcome was a Chromium scroll-position assertion. Both environments passed all six selected real-app browser scenarios.",
+      "An IPv6 probe in a desktop unit file caused two additional cases to register in Docker. The same number of test files was selected in both environments.",
+      "Shared failures included Git sparse and worktree assertions, Unix permission assertions under umask 077, and a desktop helper suite whose build needed libsecret development files. The native-only timings do not isolate virtualization overhead because staging, kernel and scheduling behavior differ."
+    ],
+    "kernelProbes": {
+      "guest": {
+        "ipv6LoopbackBind": "EAFNOSUPPORT",
+        "unifiedCgroupEntry": false
+      },
+      "docker": {
+        "ipv6LoopbackBind": "ok",
+        "unifiedCgroupEntry": true
+      },
+      "method": "Bind a TCP listener to ::1 and read /proc/self/cgroup in both chroots during the repeated runs."
+    }
+  },
+  "repeatedComparison": {
+    "testsPassedPerRun": 699,
+    "testsFailedPerRun": 0,
+    "testsFilteredPerRun": 1,
+    "guestElapsedSeconds": [
+      292.392,
+      231.8,
+      234.901
+    ],
+    "dockerElapsedSeconds": [
+      164.04,
+      202.088,
+      165.044
+    ],
+    "guestMedianSeconds": 234.901,
+    "dockerMedianSeconds": 165.044
+  },
+  "concurrentComparison": {
+    "guestElapsedSeconds": 332.065,
+    "guestOnlyMedianSeconds": 234.901,
+    "guestWallIncreasePercent": 41.36,
+    "batchOnlyElapsedSeconds": [
+      4.461,
+      4.212,
+      4.674
+    ],
+    "batchOnlyMedianSeconds": 4.461,
+    "concurrentBatchMedianSeconds": 6.5945,
+    "concurrentBatchMinSeconds": 5.326,
+    "concurrentBatchMaxSeconds": 12.517,
+    "concurrentBatches": 30,
+    "concurrentJobsWithVerifiedDigests": 1800,
+    "firstBatchStartOffsetSeconds": 77.048,
+    "lastBatchEndOffsetSeconds": 334.264,
+    "jobsPlacedAcrossHosts": [
+      611,
+      595,
+      594
+    ],
+    "minimumMemAvailableGiBAcrossRuns": 39.27,
+    "minimumMemAvailableGiBDuringConcurrentRun": 43.35
+  }
+}
