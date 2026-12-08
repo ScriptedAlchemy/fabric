@@ -1,0 +1,52 @@
+{
+  "scope": "Homogeneous SSRG-VT Popcorn Linux thread migration between two one-vCPU, 512 MiB x86_64 KVM guests on one vm-primary (AMD EPYC 7742, itself under KVM). The guest Ethernet devices were connected by a private QEMU Unix stream socket. This measures a local virtual link and does not establish physical-network, cross-ISA, Fabric, or application responsiveness performance.",
+  "method": "Built the pinned kernel and static demo, then ran python3 lab/popcorn/run.py <scratch-directory>. Node 0 ran one local control followed by one round trip with 16 pages read and changed on node 1. Elapsed time used node 0 CLOCK_MONOTONIC; first touch used fenced TSC reads on the guest issuing the load. Both guests reported 2250 MHz and selected kvm-clock. The guest kernel consoles independently identified the incoming and returning thread.",
+  "recordedAt": "2026-12-08T02:33:02Z",
+  "kernel": {
+    "version": "5.2.21-popcorn-lab",
+    "revision": "fa78739980898b048338c0db5d762b2e67035f8b",
+    "sha256": "d65c846dec90016d7c44212997cf5c055d5463a7e41a842e9c5bca52c634ede1"
+  },
+  "initramfsSha256": "f3d5cbc3ef10d7fdcf557b3615304a91f37cac8cc7deca8f0566f11ca837f169",
+  "libraryRevision": "59de35449c5b9f03ddb54b5b3d6de40ab8b3cc65",
+  "qemuVersion": "8.2.2",
+  "gccVersion": "13.3.0",
+  "tscMHz": 2250,
+  "bootIds": {
+    "0": "1b80dc2b-3bd2-4372-80ea-4330d1e76e0b",
+    "1": "bf6517c7-29f5-488d-82b7-a675b118eaaf"
+  },
+  "runs": [
+    {
+      "mode": "local",
+      "nodes": [0, 0, 0],
+      "originTids": [40, 40],
+      "pagesVerified": 16,
+      "stackValue": "82eb2359675402ce",
+      "elapsedNs": 310,
+      "firstTouchTscTicks": 68,
+      "stdout": "PASS mode=local nodes=0,0,0 origin_tids=40,40 middle_peer_node=-1 middle_peer_pid=-1 pages=16 stack=82eb2359675402ce elapsed_ns=310 first_touch_ticks=68"
+    },
+    {
+      "mode": "migration",
+      "nodes": [0, 1, 0],
+      "originTids": [41, 41],
+      "remoteTid": 41,
+      "pagesVerified": 16,
+      "stackValue": "82eb2359675402ce",
+      "elapsedNs": 36742449,
+      "firstTouchTscTicks": 2968245,
+      "stdout": "PASS mode=migration nodes=0,1,0 origin_tids=41,41 middle_peer_node=0 middle_peer_pid=41 pages=16 stack=82eb2359675402ce elapsed_ns=36742449 first_touch_ticks=2968245",
+      "destinationKernelLog": "####### MIGRATED - [41/1] from [41/0]",
+      "originKernelLog": "### BACKMIG [41] from [41/1]"
+    }
+  ],
+  "bringUp": {
+    "kernelSha256": "8d1dd06ef6d839a2eda0b7d801d9bd98b6df6b23f97ecc0c01252a5a01ef10df",
+    "attempts": [
+      "Both guests booted; the original init failed because BusyBox required an absolute invocation path to install applet links.",
+      "After the init fix, migration reached node 1; remote gettid triggered an upstream fault in syscall_redirect before returning.",
+      "Removing remote gettid yielded a successful 0→1→0 continuation with 16 verified pages. Distinct boot IDs were 2b89efab-b9c8-4cd7-82ae-a4997e26e579 and e32c19d7-22e8-43fa-a5c0-cd71c5663193. The coarse clock reported 40002500 ns for migration and 0 ns for the local control. First-touch TSC readings were 3139110 and 67 ticks, respectively."
+    ]
+  }
+}

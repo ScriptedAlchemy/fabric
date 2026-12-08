@@ -1,0 +1,3247 @@
+{
+  "scope": "Homogeneous ARM64 Popcorn Linux thread migration between 512 MiB QEMU/KVM guests on NVIDIA GB10. Same-host functional proof uses a Unix socket on node-beta. Hardware runs use QEMU TCP or UDP over the Acer\u2013GX10 direct cables. This experiment concerns cooperative migration in the provided demo and does not measure unmodified application performance or cross-ISA migration.",
+  "method": "Build the pinned ARM64 kernel and static demo in an ARM64 Debian Bookworm container on the Mac. Run the one-vCPU local-socket check, then the one-vCPU two-host direct-link check, then the three-host run with three vCPUs per guest. Verify distinct boot IDs, transport readiness, origin and destination console TIDs, 16 changed pages and stack continuation, then compare all three worker digests to deterministic references. Guest CLOCK_MONOTONIC measures continuations and jobs. Fenced CNTVCT_EL0 samples bracket the first load of a page. See the ARM64 lab README for commands and the separate benchmark controls. Compare six transport and guest-socket settings in alternating order, then rerun the three-host compute workloads with standard and jumbo UDP.",
+  "recordedAt": "2026-12-08T03:31:59Z",
+  "kernel": {
+    "version": "5.2.21-popcorn-arm64-lab",
+    "revision": "fa78739980898b048338c0db5d762b2e67035f8b",
+    "sha256": "1536829492530caefa5d2e7c5c93968417db156b3eaae4988d49cd6216a7571c",
+    "pageSizeBytes": 4096
+  },
+  "initramfsSha256": "6f651f2252891eedeeaf2a60f9d7c8d1599a611f3a6b108d154a3b24b2ae13f8",
+  "libraryRevision": "59de35449c5b9f03ddb54b5b3d6de40ab8b3cc65",
+  "toolchain": {
+    "gcc": "12.2.0-14+deb12u1",
+    "binutils": "2.40",
+    "qemu": "8.2.2"
+  },
+  "hostPageSizeBytes": {
+    "node-gamma": 4096,
+    "node-beta": 4096,
+    "node-alpha": 4096
+  },
+  "bringUp": [
+    {
+      "change": "Use Debian Bookworm after Bullseye package mirrors returned 404 for indexed package versions."
+    },
+    {
+      "kernelSha256": "b6d93b64e5d685ea800fd256339a9a3c8c07f40972ed0e147f3d0f6f827b881b",
+      "evidence": "Both GX10 guests booted. Loading msg_socket failed with R_AARCH64_CALL26 relocation overflow, type 283."
+    },
+    {
+      "kernelSha256": "611bae73b9b7becd90f0ee4c3091a31a11fd87fe10b836ecc1bf60b70be3d8b5",
+      "change": "Select ARM64 module PLTs through ARM64_ERRATUM_843419.",
+      "evidence": "TCP module still rejected as invalid module format. With MODULE_UNLOAD disabled the loader strips the section used by exit_kmsg_sock, although init_kmsg_sock references it."
+    },
+    {
+      "kernelSha256": "7d6e7b60550b0ddf9d794a9361e0815717bf3a5242590514a347e9fd9c3e41c1",
+      "change": "Enable MODULE_UNLOAD and map the ARM64 library syscall numbers 285\u2013288 to 900\u2013903.",
+      "evidence": "Module loaded, local control passed, and destination logged arrival. The unpatched GCC 12 build placed the C resume label before svc, executing the syscall twice, and reused x0 before the library sampled the return value."
+    },
+    {
+      "change": "Use an assembly resume label immediately after svc and save w0 before compiler-generated instructions.",
+      "patch": "lab/popcorn/arm64/migrate-resume.patch",
+      "evidence": "The single-thread round trip passed over Unix-socket Ethernet and over a direct cable."
+    },
+    {
+      "kernelSha256": "7d6e7b60550b0ddf9d794a9361e0815717bf3a5242590514a347e9fd9c3e41c1",
+      "change": "Wait for all architecture announcements via the node-info syscall.",
+      "evidence": "Three SMP guests reached TCP module readiness, but the first migration caused a BUG at regset_size because the peer architecture was still -1. The readiness check made the next 16-page round trip succeed."
+    },
+    {
+      "kernelSha256": "7d6e7b60550b0ddf9d794a9361e0815717bf3a5242590514a347e9fd9c3e41c1",
+      "evidence": "Distributed worker 0 exited normally. The upstream process_server_task_exit sent a group SIGABRT and the origin leader exited with 0x6. The secondary fault was in remote_signalling \u2192 pcn_kmsg_post \u2192 __build_and_check_msg with destination -1."
+    },
+    {
+      "kernelSha256": "1536829492530caefa5d2e7c5c93968417db156b3eaae4988d49cd6216a7571c",
+      "change": "Remove the unconditional group SIGABRT in process_server_task_exit.",
+      "patch": "lab/popcorn/arm64/thread-exit.patch",
+      "evidence": "Both distributed workers migrated out and back, all three worker digests passed, the process exited zero and guests tore down."
+    }
+  ],
+  "functionalRuns": [
+    {
+      "scope": "First successful one-host Unix-socket proof. The 16-page timing includes the work and applies only to a local virtual link.",
+      "hosts": [
+        "node-beta"
+      ],
+      "vcpusPerGuest": 1,
+      "kernelSha256": "7d6e7b60550b0ddf9d794a9361e0815717bf3a5242590514a347e9fd9c3e41c1",
+      "initramfsSha256": "ffe079d7a862b0d72baa13441c2167265163b2e8874d800a34cf232d10e146eb",
+      "bootIds": [
+        "6b344b72-db1a-45dc-9a6c-0485e74b6c5e",
+        "fa98b5d4-269f-41aa-97c9-f11a4a95f707"
+      ],
+      "routes": [],
+      "console": [
+        "TRANSPORT node=0 ready",
+        "PASS mode=local nodes=0,0,0 origin_tids=44,44 middle_peer_node=-1 middle_peer_pid=-1 pages=16 stack=82eb2359675402ce elapsed_ns=432 first_touch_ticks=64 timer_hz=1000000000",
+        "### BACKMIG [45] from [45/1]",
+        "PASS mode=migration nodes=0,1,0 origin_tids=45,45 middle_peer_node=0 middle_peer_pid=45 pages=16 stack=82eb2359675402ce elapsed_ns=7872032 first_touch_ticks=637280 timer_hz=1000000000",
+        "DEMO_COMPLETE",
+        "TRANSPORT node=1 ready",
+        "####### MIGRATED - [45/1] from [45/0]"
+      ],
+      "cleanup": [
+        "CLEAN /tmp/popcorn-arm64.3RZKTL"
+      ]
+    },
+    {
+      "scope": "First successful direct-cable proof. The 16-page timing includes the work and possible concurrent Fabric activity. It is a functional observation, not an idle-link benchmark or application measurement.",
+      "hosts": [
+        "node-gamma",
+        "node-beta"
+      ],
+      "vcpusPerGuest": 1,
+      "kernelSha256": "7d6e7b60550b0ddf9d794a9361e0815717bf3a5242590514a347e9fd9c3e41c1",
+      "initramfsSha256": "ffe079d7a862b0d72baa13441c2167265163b2e8874d800a34cf232d10e146eb",
+      "bootIds": [
+        "e62e1361-9006-48a0-83cf-a5491e5b8a38",
+        "00efa4b2-a0e2-4dbc-a084-a2f0c7c0c742"
+      ],
+      "routes": [],
+      "console": [
+        "TRANSPORT node=0 ready",
+        "PASS mode=local nodes=0,0,0 origin_tids=44,44 middle_peer_node=-1 middle_peer_pid=-1 pages=16 stack=82eb2359675402ce elapsed_ns=464 first_touch_ticks=64 timer_hz=1000000000",
+        "### BACKMIG [45] from [45/1]",
+        "PASS mode=migration nodes=0,1,0 origin_tids=45,45 middle_peer_node=0 middle_peer_pid=45 pages=16 stack=82eb2359675402ce elapsed_ns=853483936 first_touch_ticks=43317648 timer_hz=1000000000",
+        "DEMO_COMPLETE",
+        "TRANSPORT node=1 ready",
+        "####### MIGRATED - [45/1] from [45/0]"
+      ],
+      "cleanup": [
+        "CLEAN node-beta /tmp/popcorn-arm64.xTUMvk",
+        "CLEAN node-gamma /tmp/popcorn-arm64.omO3Vc"
+      ]
+    },
+    {
+      "scope": "First successful three-host proof. Timing includes migration and work and may overlap Fabric. It does not establish speedup or coherence cost.",
+      "hosts": [
+        "node-gamma",
+        "node-beta",
+        "node-alpha"
+      ],
+      "vcpusPerGuest": 3,
+      "kernelSha256": "1536829492530caefa5d2e7c5c93968417db156b3eaae4988d49cd6216a7571c",
+      "initramfsSha256": "f4a48a1c3689b4108467ee90f2e9a5780f4354cc4f85c4ec800038f2295d6d4e",
+      "bootIds": [
+        "4d8fc303-df99-496b-ba67-da19074e10b1",
+        "a155969f-f84a-4c60-8f45-f3612f672b54",
+        "9b3fd931-ba51-4785-848c-90cf7c6b86c9"
+      ],
+      "routes": [
+        "ROUTE compute-primary 10.203.12.1 dev enp1s0f1np1 src 10.203.12.2 uid 1000",
+        "ROUTE operator@192.168.231.63 10.203.12.2 dev enp1s0f0np0 src 10.203.12.1 uid 1000",
+        "ROUTE compute-primary 10.203.13.1 dev enp1s0f0np0 src 10.203.13.2 uid 1000",
+        "ROUTE compute-primary/node-alpha 10.203.13.2 dev enp1s0f0np0 src 10.203.13.1 uid 1000"
+      ],
+      "console": [
+        "TRANSPORT node=0 ready",
+        "PASS mode=local nodes=0,0,0 origin_tids=60,60 middle_peer_node=-1 middle_peer_pid=-1 pages=16 stack=82eb2359675402ce elapsed_ns=448 first_touch_ticks=64 timer_hz=1000000000",
+        "### BACKMIG [61] from [61/1]",
+        "PASS mode=migration nodes=0,1,0 origin_tids=61,61 middle_peer_node=0 middle_peer_pid=61 pages=16 stack=82eb2359675402ce elapsed_ns=378079552 first_touch_ticks=41736464 timer_hz=1000000000",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=63 digest=71330e9dc24ba997####### MIGRATE [65] to 2",
+        "### BACKMIG [65] from [61/2]",
+        "### BACKMIG [64] from [63/1]",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=64 digest=4ec7c83372ec50b7",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=65 digest=3ff4c6aeb0a7f920",
+        "PASS mode=threads distributed=1 shared=0 iterations=10000 elapsed_ns=288554736 shared_count=0",
+        "DEMO_COMPLETE",
+        "TRANSPORT node=1 ready",
+        "####### MIGRATED - [61/1] from [61/0]",
+        "####### MIGRATED - [63/1] from [64/0]",
+        "TRANSPORT node=2 ready",
+        "####### MIGRATED - [61/2] from [65/0]"
+      ],
+      "cleanup": [
+        "CLEAN node-alpha /tmp/popcorn-arm64.Kp3JBE",
+        "CLEAN node-beta /tmp/popcorn-arm64.5j96im",
+        "CLEAN node-gamma /tmp/popcorn-arm64.aVtBOJ"
+      ]
+    },
+    {
+      "scope": "Three-host proof on the final initramfs. Timing may overlap Fabric and does not establish speedup or coherence cost.",
+      "hosts": [
+        "node-gamma",
+        "node-beta",
+        "node-alpha"
+      ],
+      "vcpusPerGuest": 3,
+      "kernelSha256": "1536829492530caefa5d2e7c5c93968417db156b3eaae4988d49cd6216a7571c",
+      "initramfsSha256": "6f651f2252891eedeeaf2a60f9d7c8d1599a611f3a6b108d154a3b24b2ae13f8",
+      "bootIds": [
+        "0a63256b-02e5-4b58-83f2-8bd99bd97ef5",
+        "ee5528f8-4453-4776-be07-8ac5b5139230",
+        "a95e5b8e-6b9f-42fc-86ef-30a77aebecf3"
+      ],
+      "routes": [
+        "ROUTE compute-primary 10.203.12.1 dev enp1s0f1np1 src 10.203.12.2 uid 1000",
+        "ROUTE operator@192.168.231.63 10.203.12.2 dev enp1s0f0np0 src 10.203.12.1 uid 1000",
+        "ROUTE compute-primary 10.203.13.1 dev enp1s0f0np0 src 10.203.13.2 uid 1000",
+        "ROUTE compute-primary/node-alpha 10.203.13.2 dev enp1s0f0np0 src 10.203.13.1 uid 1000"
+      ],
+      "console": [
+        "TRANSPORT node=0 ready",
+        "PASS mode=local nodes=0,0,0 origin_tids=59,59 middle_peer_node=-1 middle_peer_pid=-1 pages=16 stack=82eb2359675402ce elapsed_ns=464 first_touch_ticks=64 timer_hz=1000000000",
+        "### BACKMIG [60] from [60/1]",
+        "PASS mode=migration nodes=0,1,0 origin_tids=60,60 middle_peer_node=0 middle_peer_pid=60 pages=16 stack=82eb2359675402ce elapsed_ns=350910240 first_touch_ticks=2332992 timer_hz=1000000000",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=63 digest=71330e9dc24ba997####### MIGRATE [64] to 1",
+        "### BACKMIG [65] from [61/2]",
+        "### BACKMIG [64] from [63/1]",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=64 digest=4ec7c83372ec50b7",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=65 digest=3ff4c6aeb0a7f920",
+        "PASS mode=threads distributed=1 shared=0 iterations=10000 elapsed_ns=300041408 shared_count=0",
+        "DEMO_COMPLETE",
+        "TRANSPORT node=1 ready",
+        "####### MIGRATED - [60/1] from [60/0]",
+        "####### MIGRATED - [63/1] from [64/0]",
+        "TRANSPORT node=2 ready",
+        "####### MIGRATED - [61/2] from [65/0]"
+      ],
+      "cleanup": [
+        "CLEAN node-alpha /tmp/popcorn-arm64.JOatsr",
+        "CLEAN node-beta /tmp/popcorn-arm64.b0D7uR",
+        "CLEAN node-gamma /tmp/popcorn-arm64.jsuQlx"
+      ]
+    },
+    {
+      "scope": "Same-host proof on the final initramfs. The timing is limited to the local virtual link and this workload.",
+      "hosts": [
+        "node-beta"
+      ],
+      "vcpusPerGuest": 1,
+      "kernelSha256": "1536829492530caefa5d2e7c5c93968417db156b3eaae4988d49cd6216a7571c",
+      "initramfsSha256": "6f651f2252891eedeeaf2a60f9d7c8d1599a611f3a6b108d154a3b24b2ae13f8",
+      "bootIds": [
+        "b3c12968-8d75-4b53-b2ee-15fdecf27609",
+        "599837e3-9918-4b5f-9607-dde2a0e1a34b"
+      ],
+      "routes": [],
+      "console": [
+        "TRANSPORT node=0 ready",
+        "PASS mode=local nodes=0,0,0 origin_tids=46,46 middle_peer_node=-1 middle_peer_pid=-1 pages=16 stack=82eb2359675402ce elapsed_ns=384 first_touch_ticks=64 timer_hz=1000000000",
+        "### BACKMIG [47] from [47/1]",
+        "PASS mode=migration nodes=0,1,0 origin_tids=47,47 middle_peer_node=0 middle_peer_pid=47 pages=16 stack=82eb2359675402ce elapsed_ns=5465616 first_touch_ticks=322368 timer_hz=1000000000",
+        "DEMO_COMPLETE",
+        "TRANSPORT node=1 ready",
+        "####### MIGRATED - [47/1] from [47/0]"
+      ],
+      "cleanup": [
+        "CLEAN /tmp/popcorn-arm64.Dm17ml"
+      ]
+    },
+    {
+      "scope": "Final default UDP, 1500-byte guest MTU, guest TCP_NODELAY disabled. Linux thread continuations cross both direct cables on three 3-vCPU guests. Single-run timing is a functional observation.",
+      "hosts": [
+        "node-gamma",
+        "node-beta",
+        "node-alpha"
+      ],
+      "vcpusPerGuest": 3,
+      "kernelSha256": "1536829492530caefa5d2e7c5c93968417db156b3eaae4988d49cd6216a7571c",
+      "initramfsSha256": "4c87bd38c3068ef336d7a85eef0651d067a4427cb8aadc9adeb3fbd26925236d",
+      "bootIds": [
+        "4e90511d-8bd0-4c93-84bb-e98ee815891f",
+        "2239ad18-9baf-49b9-a417-2a6950d2a9ed",
+        "4b2a2586-6d77-4b39-89a9-6b48be04edcf"
+      ],
+      "routes": [
+        "ROUTE compute-primary 10.203.12.1 dev enp1s0f1np1 src 10.203.12.2 uid 1000 ",
+        "ROUTE operator@192.168.231.63 10.203.12.2 dev enp1s0f0np0 src 10.203.12.1 uid 1000 ",
+        "ROUTE compute-primary 10.203.13.1 dev enp1s0f0np0 src 10.203.13.2 uid 1000 ",
+        "ROUTE compute-primary/node-alpha 10.203.13.2 dev enp1s0f0np0 src 10.203.13.1 uid 1000 "
+      ],
+      "console": [
+        "TRANSPORT node=0 ready nodelay=0 mtu=1500",
+        "PASS mode=local nodes=0,0,0 origin_tids=60,60 middle_peer_node=-1 middle_peer_pid=-1 pages=16 stack=82eb2359675402ce elapsed_ns=448 first_touch_ticks=48 timer_hz=1000000000",
+        "### BACKMIG [61] from [61/1]",
+        "PASS mode=migration nodes=0,1,0 origin_tids=61,61 middle_peer_node=0 middle_peer_pid=61 pages=16 stack=82eb2359675402ce elapsed_ns=28048512 first_touch_ticks=979312 timer_hz=1000000000",
+        "### BACKMIG [65] from [61/2]",
+        "### BACKMIG [64] from [63/1]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=63 digest=71330e9dc24ba997",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=64 digest=4ec7c83372ec50b7",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=65 digest=3ff4c6aeb0a7f920",
+        "PASS mode=threads distributed=1 shared=0 iterations=10000 elapsed_ns=60317968 shared_count=0",
+        "DEMO_COMPLETE",
+        "TRANSPORT node=1 ready nodelay=0 mtu=1500",
+        "####### MIGRATED - [61/1] from [61/0]",
+        "####### MIGRATED - [63/1] from [64/0]",
+        "TRANSPORT node=2 ready nodelay=0 mtu=1500",
+        "####### MIGRATED - [61/2] from [65/0]"
+      ],
+      "cleanup": [
+        "CLEAN node-alpha /tmp/popcorn-arm64.IO82se",
+        "CLEAN node-beta /tmp/popcorn-arm64.nM1x40",
+        "CLEAN node-gamma /tmp/popcorn-arm64.4pBf1v"
+      ]
+    }
+  ],
+  "benchmarks": {
+    "directLink": {
+      "scope": "Two one-vCPU guests across the Acer\u2013node-beta direct Ethernet cable. Round trip includes register, code and stack handling. The timed first load includes remote fault handling and scheduling, and the local control accesses a resident page. These measurements do not isolate link RTT, report sustained page throughput or characterize other Ethernet paths.",
+      "method": "Five trials in order, each with an outbound and return continuation with no explicit data pages, a one-page local resident load, and a one-page migrated load. Fresh processes and mappings for each arm; guest monotonic clock for elapsed time and fenced virtual counter reads for the load.",
+      "kernelSha256": "1536829492530caefa5d2e7c5c93968417db156b3eaae4988d49cd6216a7571c",
+      "initramfsSha256": "c42571055a826b6c8aad39953d0d939199b7576635db456827efcb1e9de79781",
+      "workloadChecks": [
+        "IDLE compute-primary",
+        "IDLE operator@192.168.231.63",
+        "IDLE compute-primary/node-alpha",
+        "IDLE compute-primary",
+        "IDLE operator@192.168.231.63",
+        "IDLE compute-primary/node-alpha"
+      ],
+      "bootIds": [
+        "ce7f7f89-cf24-47f1-8dc7-6f1473c541eb",
+        "10f5f9f9-fa7d-49ec-9276-ed17f5c8b29d"
+      ],
+      "consoleMigrations": [
+        "### BACKMIG [46] from [47/1]",
+        "### BACKMIG [48] from [49/1]",
+        "### BACKMIG [49] from [51/1]",
+        "### BACKMIG [51] from [53/1]",
+        "### BACKMIG [52] from [55/1]",
+        "### BACKMIG [54] from [57/1]",
+        "### BACKMIG [55] from [59/1]",
+        "### BACKMIG [57] from [61/1]",
+        "### BACKMIG [58] from [63/1]",
+        "### BACKMIG [60] from [65/1]",
+        "####### MIGRATED - [47/1] from [46/0]",
+        "####### MIGRATED - [49/1] from [48/0]",
+        "####### MIGRATED - [51/1] from [49/0]",
+        "####### MIGRATED - [53/1] from [51/0]",
+        "####### MIGRATED - [55/1] from [52/0]",
+        "####### MIGRATED - [57/1] from [54/0]",
+        "####### MIGRATED - [59/1] from [55/0]",
+        "####### MIGRATED - [61/1] from [57/0]",
+        "####### MIGRATED - [63/1] from [58/0]",
+        "####### MIGRATED - [65/1] from [60/0]"
+      ],
+      "cleanup": [
+        "CLEAN node-beta /tmp/popcorn-arm64.e85EXB",
+        "CLEAN node-gamma /tmp/popcorn-arm64.iodgkL"
+      ],
+      "status": "complete",
+      "trials": [
+        {
+          "trial": 1,
+          "runs": [
+            {
+              "mode": "migration",
+              "pages": 0,
+              "elapsedNs": 167562496,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "pages": 1,
+              "elapsedNs": 400,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "pages": 1,
+              "elapsedNs": 249581536,
+              "firstTouchTicks": 41934768,
+              "timerHz": 1000000000
+            }
+          ]
+        },
+        {
+          "trial": 2,
+          "runs": [
+            {
+              "mode": "migration",
+              "pages": 0,
+              "elapsedNs": 247422016,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "pages": 1,
+              "elapsedNs": 240735680,
+              "firstTouchTicks": 42658944,
+              "timerHz": 1000000000
+            }
+          ]
+        },
+        {
+          "trial": 3,
+          "runs": [
+            {
+              "mode": "migration",
+              "pages": 0,
+              "elapsedNs": 215549296,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "pages": 1,
+              "elapsedNs": 400,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "pages": 1,
+              "elapsedNs": 236523616,
+              "firstTouchTicks": 42279008,
+              "timerHz": 1000000000
+            }
+          ]
+        },
+        {
+          "trial": 4,
+          "runs": [
+            {
+              "mode": "migration",
+              "pages": 0,
+              "elapsedNs": 209814720,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "pages": 1,
+              "elapsedNs": 352,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "pages": 1,
+              "elapsedNs": 255082736,
+              "firstTouchTicks": 42189232,
+              "timerHz": 1000000000
+            }
+          ]
+        },
+        {
+          "trial": 5,
+          "runs": [
+            {
+              "mode": "migration",
+              "pages": 0,
+              "elapsedNs": 213604112,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "pages": 1,
+              "elapsedNs": 247599888,
+              "firstTouchTicks": 41972240,
+              "timerHz": 1000000000
+            }
+          ]
+        }
+      ],
+      "median": {
+        "roundTripNs": 213604112,
+        "localFirstTouchNs": 48.0,
+        "remoteFirstTouchNs": 42189232.0
+      }
+    },
+    "threadedCompute": {
+      "scope": "Three 3-vCPU guests on the Acer and both GX10s. One-kernel arms run all workers on the Acer guest with other peers idle. Cross-kernel arms use one worker per guest. The measurements concern this compute loop and its scripted writes, and do not establish general application speedup, an isolated coherence latency, or many-core scaling.",
+      "method": "Five trials in order, each with private local, private distributed, shared local, and shared distributed arms. Three workers each execute 200 million xorshift iterations. Shared arms add one relaxed atomic increment to the same 4 KiB page every 4096 iterations and verify 146487 total increments. Timing includes creation, migration and joining and excludes digest recomputation and user result logging.",
+      "kernelSha256": "1536829492530caefa5d2e7c5c93968417db156b3eaae4988d49cd6216a7571c",
+      "initramfsSha256": "c42571055a826b6c8aad39953d0d939199b7576635db456827efcb1e9de79781",
+      "workloadChecks": [
+        "IDLE compute-primary",
+        "IDLE operator@192.168.231.63",
+        "IDLE compute-primary/node-alpha",
+        "IDLE compute-primary",
+        "IDLE operator@192.168.231.63",
+        "IDLE compute-primary/node-alpha"
+      ],
+      "bootIds": [
+        "fb304163-77eb-420b-b36f-4e289eb8180c",
+        "aa8590c7-570a-4a26-822d-e61f6f3e79c6",
+        "b04863cf-d55b-4526-8a73-6b7f33138503"
+      ],
+      "consoleMigrations": [
+        "THREAD worker=0 nodes=0,0,0 origin_tid=60 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=61 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=62 digest=6f52ae7886afed24",
+        "### BACKMIG [67] from [61/2]",
+        "### BACKMIG [66] from [61/1]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=65 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=66 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=67 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=69 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=70 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=71 digest=6f52ae7886afed24",
+        "### BACKMIG [74] from [63/1]",
+        "### BACKMIG [75] from [63/2]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=73 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=74 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=75 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=78 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=79 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=80 digest=6f52ae7886afed24",
+        "### BACKMIG [83] from [66/1]",
+        "### BACKMIG [84] from [65/2]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=82 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=83 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=84 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=86 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=87 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=88 digest=6f52ae7886afed24",
+        "### BACKMIG [91] from [68/1]",
+        "### BACKMIG [92] from [67/2]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=90 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=91 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=92 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=95 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=96 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=97 digest=6f52ae7886afed24",
+        "### BACKMIG [100] from [70/1]",
+        "### BACKMIG [101] from [70/2]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=99 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=100 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=101 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=103 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=104 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=105 digest=6f52ae7886afed24",
+        "### BACKMIG [108] from [72/1]",
+        "### BACKMIG [109] from [72/2]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=107 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=108 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=109 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=111 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=112 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=113 digest=6f52ae7886afed24",
+        "### BACKMIG [117] from [74/2]",
+        "### BACKMIG [116] from [74/1]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=115 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=116 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=117 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=119 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=120 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=121 digest=6f52ae7886afed24",
+        "### BACKMIG [124] from [76/1]",
+        "### BACKMIG [125] from [76/2]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=123 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=124 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=125 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=127 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=128 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=129 digest=6f52ae7886afed24",
+        "### BACKMIG [132] from [78/1]",
+        "### BACKMIG [133] from [78/2]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=131 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=132 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=133 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=135 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=136 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=137 digest=6f52ae7886afed24",
+        "### BACKMIG [141] from [80/2]",
+        "### BACKMIG [140] from [80/1]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=139 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=140 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=141 digest=6f52ae7886afed24",
+        "####### MIGRATED - [61/1] from [66/0]",
+        "####### MIGRATED - [63/1] from [74/0]",
+        "####### MIGRATED - [66/1] from [83/0]",
+        "####### MIGRATED - [68/1] from [91/0]",
+        "####### MIGRATED - [70/1] from [100/0]",
+        "####### MIGRATED - [72/1] from [108/0]",
+        "####### MIGRATED - [74/1] from [116/0]",
+        "####### MIGRATED - [76/1] from [124/0]",
+        "####### MIGRATED - [78/1] from [132/0]",
+        "####### MIGRATED - [80/1] from [140/0]",
+        "####### MIGRATED - [61/2] from [67/0]",
+        "####### MIGRATED - [63/2] from [75/0]",
+        "####### MIGRATED - [65/2] from [84/0]",
+        "####### MIGRATED - [67/2] from [92/0]",
+        "####### MIGRATED - [70/2] from [101/0]",
+        "####### MIGRATED - [72/2] from [109/0]",
+        "####### MIGRATED - [74/2] from [117/0]",
+        "####### MIGRATED - [76/2] from [125/0]",
+        "####### MIGRATED - [78/2] from [133/0]",
+        "####### MIGRATED - [80/2] from [141/0]"
+      ],
+      "cleanup": [
+        "CLEAN node-alpha /tmp/popcorn-arm64.ucHOrT",
+        "CLEAN node-beta /tmp/popcorn-arm64.EEFHEV",
+        "CLEAN node-gamma /tmp/popcorn-arm64.yKFAqG"
+      ],
+      "status": "complete",
+      "trials": [
+        {
+          "trial": 1,
+          "runs": [
+            {
+              "distributed": false,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 251500016,
+              "sharedCount": 0
+            },
+            {
+              "distributed": true,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 442274672,
+              "sharedCount": 0
+            },
+            {
+              "distributed": false,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 263209168,
+              "sharedCount": 146487
+            },
+            {
+              "distributed": true,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 2358455904,
+              "sharedCount": 146487
+            }
+          ]
+        },
+        {
+          "trial": 2,
+          "runs": [
+            {
+              "distributed": false,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 276616224,
+              "sharedCount": 0
+            },
+            {
+              "distributed": true,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 562660144,
+              "sharedCount": 0
+            },
+            {
+              "distributed": false,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 238563504,
+              "sharedCount": 146487
+            },
+            {
+              "distributed": true,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 1702945744,
+              "sharedCount": 146487
+            }
+          ]
+        },
+        {
+          "trial": 3,
+          "runs": [
+            {
+              "distributed": false,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 237886912,
+              "sharedCount": 0
+            },
+            {
+              "distributed": true,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 482456576,
+              "sharedCount": 0
+            },
+            {
+              "distributed": false,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 216626848,
+              "sharedCount": 146487
+            },
+            {
+              "distributed": true,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 1176544944,
+              "sharedCount": 146487
+            }
+          ]
+        },
+        {
+          "trial": 4,
+          "runs": [
+            {
+              "distributed": false,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 219266432,
+              "sharedCount": 0
+            },
+            {
+              "distributed": true,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 475672048,
+              "sharedCount": 0
+            },
+            {
+              "distributed": false,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 233990848,
+              "sharedCount": 146487
+            },
+            {
+              "distributed": true,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 1573339872,
+              "sharedCount": 146487
+            }
+          ]
+        },
+        {
+          "trial": 5,
+          "runs": [
+            {
+              "distributed": false,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 236101696,
+              "sharedCount": 0
+            },
+            {
+              "distributed": true,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 516822304,
+              "sharedCount": 0
+            },
+            {
+              "distributed": false,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 216930304,
+              "sharedCount": 146487
+            },
+            {
+              "distributed": true,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 1496437088,
+              "sharedCount": 146487
+            }
+          ]
+        }
+      ],
+      "medianElapsedNs": {
+        "localPrivate": 237886912,
+        "distributedPrivate": 482456576,
+        "localShared": 233990848,
+        "distributedShared": 1573339872
+      }
+    },
+    "transportComparison": {
+      "scope": "Two one-vCPU KVM guests over the 200 Gb/s Acer\u2013node-beta cable using ordinary IPv4 on RoCE-capable physical ports. These timings include Popcorn fault and migration machinery and QEMU guest networking. They are not NIC-only, RDMA, NCCL, or application measurements.",
+      "method": "Fresh guest pairs for six combinations of outer QEMU transport, guest TCP_NODELAY, and guest MTU. Five cycles reverse the treatment order on even cycles. Same kernel and initramfs across all six combinations. Each arm verifies a round trip with no explicit data pages, a resident local page load, and a transferred-page load, with both kernel consoles checked.",
+      "kernelSha256": "1536829492530caefa5d2e7c5c93968417db156b3eaae4988d49cd6216a7571c",
+      "initramfsSha256": "4c87bd38c3068ef336d7a85eef0651d067a4427cb8aadc9adeb3fbd26925236d",
+      "initialExploration": {
+        "initramfsSha256": "96e4a4861a6a00c51a9ba52a2d79c2bc745d0c96a99ea522a74c62f7d0af73f2",
+        "exclusion": "The node-alpha reboot at 03:18 UTC invalidated exploratory timing in the 03:17\u201303:22 UTC window. The subsequent comparison started fresh after the window.",
+        "runs": [
+          {
+            "trial": 1,
+            "qemuLink": "tcp",
+            "guestTcpNoDelay": false,
+            "completedAt": "2026-12-08T03:16:22Z",
+            "roundTripNs": 169960272,
+            "remoteFirstTouchTicks": 44473408,
+            "timerHz": 1000000000,
+            "excludedForRebootWindow": false
+          },
+          {
+            "trial": 1,
+            "qemuLink": "tcp",
+            "guestTcpNoDelay": true,
+            "completedAt": "2026-12-08T03:16:31Z",
+            "roundTripNs": 171390416,
+            "remoteFirstTouchTicks": 43534224,
+            "timerHz": 1000000000,
+            "excludedForRebootWindow": false
+          },
+          {
+            "trial": 1,
+            "qemuLink": "udp",
+            "guestTcpNoDelay": false,
+            "completedAt": "2026-12-08T03:16:50Z",
+            "roundTripNs": 6166864,
+            "remoteFirstTouchTicks": 1219072,
+            "timerHz": 1000000000,
+            "excludedForRebootWindow": false
+          },
+          {
+            "trial": 1,
+            "qemuLink": "udp",
+            "guestTcpNoDelay": true,
+            "completedAt": "2026-12-08T03:16:42Z",
+            "roundTripNs": 5060128,
+            "remoteFirstTouchTicks": 1479616,
+            "timerHz": 1000000000,
+            "excludedForRebootWindow": false
+          },
+          {
+            "trial": 2,
+            "qemuLink": "tcp",
+            "guestTcpNoDelay": false,
+            "completedAt": "2026-12-08T03:17:25Z",
+            "roundTripNs": 165557632,
+            "remoteFirstTouchTicks": 43022832,
+            "timerHz": 1000000000,
+            "excludedForRebootWindow": true
+          },
+          {
+            "trial": 2,
+            "qemuLink": "tcp",
+            "guestTcpNoDelay": true,
+            "completedAt": "2026-12-08T03:17:16Z",
+            "roundTripNs": 166598736,
+            "remoteFirstTouchTicks": 43180608,
+            "timerHz": 1000000000,
+            "excludedForRebootWindow": true
+          },
+          {
+            "trial": 2,
+            "qemuLink": "udp",
+            "guestTcpNoDelay": false,
+            "completedAt": "2026-12-08T03:16:59Z",
+            "roundTripNs": 6313280,
+            "remoteFirstTouchTicks": 980576,
+            "timerHz": 1000000000,
+            "excludedForRebootWindow": false
+          },
+          {
+            "trial": 2,
+            "qemuLink": "udp",
+            "guestTcpNoDelay": true,
+            "completedAt": "2026-12-08T03:17:08Z",
+            "roundTripNs": 5857776,
+            "remoteFirstTouchTicks": 1412144,
+            "timerHz": 1000000000,
+            "excludedForRebootWindow": true
+          },
+          {
+            "trial": 3,
+            "qemuLink": "tcp",
+            "guestTcpNoDelay": false,
+            "completedAt": "2026-12-08T03:17:34Z",
+            "roundTripNs": 167117552,
+            "remoteFirstTouchTicks": 44284192,
+            "timerHz": 1000000000,
+            "excludedForRebootWindow": true
+          },
+          {
+            "trial": 3,
+            "qemuLink": "tcp",
+            "guestTcpNoDelay": true,
+            "completedAt": "2026-12-08T03:17:43Z",
+            "roundTripNs": 169162464,
+            "remoteFirstTouchTicks": 41964688,
+            "timerHz": 1000000000,
+            "excludedForRebootWindow": true
+          },
+          {
+            "trial": 3,
+            "qemuLink": "udp",
+            "guestTcpNoDelay": false,
+            "completedAt": "2026-12-08T03:18:00Z",
+            "roundTripNs": 7479408,
+            "remoteFirstTouchTicks": 1726608,
+            "timerHz": 1000000000,
+            "excludedForRebootWindow": true
+          },
+          {
+            "trial": 3,
+            "qemuLink": "udp",
+            "guestTcpNoDelay": true,
+            "completedAt": "2026-12-08T03:17:52Z",
+            "roundTripNs": 4737760,
+            "remoteFirstTouchTicks": 451920,
+            "timerHz": 1000000000,
+            "excludedForRebootWindow": true
+          },
+          {
+            "trial": 4,
+            "qemuLink": "udp",
+            "guestTcpNoDelay": false,
+            "completedAt": "2026-12-08T03:18:09Z",
+            "roundTripNs": 2873280,
+            "remoteFirstTouchTicks": 282000,
+            "timerHz": 1000000000,
+            "excludedForRebootWindow": true
+          }
+        ]
+      },
+      "excludedAfterRestart": {
+        "reason": "A Fabric guest-suite batch appeared before the postflight check. This arm was repeated in the quiet window.",
+        "arm": "UDP, TCP_NODELAY disabled, guest MTU 8958",
+        "startedAt": "2026-12-08T03:24:50Z",
+        "stdout": [
+          "PASS mode=migration nodes=0,1,0 origin_tids=47,47 middle_peer_node=0 middle_peer_pid=47 pages=0 stack=82eb2359675402ce elapsed_ns=3838656 first_touch_ticks=0 timer_hz=1000000000",
+          "PASS mode=local nodes=0,0,0 origin_tids=48,48 middle_peer_node=-1 middle_peer_pid=-1 pages=1 stack=82eb2359675402ce elapsed_ns=400 first_touch_ticks=48 timer_hz=1000000000",
+          "PASS mode=migration nodes=0,1,0 origin_tids=49,49 middle_peer_node=0 middle_peer_pid=49 pages=1 stack=82eb2359675402ce elapsed_ns=5861280 first_touch_ticks=1727616 timer_hz=1000000000"
+        ]
+      },
+      "quietClaimThrough": "2026-12-08T03:36:01Z",
+      "summary": [
+        {
+          "qemuLink": "tcp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 1500,
+          "runs": 5,
+          "medianRoundTripNs": 170432864,
+          "medianLocalTouchNs": 48.0,
+          "medianRemoteTouchNs": 43149728.0
+        },
+        {
+          "qemuLink": "tcp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 1500,
+          "runs": 5,
+          "medianRoundTripNs": 169975920,
+          "medianLocalTouchNs": 48.0,
+          "medianRemoteTouchNs": 43435696.0
+        },
+        {
+          "qemuLink": "udp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 1500,
+          "runs": 5,
+          "medianRoundTripNs": 6701392,
+          "medianLocalTouchNs": 48.0,
+          "medianRemoteTouchNs": 614112.0
+        },
+        {
+          "qemuLink": "udp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 8958,
+          "runs": 5,
+          "medianRoundTripNs": 5928160,
+          "medianLocalTouchNs": 48.0,
+          "medianRemoteTouchNs": 1500288.0
+        },
+        {
+          "qemuLink": "udp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 1500,
+          "runs": 5,
+          "medianRoundTripNs": 6044848,
+          "medianLocalTouchNs": 48.0,
+          "medianRemoteTouchNs": 1413616.0
+        },
+        {
+          "qemuLink": "udp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 8958,
+          "runs": 5,
+          "medianRoundTripNs": 5546960,
+          "medianLocalTouchNs": 48.0,
+          "medianRemoteTouchNs": 1519952.0
+        }
+      ],
+      "runs": [
+        {
+          "trial": 1,
+          "startedAt": "2026-12-08T03:23:07Z",
+          "qemuLink": "tcp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 170432864,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 257750752,
+              "firstTouchTicks": 42740784,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "663fdc5e-799d-4aff-ba3e-e2029d3859f5",
+            "cb79cfd3-388d-4c94-bb48-2c1041ee777f"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=0 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=0 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.WlBou9",
+            "CLEAN node-gamma /tmp/popcorn-arm64.qzVzrN"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 1,
+          "startedAt": "2026-12-08T03:24:22Z",
+          "qemuLink": "tcp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 169941856,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 171391568,
+              "firstTouchTicks": 43435696,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "7a2f65af-0cad-440a-94b8-baffe2213068",
+            "e58c93c1-cbb1-4166-9a77-98f825136508"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=1 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "TRANSPORT node=1 ready nodelay=1 mtu=1500",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.ZJIfDW",
+            "CLEAN node-gamma /tmp/popcorn-arm64.3SvH6q"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 1,
+          "startedAt": "2026-12-08T03:24:32Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 5313936,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 6554560,
+              "firstTouchTicks": 1066112,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "9f280efa-9932-4637-b5b7-4c185bffd3fb",
+            "93e59385-5d3b-4dcd-8052-7af41afc83ba"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=1 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=1 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.V8Mdum",
+            "CLEAN node-gamma /tmp/popcorn-arm64.F74m6L"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 1,
+          "startedAt": "2026-12-08T03:24:40Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 8958,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 5546960,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 432,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 9484304,
+              "firstTouchTicks": 2111232,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "a91082aa-79ac-4490-94eb-1e8fae95db86",
+            "b8badc6b-bc17-4411-ba7b-8176143e80e9"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=1 mtu=8958",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=1 mtu=8958",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.mJHpmK",
+            "CLEAN node-gamma /tmp/popcorn-arm64.Q9natG"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 1,
+          "startedAt": "2026-12-08T03:25:18Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 8958,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 5525312,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 8695040,
+              "firstTouchTicks": 1394928,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "475a7803-bce7-45e6-95a1-e525ae2fe580",
+            "a4ea3142-449d-4b26-91da-c32a9d3fbaac"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=0 mtu=8958",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=0 mtu=8958",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.pxcOby",
+            "CLEAN node-gamma /tmp/popcorn-arm64.bzPpaH"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 1,
+          "startedAt": "2026-12-08T03:25:27Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 5862032,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 400,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 8616288,
+              "firstTouchTicks": 614112,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "96b65dc1-0aa4-42d2-8e94-542b20052b51",
+            "335d517e-dc30-4c33-96ae-5a177733219d"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=0 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=0 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.NaM56R",
+            "CLEAN node-gamma /tmp/popcorn-arm64.Q4WwMh"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 2,
+          "startedAt": "2026-12-08T03:25:35Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 4367856,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 368,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 7747296,
+              "firstTouchTicks": 577792,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "2e76707e-d703-44f3-bc9c-97b5607e1d40",
+            "b92c4616-04dc-4837-9f00-b9088df56b4d"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=0 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=0 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.nHKYaV",
+            "CLEAN node-gamma /tmp/popcorn-arm64.ByQl4x"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 2,
+          "startedAt": "2026-12-08T03:25:43Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 8958,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 5220432,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 368,
+              "firstTouchTicks": 64,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 11541904,
+              "firstTouchTicks": 2070048,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "5b7612ec-1242-48ce-bc38-2c7f581df6b7",
+            "b72c163b-697e-46f3-9593-1d86e0545052"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=0 mtu=8958",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=0 mtu=8958",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.pXgJKa",
+            "CLEAN node-gamma /tmp/popcorn-arm64.VynR7t"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 2,
+          "startedAt": "2026-12-08T03:25:52Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 8958,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 7137424,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 9146384,
+              "firstTouchTicks": 1519952,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "41481317-6061-4b69-90f6-93c0add8c199",
+            "ee91ab64-4c72-467d-8457-d2e289e8e185"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=1 mtu=8958",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=1 mtu=8958",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.Jw7Vdb",
+            "CLEAN node-gamma /tmp/popcorn-arm64.Clkpx9"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 2,
+          "startedAt": "2026-12-08T03:26:01Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 6044848,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 7942544,
+              "firstTouchTicks": 1254512,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "9bd2b177-1ea9-4579-988e-1f41e55aaa09",
+            "f7c7bd21-6bc5-48c2-ac08-046b1258b5e5"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=1 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=1 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.dQjfyu",
+            "CLEAN node-gamma /tmp/popcorn-arm64.TJ7nCz"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 2,
+          "startedAt": "2026-12-08T03:26:09Z",
+          "qemuLink": "tcp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 169978096,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 172844448,
+              "firstTouchTicks": 43961888,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "0a823b1b-9962-41bc-8409-82789a5e3fb7",
+            "56569a32-25e0-4953-8876-dd1c90131781"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=1 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=1 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.JgDJ83",
+            "CLEAN node-gamma /tmp/popcorn-arm64.LkcYGn"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 2,
+          "startedAt": "2026-12-08T03:26:18Z",
+          "qemuLink": "tcp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 170490064,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 368,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 258641792,
+              "firstTouchTicks": 43149728,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "1cd8c55f-3871-4f5b-b19e-eb9bf945e633",
+            "5f9bd2c0-d095-4d61-ad8c-09e61891b989"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=0 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=0 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.vnCy1H",
+            "CLEAN node-gamma /tmp/popcorn-arm64.0pShKF"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 3,
+          "startedAt": "2026-12-08T03:26:27Z",
+          "qemuLink": "tcp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 171594656,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 368,
+              "firstTouchTicks": 64,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 249853728,
+              "firstTouchTicks": 41927712,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "00460c9e-04be-416e-beac-31aa6212423a",
+            "d6d5c853-cdaf-4da6-8fd0-31600196dc88"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=0 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=0 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.3pTJ68",
+            "CLEAN node-gamma /tmp/popcorn-arm64.qvxngo"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 3,
+          "startedAt": "2026-12-08T03:26:36Z",
+          "qemuLink": "tcp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 167040656,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 368,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 168510288,
+              "firstTouchTicks": 42494480,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "bb80b7d5-cb77-4883-9155-e525795de6c9",
+            "8265dfbe-47fb-49e2-95e6-e2dec0e877ac"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=1 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=1 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.C9ARgo",
+            "CLEAN node-gamma /tmp/popcorn-arm64.FSVA1w"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 3,
+          "startedAt": "2026-12-08T03:26:45Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 5911328,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 368,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 8837168,
+              "firstTouchTicks": 1673552,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "3109e7af-e486-4fd7-ae44-08e10eb690db",
+            "33b89eba-68f0-4440-9a17-3534f843e5ce"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=1 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=1 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.SgLpUu",
+            "CLEAN node-gamma /tmp/popcorn-arm64.Kg5ucX"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 3,
+          "startedAt": "2026-12-08T03:26:56Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 8958,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 4408528,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 4970896,
+              "firstTouchTicks": 554944,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "530fb814-c5fa-4b91-83d2-063e52e5ee55",
+            "db04cde3-4ad5-4fd8-92bb-ca2ca1d8263c"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=1 mtu=8958",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=1 mtu=8958",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.8r2SIz",
+            "CLEAN node-gamma /tmp/popcorn-arm64.kjY52m"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 3,
+          "startedAt": "2026-12-08T03:27:05Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 8958,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 5928160,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 352,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 8143696,
+              "firstTouchTicks": 1500288,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "4b5453be-6984-4d0f-a8c9-3aa9f00b2cd7",
+            "62f6e74d-5588-42de-8e62-acc56eddf6a2"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=0 mtu=8958",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=0 mtu=8958",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.i7Y8Ov",
+            "CLEAN node-gamma /tmp/popcorn-arm64.JIQLtT"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 3,
+          "startedAt": "2026-12-08T03:27:14Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 6701392,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 8229376,
+              "firstTouchTicks": 1885120,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "6bcc1b78-709b-4096-bf87-7ed85ad90a20",
+            "a4319c26-ad74-4382-9015-f4b75c9420d0"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=0 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=0 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.IZajJT",
+            "CLEAN node-gamma /tmp/popcorn-arm64.zGX4Fb"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 4,
+          "startedAt": "2026-12-08T03:27:23Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 6708368,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 10012176,
+              "firstTouchTicks": 1721520,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "a6776577-b6ad-466f-b379-9e4aec0bf729",
+            "6e678213-2926-4690-8a86-8a436da3ab06"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=0 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=0 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.lvOSk9",
+            "CLEAN node-gamma /tmp/popcorn-arm64.w0fztJ"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 4,
+          "startedAt": "2026-12-08T03:27:32Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 8958,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 7481440,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 11367568,
+              "firstTouchTicks": 2079600,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "517b7206-047a-4e56-91ca-56f93cbf5fce",
+            "8c5d8134-4349-4d8d-a134-7f4b68e9d8da"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=0 mtu=8958",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=0 mtu=8958",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.4Mmk5s",
+            "CLEAN node-gamma /tmp/popcorn-arm64.5sngbP"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 4,
+          "startedAt": "2026-12-08T03:27:40Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 8958,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 9633056,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 8628400,
+              "firstTouchTicks": 2244608,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "ab22c1a4-6b46-4d1b-b7df-1ff6e9611990",
+            "d3e75898-e8e7-4e49-9596-88b81b1a7cf8"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=1 mtu=8958",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=1 mtu=8958",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.EMaCuD",
+            "CLEAN node-gamma /tmp/popcorn-arm64.vEMVDY"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 4,
+          "startedAt": "2026-12-08T03:27:50Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 6984192,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 8506704,
+              "firstTouchTicks": 2046720,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "143c1e41-0e50-4459-953d-95abb56cc098",
+            "aa5fc17d-a429-4c50-9743-bf12b48014e3"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=1 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=1 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.QRcPqy",
+            "CLEAN node-gamma /tmp/popcorn-arm64.QyXMnw"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 4,
+          "startedAt": "2026-12-08T03:27:59Z",
+          "qemuLink": "tcp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 170176992,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 368,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 169910208,
+              "firstTouchTicks": 41957456,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "66c2c344-e3dd-4b3e-8f66-776a9f466b55",
+            "f73301ff-484a-4ae1-947d-9ed1db391b63"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=1 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "TRANSPORT node=1 ready nodelay=1 mtu=1500",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.7UaGY9",
+            "CLEAN node-gamma /tmp/popcorn-arm64.4nKiy3"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 4,
+          "startedAt": "2026-12-08T03:28:07Z",
+          "qemuLink": "tcp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 169068368,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 480,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 257169520,
+              "firstTouchTicks": 43646384,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "1ac64bff-6f71-41da-a77d-e58b7322feaa",
+            "0d205310-c670-48c6-b2e7-67cf13834244"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=0 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "TRANSPORT node=1 ready nodelay=0 mtu=1500",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.SwLShO",
+            "CLEAN node-gamma /tmp/popcorn-arm64.5nxfr4"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 5,
+          "startedAt": "2026-12-08T03:28:16Z",
+          "qemuLink": "tcp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 169770112,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 416,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 259371008,
+              "firstTouchTicks": 44415456,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "f580f280-98ee-4cbb-902d-e367336d9083",
+            "d2eb5c5a-8ec8-4d8b-9fd8-e76ef63de520"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=0 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "TRANSPORT node=1 ready nodelay=0 mtu=1500",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.oBp83q",
+            "CLEAN node-gamma /tmp/popcorn-arm64.rAWvmv"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 5,
+          "startedAt": "2026-12-08T03:28:25Z",
+          "qemuLink": "tcp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 169975920,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 368,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 172408768,
+              "firstTouchTicks": 44979328,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "2cf393e7-2584-4453-8aad-0d152bb661fd",
+            "35a19eaa-2953-4eea-9ed8-b9af73a008f0"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=1 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=1 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.7J4F7J",
+            "CLEAN node-gamma /tmp/popcorn-arm64.19mIP4"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 5,
+          "startedAt": "2026-12-08T03:28:33Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 7596112,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 384,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 7172128,
+              "firstTouchTicks": 1413616,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "0859756d-cb56-4b02-afb2-7f09b2e11a55",
+            "9cc8308d-3e29-43a5-9b4f-eaf2a91bcab1"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=1 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=1 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.iuDHCi",
+            "CLEAN node-gamma /tmp/popcorn-arm64.ZFVS05"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 5,
+          "startedAt": "2026-12-08T03:28:43Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": true,
+          "guestMtu": 8958,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 3822608,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 352,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 5762672,
+              "firstTouchTicks": 839424,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "f7aaacb1-ab75-4d6e-80f4-cae25b4309ab",
+            "f990a18d-e47b-43f0-8ef7-3df1fae96882"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=1 mtu=8958",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=1 mtu=8958",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.P8IcHJ",
+            "CLEAN node-gamma /tmp/popcorn-arm64.jDOYZ2"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 5,
+          "startedAt": "2026-12-08T03:28:52Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 8958,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 6423776,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 416,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 5189904,
+              "firstTouchTicks": 655872,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "e1920859-264f-43c0-a612-1bef757cc878",
+            "76d2af71-0264-4a29-99c6-950c801a1b43"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=0 mtu=8958",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=0 mtu=8958",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.JG3NgM",
+            "CLEAN node-gamma /tmp/popcorn-arm64.iS4RZb"
+          ],
+          "completed": true
+        },
+        {
+          "trial": 5,
+          "startedAt": "2026-12-08T03:29:02Z",
+          "qemuLink": "udp",
+          "guestTcpNoDelay": false,
+          "guestMtu": 1500,
+          "runs": [
+            {
+              "mode": "migration",
+              "originTid": 47,
+              "pages": 0,
+              "elapsedNs": 6807088,
+              "firstTouchTicks": 0,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "local",
+              "originTid": 48,
+              "pages": 1,
+              "elapsedNs": 368,
+              "firstTouchTicks": 48,
+              "timerHz": 1000000000
+            },
+            {
+              "mode": "migration",
+              "originTid": 49,
+              "pages": 1,
+              "elapsedNs": 16246976,
+              "firstTouchTicks": 590800,
+              "timerHz": 1000000000
+            }
+          ],
+          "workloadChecks": [
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha",
+            "IDLE compute-primary",
+            "IDLE operator@192.168.231.63",
+            "IDLE compute-primary/node-alpha"
+          ],
+          "bootIds": [
+            "faa5b8d9-e8e1-4e4e-92f4-8211c765584d",
+            "bdd3e7db-5c1a-4a25-b00e-37869d3a4a86"
+          ],
+          "console": [
+            "TRANSPORT node=0 ready nodelay=0 mtu=1500",
+            "### BACKMIG [47] from [47/1]",
+            "### BACKMIG [49] from [49/1]",
+            "TRANSPORT node=1 ready nodelay=0 mtu=1500",
+            "####### MIGRATED - [47/1] from [47/0]",
+            "####### MIGRATED - [49/1] from [49/0]"
+          ],
+          "cleanup": [
+            "CLEAN node-beta /tmp/popcorn-arm64.ytlZK1",
+            "CLEAN node-gamma /tmp/popcorn-arm64.ZcVy3J"
+          ],
+          "completed": true
+        }
+      ]
+    },
+    "threadedComputeUdp": {
+      "scope": "Three 3-vCPU guests on the Acer and both GX10s using ordinary IPv4 UDP as the outer QEMU link over the direct RoCE-capable cables. Popcorn still uses guest TCP. One-kernel arms run all three workers on the Acer. Cross-kernel arms use one worker per kernel. This measures the verified compute loop rather than application speedup or native RDMA.",
+      "method": "Five trials in order with the same four arms, 200 million xorshift iterations per worker and one shared atomic increment every 4096 iterations where enabled. Elapsed time includes thread creation, both migrations for remote workers, and joins. Result verification is outside the timer.",
+      "kernelSha256": "1536829492530caefa5d2e7c5c93968417db156b3eaae4988d49cd6216a7571c",
+      "initramfsSha256": "4c87bd38c3068ef336d7a85eef0651d067a4427cb8aadc9adeb3fbd26925236d",
+      "workloadChecks": [
+        "IDLE compute-primary",
+        "IDLE operator@192.168.231.63",
+        "IDLE compute-primary/node-alpha",
+        "IDLE compute-primary",
+        "IDLE operator@192.168.231.63",
+        "IDLE compute-primary/node-alpha"
+      ],
+      "bootIds": [
+        "20074929-2439-4869-b39a-e4e6b8ba44b8",
+        "734caf99-6c3e-45f7-b225-36daaec5788e",
+        "1b2f9f39-c3ce-4841-b731-ce1a4ee51616"
+      ],
+      "consoleMigrations": [
+        "THREAD worker=0 nodes=0,0,0 origin_tid=61 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=62 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=63 digest=6f52ae7886afed24",
+        "### BACKMIG [67] from [61/2]",
+        "### BACKMIG [66] from [61/1]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=65 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=66 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=67 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=69 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=70 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=71 digest=6f52ae7886afed24",
+        "### BACKMIG [75] from [63/2]",
+        "### BACKMIG [74] from [63/1]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=73 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=74 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=75 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=78 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=79 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=80 digest=6f52ae7886afed24",
+        "### BACKMIG [83] from [66/1]",
+        "### BACKMIG [84] from [66/2]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=82 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=83 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=84 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=86 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=87 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=88 digest=6f52ae7886afed24",
+        "### BACKMIG [91] from [68/1]",
+        "### BACKMIG [92] from [68/2]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=90 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=91 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=92 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=95 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=96 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=97 digest=6f52ae7886afed24",
+        "### BACKMIG [101] from [70/2]",
+        "### BACKMIG [100] from [70/1]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=99 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=100 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=101 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=103 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=104 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=105 digest=6f52ae7886afed24",
+        "### BACKMIG [109] from [72/2]",
+        "### BACKMIG [108] from [72/1]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=107 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=108 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=109 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=111 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=112 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=113 digest=6f52ae7886afed24",
+        "### BACKMIG [116] from [74/1]",
+        "### BACKMIG [117] from [74/2]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=115 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=116 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=117 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=119 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=120 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=121 digest=6f52ae7886afed24",
+        "### BACKMIG [125] from [76/2]",
+        "### BACKMIG [124] from [76/1]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=123 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=124 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=125 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=127 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=128 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=129 digest=6f52ae7886afed24",
+        "### BACKMIG [133] from [78/2]",
+        "### BACKMIG [132] from [78/1]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=131 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=132 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=133 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=135 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=136 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=137 digest=6f52ae7886afed24",
+        "### BACKMIG [140] from [80/1]",
+        "### BACKMIG [141] from [80/2]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=139 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=140 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=141 digest=6f52ae7886afed24",
+        "####### MIGRATED - [61/1] from [66/0]",
+        "####### MIGRATED - [63/1] from [74/0]",
+        "####### MIGRATED - [66/1] from [83/0]",
+        "####### MIGRATED - [68/1] from [91/0]",
+        "####### MIGRATED - [70/1] from [100/0]",
+        "####### MIGRATED - [72/1] from [108/0]",
+        "####### MIGRATED - [74/1] from [116/0]",
+        "####### MIGRATED - [76/1] from [124/0]",
+        "####### MIGRATED - [78/1] from [132/0]",
+        "####### MIGRATED - [80/1] from [140/0]",
+        "####### MIGRATED - [61/2] from [67/0]",
+        "####### MIGRATED - [63/2] from [75/0]",
+        "####### MIGRATED - [66/2] from [84/0]",
+        "####### MIGRATED - [68/2] from [92/0]",
+        "####### MIGRATED - [70/2] from [101/0]",
+        "####### MIGRATED - [72/2] from [109/0]",
+        "####### MIGRATED - [74/2] from [117/0]",
+        "####### MIGRATED - [76/2] from [125/0]",
+        "####### MIGRATED - [78/2] from [133/0]",
+        "####### MIGRATED - [80/2] from [141/0]"
+      ],
+      "cleanup": [
+        "CLEAN node-alpha /tmp/popcorn-arm64.rUp6dV",
+        "CLEAN node-beta /tmp/popcorn-arm64.Rwl0Xi",
+        "CLEAN node-gamma /tmp/popcorn-arm64.xs3KwO"
+      ],
+      "status": "complete",
+      "trials": [
+        {
+          "trial": 1,
+          "runs": [
+            {
+              "distributed": false,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 226256848,
+              "sharedCount": 0
+            },
+            {
+              "distributed": true,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 227439968,
+              "sharedCount": 0
+            },
+            {
+              "distributed": false,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 226747120,
+              "sharedCount": 146487
+            },
+            {
+              "distributed": true,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 2119698848,
+              "sharedCount": 146487
+            }
+          ]
+        },
+        {
+          "trial": 2,
+          "runs": [
+            {
+              "distributed": false,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 230445248,
+              "sharedCount": 0
+            },
+            {
+              "distributed": true,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 272226416,
+              "sharedCount": 0
+            },
+            {
+              "distributed": false,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 247347008,
+              "sharedCount": 146487
+            },
+            {
+              "distributed": true,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 1480376400,
+              "sharedCount": 146487
+            }
+          ]
+        },
+        {
+          "trial": 3,
+          "runs": [
+            {
+              "distributed": false,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 220642976,
+              "sharedCount": 0
+            },
+            {
+              "distributed": true,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 266716160,
+              "sharedCount": 0
+            },
+            {
+              "distributed": false,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 220275200,
+              "sharedCount": 146487
+            },
+            {
+              "distributed": true,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 2118817584,
+              "sharedCount": 146487
+            }
+          ]
+        },
+        {
+          "trial": 4,
+          "runs": [
+            {
+              "distributed": false,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 217053568,
+              "sharedCount": 0
+            },
+            {
+              "distributed": true,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 268948784,
+              "sharedCount": 0
+            },
+            {
+              "distributed": false,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 218061568,
+              "sharedCount": 146487
+            },
+            {
+              "distributed": true,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 1494342176,
+              "sharedCount": 146487
+            }
+          ]
+        },
+        {
+          "trial": 5,
+          "runs": [
+            {
+              "distributed": false,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 218121952,
+              "sharedCount": 0
+            },
+            {
+              "distributed": true,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 274463392,
+              "sharedCount": 0
+            },
+            {
+              "distributed": false,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 216953088,
+              "sharedCount": 146487
+            },
+            {
+              "distributed": true,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 1661010064,
+              "sharedCount": 146487
+            }
+          ]
+        }
+      ],
+      "medianElapsedNs": {
+        "localPrivate": 220642976,
+        "distributedPrivate": 268948784,
+        "localShared": 220275200,
+        "distributedShared": 1661010064
+      }
+    },
+    "threadedComputeUdpJumbo": {
+      "scope": "Three 3-vCPU guests on the Acer and both GX10s using ordinary IPv4 UDP with jumbo frames as the outer QEMU link over the direct RoCE-capable cables. Popcorn uses guest TCP_NODELAY and a guest MTU of 8958 bytes. One-kernel arms run all three workers on the Acer. Cross-kernel arms use one worker per kernel. This measures the verified compute loop rather than application speedup or native RDMA.",
+      "method": "Five trials in order with the same four arms, 200 million xorshift iterations per worker and one shared atomic increment every 4096 iterations where enabled. Elapsed time includes thread creation, both migrations for remote workers, and joins. Result verification is outside the timer.",
+      "kernelSha256": "1536829492530caefa5d2e7c5c93968417db156b3eaae4988d49cd6216a7571c",
+      "initramfsSha256": "4c87bd38c3068ef336d7a85eef0651d067a4427cb8aadc9adeb3fbd26925236d",
+      "workloadChecks": [
+        "IDLE compute-primary",
+        "IDLE operator@192.168.231.63",
+        "IDLE compute-primary/node-alpha",
+        "IDLE compute-primary",
+        "IDLE operator@192.168.231.63",
+        "IDLE compute-primary/node-alpha"
+      ],
+      "bootIds": [
+        "c6ff5b20-29db-408b-8541-8a8bcdea08e2",
+        "52cb6fdf-805c-495c-a180-9ff29cef4c4a",
+        "dd733486-20fe-4cc6-8522-3d7f3cacd857"
+      ],
+      "consoleMigrations": [
+        "THREAD worker=0 nodes=0,0,0 origin_tid=60 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=61 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=62 digest=6f52ae7886afed24",
+        "### BACKMIG [67] from [61/2]",
+        "### BACKMIG [66] from [61/1]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=65 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=66 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=67 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=69 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=70 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=71 digest=6f52ae7886afed24",
+        "### BACKMIG [75] from [63/2]",
+        "### BACKMIG [74] from [63/1]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=73 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=74 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=75 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=78 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=79 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=80 digest=6f52ae7886afed24",
+        "### BACKMIG [84] from [65/2]",
+        "### BACKMIG [83] from [65/1]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=82 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=83 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=84 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=86 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=87 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=88 digest=6f52ae7886afed24",
+        "### BACKMIG [91] from [67/1]",
+        "### BACKMIG [92] from [67/2]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=90 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=91 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=92 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=94 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=95 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=96 digest=6f52ae7886afed24",
+        "### BACKMIG [99] from [69/1]",
+        "### BACKMIG [100] from [69/2]",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=98 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,1,0 origin_tid=99 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,2,0 origin_tid=100 digest=6f52ae7886afed24",
+        "THREAD worker=0 nodes=0,0,0 origin_tid=102 digest=c616533df992de1e",
+        "THREAD worker=1 nodes=0,0,0 origin_tid=103 digest=a944fd457f3d333a",
+        "THREAD worker=2 nodes=0,0,0 origin_tid=104 digest=6f52ae7886afed24",
+        "####### MIGRATED - [61/1] from [66/0]",
+        "####### MIGRATED - [63/1] from [74/0]",
+        "####### MIGRATED - [65/1] from [83/0]",
+        "####### MIGRATED - [67/1] from [91/0]",
+        "####### MIGRATED - [69/1] from [99/0]",
+        "####### MIGRATED - [71/1] from [107/0]",
+        "####### MIGRATED - [61/2] from [67/0]",
+        "####### MIGRATED - [63/2] from [75/0]",
+        "####### MIGRATED - [65/2] from [84/0]",
+        "####### MIGRATED - [67/2] from [92/0]",
+        "####### MIGRATED - [69/2] from [100/0]",
+        "####### MIGRATED - [71/2] from [108/0]"
+      ],
+      "cleanup": [
+        "CLEAN node-alpha /tmp/popcorn-arm64.KLD6Vc",
+        "CLEAN node-beta /tmp/popcorn-arm64.OYCDHW",
+        "CLEAN node-gamma /tmp/popcorn-arm64.DefNiu"
+      ],
+      "status": "incomplete",
+      "trials": [
+        {
+          "trial": 1,
+          "runs": [
+            {
+              "distributed": false,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 219438880,
+              "sharedCount": 0
+            },
+            {
+              "distributed": true,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 232848592,
+              "sharedCount": 0
+            },
+            {
+              "distributed": false,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 223726080,
+              "sharedCount": 146487
+            },
+            {
+              "distributed": true,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 2422615056,
+              "sharedCount": 146487
+            }
+          ]
+        },
+        {
+          "trial": 2,
+          "runs": [
+            {
+              "distributed": false,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 217619392,
+              "sharedCount": 0
+            },
+            {
+              "distributed": true,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 233034656,
+              "sharedCount": 0
+            },
+            {
+              "distributed": false,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 218036480,
+              "sharedCount": 146487
+            },
+            {
+              "distributed": true,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 2701400784,
+              "sharedCount": 146487
+            }
+          ]
+        },
+        {
+          "trial": 3,
+          "runs": [
+            {
+              "distributed": false,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 230004288,
+              "sharedCount": 0
+            },
+            {
+              "distributed": true,
+              "shared": false,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 224595168,
+              "sharedCount": 0
+            },
+            {
+              "distributed": false,
+              "shared": true,
+              "iterationsPerWorker": 200000000,
+              "elapsedNs": 257564608,
+              "sharedCount": 146487
+            }
+          ]
+        }
+      ],
+      "errors": [
+        "Internal error: Oops: 96000006 [#1] SMP",
+        "Guest proof incomplete"
+      ],
+      "failure": {
+        "trial": 3,
+        "arm": "distributed shared page",
+        "host": "node-gamma",
+        "kernelConsole": "Unable to handle kernel NULL pointer dereference at virtual address 0000000000000000",
+        "guestProgramCounter": "0xffff0000100f0868",
+        "symbolization": "arch_atomic64_or inlined through set_bit in __handle_remotefault_at_origin (kernel/popcorn/page_server.c:1391 by addr2line), called by process_remote_page_request.",
+        "limit": "The workload failed with this configuration. The crash alone does not establish whether jumbo frames or the TCP socket setting caused the kernel fault."
+      }
+    }
+  },
+  "rdmaAvailability": {
+    "scope": "Inspection of the physical hosts and installed QEMU, independent of the Popcorn timing trials.",
+    "ports": {
+      "node-gamma": [
+        {
+          "netdev": "enp1s0f1np1",
+          "rdma": "rocep1s0f1",
+          "ipv4": "10.203.12.2"
+        },
+        {
+          "netdev": "enp1s0f0np0",
+          "rdma": "rocep1s0f0",
+          "ipv4": "10.203.13.2"
+        }
+      ],
+      "node-beta": [
+        {
+          "netdev": "enp1s0f0np0",
+          "rdma": "rocep1s0f0",
+          "ipv4": "10.203.12.1"
+        }
+      ],
+      "node-alpha": [
+        {
+          "netdev": "enp1s0f0np0",
+          "rdma": "rocep1s0f0",
+          "ipv4": "10.203.13.1"
+        }
+      ]
+    },
+    "evidence": [
+      "rdma link show reported ACTIVE and LINK_UP for all tested ports. The 10.203.12 endpoints reported 200000 Mb/s and the direct-link interfaces used 9000-byte MTUs.",
+      "The host verbs userspace can enumerate the active HCAs. All sriov_numvfs values inspected were zero and /dev/vfio had no device groups.",
+      "qemu-system-aarch64 -device help listed vmxnet3 and vfio-pci on all three hosts, but no pvrdma device. The documented QEMU PVRDMA path also needs an rdmacm-mux and host GID management. Both ib_cm and rdma_cm are in use on the tested pair.",
+      "No native RDMA device was exposed to a Popcorn guest. NCCL collectives were not involved in migration."
+    ]
+  },
+  "selectedTransport": {
+    "qemuLink": "udp",
+    "guestMtu": 1500,
+    "guestTcpNoDelay": false,
+    "reason": "Lowest median remote first-touch time among tested settings and all five private and shared compute trials completed. Jumbo UDP with guest TCP_NODELAY had a lower bare round-trip median but hit a kernel fault in shared compute."
+  },
+  "latestBuildInitramfsSha256": "4c87bd38c3068ef336d7a85eef0651d067a4427cb8aadc9adeb3fbd26925236d"
+}
