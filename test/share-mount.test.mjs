@@ -3,6 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { existsSync } from "node:fs";
+import { createServer as createHttpsServer } from "node:https";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { memberFetch } from "@fabric/client/file-grants";
+import { openFilesystem } from "@fabric/client/filesystem-client";
+import { filesystemBytesType } from "@fabric/contract";
+import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { EnrolledProviderPool } from "@fabric/client/provider-pool";
@@ -36,6 +40,78 @@ async function posted(fetch, url, token, key) {
   });
   return { status: response.status, body: await response.json() };
 }
+
+test("an enrolled mount reuses one verified socket and never replays an interrupted byte read", { timeout: 5000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "fabric-mount-connection-"));
+  try {
+    const exporter = await providerIdentity(join(dir, "exporter"));
+    const runner = await providerIdentity(join(dir, "runner"));
+    let handshakes = 0;
+    const operations = [];
+    const reading = Promise.withResolvers();
+    const disconnected = Promise.withResolvers();
+    await using server = createHttpsServer({
+      cert: exporter.cert, key: exporter.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3",
+    }, async (request, response) => {
+      assert.equal(tlsPeerId(request.socket), runner.id);
+      const { op, args } = await new Response(request).json();
+      operations.push(op);
+      if (op === "read") {
+        response.writeHead(200, { "content-type": filesystemBytesType, "content-length": "4" });
+        if (args[1] === 8) response.write(Buffer.of(1, 2), () => response.destroy());
+        else if (args[1] === 12) {
+          response.once("close", disconnected.resolve);
+          response.flushHeaders();
+          reading.resolve();
+        }
+        else response.end(Buffer.of(1, 2, 3, 4));
+      } else {
+        response.setHeader("content-type", "application/json");
+        const result = op === "open" ? { handle: "file", writable: false, binary: true }
+          : op === "getattr" ? { type: "dir" } : null;
+        response.end(JSON.stringify({ result }));
+      }
+    });
+    server.on("secureConnection", () => { handshakes++; });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const url = `https://127.0.0.1:${server.address().port}`;
+    const fetch = memberFetch({ id: exporter.id, url }, runner);
+    try {
+      const fs = openFilesystem(url, { token: "mount-token", fetch });
+      const file = await fs.open("/file", { read: true, write: false, truncate: false, append: false });
+      const reads = await Promise.all([file.read(0, 4), file.read(4, 4)]);
+      assert.deepEqual(reads, [Uint8Array.of(1, 2, 3, 4), Uint8Array.of(1, 2, 3, 4)]);
+      assert.equal(handshakes, 1);
+      await assert.rejects(file.read(8, 4), { code: "ENOTCONN" });
+      assert.deepEqual(operations, ["open", "read", "read", "read"]);
+      assert.equal(handshakes, 1);
+      assert.deepEqual(await fs.getattr("/"), { type: "dir" });
+      const controller = new AbortController();
+      const pending = assert.rejects(fetch(url, {
+        method: "POST", signal: controller.signal, body: JSON.stringify({ op: "read", args: ["file", 12, 4] }),
+      }), { name: "AbortError" });
+      await reading.promise;
+      controller.abort();
+      await pending;
+      await disconnected.promise;
+      await fs.close();
+      assert.equal(handshakes, 3);
+      assert.deepEqual(operations, ["open", "read", "read", "read", "getattr", "read", "closeFile"]);
+    } finally {
+      fetch.close();
+    }
+    const wrong = memberFetch({ id: runner.id, url }, runner);
+    try {
+      await assert.rejects(wrong(url), /TLS identity.*does not match/);
+      assert.equal(operations.length, 7);
+    } finally {
+      wrong.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("a fleet job on another provider mounts with a grant bound to that provider, and placement skips providers without a grant", async t => {
   const dir = await mkdtemp(join(tmpdir(), "fabric-mount-"));

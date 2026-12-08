@@ -2,8 +2,9 @@ import { parseExportName, parseMountGrant, parseProviderId } from "@fabric/contr
 import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
-import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
+import { openPinnedConnection, pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
+import { untilAbort } from "./abort.ts";
 
 const filesystemBody = 256 * 1024;
 
@@ -61,27 +62,55 @@ export async function requestFileGrant(target: ProviderAddress, key: IdentityKey
   return grant.value;
 }
 
-/** Fetch that presents this provider's TLS key to the exporting provider. */
-export function memberFetch(target: ProviderAddress, key: IdentityKey): typeof fetch {
-  return async (input, init) => {
+/** Fetch over a mount-owned HTTP connection that presents this provider's TLS key. */
+export function memberFetch(target: ProviderAddress, key: IdentityKey) {
+  const lifetime = new AbortController();
+  let connection: Awaited<ReturnType<typeof openPinnedConnection>> | undefined;
+  let tail: Promise<unknown> = Promise.resolve();
+  const disconnect = () => {
+    connection?.close();
+    connection = undefined;
+  };
+  const fetch: typeof globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     if (url.origin !== target.url) throw new Error("Unexpected mount grant origin");
     const body = init?.body;
     if (body !== undefined && typeof body !== "string" && !(body instanceof Uint8Array)) {
       throw new TypeError("A mount grant fetch sends JSON or a byte array");
     }
-    const response = await pinnedRequest(target, `${url.pathname}${url.search}`, {
-      method: init?.method, headers: headerRecord(init?.headers), ...(body !== undefined && { body }),
-      signal: init?.signal ?? undefined, idleMs: 45_000,
-    }, key);
-    const bytes = await readMembershipBody(response, filesystemBody);
-    const headers = new Headers();
-    for (const name of ["content-type", "content-length"]) {
-      const value = response.headers[name];
-      if (typeof value === "string") headers.set(name, value);
-    }
-    return new Response(bytes, { status: response.statusCode ?? 500, headers });
+    const signal = AbortSignal.any([lifetime.signal, init?.signal ?? AbortSignal.timeout(4_000)]);
+    return untilAbort(() => {
+      // Release the next operation after this response is drained. A failed request is never sent again.
+      const next = tail.then(async () => {
+        signal.throwIfAborted();
+        try {
+          if (!connection || connection.closed) connection = await openPinnedConnection(target, signal, key);
+          const response = await connection.request(`${url.pathname}${url.search}`, {
+            method: init?.method, headers: headerRecord(init?.headers), ...(body !== undefined && { body }), signal,
+          });
+          const bytes = await readMembershipBody(response, filesystemBody);
+          if (response.headers.connection === "close") disconnect();
+          const headers = new Headers();
+          for (const name of ["content-type", "content-length"]) {
+            const value = response.headers[name];
+            if (typeof value === "string") headers.set(name, value);
+          }
+          return new Response(bytes, { status: response.statusCode ?? 500, headers });
+        } catch (error) {
+          disconnect();
+          throw error;
+        }
+      });
+      tail = next.catch(() => {});
+      return next;
+    }, signal);
   };
+  return Object.assign(fetch, {
+    close() {
+      lifetime.abort();
+      disconnect();
+    },
+  });
 }
 
 export type { MountGrant };

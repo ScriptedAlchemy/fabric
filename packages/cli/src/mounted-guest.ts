@@ -50,11 +50,15 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
       const endpoint = new URL(grant.value.url);
       const links = locations.find(location => location.id === grant.value.exporter && location.url === endpoint.origin)?.links;
       const target = { id: grant.value.exporter, url: endpoint.origin, ...(links && { links }) };
+      const fetch = memberFetch(target, key);
       const filesystem = openSharedFilesystem(grant.value, {
         export: grant.value.export, mode: grant.value.mode, job: grant.value.job, exporter: grant.value.exporter,
-        url: grant.value.url, fetch: memberFetch(target, key), signal,
+        url: grant.value.url, fetch, signal,
       });
-      opened.push(filesystem);
+      opened.push({ async close() {
+        try { await filesystem.close?.(); }
+        finally { fetch.close(); }
+      } });
       await untilAbort(() => vm.mount(mount.at, filesystem, { readOnly: mount.mode === "ro" }), signal);
     }
     const probe = await untilAbort(() => vm.exec(...guestProbe, { signal }), signal);

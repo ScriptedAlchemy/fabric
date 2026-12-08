@@ -92,6 +92,32 @@ export async function pinnedRequest(target: ProviderAddress, path: string, { idl
   }
 }
 
+/** An HTTP keep-alive connection that can only use its original, verified TLS socket. */
+export async function openPinnedConnection(target: ProviderAddress, signal: AbortSignal, key: IdentityKey) {
+  const { socket, host, port } = await connectProvider(target, signal, key);
+  const agent = new Agent({ keepAlive: true, maxSockets: 1, timeout: 45_000 });
+  let attached = false;
+  agent.createConnection = (_options, callback) => {
+    if (attached || socket.destroyed) {
+      callback?.(new Error("The pinned HTTP connection closed"), socket);
+      return;
+    }
+    attached = true;
+    return socket;
+  };
+  return {
+    get closed() { return socket.destroyed || socket.readableEnded || socket.writableEnded; },
+    request(path: string, options: Omit<RequestInput, "idleMs">) {
+      options.signal?.throwIfAborted();
+      return httpRequest({ ...options, host, port, path, agent });
+    },
+    close() {
+      agent.destroy();
+      socket.destroy();
+    },
+  };
+}
+
 export function httpRequest({ body, ...options }: RequestOptions & { body?: string | Uint8Array }): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
     const outgoing = request(options, resolve);
