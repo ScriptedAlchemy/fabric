@@ -1,0 +1,855 @@
+{
+  "scope": "One synthetic sequential 256 MiB file, one vCPU and 256 MiB in a Linux ARM64 Wasm guest on node-beta. The local directory is on that host. The export is on the Acer GN100 over the 10.203.12 cable, using pinned TLS or one authenticated RoCEv2 channel. The workload is cache-warm host I/O, not durable-storage throughput, an application-wide speedup, or peak cable throughput. The separate Mac profile is a local-directory and HTTP loopback control.",
+  "sourceCommit": "ca3dd0e27a8333216450250ff6c8708fa2589be8",
+  "kernels": {
+    "oldEffectiveSmpSha256": "d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08",
+    "newEffectiveSmpSha256": "62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea",
+    "newDefaultBundleSha256": "3f36762488c71697f3ab0c38dddf9bb51ed71596e37c5ac757455bb708bcc53e",
+    "newMemory64BundleSha256": "6d69df963c2ce79594d8bcdf42622d0373dfc920e4e93caedaadf70832521a81",
+    "initialExactHeadEffectiveSmpSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+    "temporary224KiBPilotSmpSha256": "063fd0745f8537f6661b0507a9c3cb73e992a75ee2bc3a66e458c71fff654c23"
+  },
+  "method": [
+    "Build both kwbox binaries on node-beta in a disposable Linux ARM64 Debian trixie container with Zig 0.16.0. Use one vendored source tree with kw9p msize 131072 for old and 131096 for new. Insert each binary into the same SMP bundle's initramfs. Run both with the same checkout SDK and native transport helper. The two timed kernels have all 17 non-initramfs sections and the other 398 newc entries byte-identical. The rebuilt old kwbox also matches the original bundle's kwbox exactly. The normal new UP and memory64 bundles use the new kwbox as well.",
+    "Start scratch enrolled providers. Run Node v24.23.0 on both hosts. Use the Acer as the exporter and seed. The test driver obtains a fresh job-scoped grant for the GX10's enrolled identity and requires the RoCEv2 channel to open in that series. For TLS, use the pinned connection explicitly. Use the same Linux guest size and Node SDK for each local-directory arm.",
+    "Run five old/new pairs for each transport. In each arm run local write, SHA-256 read and no-hash read, followed by the same three remote commands. Use a fresh guest for each command. Run dd if=/dev/zero of=/work/payload bs=128K count=2048 for write, sha256sum /work/payload for read and dd if=/work/payload of=/dev/null bs=64K for nohash. Time guest exec. Verify each written file's SHA-256 on its owning host and the remote file's 256 MiB length and verify the guest's SHA-256 read. The no-hash command checks the full block count and has no in-guest digest.",
+    "Sample the Acer's load averages and QEMU process count immediately around each workload. Confirm both hosts stay above 20 GiB MemAvailable and 50 GiB free disk in before/after samples for each pair. Keep every timed row.",
+    "Before patching, time an exact-head 256 MiB baseline and a temporary 224 KiB message-size pilot. Use temporary timers on the original filesystem request and native helper paths to isolate cumulative time at each boundary. The native split follows up on the baseline with matching sample counts and keeps local machine clocks separate.",
+    "On the Mac, hook the Wasm worker's outgoing packet bursts, owner to worker delivery and the 9p server's dispatch of read/write calls. Compare nodeFs with a local HTTP export. Packet and burst durations can overlap across one 9p message or concurrent readahead. They are aggregate samples rather than additive wall intervals. JSPI execution, guest Linux syscall work and guest scheduling remain together in the guest interval."
+  ],
+  "fileBytes": 268435456,
+  "expectedSha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484",
+  "acceptanceTargetPercent": 70,
+  "metTarget": false,
+  "summary": {
+    "rdma": {
+      "old": {
+        "medianMiBPerSecond": {
+          "local": {
+            "write": 173.394,
+            "read": 57.094,
+            "nohash": 287.999
+          },
+          "rdma": {
+            "write": 52.302,
+            "read": 23.981,
+            "nohash": 46.591
+          }
+        },
+        "remotePercentOfLocal": {
+          "write": 30.164,
+          "read": 42.003,
+          "nohash": 16.177
+        }
+      },
+      "new": {
+        "medianMiBPerSecond": {
+          "local": {
+            "write": 243.528,
+            "read": 57.426,
+            "nohash": 282.004
+          },
+          "rdma": {
+            "write": 90.582,
+            "read": 23.584,
+            "nohash": 53.262
+          }
+        },
+        "remotePercentOfLocal": {
+          "write": 37.196,
+          "read": 41.069,
+          "nohash": 18.887
+        }
+      }
+    },
+    "tls": {
+      "old": {
+        "medianMiBPerSecond": {
+          "local": {
+            "write": 149.076,
+            "read": 52.877,
+            "nohash": 255.464
+          },
+          "tls": {
+            "write": 54.391,
+            "read": 25.485,
+            "nohash": 52.513
+          }
+        },
+        "remotePercentOfLocal": {
+          "write": 36.485,
+          "read": 48.197,
+          "nohash": 20.556
+        }
+      },
+      "new": {
+        "medianMiBPerSecond": {
+          "local": {
+            "write": 267.709,
+            "read": 54.011,
+            "nohash": 243.351
+          },
+          "tls": {
+            "write": 73.906,
+            "read": 22.652,
+            "nohash": 49.023
+          }
+        },
+        "remotePercentOfLocal": {
+          "write": 27.607,
+          "read": 41.94,
+          "nohash": 20.145
+        }
+      }
+    }
+  },
+  "nativeProfile": {
+    "scope": "Acer exporter and GX10 guest over the cable, 4,096 writes and 4,097 reads with the older 9p message size. The native interval excludes both Node helper pipes after subtracting the exporter relay. It still includes authenticated framing, completion handling and helper scheduling, so it is an upper bound on wire time.",
+    "split": {
+      "write": {
+        "requests": 4096,
+        "wallMs": 4638.683,
+        "ms": {
+          "guestAndVsockOutsideAdapter": 1162.198,
+          "clientOutsideFetch": 182.091,
+          "clientFraming": 35.504,
+          "clientFetchOutsideFramingAndRoundTrip": 269.788,
+          "clientHelperPipesSchedulingAndCopies": 927.7,
+          "roceCompletionsNativeAuthenticationAndResponderScheduling": 962.231,
+          "exporterHelperPipesSchedulingAndCopies": 521.92,
+          "exporterGrantAndMembership": 14.047,
+          "exporterFilesystemAndFraming": 563.204
+        },
+        "microsecondsPerRequest": {
+          "guestAndVsockOutsideAdapter": 283.74,
+          "clientOutsideFetch": 44.46,
+          "clientFraming": 8.67,
+          "clientFetchOutsideFramingAndRoundTrip": 65.87,
+          "clientHelperPipesSchedulingAndCopies": 226.49,
+          "roceCompletionsNativeAuthenticationAndResponderScheduling": 234.92,
+          "exporterHelperPipesSchedulingAndCopies": 127.42,
+          "exporterGrantAndMembership": 3.43,
+          "exporterFilesystemAndFraming": 137.5
+        }
+      },
+      "read": {
+        "requests": 4097,
+        "wallMs": 10334.492,
+        "ms": {
+          "guestAndVsockOutsideAdapter": 5610.315,
+          "clientOutsideFetch": 286.077,
+          "clientFraming": 28.468,
+          "clientFetchOutsideFramingAndRoundTrip": 383.642,
+          "clientHelperPipesSchedulingAndCopies": 1263.162,
+          "roceCompletionsNativeAuthenticationAndResponderScheduling": 1428.357,
+          "exporterHelperPipesSchedulingAndCopies": 735.581,
+          "exporterGrantAndMembership": 17.854,
+          "exporterFilesystemAndFraming": 581.035
+        },
+        "microsecondsPerRequest": {
+          "guestAndVsockOutsideAdapter": 1369.37,
+          "clientOutsideFetch": 69.83,
+          "clientFraming": 6.95,
+          "clientFetchOutsideFramingAndRoundTrip": 93.64,
+          "clientHelperPipesSchedulingAndCopies": 308.31,
+          "roceCompletionsNativeAuthenticationAndResponderScheduling": 348.63,
+          "exporterHelperPipesSchedulingAndCopies": 179.54,
+          "exporterGrantAndMembership": 4.36,
+          "exporterFilesystemAndFraming": 141.82
+        }
+      }
+    },
+    "guest": [
+      {
+        "label": "native-profile",
+        "route": "rdma",
+        "op": "write",
+        "wasmKernel": "d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08",
+        "ms": 4638.682688999999,
+        "MiBps": 55.18808186795552,
+        "sizes": {
+          "rdma-framing:write:0": {
+            "calls": 4096,
+            "ms": 35.5035049999974
+          },
+          "rdma-roundtrip:write:0": {
+            "calls": 4096,
+            "ms": 2989.1015589999815
+          },
+          "request:write:131048": {
+            "calls": 2048,
+            "ms": 1861.871632999993
+          },
+          "filesystem:write:131048": {
+            "calls": 2048,
+            "ms": 1960.826193000018
+          },
+          "request:write:24": {
+            "calls": 2048,
+            "ms": 1432.5216389999898
+          },
+          "filesystem:write:24": {
+            "calls": 2048,
+            "ms": 1515.6583100000075
+          }
+        },
+        "mount": "kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"
+      },
+      {
+        "label": "native-profile",
+        "route": "rdma",
+        "op": "read",
+        "wasmKernel": "d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08",
+        "ms": 10334.492307,
+        "MiBps": 24.771415217620326,
+        "sizes": {
+          "rdma-framing:read:0": {
+            "calls": 4097,
+            "ms": 28.468322999949123
+          },
+          "rdma-roundtrip:read:0": {
+            "calls": 4097,
+            "ms": 4025.9901070000587
+          },
+          "request:read:65536": {
+            "calls": 4097,
+            "ms": 4438.100347999957
+          },
+          "filesystem:read:65536": {
+            "calls": 4097,
+            "ms": 4724.177219999975
+          }
+        },
+        "mount": "kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"
+      }
+    ],
+    "clientHelper": [
+      {
+        "receiver": false,
+        "op": "write",
+        "samples": 2048,
+        "nativeMs": 1094.820678
+      },
+      {
+        "receiver": false,
+        "op": "write",
+        "samples": 4096,
+        "nativeMs": 2061.402015
+      },
+      {
+        "receiver": false,
+        "op": "read",
+        "samples": 2048,
+        "nativeMs": 1398.777982
+      },
+      {
+        "receiver": false,
+        "op": "read",
+        "samples": 4096,
+        "nativeMs": 2762.344463
+      },
+      {
+        "receiver": false,
+        "op": "read",
+        "samples": 4097,
+        "nativeMs": 2762.827695
+      }
+    ],
+    "exporterHelper": [
+      {
+        "receiver": true,
+        "op": "write",
+        "samples": 2048,
+        "nativeMs": 589.620704
+      },
+      {
+        "receiver": true,
+        "op": "write",
+        "samples": 4096,
+        "nativeMs": 1099.171096
+      },
+      {
+        "receiver": true,
+        "op": "read",
+        "samples": 2048,
+        "nativeMs": 655.537733
+      },
+      {
+        "receiver": true,
+        "op": "read",
+        "samples": 4096,
+        "nativeMs": 1334.262615
+      },
+      {
+        "receiver": true,
+        "op": "read",
+        "samples": 4097,
+        "nativeMs": 1334.470454
+      }
+    ]
+  },
+  "macLoopbackProfile": {
+    "scope": "Mac Studio, Node v26.12.1, one physical host, HTTP loopback and direct directory. Local worker scheduling and buffer paths only. These numbers do not establish network or ARM64 Linux process scheduling costs.",
+    "runs": [
+      {
+        "route": "local",
+        "op": "write",
+        "elapsedMs": 983.0301669999999,
+        "wasmKernel": "d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08",
+        "stats": {
+          "worker-queue-burst": {
+            "samples": 6151,
+            "ms": 6.6256599999878745
+          },
+          "out-of-worker-burst": {
+            "samples": 6151,
+            "ms": 131.90785999999662
+          },
+          "into-worker-packet": {
+            "samples": 4103,
+            "ms": 63.05400000000092
+          },
+          "adapter-write": {
+            "samples": 4096,
+            "ms": 371.62547399999585
+          },
+          "9p-write": {
+            "samples": 4096,
+            "ms": 417.2491410000134
+          }
+        }
+      },
+      {
+        "route": "local",
+        "op": "read",
+        "elapsedMs": 5020.817665999999,
+        "wasmKernel": "d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08",
+        "stats": {
+          "worker-queue-burst": {
+            "samples": 2121,
+            "ms": 10.251233999998476
+          },
+          "out-of-worker-burst": {
+            "samples": 2121,
+            "ms": 143.52419100002408
+          },
+          "into-worker-packet": {
+            "samples": 8463,
+            "ms": 509.6129999999978
+          },
+          "adapter-read": {
+            "samples": 2115,
+            "ms": 184.06893400000808
+          },
+          "9p-read": {
+            "samples": 2115,
+            "ms": 270.7910650000035
+          }
+        }
+      },
+      {
+        "route": "local",
+        "op": "nohash",
+        "elapsedMs": 582.8742080000011,
+        "wasmKernel": "d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08",
+        "stats": {
+          "worker-queue-burst": {
+            "samples": 2122,
+            "ms": 5.815318999952069
+          },
+          "out-of-worker-burst": {
+            "samples": 2122,
+            "ms": 60.58635499999946
+          },
+          "into-worker-packet": {
+            "samples": 8464,
+            "ms": 292.15199999999584
+          },
+          "adapter-read": {
+            "samples": 2116,
+            "ms": 115.68351000007715
+          },
+          "9p-read": {
+            "samples": 2116,
+            "ms": 159.8166820000115
+          }
+        }
+      },
+      {
+        "route": "http-loopback",
+        "op": "write",
+        "elapsedMs": 15772.234083000001,
+        "wasmKernel": "d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08",
+        "stats": {
+          "worker-queue-burst": {
+            "samples": 6151,
+            "ms": 17.82228600007511
+          },
+          "out-of-worker-burst": {
+            "samples": 6151,
+            "ms": 2516.2707780001183
+          },
+          "http-fetch": {
+            "samples": 4103,
+            "ms": 10561.849820999927
+          },
+          "into-worker-packet": {
+            "samples": 4103,
+            "ms": 1448.4760000000017
+          },
+          "adapter-write": {
+            "samples": 4096,
+            "ms": 11078.332096999864
+          },
+          "9p-write": {
+            "samples": 4096,
+            "ms": 11282.937411000008
+          }
+        }
+      },
+      {
+        "route": "http-loopback",
+        "op": "read",
+        "elapsedMs": 10820.788083000003,
+        "wasmKernel": "d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08",
+        "stats": {
+          "worker-queue-burst": {
+            "samples": 4103,
+            "ms": 23.923571000075754
+          },
+          "out-of-worker-burst": {
+            "samples": 4103,
+            "ms": 506.590195999961
+          },
+          "http-fetch": {
+            "samples": 4103,
+            "ms": 3731.1986210000687
+          },
+          "into-worker-packet": {
+            "samples": 12295,
+            "ms": 1819.5070000000032
+          },
+          "adapter-read": {
+            "samples": 4097,
+            "ms": 4236.882507000035
+          },
+          "9p-read": {
+            "samples": 4097,
+            "ms": 4372.220351999964
+          }
+        }
+      },
+      {
+        "route": "http-loopback",
+        "op": "nohash",
+        "elapsedMs": 3692.1791660000017,
+        "wasmKernel": "d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08",
+        "stats": {
+          "worker-queue-burst": {
+            "samples": 4103,
+            "ms": 14.489617000159342
+          },
+          "out-of-worker-burst": {
+            "samples": 4103,
+            "ms": 188.0955689995826
+          },
+          "http-fetch": {
+            "samples": 4103,
+            "ms": 2270.8343030003452
+          },
+          "into-worker-packet": {
+            "samples": 12295,
+            "ms": 718.1969999999882
+          },
+          "adapter-read": {
+            "samples": 4097,
+            "ms": 2612.4849049998957
+          },
+          "9p-read": {
+            "samples": 4097,
+            "ms": 2687.4340310000334
+          }
+        }
+      }
+    ]
+  },
+  "kwboxComparison": {
+    "originalAndOldSha256": "8908fcc11d49ef19992dbadcbc5a1c92be744c3af81d85748d2653bbfcfc1f4c",
+    "newSha256": "62c784e514e9cb1a818c6955f5c57b24fca392ec6e2d063ce136c12fbe87c764",
+    "otherIdenticalWasmSections": 17,
+    "otherIdenticalNewcEntries": 398
+  },
+  "initialExactHeadRatesMiBPerSecond": {
+    "local": {
+      "write": 146.706,
+      "read": 53.721,
+      "nohash": 298.621
+    },
+    "rdma": {
+      "write": 49.149,
+      "read": 21.417,
+      "nohash": 44.372
+    },
+    "tls": {
+      "write": 47.079,
+      "read": 25.662,
+      "nohash": 39.768
+    }
+  },
+  "initialInstrumentedRoceRatesMiBPerSecond": {
+    "write": 49.335,
+    "read": 23.669,
+    "nohash": 45.035
+  },
+  "pilot224KiBRatesMiBPerSecond": {
+    "local": {
+      "write": 234.836,
+      "read": 59.378,
+      "nohash": 365.584
+    },
+    "rdma": {
+      "write": 74.683,
+      "read": 21.277,
+      "nohash": 42.449
+    },
+    "priorAttemptWith128KiBNegotiated": {
+      "reason": "The stock shared SDK capped the mount at 128 KiB. These rows measured that cap, despite the pilot initramfs.",
+      "local": {
+        "write": 184.43,
+        "read": 54.365,
+        "nohash": 240.389
+      },
+      "tls": {
+        "read": 24.016,
+        "nohash": 63.882
+      }
+    },
+    "observed": "The 224 KiB request size removed the 24-byte write and did not change the remote read count. The final change fits a 128 KiB write by adding only the 24-byte header allowance to the old cap."
+  },
+  "readControls": {
+    "scope": "Single cable runs on the new bundle. The larger dd block sizes and speculative read-ahead are diagnostic changes. Neither is part of the paired acceptance result.",
+    "runs": [
+      {
+        "label": "direct",
+        "route": "rdma",
+        "op": "read",
+        "wasmKernel": "62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea",
+        "ms": 13251.612818,
+        "MiBps": 19.31840324011495,
+        "sizes": {
+          "rdma-framing:read:0": {
+            "calls": 4097,
+            "ms": 42.049422999955254
+          },
+          "rdma-roundtrip:read:0": {
+            "calls": 4097,
+            "ms": 4403.383690999997
+          },
+          "request:read:65536": {
+            "calls": 4097,
+            "ms": 4935.947253999979
+          },
+          "filesystem:read:65536": {
+            "calls": 4097,
+            "ms": 5260.061679999958
+          }
+        },
+        "mount": "kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"
+      },
+      {
+        "label": "direct",
+        "route": "rdma",
+        "op": "read128",
+        "wasmKernel": "62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea",
+        "ms": 6060.075487,
+        "MiBps": 42.24369820956324,
+        "sizes": {
+          "rdma-framing:read:0": {
+            "calls": 2049,
+            "ms": 13.144318999968164
+          },
+          "rdma-roundtrip:read:0": {
+            "calls": 2049,
+            "ms": 2341.7347180000143
+          },
+          "request:read:131072": {
+            "calls": 2049,
+            "ms": 2539.323994000055
+          },
+          "filesystem:read:131072": {
+            "calls": 2049,
+            "ms": 2678.6271989999004
+          }
+        },
+        "mount": "kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"
+      },
+      {
+        "label": "direct",
+        "route": "rdma",
+        "op": "read256",
+        "wasmKernel": "62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea",
+        "ms": 5057.854313,
+        "MiBps": 50.61434832988635,
+        "sizes": {
+          "rdma-framing:read:0": {
+            "calls": 2049,
+            "ms": 14.833642000019609
+          },
+          "rdma-roundtrip:read:0": {
+            "calls": 2049,
+            "ms": 2155.068772999977
+          },
+          "request:read:131072": {
+            "calls": 2049,
+            "ms": 2392.9009989999904
+          },
+          "filesystem:read:131072": {
+            "calls": 2049,
+            "ms": 2563.32761500006
+          }
+        },
+        "mount": "kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"
+      },
+      {
+        "label": "speculative",
+        "route": "rdma",
+        "op": "read",
+        "wasmKernel": "62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea",
+        "ms": 5237.6975919999995,
+        "MiBps": 48.87643769105943,
+        "sizes": {
+          "rdma-framing:read:0": {
+            "calls": 4097,
+            "ms": 25.814467000014474
+          },
+          "rdma-roundtrip:read:0": {
+            "calls": 4097,
+            "ms": 3769.935993999984
+          },
+          "request:read:65536": {
+            "calls": 4097,
+            "ms": 4107.20379899999
+          },
+          "filesystem:read:65536": {
+            "calls": 4097,
+            "ms": 912.1297220000014
+          }
+        },
+        "mount": "kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"
+      },
+      {
+        "label": "speculative",
+        "route": "rdma",
+        "op": "nohash",
+        "wasmKernel": "62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea",
+        "ms": 3535.675249,
+        "MiBps": 72.40483980320445,
+        "sizes": {
+          "rdma-framing:read:0": {
+            "calls": 4097,
+            "ms": 14.849612999964847
+          },
+          "rdma-roundtrip:read:0": {
+            "calls": 4097,
+            "ms": 3066.1413180000163
+          },
+          "request:read:65536": {
+            "calls": 4097,
+            "ms": 3311.4530830000567
+          },
+          "filesystem:read:65536": {
+            "calls": 4097,
+            "ms": 2334.0928519999834
+          }
+        },
+        "mount": "kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"
+      }
+    ],
+    "speculationFalsified": "On the same open handle a host-side change after prefetch returned byte 2 instead of the fresh byte 7. Speculation also lets a future guest read consume data authorized before that read began. The client preserves the existing request semantics."
+  },
+  "cleanup": {
+    "acer": "Removed the scratch exporter, checkout, identity, export and listener. Installed fabric.service stayed active with the same PID.",
+    "gx10": "Removed the scratch provider, checkout, identity, listener and newly pulled Debian build image. Installed fabric.service stayed active with the same PID."
+  },
+  "validation": {
+    "macTestCounts": {
+      "passed": 521,
+      "failed": 0,
+      "skipped": 8
+    },
+    "linuxMountTestCounts": {
+      "passed": 16,
+      "failed": 0,
+      "skipped": 0
+    },
+    "pinnedFleetSmoke": {
+      "status": "done",
+      "exitCode": 0,
+      "receipt": {
+        "job": "0c2f4d89-fc4d-417c-a311-d3cca33a6669",
+        "provider": {
+          "id": "SHA256:583ba9903bfa5a71d767c71ba45d425a0185e56158765d195539e38695fe78ad",
+          "name": "unkmount-guest"
+        },
+        "timings": {
+          "queuedMs": 0,
+          "bootMs": 304,
+          "execMs": 11025,
+          "stopMs": 10
+        },
+        "decided": {
+          "provider": "pinned",
+          "backend": "pinned"
+        },
+        "kind": "guest",
+        "backend": {
+          "kind": "wasm",
+          "cost": "emulated",
+          "wasmKernel": "62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea",
+          "jit": false
+        },
+        "placement": {
+          "onlineCpus": 1,
+          "cpuList": "0",
+          "memoryMiB": 232
+        }
+      },
+      "digests": [
+        "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484  /work/payload",
+        "fa43239bcee7b97ca62f007cc68487560a39e19f74f3dde7486db3f98df8e471  /work/fleet-check"
+      ]
+    },
+    "pinnedFleetSmokeExporterWrite": {
+      "bytes": 131072,
+      "sha256": "fa43239bcee7b97ca62f007cc68487560a39e19f74f3dde7486db3f98df8e471",
+      "nativeRoceReadRequests": 4097
+    },
+    "scope": "The product diff passed the pre-commit test suite, the Node and Chromium filesystem smoke and the demo suite. The Node smoke on the old bundle reported write request sizes [131048, 24] and failed the new single-write assertion. The bundle built on the GX10 reuses the same Linux WebAssembly machine code. A full LLVM and Linux rebuild from pristine sources was not exercised."
+  },
+  "runs": {
+    "rdma": [
+      {"pair":1,"exporterBefore":{"loadAverage":[0.77,0.92,1.32],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.71,0.9,1.31],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":1355.397,"MiBps":188.875,"sizes":{"filesystem:write:131048":{"calls":2048,"ms":304.715},"filesystem:write:24":{"calls":2048,"ms":190.292}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[0.71,0.9,1.31],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.73,0.91,1.31],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4622.674,"MiBps":55.379,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":470.947},"filesystem:read:8192":{"calls":1,"ms":0.249}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[0.73,0.91,1.31],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.67,0.89,1.3],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"local","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":878.749,"MiBps":291.323,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":347.254},"filesystem:read:8192":{"calls":1,"ms":0.017}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[0.67,0.89,1.3],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.86,0.93,1.31],"qemuProcesses":1},"digestVerified":true,"label":"old","route":"rdma","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4924.144,"MiBps":51.989,"sizes":{"request:write:131048":{"calls":2048,"ms":1952.214},"filesystem:write:131048":{"calls":2048,"ms":2059.175},"request:write:24":{"calls":2048,"ms":1476.128},"filesystem:write:24":{"calls":2048,"ms":1565.634}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[0.86,0.93,1.31],"qemuProcesses":1},"exporterAfter":{"loadAverage":[1.2,0.99,1.33],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"rdma","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":9779.064,"MiBps":26.178,"sizes":{"request:read:65536":{"calls":4097,"ms":4007.576},"filesystem:read:65536":{"calls":4097,"ms":4261.799}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[1.2,0.99,1.33],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.74,1.11,1.37],"qemuProcesses":1},"digestVerified":false,"label":"old","route":"rdma","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4483.094,"MiBps":57.103,"sizes":{"request:read:65536":{"calls":4097,"ms":3154.915},"filesystem:read:65536":{"calls":4097,"ms":3342.362}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[1.84,1.14,1.38],"qemuProcesses":1},"exporterAfter":{"loadAverage":[1.84,1.14,1.38],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":1051.215,"MiBps":243.528,"sizes":{"filesystem:write:131072":{"calls":2048,"ms":353.558}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[1.84,1.14,1.38],"qemuProcesses":1},"exporterAfter":{"loadAverage":[5.3,1.87,1.61],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":4219.18,"MiBps":60.675,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":399.971}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[5.3,1.87,1.61],"qemuProcesses":1},"exporterAfter":{"loadAverage":[5.27,1.92,1.63],"qemuProcesses":1},"digestVerified":false,"label":"new","route":"local","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":907.789,"MiBps":282.004,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":208.821}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[5.27,1.92,1.63],"qemuProcesses":1},"exporterAfter":{"loadAverage":[5.27,1.92,1.63],"qemuProcesses":1},"digestVerified":true,"label":"new","route":"rdma","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":2774.579,"MiBps":92.266,"sizes":{"request:write:131072":{"calls":2048,"ms":1904.534},"filesystem:write:131072":{"calls":2048,"ms":2020.717}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[5.25,1.97,1.65],"qemuProcesses":1},"exporterAfter":{"loadAverage":[4.83,1.99,1.66],"qemuProcesses":1},"digestVerified":true,"label":"new","route":"rdma","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":10413.378,"MiBps":24.584,"sizes":{"request:read:65536":{"calls":4097,"ms":3931.201},"filesystem:read:65536":{"calls":4097,"ms":4219.386}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[4.83,1.99,1.66],"qemuProcesses":1},"exporterAfter":{"loadAverage":[5.24,2.13,1.7],"qemuProcesses":1},"digestVerified":false,"label":"new","route":"rdma","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":4789.709,"MiBps":53.448,"sizes":{"request:read:65536":{"calls":4097,"ms":3336.506},"filesystem:read:65536":{"calls":4097,"ms":3560.326}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[5.06,2.14,1.71],"qemuProcesses":1},"exporterAfter":{"loadAverage":[5.06,2.14,1.71],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":1476.405,"MiBps":173.394,"sizes":{"filesystem:write:131048":{"calls":2048,"ms":335.462},"filesystem:write:24":{"calls":2048,"ms":229.685}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[5.06,2.14,1.71],"qemuProcesses":1},"exporterAfter":{"loadAverage":[5.06,2.19,1.73],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4471.83,"MiBps":57.247,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":460.255},"filesystem:read:8192":{"calls":1,"ms":0.245}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[5.06,2.19,1.73],"qemuProcesses":0},"exporterAfter":{"loadAverage":[4.65,2.15,1.72],"qemuProcesses":1},"digestVerified":false,"label":"old","route":"local","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":958.149,"MiBps":267.182,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":396.657},"filesystem:read:8192":{"calls":1,"ms":0.27}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[4.65,2.15,1.72],"qemuProcesses":1},"exporterAfter":{"loadAverage":[4.6,2.18,1.73],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"rdma","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4894.672,"MiBps":52.302,"sizes":{"request:write:131048":{"calls":2048,"ms":1982.237},"filesystem:write:131048":{"calls":2048,"ms":2085.345},"request:write:24":{"calls":2048,"ms":1484.027},"filesystem:write:24":{"calls":2048,"ms":1567.321}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[4.6,2.18,1.73],"qemuProcesses":0},"exporterAfter":{"loadAverage":[4.32,2.24,1.76],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"rdma","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":11101.148,"MiBps":23.061,"sizes":{"request:read:65536":{"calls":4097,"ms":4361.721},"filesystem:read:65536":{"calls":4097,"ms":4650.722}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[4.32,2.24,1.76],"qemuProcesses":0},"exporterAfter":{"loadAverage":[4.37,2.28,1.77],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"rdma","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":5541.536,"MiBps":46.197,"sizes":{"request:read:65536":{"calls":4097,"ms":3952.404},"filesystem:read:65536":{"calls":4097,"ms":4210.645}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[4.37,2.28,1.77],"qemuProcesses":0},"exporterAfter":{"loadAverage":[4.02,2.25,1.76],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":772.109,"MiBps":331.56,"sizes":{"filesystem:write:131072":{"calls":2048,"ms":427.706}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[4.02,2.25,1.76],"qemuProcesses":0},"exporterAfter":{"loadAverage":[3.78,2.22,1.76],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":4657.59,"MiBps":54.964,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":510.198}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[3.78,2.22,1.76],"qemuProcesses":0},"exporterAfter":{"loadAverage":[3.56,2.2,1.75],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"local","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":949.371,"MiBps":269.652,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":317.687}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[3.56,2.2,1.75],"qemuProcesses":0},"exporterAfter":{"loadAverage":[3.56,2.2,1.75],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"rdma","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":3006.93,"MiBps":85.137,"sizes":{"request:write:131072":{"calls":2048,"ms":2151.799},"filesystem:write:131072":{"calls":2048,"ms":2248.367}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[3.27,2.17,1.75],"qemuProcesses":0},"exporterAfter":{"loadAverage":[3.22,2.19,1.76],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"rdma","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":10854.931,"MiBps":23.584,"sizes":{"request:read:65536":{"calls":4097,"ms":3916.652},"filesystem:read:65536":{"calls":4097,"ms":4181.255}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[3.22,2.19,1.76],"qemuProcesses":0},"exporterAfter":{"loadAverage":[3.04,2.17,1.75],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"rdma","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":4268.581,"MiBps":59.973,"sizes":{"request:read:65536":{"calls":4097,"ms":3007.91},"filesystem:read:65536":{"calls":4097,"ms":3216.693}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[3.04,2.17,1.75],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.88,2.16,1.75],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":1678.617,"MiBps":152.506,"sizes":{"filesystem:write:131048":{"calls":2048,"ms":511.379},"filesystem:write:24":{"calls":2048,"ms":338.629}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[2.88,2.16,1.75],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.64,2.12,1.74],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4451.688,"MiBps":57.506,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":483.09},"filesystem:read:8192":{"calls":1,"ms":0.151}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[2.64,2.12,1.74],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.43,2.08,1.73],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"local","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":1009.687,"MiBps":253.544,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":319.481},"filesystem:read:8192":{"calls":1,"ms":0.016}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[2.43,2.08,1.73],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.32,2.07,1.73],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"rdma","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4449.298,"MiBps":57.537,"sizes":{"request:write:131048":{"calls":2048,"ms":1839.539},"filesystem:write:131048":{"calls":2048,"ms":1930.606},"request:write:24":{"calls":2048,"ms":1399.638},"filesystem:write:24":{"calls":2048,"ms":1474.448}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[2.32,2.07,1.73],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.04,2.01,1.71],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"rdma","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":10739.998,"MiBps":23.836,"sizes":{"request:read:65536":{"calls":4097,"ms":4178.574},"filesystem:read:65536":{"calls":4097,"ms":4462.682}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[1.96,2.0,1.71],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.88,1.98,1.7],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"rdma","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4999.012,"MiBps":51.21,"sizes":{"request:read:65536":{"calls":4097,"ms":3420.538},"filesystem:read:65536":{"calls":4097,"ms":3635.247}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[1.88,1.98,1.7],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.88,1.98,1.7],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":913.909,"MiBps":280.116,"sizes":{"filesystem:write:131072":{"calls":2048,"ms":280.421}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[1.88,1.98,1.7],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.06,2.01,1.72],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":4354.337,"MiBps":58.792,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":497.495}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[2.06,2.01,1.72],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.06,2.01,1.72],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"local","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":868.655,"MiBps":294.708,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":267.119}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[2.06,2.01,1.72],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.97,2.0,1.72],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"rdma","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":2649.142,"MiBps":96.635,"sizes":{"request:write:131072":{"calls":2048,"ms":1971.696},"filesystem:write:131072":{"calls":2048,"ms":2064.186}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[1.97,2.0,1.72],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.05,2.01,1.72],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"rdma","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":9914.848,"MiBps":25.82,"sizes":{"request:read:65536":{"calls":4097,"ms":4159.293},"filesystem:read:65536":{"calls":4097,"ms":4401.432}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[2.12,2.03,1.73],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.95,2.0,1.72],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"rdma","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":5446.129,"MiBps":47.006,"sizes":{"request:read:65536":{"calls":4097,"ms":3836.287},"filesystem:read:65536":{"calls":4097,"ms":4072.544}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[1.95,2.0,1.72],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.8,1.96,1.71],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":1113.158,"MiBps":229.976,"sizes":{"filesystem:write:131048":{"calls":2048,"ms":328.749},"filesystem:write:24":{"calls":2048,"ms":194.721}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[1.8,1.96,1.71],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.37,2.08,1.75],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4484.909,"MiBps":57.08,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":472.22},"filesystem:read:8192":{"calls":1,"ms":0.32}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[2.37,2.08,1.75],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.37,2.08,1.75],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"local","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":864.32,"MiBps":296.186,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":342.641},"filesystem:read:8192":{"calls":1,"ms":0.157}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[2.37,2.08,1.75],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.23,2.06,1.75],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"rdma","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":5326.624,"MiBps":48.06,"sizes":{"request:write:131048":{"calls":2048,"ms":2139.459},"filesystem:write:131048":{"calls":2048,"ms":2250.288},"request:write:24":{"calls":2048,"ms":1685.407},"filesystem:write:24":{"calls":2048,"ms":1777.327}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[2.23,2.06,1.75],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.04,2.02,1.74],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"rdma","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":10675.275,"MiBps":23.981,"sizes":{"request:read:65536":{"calls":4097,"ms":4594.01},"filesystem:read:65536":{"calls":4097,"ms":4847.546}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[2.04,2.02,1.74],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.81,1.97,1.73],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"rdma","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":5536.401,"MiBps":46.239,"sizes":{"request:read:65536":{"calls":4097,"ms":3807.187},"filesystem:read:65536":{"calls":4097,"ms":4010.968}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[1.81,1.97,1.73],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.81,1.97,1.73],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":1066.623,"MiBps":240.01,"sizes":{"filesystem:write:131072":{"calls":2048,"ms":481.398}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[1.81,1.97,1.73],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.66,1.94,1.72],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":4570.917,"MiBps":56.006,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":551.002}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[1.69,1.94,1.72],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.69,1.94,1.72],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"local","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":726.414,"MiBps":352.416,"sizes":{"filesystem:read:131072":{"calls":2047,"ms":286.698},"filesystem:read:32768":{"calls":1,"ms":0.284},"filesystem:read:98304":{"calls":1,"ms":0.134}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[1.69,1.94,1.72],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.63,1.93,1.71],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"rdma","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":2826.173,"MiBps":90.582,"sizes":{"request:write:131072":{"calls":2048,"ms":1941.548},"filesystem:write:131072":{"calls":2048,"ms":2053.346}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[1.63,1.93,1.71],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.69,1.93,1.72],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"rdma","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":11104.221,"MiBps":23.054,"sizes":{"request:read:65536":{"calls":4097,"ms":4541.728},"filesystem:read:65536":{"calls":4097,"ms":4827.028}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[1.69,1.93,1.72],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.74,1.93,1.72],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"rdma","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":5015.513,"MiBps":51.042,"sizes":{"request:read:65536":{"calls":4097,"ms":3494.668},"filesystem:read:65536":{"calls":4097,"ms":3734.108}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[1.74,1.93,1.72],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.68,1.92,1.72],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":1638.122,"MiBps":156.277,"sizes":{"filesystem:write:131048":{"calls":2048,"ms":361.893},"filesystem:write:24":{"calls":2048,"ms":229.855}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[1.68,1.92,1.72],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.54,1.88,1.71],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4483.798,"MiBps":57.094,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":566.263},"filesystem:read:8192":{"calls":1,"ms":0.042}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[1.54,1.88,1.71],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.54,1.88,1.71],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"local","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":888.893,"MiBps":287.999,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":338.489},"filesystem:read:8192":{"calls":1,"ms":0.139}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[1.54,1.88,1.71],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.42,1.85,1.7],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"rdma","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4564.639,"MiBps":56.083,"sizes":{"request:write:131048":{"calls":2048,"ms":1896.09},"filesystem:write:131048":{"calls":2048,"ms":1996.071},"request:write:24":{"calls":2048,"ms":1443.956},"filesystem:write:24":{"calls":2048,"ms":1526.786}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[1.39,1.84,1.7],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.25,1.79,1.68],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"rdma","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":9460.358,"MiBps":27.06,"sizes":{"request:read:65536":{"calls":4097,"ms":4291.304},"filesystem:read:65536":{"calls":4097,"ms":4540.195}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[1.25,1.79,1.68],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.63,1.86,1.71],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"rdma","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":5494.643,"MiBps":46.591,"sizes":{"request:read:65536":{"calls":4097,"ms":3889.363},"filesystem:read:65536":{"calls":4097,"ms":4129.784}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[1.63,1.86,1.71],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.5,1.83,1.7],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":1077.53,"MiBps":237.58,"sizes":{"filesystem:write:131072":{"calls":2048,"ms":451.428}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[1.5,1.83,1.7],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.46,1.82,1.69],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":4457.88,"MiBps":57.426,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":456.239}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[1.46,1.82,1.69],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.58,1.84,1.7],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"local","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":920.771,"MiBps":278.028,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":368.286}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[1.58,1.84,1.7],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.54,1.82,1.7],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"rdma","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":3213.142,"MiBps":79.673,"sizes":{"request:write:131072":{"calls":2048,"ms":2248.434},"filesystem:write:131072":{"calls":2048,"ms":2391.86}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[1.54,1.82,1.7],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.37,1.78,1.68],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"rdma","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":12004.929,"MiBps":21.325,"sizes":{"request:read:65536":{"calls":4097,"ms":4342.672},"filesystem:read:65536":{"calls":4097,"ms":4645.101}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[1.42,1.78,1.68],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.31,1.75,1.68],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"rdma","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":4806.423,"MiBps":53.262,"sizes":{"request:read:65536":{"calls":4097,"ms":3422.97},"filesystem:read:65536":{"calls":4097,"ms":3661.928}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"}
+    ],
+    "tls": [
+      {"pair":1,"exporterBefore":{"loadAverage":[1.94,1.76,1.68],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.94,1.76,1.68],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":1717.247,"MiBps":149.076,"sizes":{"filesystem:write:131048":{"calls":2048,"ms":406.842},"filesystem:write:24":{"calls":2048,"ms":288.577}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[1.94,1.76,1.68],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.1,1.81,1.7],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4429.503,"MiBps":57.794,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":510.397},"filesystem:read:8192":{"calls":1,"ms":0.303}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[2.1,1.81,1.7],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.1,1.81,1.7],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"local","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":1002.696,"MiBps":255.312,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":374.22},"filesystem:read:8192":{"calls":1,"ms":0.141}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[2.1,1.81,1.7],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.17,1.83,1.71],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"tls","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4206.584,"MiBps":60.857,"sizes":{"request:write:131048":{"calls":2048,"ms":1726.48},"filesystem:write:131048":{"calls":2048,"ms":1823.576},"request:write:24":{"calls":2048,"ms":1186.987},"filesystem:write:24":{"calls":2048,"ms":1267.78}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[2.17,1.83,1.71],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.29,1.86,1.72],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"tls","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":9340.424,"MiBps":27.408,"sizes":{"request:read:65536":{"calls":4097,"ms":3480.152},"filesystem:read:65536":{"calls":4097,"ms":3716.596}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[2.42,1.9,1.73],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.31,1.88,1.73],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"tls","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4874.947,"MiBps":52.513,"sizes":{"request:read:65536":{"calls":4097,"ms":3495.831},"filesystem:read:65536":{"calls":4097,"ms":3715.17}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[2.31,1.88,1.73],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.31,1.88,1.73],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":793.757,"MiBps":322.517,"sizes":{"filesystem:write:131072":{"calls":2048,"ms":429.732}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[2.31,1.88,1.73],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.45,1.92,1.74],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":4834.231,"MiBps":52.956,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":632.307}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[2.33,1.9,1.74],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.33,1.9,1.74],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"local","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":1014.115,"MiBps":252.437,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":378.871}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[2.33,1.9,1.74],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.22,1.89,1.73],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"tls","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":3274.452,"MiBps":78.181,"sizes":{"request:write:131072":{"calls":2048,"ms":2335.51},"filesystem:write:131072":{"calls":2048,"ms":2455.099}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[2.22,1.89,1.73],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.96,1.85,1.72],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"tls","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":11301.321,"MiBps":22.652,"sizes":{"request:read:65536":{"calls":4097,"ms":4963.48},"filesystem:read:65536":{"calls":4097,"ms":5222.229}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":1,"exporterBefore":{"loadAverage":[1.96,1.85,1.72],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.88,1.83,1.72],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"tls","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":6076.142,"MiBps":42.132,"sizes":{"request:read:65536":{"calls":4097,"ms":4432.96},"filesystem:read:65536":{"calls":4097,"ms":4701.552}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[1.73,1.8,1.71],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.73,1.8,1.71],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":1820.793,"MiBps":140.598,"sizes":{"filesystem:write:131048":{"calls":2048,"ms":534.551},"filesystem:write:24":{"calls":2048,"ms":279.572}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[1.73,1.8,1.71],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.61,1.77,1.7],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4834.199,"MiBps":52.956,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":607.088},"filesystem:read:8192":{"calls":1,"ms":0.33}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[1.61,1.77,1.7],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.61,1.77,1.7],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"local","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":801.956,"MiBps":319.22,"sizes":{"filesystem:read:126976":{"calls":2110,"ms":291.69},"filesystem:read:94208":{"calls":2,"ms":0.092},"filesystem:read:32768":{"calls":3,"ms":0.499},"filesystem:read:73728":{"calls":1,"ms":0.043},"filesystem:read:53248":{"calls":1,"ms":0.258},"filesystem:read:102400":{"calls":1,"ms":0.156}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[1.61,1.77,1.7],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.56,1.76,1.7],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"tls","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4976.85,"MiBps":51.438,"sizes":{"request:write:131048":{"calls":2048,"ms":2199.671},"filesystem:write:131048":{"calls":2048,"ms":2291.793},"request:write:24":{"calls":2048,"ms":1539.176},"filesystem:write:24":{"calls":2048,"ms":1615.845}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[1.68,1.78,1.7],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.19,1.89,1.74],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"tls","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":9898.443,"MiBps":25.863,"sizes":{"request:read:65536":{"calls":4097,"ms":3898.19},"filesystem:read:65536":{"calls":4097,"ms":4133.276}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[2.19,1.89,1.74],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.65,1.99,1.77],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"tls","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4883.403,"MiBps":52.422,"sizes":{"request:read:65536":{"calls":4097,"ms":3613.893},"filesystem:read:65536":{"calls":4097,"ms":3842.475}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[2.65,1.99,1.77],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.6,1.99,1.77],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":941.563,"MiBps":271.888,"sizes":{"filesystem:write:131072":{"calls":2048,"ms":392.764}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[2.6,1.99,1.77],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.63,2.01,1.78],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":4635.051,"MiBps":55.231,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":507.698}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[2.63,2.01,1.78],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.63,2.01,1.78],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"local","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":1226.631,"MiBps":208.702,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":505.563}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[2.63,2.01,1.78],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.58,2.01,1.78],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"tls","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":2459.897,"MiBps":104.069,"sizes":{"request:write:131072":{"calls":2048,"ms":1687.5},"filesystem:write:131072":{"calls":2048,"ms":1762.036}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[2.58,2.01,1.78],"qemuProcesses":0},"exporterAfter":{"loadAverage":[2.09,1.92,1.76],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"tls","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":12638.124,"MiBps":20.256,"sizes":{"request:read:65536":{"calls":4097,"ms":4073.648},"filesystem:read:65536":{"calls":4097,"ms":4309.242}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":2,"exporterBefore":{"loadAverage":[2.09,1.92,1.76],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.92,1.89,1.75],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"tls","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":3620.628,"MiBps":70.706,"sizes":{"request:read:65536":{"calls":4097,"ms":2438.22},"filesystem:read:65536":{"calls":4097,"ms":2601.95}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[1.92,1.89,1.75],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.77,1.86,1.74],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":2023.213,"MiBps":126.531,"sizes":{"filesystem:write:131048":{"calls":2048,"ms":534.686},"filesystem:write:24":{"calls":2048,"ms":276.291}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[1.77,1.86,1.74],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.63,1.83,1.73],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4876.271,"MiBps":52.499,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":755.59},"filesystem:read:8192":{"calls":1,"ms":0.15}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[1.63,1.83,1.73],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.5,1.8,1.72],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"local","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":990.401,"MiBps":258.481,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":464.141},"filesystem:read:8192":{"calls":1,"ms":0.279}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[1.5,1.8,1.72],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.42,1.77,1.71],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"tls","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":5110.021,"MiBps":50.098,"sizes":{"request:write:131048":{"calls":2048,"ms":1911.11},"filesystem:write:131048":{"calls":2048,"ms":1997.75},"request:write:24":{"calls":2048,"ms":1525.753},"filesystem:write:24":{"calls":2048,"ms":1597.209}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[1.42,1.77,1.71],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.27,1.73,1.7],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"tls","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":10863.747,"MiBps":23.565,"sizes":{"request:read:65536":{"calls":4097,"ms":4034.872},"filesystem:read:65536":{"calls":4097,"ms":4260.159}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[1.27,1.73,1.7],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.31,1.72,1.7],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"tls","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":6480.657,"MiBps":39.502,"sizes":{"request:read:65536":{"calls":4097,"ms":4764.956},"filesystem:read:65536":{"calls":4097,"ms":5027.607}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[1.31,1.72,1.7],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.31,1.72,1.7],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":1032.634,"MiBps":247.91,"sizes":{"filesystem:write:131072":{"calls":2048,"ms":600.18}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[1.31,1.72,1.7],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.1,1.66,1.68],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":5116.01,"MiBps":50.039,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":810.851}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[1.1,1.66,1.68],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.1,1.66,1.68],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"local","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":1131.002,"MiBps":226.348,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":448.438}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[1.1,1.66,1.68],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.02,1.64,1.67],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"tls","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":3503.581,"MiBps":73.068,"sizes":{"request:write:131072":{"calls":2048,"ms":2660.045},"filesystem:write:131072":{"calls":2048,"ms":2762.834}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[1.02,1.64,1.67],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.86,1.58,1.65],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"tls","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":8832.215,"MiBps":28.985,"sizes":{"request:read:65536":{"calls":4097,"ms":3979.805},"filesystem:read:65536":{"calls":4097,"ms":4228.782}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":3,"exporterBefore":{"loadAverage":[0.86,1.58,1.65],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.87,1.56,1.64],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"tls","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":5221.996,"MiBps":49.023,"sizes":{"request:read:65536":{"calls":4097,"ms":3792.843},"filesystem:read:65536":{"calls":4097,"ms":4037.24}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[0.87,1.56,1.64],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.87,1.56,1.64],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":1502.708,"MiBps":170.359,"sizes":{"filesystem:write:131048":{"calls":2048,"ms":341.24},"filesystem:write:24":{"calls":2048,"ms":279.382}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[1.04,1.59,1.65],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.96,1.56,1.64],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4868.899,"MiBps":52.579,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":657.129},"filesystem:read:8192":{"calls":1,"ms":0.271}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[0.96,1.56,1.64],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.96,1.56,1.64],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"local","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":1002.098,"MiBps":255.464,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":392.805},"filesystem:read:8192":{"calls":1,"ms":0.114}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[0.96,1.56,1.64],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.97,1.54,1.63],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"tls","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4706.679,"MiBps":54.391,"sizes":{"request:write:131048":{"calls":2048,"ms":2108.004},"filesystem:write:131048":{"calls":2048,"ms":2189.247},"request:write:24":{"calls":2048,"ms":1432.422},"filesystem:write:24":{"calls":2048,"ms":1496.467}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[0.97,1.54,1.63],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.97,1.52,1.63],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"tls","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":10213.256,"MiBps":25.065,"sizes":{"request:read:65536":{"calls":4097,"ms":4126.269},"filesystem:read:65536":{"calls":4097,"ms":4389.375}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[0.97,1.52,1.63],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.13,1.55,1.63],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"tls","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":3910.076,"MiBps":65.472,"sizes":{"request:read:65536":{"calls":4097,"ms":2717.907},"filesystem:read:65536":{"calls":4097,"ms":2878.341}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[1.13,1.55,1.63],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.04,1.52,1.63],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":956.264,"MiBps":267.709,"sizes":{"filesystem:write:131072":{"calls":2048,"ms":342.556}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[1.04,1.52,1.63],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.95,1.5,1.62],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":4739.781,"MiBps":54.011,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":612.293}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[0.95,1.5,1.62],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.95,1.5,1.62],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"local","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":1051.978,"MiBps":243.351,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":430.869}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[0.95,1.5,1.62],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.96,1.49,1.61],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"tls","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":3463.863,"MiBps":73.906,"sizes":{"request:write:131072":{"calls":2048,"ms":2323.423},"filesystem:write:131072":{"calls":2048,"ms":2423.149}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[0.96,1.49,1.61],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.83,1.42,1.59],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"tls","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":13265.677,"MiBps":19.298,"sizes":{"request:read:65536":{"calls":4097,"ms":4707.667},"filesystem:read:65536":{"calls":4097,"ms":4973.674}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":4,"exporterBefore":{"loadAverage":[0.83,1.42,1.59],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.85,1.42,1.59],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"tls","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":3882.789,"MiBps":65.932,"sizes":{"request:read:65536":{"calls":4097,"ms":2605.269},"filesystem:read:65536":{"calls":4097,"ms":2770.407}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[0.85,1.42,1.59],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.85,1.42,1.59],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":1702.815,"MiBps":150.339,"sizes":{"filesystem:write:131048":{"calls":2048,"ms":413.152},"filesystem:write:24":{"calls":2048,"ms":326.026}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[0.78,1.39,1.58],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.72,1.37,1.57],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"local","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4841.381,"MiBps":52.877,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":549.771},"filesystem:read:8192":{"calls":1,"ms":0.203}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[0.72,1.37,1.57],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.72,1.37,1.57],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"local","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":1170.633,"MiBps":218.685,"sizes":{"filesystem:read:126976":{"calls":2114,"ms":457.938},"filesystem:read:8192":{"calls":1,"ms":0.137}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[0.72,1.37,1.57],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.66,1.35,1.56],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"tls","op":"write","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4183.383,"MiBps":61.194,"sizes":{"request:write:131048":{"calls":2048,"ms":1868.74},"filesystem:write:131048":{"calls":2048,"ms":1942.84},"request:write:24":{"calls":2048,"ms":1238.455},"filesystem:write:24":{"calls":2048,"ms":1296.435}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[0.69,1.34,1.56],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.58,1.3,1.54],"qemuProcesses":0},"digestVerified":true,"label":"old","route":"tls","op":"read","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":10045.311,"MiBps":25.485,"sizes":{"request:read:65536":{"calls":4097,"ms":3893.869},"filesystem:read:65536":{"calls":4097,"ms":4123.728}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[0.58,1.3,1.54],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.85,1.34,1.55],"qemuProcesses":0},"digestVerified":false,"label":"old","route":"tls","op":"nohash","wasmKernel":"d1e935e1fd0d3fc7168fd9c270996367cad346d6af887842c1f09c76b7c8ec08","ms":4188.242,"MiBps":61.123,"sizes":{"request:read:65536":{"calls":4097,"ms":3168.14},"filesystem:read:65536":{"calls":4097,"ms":3318.943}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,msize=131072,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[0.85,1.34,1.55],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.87,1.34,1.55],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":1137.069,"MiBps":225.14,"sizes":{"filesystem:write:131072":{"calls":2048,"ms":466.715}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[0.87,1.34,1.55],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.88,1.33,1.55],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"local","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":4491.828,"MiBps":56.992,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":636.099}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[0.88,1.33,1.55],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.88,1.33,1.55],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"local","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":902.335,"MiBps":283.708,"sizes":{"filesystem:read:131072":{"calls":2048,"ms":336.07}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[0.88,1.33,1.55],"qemuProcesses":0},"exporterAfter":{"loadAverage":[0.81,1.31,1.54],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"tls","op":"write","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":3504.401,"MiBps":73.051,"sizes":{"request:write:131072":{"calls":2048,"ms":2644.8},"filesystem:write:131072":{"calls":2048,"ms":2767.498}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[0.81,1.31,1.54],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.41,1.41,1.57],"qemuProcesses":0},"digestVerified":true,"label":"new","route":"tls","op":"read","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":9800.818,"MiBps":26.12,"sizes":{"request:read:65536":{"calls":4097,"ms":4201.504},"filesystem:read:65536":{"calls":4097,"ms":4449.919}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"},
+      {"pair":5,"exporterBefore":{"loadAverage":[1.41,1.41,1.57],"qemuProcesses":0},"exporterAfter":{"loadAverage":[1.3,1.39,1.56],"qemuProcesses":0},"digestVerified":false,"label":"new","route":"tls","op":"nohash","wasmKernel":"62dcd1f5a3cee771403e799da2477b0e46e46399c4987a4ba9c319f67e7561ea","ms":5745.626,"MiBps":44.556,"sizes":{"request:read:65536":{"calls":4097,"ms":4189.415},"filesystem:read:65536":{"calls":4097,"ms":4429.938}},"mount":"kw9p:fs1 /work 9p rw,relatime,metatimeout=1000,aname=fs1,cache=0x3,access=client,noxattr,trans=fd,rfd=3,wfd=3 0 0"}
+    ]
+  }
+}
