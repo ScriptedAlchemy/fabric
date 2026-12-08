@@ -56,7 +56,7 @@ const bundledCpuLimit = new DataView(cpuSection).getUint32(0, true);
 const nodeAliases = {
   ...stateAlias,
   "#unkernel-core": join(sdkDist, "_chunks/core.mjs"),
-  "#unkernel-banked": join(sdkDist, "node.mjs"),
+  "#unkernel-sdk": join(sdkDist, "node.mjs"),
   "#unkernel-platform": join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/node.mjs"),
 };
 
@@ -99,7 +99,7 @@ export const fabricConfig = ({ nodeExposes = {}, define = {} } = {}) => defineCo
       output: { target: "node", module: false, copy: kernelAssets, distPath: { root: join(dist, "node") } },
     },
     web: {
-      resolve: { alias: { ...stateAlias, "#unkernel-banked": join(sdkDist, "web.mjs"), "#unkernel-fabric": resolve("packages/guest/src/web.ts") } },
+      resolve: { alias: { ...stateAlias, "#unkernel-sdk": join(sdkDist, "web.mjs"), "#unkernel-fabric": resolve("packages/guest/src/web.ts") } },
       // An ES module container: standard consumers import() it and preload its
       // module chunks with modulepreload, each resolved from the entry's URL.
       plugins: [remote("web", "web", {},

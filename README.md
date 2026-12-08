@@ -76,7 +76,7 @@ npx fabric run -- uname -a
 ```text
 Node.js v26.12.1
 Fabric 0.0.0 from the checkout at /path/to/checkout
-wasm (emulated) ready. Kernel SHA-256 3ab309e0…6c324
+wasm (emulated) ready. Kernel SHA-256 62dcd1f5…561ea
 native-vm (native) ready via vz. Image SHA-256 ca3a57ae…251270. Guest pages 4 KiB
 ```
 

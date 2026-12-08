@@ -28,7 +28,7 @@ const webUrl = import.meta.resolve("@fabric/guest/web");
 const machineUrl = import.meta.resolve("@fabric/guest/machine");
 const hooks = registerHooks({ resolve(specifier, context, next) {
   if (specifier === "#unkernel-fabric") return next(context.parentURL.endsWith("?web") ? webUrl : nodeUrl, context);
-  if (specifier === "#unkernel-banked") return { url: sdk, shortCircuit: true };
+  if (specifier === "#unkernel-sdk") return { url: sdk, shortCircuit: true };
   if (specifier === "unkernel" && [nodeUrl, webUrl, machineUrl, machineUrl + "?web"].includes(context.parentURL)) {
     return { url: sdk, shortCircuit: true };
   }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { createFilesystemServer } from "@fabric/provider/filesystem-provider";
 import { bootNodeMachine, loadNodeRemote } from "@fabric/client/node";
+import { filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
 import { serve } from "@fabric/provider/serve";
 
 const runNative = promisify(execFile);
@@ -44,6 +45,10 @@ export async function checkSharedFilesystem(dist, { nodeOnly = false } = {}) {
   try {
     hosting = await serve(dist);
     storage = await createFilesystemServer({ root, token, allowOrigins: [hosting.origin] });
+    const writeSizes = [];
+    storage.prependListener("request", request => {
+      if (request.headers[filesystemWriteHeader]) writeSizes.push(Number(request.headers["content-length"]));
+    });
     storage.listen(0, "127.0.0.1");
     await once(storage, "listening");
     const origin = `http://127.0.0.1:${storage.address().port}`;
@@ -61,6 +66,10 @@ export async function checkSharedFilesystem(dist, { nodeOnly = false } = {}) {
     }), command);
 
     assert.equal((await nodeExec("sha256sum /work/payload")).split(" ")[0], checksum);
+    const writeBlock = "dd if=/work/payload of=/work/block bs=128K count=1 2>/dev/null";
+    await nodeExec(writeBlock);
+    assert.deepEqual(writeSizes.splice(0), [filesystemChunkBytes]);
+    assert.deepEqual(await readFile(join(root, "block")), payload.subarray(0, filesystemChunkBytes));
     await nodeExec("echo node-guest > /work/from-node");
     assert.equal((await runNative("cat", [join(root, "from-node")])).stdout, "node-guest\n");
 
@@ -75,6 +84,10 @@ export async function checkSharedFilesystem(dist, { nodeOnly = false } = {}) {
         globalThis.smokeGuest.exec("sh", ["-ec", command], { signal: AbortSignal.timeout(15_000) }), command), command);
 
       assert.equal((await browserExec("sha256sum /work/payload")).split(" ")[0], checksum);
+      writeSizes.length = 0;
+      await browserExec(writeBlock);
+      assert.deepEqual(writeSizes.splice(0), [filesystemChunkBytes]);
+      assert.deepEqual(await readFile(join(root, "block")), payload.subarray(0, filesystemChunkBytes));
       assert.equal(await browserExec("cat /work/from-node"), "node-guest\n");
       await browserExec("mv /work/from-node /work/shared && echo peer-guest >> /work/shared");
     } else {

@@ -40,6 +40,10 @@ export PATH="/work/zig:/work/node/bin:$PATH"
 mkdir -p /work/unkernel
 rsync -a --delete --exclude /vendor/ /lab/third_party/unkernel/ /work/unkernel/
 cd /work/unkernel
+kwbox="$(mktemp)"
+bash guest/base/kwbox.sh "$kwbox"
+node /lab/scripts/replace-kwbox.mjs /out/userland/initrd.cpio.gz "$kwbox"
+rm "$kwbox"
 series="$(cat kernel/patches/linux/* | sha256sum | cut -d" " -f1)"
 if [ "$(cat vendor/.series 2>/dev/null)" != "$series" ]; then
   rm -rf vendor/src/linux-wasm-kernel vendor/build/kernel vendor/build/kernel-smp

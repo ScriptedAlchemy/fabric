@@ -13,7 +13,7 @@
  * mounts 9p with trans=fd on that socket, source "kw9p:NAME":
  *
  *   trans=fd,rfdno=S,wfdno=S,version=9p2000.L,aname=NAME,
- *   cache=readahead,metatimeout=1000,noxattr,access=client,msize=131072
+ *   cache=readahead,metatimeout=1000,noxattr,access=client,msize=131096
  *
  * metatimeout (kernel patch "9p: add metatimeout") lets the guest reuse
  * names and attributes it has looked up for 1 s before it asks the host
@@ -33,7 +33,8 @@
 #include <linux/vm_sockets.h>
 
 #define KW9P_PORT 564
-#define KW9P_OPTIONS "cache=readahead,metatimeout=1000,noxattr,access=client,msize=131072"
+/* Fit a 128 KiB write in one message, including Linux's P9_IOHDRSZ. */
+#define KW9P_OPTIONS "cache=readahead,metatimeout=1000,noxattr,access=client,msize=131096"
 
 static int fail(const char *what, const char *arg)
 {

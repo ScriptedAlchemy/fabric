@@ -15,6 +15,7 @@ import { boot as webBoot, readAsset as readWebAsset } from "../src/web.ts";
 const guestSource = new URL("../src/", import.meta.url).href;
 const aliases = new Map([
   ["#unkernel-fabric", new URL("../src/node.ts", import.meta.url).href],
+  ["#unkernel-sdk", import.meta.resolve("unkernel")],
   ["#unkernel-saved-state", "data:text/javascript,export default 'saved.bin'"],
 ]);
 const hooks = registerHooks({ resolve(specifier, context, next) {

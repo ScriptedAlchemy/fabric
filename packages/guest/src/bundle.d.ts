@@ -10,7 +10,7 @@ declare module "#unkernel-fabric" {
   export const probeNativeJob: typeof import("./native-job.ts").probeNativeJob;
   export const runNativeJob: typeof import("./native-job.ts").runNativeJob;
 }
-declare module "#unkernel-banked" {
+declare module "#unkernel-sdk" {
   export { createKernel } from "unkernel";
 }
 declare module "#unkernel-saved-state" {

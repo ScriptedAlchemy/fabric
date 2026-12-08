@@ -1,8 +1,7 @@
 import type { CreateKernelOptions, KernelHandle, KernelSource } from "unkernel";
 import type { PlatformBootOptions } from "./boot-options.ts";
 import type { GuestCapabilities } from "./capabilities.ts";
-import { kernelAsset, needsBanks } from "./banked.ts";
-import { createKernel as createSingleMemoryKernel } from "unkernel";
+import { kernelAsset } from "./banked.ts";
 import { FabricUnavailableError } from "./errors.ts";
 
 export { FabricUnavailableError };
@@ -32,7 +31,7 @@ export async function boot(kernel: KernelSource | undefined, { cpus, onlineCpus,
   const workerOptions: CreateKernelOptions & { worker: true } = { ...options, worker: true,
     ...(cpus !== undefined && { cpus }), ...(signal !== undefined && { signal }),
     ...(requestedMemory !== undefined && { memoryMiB: requestedMemory }), ...(restore !== undefined && { restore }) };
-  const createKernel = needsBanks(memoryMiB) ? (await import("#unkernel-banked")).createKernel : createSingleMemoryKernel;
+  const { createKernel } = await import("#unkernel-sdk");
   signal?.throwIfAborted();
   return createKernel({ ...workerOptions, kernel: kernel ?? new URL(kernelAsset(memoryMiB, (cpus ?? 0) > 1 && !restore ? __UNKERNEL_BUNDLED_SMP_ASSET__ : "unkernel.wasm"), __webpack_public_path__) });
 }
