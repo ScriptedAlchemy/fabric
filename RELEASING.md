@@ -10,7 +10,7 @@ Install the [pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new) on this 
 
 ## What a release contains
 
-The pack script produces a tarball for each of the seven workspace packages. The root `unkernel-runner-lab` package stays private. All versions stay `0.0.0` until a release number is chosen.
+The pack script produces a tarball for each of the seven Fabric packages below. The demo projects and root workspace stay private. All versions stay `0.0.0` until a release number is chosen.
 
 | Package | Packed | Contents | Packed / unpacked |
 | --- | --- | --- | --- |
@@ -30,6 +30,12 @@ Reasons:
 - **`@fabric/bench` is packed separately** because the CLI imports it for `fabric bench`; the CLI needs it at install time.
 - **`@fabric/guest` bundles the unkernel SDK's JavaScript.** The guest and the provider's filesystem server call the SDK (`createKernel`, `nodeFs`, snapshots), but the `unkernel` npm package also carries a stock kernel, a GL renderer and a CLI, 14.1 MiB that Fabric never loads. `scripts/pack.mjs` bundles the package into the guest tarball without those files, and the provider reaches the SDK through `@fabric/guest/filesystem`. One install of this tree on macOS arm64 went from 79.7 MiB to 65.6 MiB of `node_modules` (`du -sk`), and `unkernel` within it from 17.2 MiB to 3.0 MiB.
 - **`@fabric/cli` carries the Node remote.** `fabric run` loads the guest through Module Federation from `remote/node` beside the bin. The remote is CommonJS, so `remote/package.json` marks it as such inside the ES module package. `fabric open` serves the browser page and web remote from `remote/client` and `remote/web`. The web remote's kernels are the Node remote's files byte for byte, so the pack leaves them out of `remote/web` and the loopback server answers `/web/*.wasm` from `remote/node`. Shipping the browser side added 1.2 MiB packed and 4.7 MiB unpacked to the CLI (14,547 to 15,793 KiB packed, 41,221 to 46,047 KiB unpacked, two packs of this tree); with the kernels repeated it would have added about 15 MiB packed.
+
+## Production bundles of the packed packages
+
+An external host that imports a packed public entry in a production build keeps that entry and drops unused modules. `sideEffects` is false on every `@fabric` package, and production Rspack keeps `usedExports`, `sideEffects`, `providedExports` and `innerGraph` even when the minimizer is off. A host that imports only `createWorkspaceClient` does not receive the unkernel SDK, Effect, or the application worker. `browserMachine` includes Effect. Fleet and worker hosts are Effect programs too, so a bundle of those entries is not expected to drop Effect. Guest `boot` is compiled into the Fabric remote, which supplies the SDK aliases, rather than bundled by an outside host.
+
+Module Federation tree-shakes a shared dependency when the installed package sets `"sideEffects": false` and the host actually imports it. `scripts/production-shared.mjs` turns that on. Effect's package lists side-effectful files, so it is not marked. The `unkernel` share in the Fabric remote is explicitly left unshaken: its entry re-exports one core chunk, the fallback still contains the kernel worker, and emitting it would put a second copy of that chunk in `remote/node` and `remote/web`. The web remote also stays unminified (`minify: false`). It is an ES module container whose kernel URLs are resolved with `import.meta.url`; the Rsbuild web target still selects the browser platform, and the `url: false` parser rule leaves those URL expressions for the container to resolve.
 
 ## What runs from an installed package
 
@@ -51,10 +57,23 @@ To use them from an installed CLI, set `UNKERNEL_BUILD_DIR` to the checkout's `d
 ```sh
 npm ci --ignore-scripts
 scripts/build-kernel.sh
+npm exec -- playwright install chromium
 node scripts/release-pack.mjs
 ```
 
 The script lists each tarball's files and sizes, then in a fresh empty directory on this host and in `node:24-bookworm` (skipped with a message when Docker is not running) runs `npm install` of the tarballs, `npx fabric doctor` and `npx fabric run --preset portable -- uname -sm`, and checks for a ready Wasm kernel, a `Linux <machine>` line and a receipt. `npm install` fetches the third-party dependencies from the registry.
+
+The release pack also installs [hello](demos/hello/README.md),
+[application](demos/application/README.md), and
+[the Module Federation consumer](demos/consumer/README.md) in three fresh
+projects. They run the installed CLI, the kernel-free application service
+graph, and the Node and Chromium bundles against the installed CLI's remotes.
+To repeat just the demo checks after a build:
+
+```sh
+node scripts/installed-demos.mjs       # npm
+node scripts/installed-demos.mjs pnpm  # pnpm
+```
 
 ## Application packages without kernels
 

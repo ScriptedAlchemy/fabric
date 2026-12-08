@@ -1,5 +1,6 @@
+import * as Effect from "effect/Effect";
 import { bootRemote, createRemoteLoader } from "./remote.ts";
-import type { MachineBootOptions, RemoteLoader } from "./remote.ts";
+import type { MachineBootOptions } from "./remote.ts";
 import { artifactPlugin } from "./artifact-plugin.ts";
 import { isRecord } from "@fabric/contract/wire";
 import { untilAbort } from "./abort.ts";
@@ -55,39 +56,52 @@ async function mountDirectory(files: FileList | readonly File[], signal: AbortSi
   };
 }
 
-interface UseRemoteOptions { signal?: AbortSignal | undefined; untilExit?: boolean }
-interface BootedRemote { exited: Promise<unknown>; stop(): Promise<unknown> }
-
-async function useRemote<T>(source: BrowserRemoteSource, use: (remote: RemoteLoader) => Promise<T>,
-  { signal, untilExit = false }: UseRemoteOptions = {}): Promise<T> {
+async function openBrowserGuest(source: BrowserRemoteSource, options: MachineBootOptions) {
+  const { signal } = options;
   signal?.throwIfAborted();
-  const stopLateGuest = untilExit ? (result: T) => (result as BootedRemote).stop() : undefined;
-  if (typeof source === "string" || source instanceof URL) return untilAbort(() => use(createRemote(source)), signal, stopLateGuest);
+  if (typeof source === "string" || source instanceof URL) return bootRemote(createRemote(source), options);
 
   const mount = await mountDirectory(source, signal);
   try {
-    const result = await untilAbort(() => use(createRemote(mount.url)), signal, stopLateGuest);
-    // A booted guest may request assets after boot, so the mount lasts until it exits.
-    if (untilExit) {
-      const vm = result as BootedRemote;
-      if (signal?.aborted) {
-        void Promise.resolve().then(() => vm.stop()).catch(() => {});
-        signal.throwIfAborted();
-      }
-      mount.closeOnExit(vm.exited);
+    const vm = await bootRemote(createRemote(mount.url), options);
+    if (signal?.aborted) {
+      void vm.stop().catch(() => {});
+      signal.throwIfAborted();
     }
-    return result;
+    mount.closeOnExit(vm.exited);
+    return vm;
   } catch (error) {
     mount.close();
     throw error;
   }
 }
 
-export function bootBrowserMachine(source: BrowserRemoteSource, options?: MachineBootOptions) {
-  return useRemote(source, remote => bootRemote(remote, options), { signal: options?.signal, untilExit: true });
+/** Boot a guest owned by the calling scope. Closing the scope also cancels a pending boot. */
+export function browserMachine(source: BrowserRemoteSource, options: MachineBootOptions = {}) {
+  const owned = Effect.acquireRelease(
+    Effect.sync(() => {
+      const controller = new AbortController();
+      const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+      return { controller, boot: openBrowserGuest(source, { ...options, signal }) };
+    }),
+    ({ controller, boot }) => Effect.promise(async () => {
+      controller.abort();
+      // The loader stops a guest that appears after boot cancellation.
+      const vm = await boot.catch(() => undefined);
+      if (vm) await vm.stop();
+    }),
+  );
+  return Effect.flatMap(owned, ({ boot }) => Effect.tryPromise({ try: () => boot, catch: error => error }));
 }
 
 /** Directory assets remain available for this page's lifetime, or until signal aborts. */
-export function loadBrowserRemote<T = unknown>(source: BrowserRemoteSource, expose: string, { signal }: { signal?: AbortSignal } = {}) {
-  return useRemote(source, remote => remote.load<T>(expose), { signal });
+export async function loadBrowserRemote<T = unknown>(source: BrowserRemoteSource, expose: string, { signal }: { signal?: AbortSignal } = {}) {
+  if (typeof source === "string" || source instanceof URL) return untilAbort(() => createRemote(source).load<T>(expose), signal);
+  const mount = await mountDirectory(source, signal);
+  try {
+    return await untilAbort(() => createRemote(mount.url).load<T>(expose), signal);
+  } catch (error) {
+    mount.close();
+    throw error;
+  }
 }

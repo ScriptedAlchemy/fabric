@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
 import { defineConfig } from "@rsbuild/core";
+import { productionShared } from "./scripts/production-shared.mjs";
 
 const require = createRequire(import.meta.url);
 const dist = process.env.UNKERNEL_BUILD_DIR ?? "dist";
@@ -74,9 +75,13 @@ function remote(environment, target, exposes, extra = {}) {
       ...(startupFile && { "./startup": startupFile }),
       ...exposes,
     },
-    // The SDK is shared at its exact version and bundled as the fallback. A
-    // container with shares also accepts per-load plugins from its host.
-    shared: { unkernel: { singleton: true, version: unkernelVersion, requiredVersion: unkernelVersion } },
+    // Shared at its exact version and bundled as the eager fallback. A container
+    // with shares also accepts per-load plugins from its host. treeShaking stays
+    // off: the npm entry is one core chunk, so an independent fallback would
+    // ship that chunk again, kernel worker included.
+    shared: productionShared({
+      unkernel: { singleton: true, version: unkernelVersion, requiredVersion: unkernelVersion, treeShaking: false },
+    }),
     dts: false,
     manifest: true,
   }, { environment, target });
@@ -102,6 +107,8 @@ export const fabricConfig = ({ nodeExposes = {}, define = {} } = {}) => defineCo
       // module chunks with modulepreload, each resolved from the entry's URL.
       plugins: [remote("web", "web", {},
         { library: { type: "module" } })],
+      // Minify stays off so this ES module container keeps import.meta.url kernel
+      // locations. Production still tree-shakes; see tools.rspack below.
       output: { target: "web", module: true, minify: false, assetPrefix: "auto", copy: kernelAssets, distPath: { root: join(dist, "web") } },
     },
     client: {
@@ -118,6 +125,15 @@ export const fabricConfig = ({ nodeExposes = {}, define = {} } = {}) => defineCo
   },
   tools: {
     rspack(config, { environment }) {
+      // `output.minify: false` only disables the minimizer. Production mode still
+      // drops unused exports, including on the unminified web remote.
+      if (config.mode === "production") {
+        config.optimization ??= {};
+        config.optimization.usedExports = true;
+        config.optimization.sideEffects = true;
+        config.optimization.providedExports = true;
+        config.optimization.innerGraph = true;
+      }
       if (["node", "web"].includes(environment.name)) config.entry = {};
       config.module.rules.push({ resourceQuery: /^\?workerSource$/, type: "asset/source" });
       if (stateFile) config.module.rules.push({

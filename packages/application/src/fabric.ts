@@ -3,6 +3,7 @@ import {
   parseApplicationServiceReference,
   parseApplicationServiceRequest,
 } from "@fabric/contract/application";
+import { applicationVerb, isApplicationContract, type ApplicationContract } from "./contract.ts";
 import { ApplicationError, throwIfAborted, untilApplicationAbort } from "./errors.ts";
 import type {
   ApplicationCallOptions,
@@ -14,19 +15,25 @@ import type {
   ApplicationServiceHandle,
   ApplicationServiceInfo,
   ApplicationServiceReference,
+  ContractServiceDefinition,
   LocalApplicationHost,
+  TypedServiceHandle,
 } from "./types.ts";
 
 interface ManagedService {
   readonly name: string;
   readonly definition: ApplicationServiceDefinition;
+  readonly contract?: ApplicationContract;
   readonly lifetime: AbortController;
   opening: Promise<ApplicationServiceInfo>;
   info?: ApplicationServiceInfo;
   placementHost?: string;
+  ownedHost?: ApplicationHost;
   dependencies: readonly ApplicationServiceReference[];
   closing?: Promise<void>;
 }
+
+const reservedHandleNames = new Set(["invoke", "close", "detach", "info", "local", "then"]);
 
 function local(host: ApplicationHost): host is LocalApplicationHost {
   return host.kind === "local" && "localInstance" in host && typeof host.localInstance === "function" &&
@@ -158,13 +165,74 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
     return Object.freeze(parsed.value);
   }
 
-  function observer(info: ApplicationServiceInfo): ApplicationServiceHandle {
+  function bindVerbs(handle: ApplicationServiceHandle, contract: ApplicationContract): void {
+    for (const name of Object.keys(contract.verbs)) {
+      if (reservedHandleNames.has(name)) continue;
+      const verb = applicationVerb(contract, name);
+      if (verb === undefined) continue;
+      Object.defineProperty(handle, name, {
+        enumerable: true,
+        writable: false,
+        configurable: false,
+        value(input: unknown, options?: ApplicationCallOptions) {
+          return Promise.resolve().then(() => {
+            verb.input.decode(input, "invalid-input");
+            return handle.invoke(name, input, options);
+          }).then(output => verb.output.decode(output, "invalid-output"));
+        },
+      });
+    }
+  }
+
+  function assertContract(contract: ApplicationContract, info: ApplicationServiceInfo, name: string): void {
+    if (info.capability !== contract.id || info.contractVersion !== contract.version || !contract.accepts(info.descriptor)) {
+      throw new ApplicationError("contract-mismatch", `${name} opened ${info.capability} version ${info.contractVersion}, which does not match contract ${contract.id} version ${contract.version}.`);
+    }
+  }
+
+  function normalize(definition: ApplicationServiceDefinition | ContractServiceDefinition<ApplicationContract>): {
+    readonly definition: ApplicationServiceDefinition;
+    readonly contract?: ApplicationContract;
+  } {
+    const supplied = "contract" in definition ? definition.contract : undefined;
+    if (supplied !== undefined && !isApplicationContract(supplied)) {
+      throw new ApplicationError("invalid-contract", "A service contract must be built with capability().");
+    }
+    const named = "capability" in definition && typeof definition.capability === "string" ? definition.capability : undefined;
+    const capability = named ?? supplied?.id;
+    if (capability === undefined) throw new ApplicationError("invalid-service", "A service needs a capability id or a contract.");
+    if (supplied !== undefined && capability !== supplied.id) {
+      throw new ApplicationError("contract-mismatch", `Contract ${supplied.id} does not match capability ${capability}.`);
+    }
+    let contracts = definition.contracts;
+    if (supplied !== undefined) {
+      if (contracts === undefined) contracts = [supplied.version];
+      else if (!contracts.includes(supplied.version)) {
+        throw new ApplicationError("contract-mismatch", `Contract version ${supplied.version} is not among the requested versions.`);
+      }
+    }
+    return {
+      ...(supplied === undefined ? {} : { contract: supplied }),
+      definition: {
+        name: definition.name,
+        capability,
+        ...(definition.placement === undefined ? {} : { placement: definition.placement }),
+        ...(definition.release === undefined ? {} : { release: definition.release }),
+        ...(contracts === undefined ? {} : { contracts }),
+        ...(definition.configuration === undefined ? {} : { configuration: definition.configuration }),
+        ...(definition.resources === undefined ? {} : { resources: definition.resources }),
+        ...(definition.dependencies === undefined ? {} : { dependencies: definition.dependencies }),
+      },
+    };
+  }
+
+  function observer(info: ApplicationServiceInfo, contract?: ApplicationContract): ApplicationServiceHandle {
     let detached = false;
     let closing: Promise<void> | undefined;
     const detach = () => { detached = true; observers.delete(detach); };
     observers.add(detach);
     const host = hostFor(info.host);
-    return {
+    const handle: ApplicationServiceHandle = {
       info,
       get local() {
         if (detached) throw new ApplicationError("observer-detached", `Observer for ${info.host}/${info.name} is detached`);
@@ -187,6 +255,8 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
       },
       detach,
     };
+    if (contract !== undefined) bindVerbs(handle, contract);
+    return handle;
   }
 
   async function start(service: ManagedService, callOptions: ApplicationCallOptions): Promise<ApplicationServiceInfo> {
@@ -220,6 +290,7 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
     if (!parsed.ok) throw new ApplicationError("invalid-service", `${parsed.error.path}: ${parsed.error.message}`);
     throwIfAborted(signal);
     const created = await host.create(parsed.value, { signal });
+    service.ownedHost = host;
     let info: ApplicationServiceInfo;
     try {
       info = checkedInfo(created, { host: host.id, name: definition.name });
@@ -228,10 +299,14 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
           (definition.contracts !== undefined && !definition.contracts.includes(info.contractVersion))) {
         throw new ApplicationError("service-mismatch", `Host returned an incompatible instance for ${definition.name}`);
       }
+      if (service.contract !== undefined) assertContract(service.contract, info, definition.name);
       throwIfAborted(signal);
     } catch (error) {
       // create confirmed success, so cleanup names the service we submitted, not response-controlled data.
-      try { await host.close(definition.name); } catch (cleanup) { throw new AggregateError([error, cleanup], "Application startup cleanup failed"); }
+      try {
+        await host.close(definition.name);
+        delete service.ownedHost;
+      } catch (cleanup) { throw new AggregateError([error, cleanup], "Application startup cleanup failed"); }
       throw error;
     }
     service.info = info;
@@ -256,8 +331,11 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
         try { await closeManaged(dependent, true); } catch (error) { failures.push(error); }
       }
       await service.opening.catch(() => undefined);
-      if (service.info !== undefined) {
-        try { await hostFor(service.info.host).close(service.name); } catch (error) { failures.push(error); }
+      if (service.ownedHost !== undefined) {
+        try {
+          await service.ownedHost.close(service.name);
+          delete service.ownedHost;
+        } catch (error) { failures.push(error); }
       }
       // Keep ownership on a failed close so a caller can resolve external dependencies and retry.
       if (failures.length > 0) {
@@ -267,6 +345,46 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
       if (services.get(service.name) === service) services.delete(service.name);
     })();
     return service.closing;
+  }
+
+  function createService<C extends ApplicationContract>(definition: ContractServiceDefinition<C>, options?: ApplicationCallOptions): Promise<TypedServiceHandle<C>>;
+  function createService(definition: ApplicationServiceDefinition, options?: ApplicationCallOptions): Promise<ApplicationServiceHandle>;
+  async function createService(
+    definition: ApplicationServiceDefinition | ContractServiceDefinition<ApplicationContract>,
+    callOptions: ApplicationCallOptions = {},
+  ): Promise<ApplicationServiceHandle> {
+    running();
+    throwIfAborted(callOptions.signal);
+    ref({ host: "service", name: definition.name });
+    if (services.has(definition.name)) throw new ApplicationError("service-exists", `Application service ${definition.name} already belongs to this fabric`);
+    const normalized = normalize(definition);
+    const service: ManagedService = {
+      name: normalized.definition.name,
+      definition: normalized.definition,
+      ...(normalized.contract === undefined ? {} : { contract: normalized.contract }),
+      lifetime: new AbortController(),
+      dependencies: [],
+      opening: Promise.resolve().then(() => start(service, callOptions)),
+    };
+    services.set(definition.name, service);
+    try { return observer(await service.opening, service.contract); }
+    catch (error) {
+      if (!service.ownedHost && services.get(definition.name) === service) services.delete(definition.name);
+      throw error;
+    }
+  }
+
+  function attachService(reference: ApplicationServiceReference): Promise<ApplicationServiceHandle>;
+  function attachService<C extends ApplicationContract>(reference: ApplicationServiceReference, contract: C): Promise<TypedServiceHandle<C>>;
+  async function attachService(reference: ApplicationServiceReference, contract?: ApplicationContract): Promise<ApplicationServiceHandle> {
+    running();
+    if (contract !== undefined && !isApplicationContract(contract)) {
+      throw new ApplicationError("invalid-contract", "Attach needs a contract built with capability().");
+    }
+    const target = ref(reference);
+    const info = checkedInfo(await hostFor(target.host).inspect(target.name), target);
+    if (contract !== undefined) assertContract(contract, info, target.name);
+    return observer(info, contract);
   }
 
   const fabric: ApplicationFabric = {
@@ -283,24 +401,8 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
     list() {
       return [...services.values()].flatMap(service => service.info === undefined ? [] : [service.info]);
     },
-    async create(definition, callOptions = {}) {
-      running();
-      throwIfAborted(callOptions.signal);
-      ref({ host: "service", name: definition.name });
-      if (services.has(definition.name)) throw new ApplicationError("service-exists", `Application service ${definition.name} already belongs to this fabric`);
-      const service: ManagedService = {
-        name: definition.name, definition, lifetime: new AbortController(), dependencies: [],
-        opening: Promise.resolve().then(() => start(service, callOptions)),
-      };
-      services.set(definition.name, service);
-      try { return observer(await service.opening); }
-      catch (error) { if (services.get(definition.name) === service) services.delete(definition.name); throw error; }
-    },
-    async attach(reference) {
-      running();
-      const target = ref(reference);
-      return observer(checkedInfo(await hostFor(target.host).inspect(target.name), target));
-    },
+    create: createService,
+    attach: attachService,
     async close(name, closeOptions = {}) {
       const service = services.get(name);
       if (service === undefined) throw new ApplicationError("service-missing", `Application service ${name} does not belong to this fabric`);

@@ -4,11 +4,13 @@
 //   host:  npm install, fabric doctor, fabric run --preset portable -- uname -sm,
 //          fabric bench portable --rounds 1, and fabric open --no-browser
 //   linux: the same in a clean node:24-bookworm container, when Docker is running
+// demos: install each standalone demo and run its project scripts
 // npm install fetches the third-party dependencies from the registry.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { verifyInstalledDemos } from "./installed-demos.mjs";
 import { packPackages, root } from "./pack.mjs";
 
 const out = resolve(process.argv[2] ?? join(root, "release"));
@@ -85,6 +87,9 @@ if (spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0) {
 } else {
   step("Linux container check skipped: Docker is not running or not installed");
 }
+
+step("install and run the standalone demos");
+verifyInstalledDemos(tarballs);
 
 if (failures.length) {
   console.error(`\nFailed: ${failures.join("; ")}`);

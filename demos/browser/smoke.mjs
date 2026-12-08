@@ -138,6 +138,33 @@ try {
     assert.equal(JSON.parse(await read("receipt")).exitCode, 7);
     assert.deepEqual(errors, []);
 
+    // Trigger the command deadline while the guest is waiting for its remote.
+    const timed = await browser.newPage();
+    try {
+      await timed.goto(ui.url.href);
+      await timed.evaluate(() => {
+        const timeout = AbortSignal.timeout.bind(AbortSignal);
+        const controller = new AbortController();
+        AbortSignal.timeout = ms => ms === 90_000 ? controller.signal : timeout(ms);
+        window.expireCommand = () => controller.abort(new DOMException("Command deadline expired", "TimeoutError"));
+      });
+      const loading = Promise.withResolvers();
+      await timed.route("**/web/mf-manifest.json", async route => {
+        await timed.evaluate(() => window.expireCommand());
+        await route.abort();
+        loading.resolve();
+      });
+      await timed.getByRole("textbox", { name: "Linux shell command" }).fill("uname");
+      const timedRun = timed.getByRole("button", { name: "Run command" });
+      await timedRun.click();
+      await timed.locator('[data-state="failed"]').waitFor();
+      await loading.promise;
+      assert.equal(await timed.getByRole("status").textContent(), "Command deadline expired");
+      assert.equal(await timedRun.isEnabled(), true);
+    } finally {
+      await timed.close();
+    }
+
     const blocked = await browser.newPage();
     const guestRequests = [];
     blocked.on("request", request => {

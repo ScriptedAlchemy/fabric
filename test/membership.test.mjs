@@ -441,6 +441,23 @@ test("local-socket fleet retries a confirmed low-memory refusal on a healthy pro
   t.diagnostic(`local-socket: seed recorded ${refusals.length} confirmed refusal(s), executed 0 jobs; beta accepted and completed 2 jobs`);
 });
 
+test("queue deadline does not cancel an accepted guest", { timeout: 10_000 }, async t => {
+  const { seed, reader } = await enrollment(t);
+  const deadlineMs = 800;
+  const started = performance.now();
+  let timer;
+  t.after(() => clearTimeout(timer));
+  const [result] = await pool(reader).schedule([guest("hold")], {
+    deadlineMs, onEvent(_index, event) {
+      if (event.type !== "accepted") return;
+      timer = setTimeout(() => seed.release(), Math.max(0, started + deadlineMs + 400 - performance.now()));
+    },
+  });
+  assert.equal(result.outcome.status, "done", JSON.stringify(result.outcome));
+  assert.ok(performance.now() - started >= deadlineMs + 300);
+  assert.deepEqual(seed.runs, ["hold"]);
+});
+
 test("a job queued on a provider below its memory floor names live headroom as the reason", { timeout: 10_000 }, async t => {
   const { seed, reader } = await enrollment(t, { readAvailableMemoryMiB: () => 1000 });
   const [result] = await pool(reader).schedule([guest()], { deadlineMs: 500 });

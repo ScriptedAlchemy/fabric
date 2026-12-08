@@ -1,0 +1,32 @@
+# Module Federation consumer
+
+This project builds a Node app and a browser page that both import
+`unkernel_remote/machine`. The machine remote supplies the Linux kernel and
+guest runtime over HTTP. Each app boots a guest on the machine running it,
+prints the architecture and CPU count, and releases the guest.
+
+Install the project dependencies with Node.js 24.20 or newer. In the checkout,
+`npm ci` at the root installs them for this workspace. In a standalone copy,
+install the project dependencies and the Fabric tarballs together from a
+[release pack](../../RELEASING.md#make-the-tarballs).
+
+Start an installed `fabric open --no-browser` in another terminal and use the
+origin of the printed URL, such as `http://127.0.0.1:41235`. From this project:
+
+```sh
+UNKERNEL_REMOTE_ORIGIN=http://127.0.0.1:41235 npm run build
+npm start
+npm run preview
+```
+
+Open the web preview URL printed by Rsbuild. Both targets should report
+`aarch64` and two online CPUs. The preview sets the cross-origin isolation
+headers that Chromium needs for shared guest memory.
+
+For an automated check, install Chromium with
+`npm exec -- playwright install chromium` and run
+`npm test -- /absolute/path/to/fabric-build`. The directory must hold the
+`node/` and `web/` remotes, as the installed CLI's `remote/` directory does.
+The smoke serves the remotes on loopback, builds both applications, checks
+their Linux output, and verifies requests for both remote entries and kernels. With pnpm, pass the directory as `pnpm test /absolute/path/to/fabric-build`.
+The runtime-only [Node example](node.mjs) accepts a Node manifest URL directly.

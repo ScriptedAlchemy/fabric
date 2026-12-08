@@ -5,28 +5,30 @@ import type { IdentityKey } from "@fabric/contract/membership-tls";
 import type { ProviderId } from "@fabric/contract";
 
 function call<T>(seed: ProviderAddress, path: string, decode: (data: Uint8Array) => T, {
-  credential, body, key,
-}: { credential?: string; body?: unknown; key?: IdentityKey } = {}) {
+  credential, body, key, signal,
+}: { credential?: string; body?: unknown; key?: IdentityKey; signal?: AbortSignal | undefined } = {}) {
   const headers = {
     ...(credential && { authorization: `Bearer ${credential}` }),
     ...(body !== undefined && { "content-type": "application/json" }),
   };
   const options = body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) };
-  return pinnedRequest(seed, `/v1/membership/${path}`, options, key)
+  return pinnedRequest(seed, `/v1/membership/${path}`, { ...options, signal: signal && AbortSignal.any([signal, AbortSignal.timeout(4_000)]) }, key)
     .then(response => membershipReply(response, decode, membershipBodyLimit));
 }
 
 export function membershipClient(enrollment: Enrollment, locate: (seed: ProviderAddress) => Promise<ProviderAddress>, key?: IdentityKey) {
   let seed = enrollment.seed;
   const credential = enrollment.access.credential;
-  async function send<T>(path: string, decode: (data: Uint8Array) => T, body?: unknown) {
+  async function send<T>(path: string, decode: (data: Uint8Array) => T, body?: unknown, signal?: AbortSignal) {
     // Retries only change the address. The TLS pin remains the enrollment's.
-    try { return await call(seed, path, decode, { credential, body, ...(key && { key }) }); }
+    try { return await call(seed, path, decode, { credential, body, signal, ...(key && { key }) }); }
     catch (error) {
+      signal?.throwIfAborted();
       if (error instanceof MembershipHttpError) throw error;
       const next = await locate(seed);
+      signal?.throwIfAborted();
       if (next.id !== seed.id || next.url === seed.url) throw error;
-      const result = await call(next, path, decode, { credential, body, ...(key && { key }) });
+      const result = await call(next, path, decode, { credential, body, signal, ...(key && { key }) });
       seed = next;
       return result;
     }
@@ -38,10 +40,10 @@ export function membershipClient(enrollment: Enrollment, locate: (seed: Provider
       if (snapshot.fabricName !== enrollment.fabricName || snapshot.self.id !== seed.id) throw new Error("Fabric authority returned a different identity or fabric");
       return [snapshot.self, ...snapshot.providers];
     },
-    grant(audience: ProviderId, scope: GrantScope) {
+    grant(audience: ProviderId, scope: GrantScope, signal?: AbortSignal) {
       // A joined destination uses the guest grant as enrollment proof and authorizes workspace access itself.
       const seedScope = audience !== seed.id && scope === "workspace-commands" ? "guest-jobs" : scope;
-      return send("grants", membershipWire.grant, { audience, scope: seedScope });
+      return send("grants", membershipWire.grant, { audience, scope: seedScope }, signal);
     },
     check(token: string, scope: GrantScope) {
       return send("check", membershipWire.principal, { token, scope });

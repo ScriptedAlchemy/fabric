@@ -1,0 +1,14 @@
+{
+  "name": "@fabric-demo/hello",
+  "version": "0.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=24.20"
+  },
+  "scripts": {
+    "start": "fabric run -- uname -a"
+  },
+  "dependencies": {
+    "@fabric/cli": "0.0.0"
+  }
+}

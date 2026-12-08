@@ -29,8 +29,8 @@ function parseAudience(allow: unknown): "enrolled" | ProviderId[] | undefined {
   return ids.length === allow.ids.length ? ids : undefined;
 }
 
-export async function listFileExports(target: ProviderAddress, key: IdentityKey) {
-  const response = await pinnedRequest(target, "/v1/files/exports", {}, key);
+export async function listFileExports(target: ProviderAddress, key: IdentityKey, signal?: AbortSignal) {
+  const response = await pinnedRequest(target, "/v1/files/exports", { signal: signal && AbortSignal.any([signal, AbortSignal.timeout(4_000)]) }, key);
   const document = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
   if (response.statusCode !== 200) throw refusal(document, response.statusCode);
   if (document === null || typeof document !== "object" || !("exports" in document) || !Array.isArray(document.exports)) {
@@ -49,8 +49,9 @@ export async function requestFileGrant(target: ProviderAddress, key: IdentityKey
   readonly audience: ProviderId;
   readonly job: JobId;
   readonly mode: "ro" | "rw";
-}) {
+}, signal?: AbortSignal) {
   const response = await pinnedRequest(target, "/v1/files/grants", {
+    signal: signal && AbortSignal.any([signal, AbortSignal.timeout(4_000)]),
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),
   }, key);
   const document = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));

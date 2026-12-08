@@ -1,8 +1,8 @@
 // A separate application that consumes the federated machine at build time,
 // for the browser and for Node. It shares nothing with the remote's build: the
 // remote arrives through its manifest, as any Module Federation remote would.
-//   UNKERNEL_REMOTE_ORIGIN=http://127.0.0.1:4173 npx rsbuild build -c demos/consumer/rsbuild.config.mjs
-//   node demos/consumer/dist/node/index.js
+//   UNKERNEL_REMOTE_ORIGIN=http://127.0.0.1:4173 npm run build
+//   npm start
 // The browser needs no runtime plugin: the web remote is an ES module
 // container. Node loads script remotes through nodeRemotes, registered as a
 // build-time runtime plugin.
@@ -23,7 +23,7 @@ const consumer = (environment, target, options) => pluginModuleFederation({ name
 
 export default defineConfig({
   root: here,
-  server: { port: Number(process.env.PORT ?? 3300), headers: isolation },
+  server: { host: "localhost", port: Number(process.env.PORT ?? 3300), headers: isolation },
   environments: {
     web: {
       source: { entry: { index: "./src/index.js" } },

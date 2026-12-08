@@ -1,0 +1,24 @@
+{
+  "name": "@fabric-demo/consumer",
+  "version": "0.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=24.20"
+  },
+  "scripts": {
+    "build": "rsbuild build",
+    "start": "node dist/node/index.js",
+    "preview": "rsbuild preview --environment web",
+    "test": "node smoke.mjs"
+  },
+  "dependencies": {
+    "@fabric/client": "0.0.0",
+    "@module-federation/runtime": "2.9.7"
+  },
+  "devDependencies": {
+    "@fabric/provider": "0.0.0",
+    "@module-federation/rsbuild-plugin": "2.9.7",
+    "@rsbuild/core": "2.3.8",
+    "playwright": "1.65.2"
+  }
+}

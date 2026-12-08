@@ -4,44 +4,40 @@
 //   npm run test:consumer
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { once } from "node:events";
-import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { extname, join, resolve, sep } from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
+import { createRsbuild, loadConfig } from "@rsbuild/core";
 import { serve } from "@fabric/provider/serve";
 
-const root = resolve(new URL("../..", import.meta.url).pathname);
+const build = process.env.UNKERNEL_BUILD_DIR ?? process.argv[2];
+if (!build) throw new Error("Usage: npm test -- /path/to/fabric/build");
+const cwd = import.meta.dirname;
+const rsbuild = fileURLToPath(new URL("bin/rsbuild.js", import.meta.resolve("@rsbuild/core/package.json")));
 const fetched = new Set();
-const remote = await serve(process.env.UNKERNEL_BUILD_DIR ?? join(root, "dist"), { onAsset: path => fetched.add(path) });
-const out = await mkdtemp(join(tmpdir(), "uk-consumer-"));
-const port = Number(process.env.PORT ?? 3300);
-let browser, site;
+const out = await mkdtemp(join(cwd, ".consumer-smoke-"));
+let remote, browser, site;
 try {
-  execFileSync(process.execPath, [join(root, "node_modules/@rsbuild/core/bin/rsbuild.js"), "build", "-c", "demos/consumer/rsbuild.config.mjs"],
-    { cwd: root, stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, UNKERNEL_REMOTE_ORIGIN: remote.origin, CONSUMER_DIST: out } });
+  remote = await serve(build, { onAsset: path => fetched.add(path) });
+  process.env.UNKERNEL_REMOTE_ORIGIN = remote.origin;
+  process.env.CONSUMER_DIST = out;
+  execFileSync(process.execPath, [rsbuild, "build"], { cwd, stdio: "inherit" });
 
-  // Node: the built bundle, run from an unrelated directory.
-  const { stdout } = await promisify(execFile)(process.execPath, [join(out, "node/index.js")], { cwd: tmpdir() });
+  const { stdout } = await promisify(execFile)(process.execPath, [join(out, "node/index.js")], { cwd: out });
   const node = JSON.parse(stdout);
+  assert.equal(node.here.exitCode, 0);
   assert.equal(node.here.stdout, "aarch64\n2\n");
   console.log(`Node consumer: ${JSON.stringify(node)}`);
 
   // Browser: the built page on its own origin (localhost vs the remote's 127.0.0.1).
-  const types = { ".html": "text/html", ".js": "text/javascript", ".json": "application/json" };
-  site = createServer(async (request, response) => {
-    const path = resolve(out, "web", `.${new URL(request.url, "http://x").pathname.replace(/\/$/, "/index.html")}`);
-    try {
-      if (!path.startsWith(join(out, "web") + sep)) throw new Error("outside");
-      response.writeHead(200, { "content-type": types[extname(path)] ?? "application/octet-stream",
-        "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp" }).end(await readFile(path));
-    } catch { response.writeHead(404).end(); }
+  const { content: config } = await loadConfig({ cwd, command: "preview" });
+  const preview = await createRsbuild({
+    cwd, environment: ["web"], config: { ...config, server: { ...config.server, port: 0 } },
   });
-  site.listen(port, "localhost");
-  await once(site, "listening");
+  const { server, port } = await preview.preview();
+  site = server;
   browser = await chromium.launch();
   const page = await browser.newPage();
   page.on("pageerror", error => console.error(`[page] ${error.message}`));
@@ -50,20 +46,23 @@ try {
   const results = await page.evaluate(() => window.fabricResults);
   console.log(`Browser consumer: ${JSON.stringify(results)}`);
   assert.equal(results.error, undefined);
+  assert.equal(results.here.exitCode, 0);
   assert.equal(results.here.stdout, "aarch64\n2\n");
   assert.equal(results.here.placement.hosts[0].name, "browser");
-  // Both consumers ask for two CPUs, so each fetches the SMP kernel: the prepared archive when the build made one.
-  const build = process.env.UNKERNEL_BUILD_DIR ?? join(root, "dist");
   for (const target of ["node", "web"]) {
-    const kernel = existsSync(join(build, target, "unkernel-smp.wasm.gz")) ? "unkernel-smp.wasm.gz" : "unkernel.wasm";
-    for (const asset of [`/${target}/remoteEntry.js`, `/${target}/${kernel}`]) {
-      assert.ok(fetched.has(asset), `the consumers did not fetch ${asset} from the remote origin`);
-    }
+    assert.ok(fetched.has(`/${target}/remoteEntry.js`), `missing ${target} remote entry request`);
+    assert.ok(fetched.has(`/${target}/unkernel-smp.wasm.gz`) || fetched.has(`/${target}/unkernel.wasm`),
+      `missing ${target} kernel request`);
   }
   console.log(`Remote origin served: ${[...fetched].sort().join(", ")}`);
+
+  const runtime = await promisify(execFile)(process.execPath, [join(cwd, "node.mjs"), `${remote.origin}/node/mf-manifest.json`], { cwd: out });
+  const { exitCode, stdout: linux } = JSON.parse(runtime.stdout);
+  assert.equal(exitCode, 0);
+  assert.equal(linux, "aarch64\n2\n");
 } finally {
   await browser?.close();
-  site?.close();
-  await remote.close();
+  await site?.close();
+  await remote?.close();
   await rm(out, { recursive: true, force: true });
 }

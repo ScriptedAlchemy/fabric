@@ -121,7 +121,7 @@ test("packed application packages run compiled local, worker and HTTP services w
   for (const tarball of tarballs) {
     for (const dependency of Object.keys(tarball.manifest.dependencies ?? {})) copyDependency(dependency);
   }
-  assert.deepEqual([...copied].sort(), ["@module-federation/error-codes", "@module-federation/runtime", "@module-federation/runtime-core", "@module-federation/sdk"]);
+  assert.deepEqual([...copied].sort(), ["@module-federation/error-codes", "@module-federation/runtime", "@module-federation/runtime-core", "@module-federation/sdk", "effect"]);
   for (const entry of readdirSync(modules, { recursive: true, withFileTypes: true })) {
     assert.equal(lstatSync(join(entry.parentPath, entry.name)).isSymbolicLink(), false, "installed packages never borrow checkout sources");
   }

@@ -1,5 +1,6 @@
 import type { CapabilityDescriptor, JsonValue } from "@fabric/contract";
 import type { ApplicationServiceInfo, ApplicationServiceReference, ApplicationServiceRequest } from "@fabric/contract/application";
+import type { ApplicationContract, Unary } from "./contract.ts";
 
 export type { ApplicationServiceInfo, ApplicationServiceReference, ApplicationServiceRequest } from "@fabric/contract/application";
 
@@ -71,9 +72,8 @@ export type ApplicationPlacement =
   | { readonly near: string; readonly host?: never; readonly with?: never }
   | { readonly with: string | ApplicationServiceReference; readonly host?: never; readonly near?: never };
 
-export interface ApplicationServiceDefinition {
+interface ServiceBindings {
   readonly name: string;
-  readonly capability: string;
   readonly placement?: ApplicationPlacement;
   readonly release?: string;
   readonly contracts?: readonly number[];
@@ -81,6 +81,27 @@ export interface ApplicationServiceDefinition {
   readonly resources?: Readonly<Record<string, string>>;
   readonly dependencies?: Readonly<Record<string, string | ApplicationServiceReference>>;
 }
+
+export interface ApplicationServiceDefinition extends ServiceBindings {
+  readonly capability: string;
+}
+
+/** A service started from a compiled contract. `capability` is the contract id when omitted. */
+export interface ContractServiceDefinition<C extends ApplicationContract> extends ServiceBindings {
+  readonly contract: C;
+  readonly capability?: string;
+}
+
+type ReservedHandleName = "invoke" | "close" | "detach" | "info" | "local" | "then";
+
+type VerbCall<V> = V extends Unary<infer I, infer O>
+  ? (input: I, options?: ApplicationCallOptions) => Promise<O>
+  : never;
+
+/** An owned or observing handle with one asynchronous method for each non-reserved verb. */
+export type TypedServiceHandle<C extends ApplicationContract> = ApplicationServiceHandle & {
+  readonly [K in keyof C["verbs"] as K extends ReservedHandleName ? never : K]: VerbCall<C["verbs"][K]>;
+};
 
 export interface ApplicationServiceHandle {
   readonly info: ApplicationServiceInfo;
@@ -100,7 +121,9 @@ export interface ApplicationFabric extends AsyncDisposable {
   registerHost(host: ApplicationHost): void;
   listHosts(): readonly { readonly id: string; readonly kind: ApplicationHost["kind"]; readonly resources: readonly string[] }[];
   list(): readonly ApplicationServiceInfo[];
+  create<C extends ApplicationContract>(definition: ContractServiceDefinition<C>, options?: ApplicationCallOptions): Promise<TypedServiceHandle<C>>;
   create(definition: ApplicationServiceDefinition, options?: ApplicationCallOptions): Promise<ApplicationServiceHandle>;
+  attach<C extends ApplicationContract>(reference: ApplicationServiceReference, contract: C): Promise<TypedServiceHandle<C>>;
   attach(reference: ApplicationServiceReference): Promise<ApplicationServiceHandle>;
   close(name: string, options?: { readonly cascade?: boolean }): Promise<void>;
   /** Closes only services this coordinator created. Hosts remain owned by their caller. */

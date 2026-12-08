@@ -1,18 +1,6 @@
-import { loadBrowserRemote } from "./browser.ts";
-
-interface BrowserMachine {
-  run(command: string, args: readonly string[], options: {
-    cpus: number;
-    memoryMiB: number;
-    kernel: Uint8Array;
-    signal: AbortSignal;
-  }): Promise<{
-    stdout: string;
-    stderr: string;
-    exitCode: number | null;
-    timing: { totalMs: number };
-  }>;
-}
+import * as Effect from "effect/Effect";
+import { untilAbort } from "./abort.ts";
+import { browserMachine } from "./browser.ts";
 
 /** What fabric open answers about the machine that served this page. */
 type FabricView =
@@ -124,11 +112,16 @@ export function mountGuestCommand() {
     if (!response.ok) throw new Error(`Could not load the browser kernel (HTTP ${response.status}). Run npm run build.`);
     const kernel = new Uint8Array(await response.arrayBuffer());
     const imageSha256 = new Uint8Array(await crypto.subtle.digest("SHA-256", kernel)).toHex();
-    const machine = await loadBrowserRemote<BrowserMachine>(manifest, "machine");
-    if (typeof machine?.run !== "function") throw new Error("The web remote does not expose machine.run");
     const resources = { cpus: 1, memoryMiB: 128 };
-    const ran = await machine.run("/bin/sh", ["-ec", script.value], { ...resources, kernel, signal });
-    signal.throwIfAborted();
+    const started = performance.now();
+    const command = script.value;
+    const ran = await untilAbort(() => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const guest = yield* browserMachine(manifest, { ...resources, kernel, signal });
+      return yield* Effect.tryPromise({
+        try: signal => guest.exec("/bin/sh", ["-ec", command], { encoding: "utf8", signal }),
+        catch: error => error,
+      });
+    })), { signal }), signal);
     stdout.textContent = ran.stdout;
     stderr.textContent = ran.stderr;
     receipt.textContent = JSON.stringify({
@@ -137,7 +130,7 @@ export function mountGuestCommand() {
       exitCode: ran.exitCode,
       requestedCpus: resources.cpus,
       requestedMemoryMiB: resources.memoryMiB,
-      totalMs: ran.timing.totalMs,
+      scopeWallMs: performance.now() - started,
     }, null, 2);
     result.hidden = false;
     show("finished", ran.exitCode === null ? "Command ended without an exit code." : `Command exited with code ${ran.exitCode}.`);

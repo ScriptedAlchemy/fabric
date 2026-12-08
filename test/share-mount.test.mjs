@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -159,6 +160,67 @@ test("a fleet job on another provider mounts with a grant bound to that provider
   assert.equal(nowhere.provider, undefined);
   assert.equal(nowhere.outcome.reason.kind, "mount-denied");
   assert.match(nowhere.outcome.reason.why, /^No ready provider may mount fixtures\. fixtures may be mounted by seed, runner\.$/);
+  assert.deepEqual(runs, ["cat", "cat"]);
+
+  const route = files.route.bind(files);
+  let delayGrants = false;
+  const grantDisconnected = Promise.withResolvers();
+  const releaseGrant = Promise.withResolvers();
+  let holdExports;
+  let grantRequests = 0;
+  let heldExports = 0;
+  files.route = async (request, response, pathname) => {
+    if (pathname === "/v1/files/exports" && holdExports) {
+      heldExports++;
+      await holdExports;
+    }
+    if (pathname === "/v1/files/grants" && delayGrants) {
+      grantRequests++;
+      response.once("close", grantDisconnected.resolve);
+      await releaseGrant.promise;
+    }
+    return route(request, response, pathname);
+  };
+  const deadlineWhy = result => result.outcome.status === "queued" && result.outcome.reason.some(item => item.why === "Queue deadline elapsed before admission");
+  delayGrants = true;
+  try {
+    const started = performance.now();
+    const [late] = await pool.schedule([{ ...mounted, where: { kind: "any" } }], { deadlineMs: 400 });
+    const elapsed = performance.now() - started;
+    assert.equal(late.outcome.status, "queued", JSON.stringify(late));
+    assert.ok(deadlineWhy(late), JSON.stringify(late.outcome.reason));
+    assert.ok(grantRequests >= 1, "the queue deadline returned before a mount grant was requested");
+    assert.ok(elapsed < 1_000, `mount grants stayed open for ${elapsed}ms past the queue deadline`);
+    await Promise.race([grantDisconnected.promise, delay(1_000).then(() => { throw new Error("Timed-out file grant kept its socket open"); })]);
+    assert.deepEqual(runs, ["cat", "cat"]);
+  } finally {
+    releaseGrant.resolve();
+    delayGrants = false;
+  }
+  assert.deepEqual(runs, ["cat", "cat"]);
+
+  let releaseExports = () => {};
+  holdExports = new Promise(resolve => { releaseExports = resolve; });
+  const blockedPlacement = pool.schedule([{ ...mounted, where: { kind: "any" } }], { deadlineMs: 400 });
+  try {
+    const started = performance.now();
+    const winner = await Promise.race([
+      blockedPlacement.then(result => ({ done: true, result })),
+      delay(1_200).then(() => ({ done: false })),
+    ]);
+    const elapsed = performance.now() - started;
+    assert.equal(winner.done, true, "mount placement held the queue open past its deadline");
+    assert.equal(winner.result[0].outcome.status, "queued", JSON.stringify(winner.result[0]));
+    assert.ok(deadlineWhy(winner.result[0]), JSON.stringify(winner.result[0].outcome.reason));
+    assert.ok(heldExports >= 1, "placement returned before the export list was requested");
+    assert.ok(elapsed < 1_000, `mount placement stayed open for ${elapsed}ms`);
+    assert.deepEqual(runs, ["cat", "cat"]);
+  } finally {
+    releaseExports();
+    holdExports = undefined;
+  }
+  await blockedPlacement;
+  await delay(50);
   assert.deepEqual(runs, ["cat", "cat"]);
 
   // With every provider that may mount full, the job waits and the queue deadline says why each provider did not take it.

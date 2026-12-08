@@ -1,14 +1,25 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { readdir, readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApplicationFabric } from "@fabric/application";
 import { createHttpApplicationHost, serveApplicationHost } from "@fabric/application/http";
 import { createWorkerApplicationHost } from "@fabric/application/worker";
+import { Counter, Summary } from "./src/api.js";
 import { createDemoHost } from "./host.mjs";
 import { buildApplicationRelease, publisher } from "./release.mjs";
+
+async function bundleSource(directory) {
+  const files = await readdir(directory, { recursive: true });
+  const chunks = [];
+  for (const file of files) {
+    if (typeof file !== "string" || !file.endsWith(".js")) continue;
+    chunks.push(await readFile(join(directory, file), "utf8"));
+  }
+  return chunks.join("\n");
+}
 
 export async function applicationSmoke() {
   const directory = await mkdtemp(join(tmpdir(), "fabric-application-demo-"));
@@ -17,6 +28,10 @@ export async function applicationSmoke() {
     const firstDirectory = join(directory, "first");
     const secondDirectory = join(directory, "second");
     const first = await buildApplicationRelease(firstDirectory, "first");
+    const bundled = await bundleSource(firstDirectory);
+    assert.equal(bundled.includes("createApplicationFabric"), false, "a release bundle does not include the host coordinator");
+    assert.equal(bundled.includes("node:worker_threads"), false, "a release bundle does not include the worker host");
+    assert.equal(bundled.includes("node:tls"), false, "a release bundle does not include TLS membership");
     const second = await buildApplicationRelease(secondDirectory, "second");
     const pins = [first, second].map(release => ({ publisher, artifactManifest: release.digest }));
     const local = await createDemoHost({ id: "local", directory: firstDirectory, cache: join(directory, "local-cache"), pins });
@@ -37,49 +52,54 @@ export async function applicationSmoke() {
     cleanups.push(() => fabric.dispose());
 
     const counter = await fabric.create({
-      name: "counter", capability: "demo.counter", placement: { host: "local" }, resources: { state: "state" },
+      name: "counter", contract: Counter, placement: { host: "local" }, resources: { state: "state" },
     });
-    assert.equal(await counter.invoke("add", 4), 4);
-    assert.equal(await counter.invoke("add", 3), 7);
+    assert.equal(Counter.accepts(counter.info.descriptor), true);
+    assert.equal(await counter.add(4), 4);
+    assert.equal(await counter.add(3), 7);
+    assert.equal(await counter.read(null), 7);
     assert.equal(counter.local.state, local.state);
     const summary = await fabric.create({
-      name: "summary", capability: "demo.summary", placement: { with: "counter" }, dependencies: { counter: "counter" },
+      name: "summary", contract: Summary, placement: { with: "counter" }, dependencies: { counter: "counter" },
     });
+    assert.equal(Summary.accepts(summary.info.descriptor), true);
     assert.equal(summary.local.counter, counter.local, "colocated dependencies are the original objects");
-    assert.deepEqual({ ...await summary.invoke("read", null) }, { count: 7, release: "first" });
+    assert.deepEqual({ ...await summary.read(null) }, { count: 7, release: "first" });
     await assert.rejects(counter.close(), /required|dependent|in use/i);
 
     const workerCounter = await fabric.create({
-      name: "worker-counter", capability: "demo.counter", placement: { host: "worker" }, resources: { state: "state" },
+      name: "worker-counter", contract: Counter, placement: { host: "worker" }, resources: { state: "state" },
     });
-    assert.equal(await workerCounter.invoke("add", 11), 11);
+    assert.equal(await workerCounter.add(11), 11);
     const crossHost = await fabric.create({
-      name: "worker-summary", capability: "demo.summary", placement: { host: "local" }, dependencies: { counter: "worker-counter" },
+      name: "worker-summary", contract: Summary, placement: { host: "local" }, dependencies: { counter: "worker-counter" },
     });
-    assert.deepEqual({ ...await crossHost.invoke("read", null) }, { count: 11, release: "first" });
+    assert.deepEqual({ ...await crossHost.read(null) }, { count: 11, release: "first" });
 
     const httpCounter = await fabric.create({
-      name: "http-counter", capability: "demo.counter", placement: { host: "server" }, resources: { state: "state" },
+      name: "http-counter", contract: Counter, placement: { host: "server" }, resources: { state: "state" },
     });
-    assert.equal(await httpCounter.invoke("add", 13), 13);
+    assert.equal(await httpCounter.add(13), 13);
     httpCounter.detach();
     const reconnect = await createHttpApplicationHost({ url: server.url, token, id: "server" });
     cleanups.push(() => reconnect.dispose());
     const observer = createApplicationFabric({ hosts: [reconnect] });
     cleanups.push(() => observer.dispose());
-    const attached = await observer.attach({ host: "server", name: "http-counter" });
-    assert.equal(await attached.invoke("read", null), 13);
+    const attached = await observer.attach({ host: "server", name: "http-counter" }, Counter);
+    assert.equal(Counter.accepts(attached.info.descriptor), true);
+    assert.equal(await attached.read(null), 13);
     await observer.dispose();
     assert.equal(await http.invoke("http-counter", "read", null), 13, "ending an observer leaves the service alive");
 
     await local.gate.adopt(secondDirectory);
     const replacement = await fabric.create({
-      name: "summary-v2", capability: "demo.summary", placement: { host: "local" }, dependencies: { counter: "counter" },
+      name: "summary-v2", contract: Summary, placement: { host: "local" }, dependencies: { counter: "counter" },
     });
     assert.equal(counter.info.release, first.digest);
     assert.equal(replacement.info.release, second.digest);
-    assert.deepEqual({ ...await summary.invoke("read", null) }, { count: 7, release: "first" });
-    assert.deepEqual({ ...await replacement.invoke("read", null) }, { count: 7, release: "second" });
+    assert.deepEqual({ ...await summary.read(null) }, { count: 7, release: "first" });
+    assert.deepEqual({ ...await replacement.read(null) }, { count: 7, release: "second" });
+    await assert.rejects(counter.add("invalid"), /integer|number|input/i);
     await assert.rejects(counter.invoke("add", "invalid"), /integer|number|input/i);
     await fabric.dispose();
     assert.equal(local.state.closed, 1);

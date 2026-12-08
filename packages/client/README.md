@@ -20,6 +20,26 @@ A provider can lose capacity between discovery and submission. The pool refreshe
 
 `openFilesystem(url, { token })` exposes the filesystem client a guest can mount. Enrolled fleet jobs obtain scoped mount grants through the pool; a dedicated filesystem server also supports a private token for Node and browser guests. [Filesystem setup](../../demos/fabric/workspace-shell.md#share-files-with-browser-and-node-guests)
 
+### Use a browser guest from Effect
+
+For a workflow that owns a guest across several commands, import the scoped adapter. The manifest must come from a source you trust. Each run of this program boots one guest and stops it when the scope closes, including after a command failure or interruption.
+
+```ts
+import * as Effect from "effect/Effect";
+import { browserMachine } from "@fabric/client/browser";
+
+const identify = Effect.scoped(Effect.gen(function* () {
+  const guest = yield* browserMachine(new URL("/web/mf-manifest.json", location.href), { cpus: 1 });
+  return yield* Effect.tryPromise({
+    try: signal => guest.exec("uname", ["-sm"], { signal }),
+    catch: error => error,
+  });
+}));
+
+const result = await Effect.runPromise(identify);
+console.log(result.stdout.trim()); // Linux aarch64
+```
+
 ## Verified releases
 
 `fabricRemotes({ cache, pins })` is a Module Federation runtime plugin for a Node host. It runs code from another machine's release only after verifying the bytes against a pin the caller supplies.

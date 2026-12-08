@@ -1,4 +1,5 @@
-import { bootBrowserMachine } from "./browser.ts";
+import * as Effect from "effect/Effect";
+import { browserMachine } from "./browser.ts";
 import { mountGuestCommand } from "./guest-command.ts";
 
 const form = document.querySelector<HTMLFormElement>("#remote-form");
@@ -18,14 +19,15 @@ async function identify(source: string | FileList) {
   for (const input of controls) input.disabled = true;
   status.value = "Booting…";
   try {
-    const vm = await bootBrowserMachine(source);
-    try {
-      const result = await vm.exec("uname", ["-sm"]);
-      if (result.exitCode !== 0) throw new Error(result.stderr);
-      status.value = result.stdout.trim();
-    } finally {
-      await vm.stop();
-    }
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const vm = yield* browserMachine(source);
+      return yield* Effect.tryPromise({
+        try: signal => vm.exec("uname", ["-sm"], { signal }),
+        catch: error => error,
+      });
+    })));
+    if (result.exitCode !== 0) throw new Error(result.stderr);
+    status.value = result.stdout.trim();
   } catch (error) {
     status.value = error instanceof Error ? error.message : String(error);
   } finally {

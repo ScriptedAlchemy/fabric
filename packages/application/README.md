@@ -22,11 +22,17 @@ Use the existing release gate to select executable code. The application loader 
 ```js
 import { createInstance } from "@module-federation/runtime";
 import { fabricRemotes } from "@fabric/client";
+import { Int, Null, capability, unary } from "@fabric/application/contract";
 import {
   createApplicationFabric,
   createApplicationLoader,
   createLocalApplicationHost,
 } from "@fabric/application";
+
+const Counter = capability("demo.counter", 1, {
+  add: unary(Int, Int, "Add an integer to the counter"),
+  read: unary(Null, Int, "Read the counter"),
+});
 
 // Supply the release directory and its expected publisher and manifest digest.
 const gate = fabricRemotes({ cache, pins });
@@ -44,19 +50,24 @@ const app = createApplicationFabric({ hosts: [host] });
 try {
   const counter = await app.create({
     name: "counter",
-    capability: "demo.counter",
+    contract: Counter,
     placement: { host: "main" },
     resources: { state: "state" },
   });
-  console.log(await counter.invoke("add", 4)); // 4
-  console.log(await counter.invoke("add", 3)); // 7
-  console.log(counter.info.release);           // artifact manifest SHA-256
-  console.log(counter.local.state === state);  // true
+  console.log(await counter.add(4));          // 4
+  console.log(await counter.add(3));          // 7
+  console.log(await counter.read(null));      // 7
+  console.log(counter.info.release);          // artifact manifest SHA-256
+  console.log(counter.local.state === state); // true
 } finally {
   await app.dispose();
   await host.dispose();
 }
 ```
+
+A contract is safe to import before any release loads. `app.create({ contract })` asks for that capability id and version, then refuses the instance unless the opened descriptor is exactly the compiled one. The handle's verb methods are asynchronous. `invoke(verb, input)` remains available for a verb that collides with `close`, `detach`, `info`, `local`, `invoke`, or `then`.
+
+The same call still accepts a capability id string and returns a handle whose only call path is `invoke`. Hosts passed into the fabric stay owned by their caller. `create` owns the service it starts; `attach(reference, contract)` checks the descriptor and only observes.
 
 `pins` has the same shape and trust meaning as [`fabricRemotes()`](../client/README.md#verified-releases): `[{ publisher, artifactManifest }]`. The digest authenticates the selected bytes. The publisher field alone is not a signature, and a verified release executes with the process's authority. Application releases can declare `kernels: []` in their artifact manifest.
 
@@ -64,35 +75,37 @@ try {
 
 ## Define a capability
 
-Expose a module with a descriptor and an `open(context)` factory. The opened object provides `invoke(verb, input, options)` and may also offer ordinary local methods and a `close()` or `Symbol.asyncDispose` method.
+Share the contract from a module that does not import a host. Compile it with the helpers in `@fabric/application/contract`. Those helpers cover integers, numbers, strings, booleans, null, nullable values, arrays, string enumerations, and objects whose fields are all required. Refinements, unions, open records, and value transformations are rejected when the contract is built. One `capability()` call is one contract version; its descriptor is the existing Fabric JSON schema.
 
 ```js
-export const descriptor = {
-  id: "example.counter",
-  contracts: [1],
-  verbs: [{
-    name: "add",
-    description: "Add an integer to the counter",
-    input: { type: "integer" },
-    output: { type: "integer" },
-  }],
-};
+import { Int, capability, unary } from "@fabric/application/contract";
 
-export function open({ resources, dependencies, configuration, signal }) {
+export const Counter = capability("example.counter", 1, {
+  add: unary(Int, Int, "Add an integer to the counter"),
+});
+```
+
+A release module imports that contract and `expose` from `@fabric/application/expose`. The result is still the current `{ descriptor, open }` ABI. `open` returns the factory's object unchanged, so colocated callers keep that object, and adds `invoke`, which decodes arguments and results on the receiving side. `close` remains the factory's own cleanup.
+
+```js
+import { expose } from "@fabric/application/expose";
+import { Counter } from "./api.js";
+
+export const { descriptor, open } = expose(Counter, ({ resources, dependencies, configuration, signal }) => {
   const state = resources.state;
   return {
     state,
     add(amount) { state.count += amount; return state.count; },
-    async invoke(verb, input, options) {
-      options?.signal?.throwIfAborted();
-      return this[verb](input);
-    },
     async close() {
       // Release resources this service acquired itself.
     },
   };
-}
+});
 ```
+
+JSON null has no descriptor type. `Null` is carried as a nullable object and, on a typed call or an `expose` invoke, decodes only `null`. Generic schema validation of that wire schema also accepts an empty object. A release may use any local runtime inside the factory, including Effect; the exported `descriptor` and `open` stay plain functions and do not require the host to share that runtime.
+
+A hand-written `descriptor` and `open` still load. The host validates generic calls against the live descriptor either way.
 
 The factory context includes the negotiated `contractVersion`, a lifetime `signal`, the release gate's verified `readAsset(path)`, the resource and dependency dictionaries, and optional JSON `configuration`. The dictionaries preserve the objects registered on the host. Resources supplied by the host remain owned by their caller; the runtime does not automatically close a shared object when one service stops.
 
@@ -171,7 +184,7 @@ Both transports default to a 1 MiB message limit, 256 pending requests and a 30-
 
 ## Ownership, cancellation and cleanup
 
-`app.create()` creates an owned service. `app.attach({ host, name })` creates an observer of a service already running. `handle.detach()` ends only that observer. Disconnecting an HTTP client or disposing an attaching fabric leaves the remote service alive. `handle.close()` explicitly ends the service.
+`app.create()` creates an owned service. Passing `contract` does not change that ownership: `handle.close()` still ends the service, and a descriptor mismatch closes the instance that was confirmed. `app.attach({ host, name })` creates an observer of a service already running. Passing a contract to `attach` checks the descriptor and still does not take ownership. `handle.detach()` ends only that observer. Disconnecting an HTTP client or disposing an attaching fabric leaves the remote service alive.
 
 `app.dispose()` closes the services that coordinator created in dependency order; it does not dispose externally supplied hosts or services it only attached to. Close a worker, listener or local host according to its separate ownership rules.
 

@@ -1,0 +1,24 @@
+{
+  "name": "@fabric-demo/application",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.20"
+  },
+  "scripts": {
+    "start": "node smoke.mjs",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@fabric/application": "0.0.0",
+    "@fabric/client": "0.0.0",
+    "@module-federation/runtime": "2.9.7"
+  },
+  "devDependencies": {
+    "@module-federation/rsbuild-plugin": "2.9.7",
+    "@rsbuild/core": "2.3.8",
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2"
+  }
+}

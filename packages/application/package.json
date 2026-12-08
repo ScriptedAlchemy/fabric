@@ -12,7 +12,8 @@
   "dependencies": {
     "@fabric/client": "0.0.0",
     "@fabric/contract": "0.0.0",
-    "@module-federation/runtime": "2.9.7"
+    "@module-federation/runtime": "2.9.7",
+    "effect": "4.2.1"
   },
   "files": ["dist/src", "src"],
   "scripts": { "typecheck": "tsc -b" }
