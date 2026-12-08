@@ -1,0 +1,62 @@
+{
+  "scope": "Hardware measurements between two distinct Linux ARM64 hosts (Acer GN100 and node-beta). The raw tests use the wired 10 Gb/s LAN and one 200 Gb/s point-to-point Mellanox cable. The Fabric tests transfer one 256 MiB file across those hosts through an enrolled Wasm guest's mounted export.",
+  "method": [
+    "Baseline source 638322f. Node v24.23.0 on both hosts. The Acer sends to the GX10 on the wired LAN (192.168.231.167 to 192.168.231.63) or the first direct cable (10.203.12.2 to 10.203.12.1). Each endpoint is explicitly bound. The 10.203.14.0/30 cable is excluded from the throughput tests.",
+    "Raw tests run three rounds in the order LAN TCP, cable TCP, cable RDMA. TCP sends 4 GiB over a single node:net connection in 256 KiB writes with backpressure. The receiver times from the first bytes to EOF and verifies the byte count. Each RDMA run uses ib_send_bw -p 47623 -x 5 -D 5 -f 1 -s 65536 --report_gbits, one RC queue pair and TX depth 128, with rocep1s0f1 on the Acer and rocep1s0f0 on the GX10. GID 5 is the IPv4 RoCEv2 GID on each device. The 10 Gb/s LAN NICs expose no RDMA device.",
+    "Fabric baseline pairs alternate LAN, cable, cable, LAN, LAN, cable. Separate scratch providers use identical settings apart from the GX10 seed's explicit listen address and distinct ports and homes. Share a writeable directory on the GX10. Schedule a guest on the Acer with one CPU, 256 MiB RAM, the Wasm backend and the granted export at /work. Time two commands using each job receipt's execMs. Write with dd if=/dev/zero of=/work/payload bs=128K count=2048. Verify the host file with stat and sha256sum. Read in a fresh guest with sha256sum /work/payload and check its digest against the same expected value. Remove the payload after each pair. Per-interface counters confirm the explicit bind uses the stated route.",
+    "TLS control after the baseline uses the TCP transfer rule with node:tls and the scratch server certificate trusted by the client. Three LAN/cable pairs in that order use TLS 1.3 with TLS_AES_256_GCM_SHA384 on a single connected socket.",
+    "For automatic routing, restart both providers from their LAN baseline homes with wildcard listeners at the same ports and the route-selection change applied. Check both members' advertised links and authenticated TLS socket peer addresses from both hosts and from a Mac with only the shared LAN. Repeat the 256 MiB write/read pair once and sample established sockets at the exporter port during each command. Admission leaves a 22528 MiB host floor. Available memory is sampled before and after baseline pairs and during the automatic pair.",
+    "As a local digest control on the Acer, run head -c 268435456 /dev/zero | sha256sum in a one-CPU 256 MiB Wasm guest. The first invocation checks the digest and the second also captures the command's execMs from its receipt."
+  ],
+  "kernelSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+  "payloadSha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484",
+  "raw": {
+    "scope": "One sender, one receiver and one stream or queue pair. TCP and TLS measure Node and the network stack as well as the link. RDMA measures unencrypted perftest send throughput without Fabric or guest code. None of these runs measures aggregated cables or peak bidirectional throughput.",
+    "runs": [
+      { "round": 1, "lanTcpSeconds": 3.652428370, "cableTcpSeconds": 1.154272760, "cableRdmaGbps": 109.09 },
+      { "round": 2, "lanTcpSeconds": 3.653089680, "cableTcpSeconds": 1.163582345, "cableRdmaGbps": 109.05 },
+      { "round": 3, "lanTcpSeconds": 3.657868583, "cableTcpSeconds": 1.106785725, "cableRdmaGbps": 109.11 }
+    ],
+    "tlsRuns": [
+      { "round": 1, "lanSeconds": 3.686084672, "cableSeconds": 1.811090774 },
+      { "round": 2, "lanSeconds": 3.675216720, "cableSeconds": 2.042619812 },
+      { "round": 3, "lanSeconds": 3.664795729, "cableSeconds": 1.837185297 }
+    ],
+    "payloadBytesPerTcpOrTlsRun": 4294967296
+  },
+  "mount": {
+    "scope": "Sequential single-file transfer, with digest computation inside each read measurement and without boot, scheduling, host verification or a durable flush in either measurement. It does not isolate guest CPU and filesystem RPC costs or measure concurrent transfers.",
+    "payloadBytesPerCommand": 268435456,
+    "runsInOrder": [
+      { "round": 1, "link": "LAN", "writeExecMs": 25740, "readExecMs": 37009, "writeElapsedMs": 25998, "readElapsedMs": 37210 },
+      { "round": 1, "link": "cable", "writeExecMs": 23334, "readExecMs": 34778, "writeElapsedMs": 23595, "readElapsedMs": 35005 },
+      { "round": 2, "link": "cable", "writeExecMs": 24178, "readExecMs": 35269, "writeElapsedMs": 24379, "readElapsedMs": 35484 },
+      { "round": 2, "link": "LAN", "writeExecMs": 23962, "readExecMs": 36215, "writeElapsedMs": 24179, "readElapsedMs": 36411 },
+      { "round": 3, "link": "LAN", "writeExecMs": 23732, "readExecMs": 36405, "writeElapsedMs": 23938, "readElapsedMs": 36616 },
+      { "round": 3, "link": "cable", "writeExecMs": 23791, "readExecMs": 36582, "writeElapsedMs": 24001, "readElapsedMs": 36783 }
+    ],
+    "setupAttempts": ["The first LAN attempt stopped in the benchmark driver before dispatch because it tried to dispose a pool without a disposal method. No guest ran. The measured sequence starts after that driver error was corrected."]
+  },
+  "automatic": {
+    "scope": "One read/write pair confirms the selected cable and checksum, not a distribution of performance or capacity.",
+    "seedProviderId": "SHA256:dfce43a8fc07c81f65c0b45f937f3aae7a2b1235855ff69b07fd32e3ae8397b7",
+    "runnerProviderId": "SHA256:a84ced5a42ef2a89ceac5862088f67f30153f6a89c064237208f8330a1e58789",
+    "seedRemoteAddressFromAcer": "10.203.12.1",
+    "runnerRemoteAddressFromGX10": "10.203.12.2",
+    "remoteAddressesFromLanOnlyMac": ["192.168.231.63", "192.168.231.167"],
+    "observedMountConnection": ["10.203.12.2", "10.203.12.1:47631"],
+    "writeExecMs": 23021,
+    "readExecMs": 33210,
+    "writeElapsedMs": 23293,
+    "readElapsedMs": 33413,
+    "minSampledMemAvailableKiB": { "acer": 79809716, "gx10": 118859004 }
+  },
+  "localDigestControl": {
+    "scope": "One Wasm guest on the Acer hashing zeros. This is a compute control without filesystem RPC or network traffic. Its timing includes generating the input and piping it between commands.",
+    "runs": [
+      { "bytes": 268435456, "digestVerified": true },
+      { "bytes": 268435456, "digestVerified": true, "execMs": 8613.415413 }
+    ]
+  },
+  "decision": "No RDMA data path for this workload. LAN TCP approaches its 10 Gb/s link. On the cable, this single Node stream reaches 29.53–31.04 Gb/s in TCP and 16.82–18.97 Gb/s in TLS, beside 109.05–109.11 Gb/s in RoCEv2 perftest. The fastest baseline Fabric mount result is 10.97 MiB/s (about 0.092 Gb/s), so the TCP link is not the limiting resource. The filesystem path serializes bounded JSON/base64 RPCs and creates a pinned TLS connection per request. The measurements do not apportion time among these costs and the Wasm guest. A sustained bulk transfer over an authenticated connection, or a cross-host native guest bulk path, would be needed to test whether Fabric can saturate cable TCP."
+}

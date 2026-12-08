@@ -13,9 +13,9 @@ import { parseProviderCapabilities, parseSha256 } from "@fabric/contract";
 import { sampleFleetHost } from "@fabric/bench/fleet";
 import { FabricUnavailableError } from "@fabric/guest";
 import type { GuestExecutionContext, GuestExecutionJob, GuestExecutionResult } from "@fabric/provider/job-server";
-import { membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
+import { maxProviderLinks, membershipBodyLimit, membershipLinksHeader, membershipName, membershipOrigin, membershipProviderId, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { Enrollment, GrantScope, ProviderAddress } from "@fabric/contract/membership";
-import { httpRequest, membershipReply, MembershipHttpError, readMembershipBody } from "@fabric/contract/membership-tls";
+import { httpRequest, interfaceSpeedMbps, membershipReply, MembershipHttpError, readMembershipBody } from "@fabric/contract/membership-tls";
 import { announceProvider, browseProviders } from "@fabric/client/discovery-announcement";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
@@ -72,7 +72,8 @@ export async function listenAddress(
   value: string,
   interfaces?: ReturnType<typeof networkInterfaces>,
   routeSource = defaultRouteSource,
-) {
+  speed = interfaceSpeedMbps,
+): Promise<{ host: string; port: number; advertise: string; links?: readonly { address: string; mbps: number }[] }> {
   const match = /^([^:]+):(\d+)$/.exec(value);
   const host = match?.[1];
   const port = Number(match?.[2]);
@@ -85,10 +86,16 @@ export async function listenAddress(
   const physical = addresses.filter(entry => !virtualInterface.test(entry.name));
   const candidates = physical.length ? physical : addresses;
   const source = candidates.length > 1 ? await routeSource() : undefined;
-  const advertise = candidates.find(entry => entry.address === source)?.address
-    ?? candidates.find(entry => privateLan.test(entry.address))?.address
-    ?? candidates[0]?.address ?? "127.0.0.1";
-  return { host, port, advertise };
+  const primary = candidates.find(entry => entry.address === source)
+    ?? candidates.find(entry => privateLan.test(entry.address)) ?? candidates[0];
+  const advertise = primary?.address ?? "127.0.0.1";
+  const primarySpeed = primary ? speed(primary.name) ?? 0 : 0;
+  const links = physical.flatMap(({ name, address }) => {
+    const mbps = speed(name);
+    return address !== advertise && mbps !== undefined && mbps > primarySpeed ? [{ address, mbps }] : [];
+  }).sort((a, b) => b.mbps - a.mbps);
+  const distinct = links.filter((link, index) => links.findIndex(entry => entry.address === link.address) === index).slice(0, maxProviderLinks);
+  return { host, port, advertise, ...(distinct.length && { links: distinct }) };
 }
 
 const virtualInterface = /^(utun|tun|tap|wg|tailscale|zt|ppp|ipsec|gif|stf|awdl|llw|anpi|docker|br-|veth|virbr|vmnet|vboxnet|bridge|cni|flannel|podman)/;
@@ -161,7 +168,7 @@ async function launch({ command, args, home }: Launch) {
     throw new Error("--memory-floor-mib must be a non-negative integer");
   }
   if ((command === "up" && values["invite-file"]) || (command === "join" && values["fabric-name"])) throw new Error("Use an invite to choose the fabric when joining");
-  const { host, port, advertise } = await listenAddress(values.listen ?? "0.0.0.0:0");
+  const { host, port, advertise, links } = await listenAddress(values.listen ?? "0.0.0.0:0");
   const name = membershipName(values.name ?? hostname().split(".")[0]);
   const workspaces = mounts(values.workspace);
   const identity = await providerIdentity(home);
@@ -192,17 +199,19 @@ async function launch({ command, args, home }: Launch) {
     async accepted() {
       if (authority) return new Set([id, ...authority.providers().map(provider => provider.id)]);
       if (!client) throw new MembershipError(503, "The provider is joining");
-      return new Set((await client.providers()).map(provider => provider.id));
+      return new Set((await client.providers(false)).map(provider => provider.id));
     },
   });
   const control = createServer(async (request, response) => {
     try {
       if (stop.signal.aborted || !enrollment) throw new MembershipError(503, "The provider is unavailable");
       if (request.method === "GET" && request.url === "/") {
-        membershipResponse(response, 200, { origin: address.url, enrollment: schema(enrollment) });
+        const seed = client?.seedAddress() ?? enrollment.seed;
+        const location = request.headers[membershipLinksHeader] === "1" ? seed : { id: seed.id, url: seed.url };
+        membershipResponse(response, 200, { origin: address.url, enrollment: schema({ ...enrollment, seed: location }) });
       } else if (authority && request.method === "POST" && request.url === "/invite") {
         const scopes = await requestDocument(request, membershipWire.inviteRequest);
-        membershipResponse(response, 200, { schema: 1, fabricName: authority.fabricName, seed: address, code: await authority.invite(scopes) });
+        membershipResponse(response, 200, { schema: 1, fabricName: authority.fabricName, seed: { id, url: address.url }, code: await authority.invite(scopes) });
       } else if (request.url?.startsWith("/workspace-access/") && (request.method === "PUT" || request.method === "DELETE")) {
         const member = membershipProviderId(request.url.slice("/workspace-access/".length));
         const allowed = request.method === "PUT";
@@ -293,7 +302,8 @@ async function launch({ command, args, home }: Launch) {
         }
       }
       const result = job.mounts?.length
-        ? await runMountedGuest(machine, kernel, identity, job, context)
+        ? await runMountedGuest(machine, kernel, identity, job, context, async () =>
+          authority ? [address, ...authority.providers(true)] : await client?.providers().catch(() => []) ?? [])
         : await machine.run(job.command, job.args, {
           kernel, cpus: job.cpus, memoryMiB: job.memoryMiB, signal: context.signal, onEvent: context.onEvent,
           input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input,
@@ -333,7 +343,8 @@ async function launch({ command, args, home }: Launch) {
     if (port === 0 && bound.port !== remembered) {
       await privateWrite(portPath, `${bound.port}\n`);
     }
-    address = { id, url: membershipOrigin(`https://${advertise}:${bound.port}`) };
+    const origin = (ip: string) => membershipOrigin(new URL(`https://${ip}:${bound.port}`).origin);
+    address = { id, url: origin(advertise), ...(links?.length && { links: links.map(link => ({ url: origin(link.address), mbps: link.mbps })) }) };
     const locate = locator(advertise);
     if (!values["no-announce"]) {
       try { stopAnnouncing = await announceProvider(address, advertise); }
@@ -355,7 +366,8 @@ async function launch({ command, args, home }: Launch) {
       }
       if (!joined || joined.access.id !== id) throw new Error("Enrollment does not belong to this provider identity");
       client = membershipClient(joined, locate, identity);
-      if (!invite) await client.register(address.url);
+      if (!invite) await client.register(address.url, address.links);
+      await client.providers().catch(() => {});
       enrollment = joined;
     }
     if (!stop.signal.aborted) {
@@ -373,6 +385,7 @@ async function launch({ command, args, home }: Launch) {
 
 function localControl<T>(home: string, method: string, path: string, decode: (bytes: Uint8Array) => T, body?: unknown) {
   return httpRequest({ socketPath: join(home, "control.sock"), method, path,
+    headers: path === "/" ? { [membershipLinksHeader]: "1" } : {},
     signal: AbortSignal.timeout(4_000), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
     .then(response => membershipReply(response, decode, membershipBodyLimit));
 }

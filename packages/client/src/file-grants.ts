@@ -65,9 +65,10 @@ export async function requestFileGrant(target: ProviderAddress, key: IdentityKey
 export function memberFetch(target: ProviderAddress, key: IdentityKey): typeof fetch {
   return async (input, init) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    if (url.origin !== target.url) throw new Error("Unexpected mount grant origin");
     const body = init?.body;
     if (body !== undefined && typeof body !== "string") throw new TypeError("A mount grant fetch sends a JSON string");
-    const response = await pinnedRequest({ id: target.id, url: url.origin }, `${url.pathname}${url.search}`, {
+    const response = await pinnedRequest(target, `${url.pathname}${url.search}`, {
       method: init?.method, headers: headerRecord(init?.headers), ...(body !== undefined && { body }),
       signal: init?.signal ?? undefined, idleMs: 45_000,
     }, key);

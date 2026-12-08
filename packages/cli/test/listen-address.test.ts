@@ -13,10 +13,22 @@ const interfaces = {
   eth0: [ipv4("192.168.4.10")],
   lo: [ipv4("127.0.0.1", true)],
 };
+const unknownSpeed = () => undefined;
 
 test("a wildcard listener prefers the IPv4 chosen by the default route", async () => {
-  const bind = await listenAddress("0.0.0.0:0", interfaces, async () => "192.168.4.10");
+  const bind = await listenAddress("0.0.0.0:0", interfaces, async () => "192.168.4.10", unknownSpeed);
   assert.deepEqual(bind, { host: "0.0.0.0", port: 0, advertise: "192.168.4.10" });
+});
+
+test("a wildcard listener advertises faster interfaces beside its default route", async () => {
+  const speeds = new Map([["eth0", 10_000], ["eth1", 200_000], ["docker0", 200_000]]);
+  const speed = (name: string) => speeds.get(name);
+  const route = async () => "192.168.4.10";
+  const bind = await listenAddress("0.0.0.0:0", interfaces, route, speed);
+  assert.deepEqual(bind, { host: "0.0.0.0", port: 0, advertise: "192.168.4.10", links: [{ address: "10.203.0.10", mbps: 200_000 }] });
+  assert.deepEqual(await listenAddress("192.168.4.10:123", interfaces, route, speed), {
+    host: "192.168.4.10", port: 123, advertise: "192.168.4.10",
+  });
 });
 
 test("an explicit listen address is advertised without probing the default route", async () => {

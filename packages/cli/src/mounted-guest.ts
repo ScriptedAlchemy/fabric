@@ -4,6 +4,7 @@ import { memberFetch } from "@fabric/client/file-grants";
 import { untilAbort } from "@fabric/client/abort";
 import { parseMountGrant } from "@fabric/contract";
 import type { GuestExecutionJob } from "@fabric/provider/job-server";
+import type { ProviderAddress } from "@fabric/contract/membership";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 
 interface MountableGuest {
@@ -23,7 +24,9 @@ interface Bootable {
 }
 
 export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | WebAssembly.Module, key: IdentityKey, job: GuestExecutionJob,
-  { signal, onEvent }: { signal: AbortSignal; onEvent(event: { type: string }): void }) {
+  { signal, onEvent }: { signal: AbortSignal; onEvent(event: { type: string }): void },
+  providers?: () => Promise<readonly ProviderAddress[]>,
+) {
   const mounts = job.mounts ?? [];
   signal.throwIfAborted();
   const started = performance.now();
@@ -40,13 +43,16 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
   try {
     // Boot may finish after its caller was cancelled. Teardown still owns this VM.
     signal.throwIfAborted();
+    const locations = providers ? await untilAbort(providers, signal) : [];
     for (const mount of mounts) {
       const grant = parseMountGrant(mount.grant);
       if (!grant.ok) throw new Error(grant.error.message);
       const endpoint = new URL(grant.value.url);
+      const links = locations.find(location => location.id === grant.value.exporter && location.url === endpoint.origin)?.links;
+      const target = { id: grant.value.exporter, url: endpoint.origin, ...(links && { links }) };
       const filesystem = openSharedFilesystem(grant.value, {
         export: grant.value.export, mode: grant.value.mode, job: grant.value.job, exporter: grant.value.exporter,
-        url: grant.value.url, fetch: memberFetch({ id: grant.value.exporter, url: endpoint.origin }, key), signal,
+        url: grant.value.url, fetch: memberFetch(target, key), signal,
       });
       opened.push(filesystem);
       await untilAbort(() => vm.mount(mount.at, filesystem, { readOnly: mount.mode === "ro" }), signal);

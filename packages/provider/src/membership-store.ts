@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { membershipWire } from "@fabric/contract/membership";
-import type { AuthorityState, GrantScope, JobScope, Member, ProviderAddress } from "@fabric/contract/membership";
+import type { AuthorityState, GrantScope, JobScope, Member, ProviderAddress, ProviderLocation } from "@fabric/contract/membership";
 import type { ProviderId } from "@fabric/contract";
 import { privateRead, privateWrite } from "./provider-identity.ts";
 import { field } from "@fabric/contract/wire";
@@ -49,7 +49,9 @@ export class MemberStore {
 
   get self() { return this.#state.self; }
   get fabricName() { return this.#state.fabricName; }
-  providers(): ProviderAddress[] { return this.#state.accepted.map(({ id, url }) => ({ id, url })); }
+  providers(withLinks = false): ProviderAddress[] {
+    return this.#state.accepted.map(({ id, url, links }) => ({ id, url, ...(withLinks && links?.length && { links }) }));
+  }
 
   #change<T>(update: (state: AuthorityState) => { state: AuthorityState; value: T }) {
     const operation = this.#writing.then(async () => {
@@ -100,11 +102,15 @@ export class MemberStore {
     return member;
   }
 
-  register(credential: string, id: ProviderId, url: string) {
+  register(credential: string, id: ProviderId, location: ProviderLocation) {
     return this.#change(state => {
       const member = this.authenticate(credential);
       if (member.id !== id || id === this.self.id) throw new MembershipError(403, "Registration requires the member's TLS key");
-      const accepted = state.accepted.map(entry => entry.id === id ? { ...entry, url } : entry);
+      const accepted = state.accepted.map(entry => {
+        if (entry.id !== id) return entry;
+        const { links: _links, ...member } = entry;
+        return { ...member, ...location };
+      });
       return { state: { ...state, accepted }, value: id };
     });
   }

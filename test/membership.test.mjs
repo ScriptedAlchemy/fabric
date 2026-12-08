@@ -4,10 +4,12 @@ import { randomUUID, X509Certificate, createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { createSecureContext } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { membershipWire } from "@fabric/contract/membership";
@@ -142,6 +144,53 @@ test("a wrong TLS identity aborts before sending any HTTP request", async t => {
     headers: auth("local fixture secret"),
   }), /TLS identity.*does not match/);
   assert.equal(received, 0);
+});
+
+test("a shared link keeps the pin, falls back before dispatch, and never replays a sent request", async t => {
+  const dir = await directory(t);
+  const key = await providerIdentity(join(dir, "right"));
+  const wrong = await providerIdentity(join(dir, "wrong"));
+  const context = createSecureContext(key);
+  const received = [];
+  const server = createHttpsServer({ ...key, SNICallback: (_name, reply) => reply(null, context) }, (request, response) => {
+    received.push(request.headers.host);
+    if (request.url === "/lost") request.socket.destroy();
+    else response.end("ok");
+  });
+  t.after(() => server[Symbol.asyncDispose]());
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address();
+  // The numbered loopback origin uses the default TLS context. The named origin uses SNI.
+  const target = { id: key.id, url: `https://localhost:${port}`, links: [{ url: `https://127.0.0.1:${port}`, mbps: 200_000 }] };
+  const post = (path, address = target) => pinnedRequest(address, path, { method: "POST", body: "fixture" });
+  assert.equal(await outcome(await post("/ok"), 200), "ok");
+  await assert.rejects(post("/lost"));
+  assert.deepEqual(received, [`127.0.0.1:${port}`, `127.0.0.1:${port}`]);
+
+  server.setSecureContext(wrong);
+  assert.equal(await outcome(await post("/fallback", { ...target }), 200), "ok");
+  assert.deepEqual(received, [`127.0.0.1:${port}`, `127.0.0.1:${port}`, `localhost:${port}`]);
+});
+
+test("advertised links survive membership persistence and snapshots preserve the original format for older clients", async t => {
+  const { dir, seed, seedKey, authority, member, reader } = await enrollment(t);
+  const beta = await member("beta", ["guest-jobs"]);
+  const host = new URL(beta.peer.address.url);
+  const links = [{ url: `https://10.203.12.1:${host.port}`, mbps: 200_000 }];
+  const address = { ...beta.peer.address, links };
+  const invite = { ...beta.invite, code: await authority.invite(["guest-jobs"]) };
+  const joined = await redeemInvite(invite, seed.address, address, "beta", beta.key);
+  const client = membershipClient(joined, direct, beta.key);
+  const persisted = await MemberStore.open(join(dir, "authority.json"), seedKey.id, "fixture");
+  assert.deepEqual(persisted.providers(true), [address]);
+  assert.deepEqual(await reader.providers(), [seed.address, address]);
+  const legacy = await request(seed.address, "/v1/membership/providers", authority.self.credential);
+  assert.deepEqual(membershipWire.snapshot(await readMembershipBody(legacy, 65536)).providers, [beta.peer.address]);
+  await client.register(beta.peer.address.url);
+  assert.deepEqual(await reader.providers(), [seed.address, beta.peer.address]);
+  await client.register(address.url, links);
+  assert.deepEqual(await reader.providers(), [seed.address, address]);
 });
 
 test("real job handlers enforce grant scope, audience and ownership and deny revoked grants on admission", async t => {

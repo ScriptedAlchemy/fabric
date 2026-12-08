@@ -57,6 +57,10 @@ Use `fabric up` to restart the authority and `fabric join` to restart an enrolle
 
 Job admission checks the current grant with the authority and fails closed when the authority is unavailable. An active job's submitting credential can cancel that job during an authority outage. Joined workspace jobs also require the same TLS key for cancellation. A live registry keeps a previously verified workspace claim when its owner stops responding. A second claim makes the workspace ambiguous.
 
+Wildcard listeners on Linux advertise additional IPv4 addresses for interfaces that report a higher negotiated speed than the primary interface. Invitations still use the primary address. After discovery, Node clients and providers prefer a shared subnet, ranked by the slower of the two reported interface speeds when both are known. The same TLS pin applies to every address. If an alternate cannot establish pinned TLS, Fabric tries the next eligible address, then the primary. An explicit IPv4 bind advertises only that address.
+
+Guest filesystem operations still use HTTPS. For an enrolled Wasm guest, the Node provider selects the route to the exporter on the guest's behalf. The grant and the guest's mount path stay the same.
+
 ## Local verification
 
 Run `node demos/fabric/membership.mjs` after building. The demo runs the membership CLI entry points in three separate loopback processes, checks late enrollment and restart, and executes a guest job, in the native VM where the provider has one and in Wasm otherwise. It also checks receipt identity across four local guest runs, which requires the native VM backend. Each provider uses temporary state and an ephemeral HTTPS port.

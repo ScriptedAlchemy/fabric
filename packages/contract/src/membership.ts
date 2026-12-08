@@ -5,7 +5,9 @@ import type { ProviderId } from "./types.ts";
 
 export const jobScopes = ["guest-jobs", "workspace-commands"] as const;
 export type JobScope = typeof jobScopes[number];
-export interface ProviderAddress { readonly id: ProviderId; readonly url: string }
+export interface ProviderLink { readonly url: string; readonly mbps: number }
+export interface ProviderLocation { readonly url: string; readonly links?: readonly ProviderLink[] }
+export interface ProviderAddress extends ProviderLocation { readonly id: ProviderId }
 export interface Member extends ProviderAddress { readonly name: string; readonly scopes: readonly JobScope[] }
 export interface MemberAccess { readonly id: ProviderId; readonly credential: string }
 export interface Enrollment { readonly fabricName: string; readonly seed: ProviderAddress; readonly access: MemberAccess }
@@ -18,6 +20,8 @@ export interface AuthorityState {
 }
 export const membershipBodyLimit = 64 * 1024;
 export const membershipProtocol = 1;
+export const membershipLinksHeader = "x-fabric-links";
+export const maxProviderLinks = 8;
 
 /** The most RAM an emulated Wasm guest is given. A larger guest runs only in a native VM. */
 export const wasmGuestMaximumMiB = 2048;
@@ -30,13 +34,17 @@ function invalid(field: string): never {
   throw new TypeError(`Invalid membership field ${field}`);
 }
 
-function object(value: unknown, ...fields: string[]) {
+function shape(value: unknown, fields: readonly string[], optional: readonly string[] = []) {
   const parsed = recordAt(value, "$");
   if (!parsed.ok) return invalid("$");
   const record = parsed.value;
   for (const field of fields) if (!Object.hasOwn(record, field)) invalid(field);
-  for (const field of Object.keys(record)) if (!fields.includes(field)) invalid(field);
+  for (const field of Object.keys(record)) if (!fields.includes(field) && !optional.includes(field)) invalid(field);
   return record;
+}
+
+function object(value: unknown, ...fields: string[]) {
+  return shape(value, fields);
 }
 
 function list<T>(value: unknown, parse: (item: unknown) => T): T[] {
@@ -65,10 +73,10 @@ export function membershipProviderId(value: unknown): ProviderId {
   return id.value;
 }
 
-export function membershipOrigin(value: unknown): string {
-  if (typeof value !== "string" || value.length > 512) return invalid("url");
+export function membershipOrigin(value: unknown, field = "url"): string {
+  if (typeof value !== "string" || value.length > 512) return invalid(field);
   const parsed = URL.parse(value);
-  if (parsed?.protocol !== "https:" || value !== parsed.origin) return invalid("url");
+  if (parsed?.protocol !== "https:" || value !== parsed.origin) return invalid(field);
   return value;
 }
 
@@ -91,9 +99,36 @@ function scopes(value: unknown) {
   return parsed;
 }
 
+function providerLinks(value: unknown, origin: string) {
+  if (!Array.isArray(value) || value.length > maxProviderLinks) return invalid("links");
+  const { port } = new URL(origin);
+  const links = list(value, item => {
+    const { url, mbps } = object(item, "url", "mbps");
+    const link = membershipOrigin(url, "links.url");
+    const endpoint = new URL(link);
+    if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(endpoint.hostname) || endpoint.port !== port) {
+      return invalid("links.url");
+    }
+    return { url: link, mbps: integer(mbps, "links.mbps", 1) };
+  });
+  if (new Set([origin, ...links.map(link => link.url)]).size !== links.length + 1) return invalid("links");
+  return links;
+}
+
+function providerLocation({ url, links }: { url?: unknown; links?: unknown }): ProviderLocation {
+  const origin = membershipOrigin(url);
+  return links === undefined ? { url: origin } : { url: origin, links: providerLinks(links, origin) };
+}
+
+export function locationWithLinks(url: string, header: string | string[] | undefined): ProviderLocation {
+  if (header === undefined) return { url };
+  if (typeof header !== "string") return invalid("links");
+  return membershipDecoder(links => providerLocation({ url, links }))(new TextEncoder().encode(header));
+}
+
 export function providerAddress(value: unknown): ProviderAddress {
-  const { id, url } = object(value, "id", "url");
-  return { id: membershipProviderId(id), url: membershipOrigin(url) };
+  const address = shape(value, ["id", "url"], ["links"]);
+  return { id: membershipProviderId(address.id), ...providerLocation(address) };
 }
 
 function memberAccess(value: unknown): MemberAccess {
@@ -118,9 +153,9 @@ function authority(value: unknown): AuthorityState {
   if (schema !== membershipProtocol) return invalid("schema");
   const own = memberAccess(self);
   const enrolled = list(accepted, item => {
-    const m = object(item, "id", "url", "name", "scopes", "digest");
+    const m = shape(item, ["id", "url", "name", "scopes", "digest"], ["links"]);
     return {
-      id: membershipProviderId(m.id), url: membershipOrigin(m.url), name: membershipName(m.name),
+      id: membershipProviderId(m.id), ...providerLocation(m), name: membershipName(m.name),
       scopes: scopes(m.scopes), digest: digest(m.digest),
     };
   });

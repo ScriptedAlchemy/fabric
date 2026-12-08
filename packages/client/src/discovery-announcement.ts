@@ -20,7 +20,7 @@ export async function announceProvider(address: ProviderAddress, network?: strin
     throw error;
   }
   socket.on("error", () => {});
-  const reply = Buffer.from(JSON.stringify(address));
+  const reply = Buffer.from(JSON.stringify({ id: address.id, url: address.url }));
   socket.on("message", (message, from) => {
     if (message.equals(request)) socket.send(reply, from.port, from.address, () => {});
   });
