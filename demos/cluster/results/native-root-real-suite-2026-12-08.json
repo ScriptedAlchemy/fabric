@@ -1,0 +1,83 @@
+{
+ "date": "2026-12-08",
+ "scope": "Hardware, one Acer GN100 (aarch64, 20 cores, 121 GiB, 4 KiB pages) with KVM, at load 2 to 13 from its owner's containers. A private TypeScript monorepo's tests run through the shipped command, `fabric run --root`, at commit 3807417: a 699-test subset twice (first use, then from the cache) and the full pass once, in a 20-vCPU, 49152 MiB guest as UID 1000. Run by the coordinating agent, not the agent that built the command. Does not show speed against Docker (single runs on a busy host; see the disk-root records for paired timings), the 64 KiB-page host, x86-64, or Apple Virtualization. The Docker counts it is compared with come from an earlier session the same day on the same host and archive, not from an alternating pair.",
+ "method": [
+  "Checkout of 3807417 built on the Acer, Node v24.23.0, native image manifest 7beee46f\u202691dbff. FABRIC_HOME was a fresh private directory, so the first run had no cached root.",
+  "Command, three times: fabric run --root ROOT.tar --cpus 20 --memory-mib 49152 --user 1000 --cwd /work --env CI=1 --env LANG=C.UTF-8 --timeout 30m (60m for the full pass) -- /bin/sh -c SCRIPT, where SCRIPT is the suite script the earlier disk-root records used. No subreaper was added: the guest's PID 1 reaps orphans.",
+  "ROOT.tar is the 7,231,803,392-byte archive of the earlier disk-root records, SHA-256 28826af4\u202610959.",
+  "Counts were read from the logs with the same parser as the disk-root records. Failures in the full pass were compared by name with the earlier Docker full pass (38,089 passed, 17 failed, 46 skipped) and the earlier guest full pass that used a hand-built image and the old guest image (38,084 passed, 20 failed, 46 skipped)."
+ ],
+ "kernelSha256": "7beee46f96c24b2461a530f92513627a902a8133bb7f90dcc408981a4a91dbff",
+ "kernelNote": "SHA-256 of the native image manifest in the checkout that ran.",
+ "runs": [
+  {
+   "run": "subset, first use",
+   "exit": 0,
+   "wallSeconds": 307.1,
+   "passed": 699,
+   "failed": 0,
+   "skipped": 1,
+   "root": {
+    "cache": "miss",
+    "buildMs": 36723
+   },
+   "bootMs": 558,
+   "execSeconds": 268.7,
+   "loadBeforeAfter": [
+    2.35,
+    9.58
+   ]
+  },
+  {
+   "run": "subset, from the cache",
+   "exit": 0,
+   "wallSeconds": 261.7,
+   "passed": 699,
+   "failed": 0,
+   "skipped": 1,
+   "root": {
+    "cache": "hit"
+   },
+   "bootMs": 558,
+   "execSeconds": 260.2,
+   "loadBeforeAfter": [
+    9.58,
+    6.4
+   ]
+  },
+  {
+   "run": "full pass, from the cache",
+   "exit": 1,
+   "wallSeconds": 975.1,
+   "passed": 38090,
+   "failed": 16,
+   "skipped": 46,
+   "root": {
+    "cache": "hit"
+   },
+   "loadBeforeAfter": [
+    6.4,
+    8.96
+   ]
+  }
+ ],
+ "parity": "Every run reported uid 1000, gid 1000, groups 1000, umask 0077, cwd /work, the pinned Node and pnpm versions, and the root digest 28826af4\u2026 in its receipt, which equals the archive's SHA-256.",
+ "fullPassComparison": {
+  "againstEarlierDocker": {
+   "sharedFailures": 15,
+   "commandOnly": 2,
+   "dockerOnly": 3,
+   "commandOnlyWhat": "One signal-handling assertion: a child that aborts exits in milliseconds in the guest and in 100 to 200 ms on a Docker host whose kernel pipes core dumps to a handler, and the test passes only with that delay (the disk-root record shows it failing in Docker too when the handler is bypassed). One browser scroll assertion.",
+   "dockerOnlyWhat": "Three browser assertions.",
+   "note": "Browser assertions differed between runs in both environments in every full pass taken so far."
+  },
+  "againstEarlierGuest": {
+   "sharedFailures": 17,
+   "commandOnly": 0,
+   "earlierGuestOnly": 4,
+   "nowPassing": "The IPv6 loopback test, both process-tree tests (the kernel now has per-thread children lists) and one browser assertion. A file that registered 21 cases in the earlier guest registers 23, as in Docker, because its IPv6 probe now succeeds."
+  }
+ },
+ "verdict": "The command runs the real suite. The subset's counts equal Docker's in both runs. The full pass does not equal Docker's count for count: it differs by one test that depends on the host's core-dump handling and by browser assertions that vary run to run on both sides.",
+ "whatTheNumbersDoNotShow": "A same-session Docker pair, repeatability of the full pass, or any timing claim."
+}
