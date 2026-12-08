@@ -9,6 +9,7 @@ import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import { guestObservation } from "./kernel-info.ts";
 import { kvmUnavailable, qemuArguments } from "./linux-image.ts";
+import { nativeImageDirectory } from "./native-image.ts";
 import type { Disk, Hypervisor, LocalImage } from "./linux-image.ts";
 import type { GuestEvent, LocalPlacement, RunTiming } from "./run.ts";
 import type { Duplex, Writable } from "node:stream";
@@ -50,7 +51,7 @@ export interface NativeJobOutcome {
 
 export type NativeProbe =
   | { available: false; reason: string }
-  | { available: true; hypervisor: Hypervisor; executable: string; imageDir: string; kernel: string; imageDigest: string };
+  | { available: true; hypervisor: Hypervisor; executable: string; imageDir: string; kernel: string; imageDigest: string; pageSize?: number };
 
 interface ProbeOptions {
   imageDir?: string;
@@ -166,7 +167,7 @@ function startedFrame(data: Buffer) {
 }
 
 export async function probeNativeJob({
-  imageDir = resolve("build/native-vm", imageArch), assetBase, signal, checkoutHints = true,
+  imageDir, assetBase, signal, checkoutHints = true,
 }: ProbeOptions = {}): Promise<NativeProbe> {
   let executable: string, hypervisor: Hypervisor, action: string | undefined = "Check local virtualization support";
   const unavailable = (reason: string): NativeProbe => ({ available: false, reason: action ? `${reason}. ${action}` : reason });
@@ -203,7 +204,7 @@ export async function probeNativeJob({
       await check;
     } else return { available: false, reason: `Unsupported native job host ${process.platform}-${process.arch}` };
     action = checkoutHints ? `Run scripts/build-native-vm-image.sh ${imageArch}` : undefined;
-    imageDir = resolve(imageDir);
+    imageDir = nativeImageDirectory(process.cwd(), imageDir);
     const bytes = await readFile(join(imageDir, "manifest.json"), { signal });
     const manifest = json(bytes);
     if (manifest.format !== 1 || manifest.architecture !== architecture) throw new Error("Unexpected native image manifest format or architecture");
@@ -211,12 +212,17 @@ export async function probeNativeJob({
     if (manifest.kernel !== kernel || manifest.initramfs !== "initramfs.cpio.gz" || manifest.agentProtocol !== 2) {
       throw new Error("Unexpected native image kernel, initramfs or agent protocol");
     }
+    const { pageSize } = manifest;
+    if (pageSize !== undefined && pageSize !== 4096 && pageSize !== 16384 && pageSize !== 65536) {
+      throw new Error("Unexpected native image page size");
+    }
     for (const name of [kernel, manifest.initramfs]) {
       const file = await readFile(join(imageDir, name), { signal });
       const entry = field(manifest.files, name);
       if (!isRecord(entry) || file.length !== entry.bytes || sha256(file) !== entry.sha256) throw new Error(`${name} does not match its manifest`);
     }
-    return { available: true, hypervisor, executable, imageDir, kernel, imageDigest: sha256(bytes) };
+    return { available: true, hypervisor, executable, imageDir, kernel, imageDigest: sha256(bytes),
+      ...(pageSize === undefined ? {} : { pageSize }) };
   } catch (error) {
     signal?.throwIfAborted();
     return unavailable(String(field(error, "message")));

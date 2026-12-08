@@ -9,6 +9,7 @@ import { runMountCommand } from "@fabric/bench/mount";
 import { parseReceipt } from "@fabric/contract";
 import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import { FabricUnavailableError } from "@fabric/guest";
+import { hostPageSize } from "@fabric/guest/native-image";
 import { RootArchiveError } from "@fabric/guest/root-image";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { mountAcrossCommand } from "./bench-mount.ts";
@@ -290,9 +291,16 @@ async function doctor() {
   process.stdout.write(wasm.status === "fulfilled"
     ? `wasm (emulated) ready. Kernel SHA-256 ${wasm.value.wasmKernel}\n`
     : `wasm (emulated) unavailable. ${wasm.reason instanceof Error ? wasm.reason.message : String(wasm.reason)}\n`);
-  process.stdout.write(native.value.available
-    ? `native-vm (native) ready via ${native.value.hypervisor}. Image SHA-256 ${native.value.imageDigest}\n`
-    : `native-vm (native) unavailable. ${native.value.reason}\n`);
+  if (native.value.available) {
+    const { hypervisor, imageDigest, pageSize } = native.value;
+    const pages = pageSize === undefined ? "" : `. Guest pages ${pageSize / 1024} KiB`;
+    process.stdout.write(`native-vm (native) ready via ${hypervisor}. Image SHA-256 ${imageDigest}${pages}\n`);
+    if (process.env.FABRIC_NATIVE_IMAGE_DIR === undefined && hostPageSize() === 65536 && pageSize !== 65536) {
+      process.stdout.write("Using the default image on a 64 KiB-page host. Run scripts/build-native-vm-image.sh arm64-64k to reduce guest page faults.\n");
+    }
+  } else {
+    process.stdout.write(`native-vm (native) unavailable. ${native.value.reason}\n`);
+  }
   if (installed && !native.value.available) {
     const image = `build/native-vm/${nativeImageArch}`;
     process.stdout.write(process.platform === "darwin"

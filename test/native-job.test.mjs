@@ -116,6 +116,15 @@ test("QEMU attaches each job disk as a virtio-blk device with its serial", async
   }
 });
 
+test("the KVM guest's page size matches its selected image manifest", {
+  skip: probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`,
+}, async () => {
+  const result = await runNativeJob("awk", ["/^KernelPageSize:/ {print $2 * 1024; exit}", "/proc/self/smaps"]);
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+  assert.equal(result.imageDigest, probe.imageDigest);
+  assert.equal(Number(result.stdout.toString().trim()), probe.pageSize);
+});
+
 test("a KVM guest returns memory it has freed to the host", {
   skip: probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`,
   timeout: 180_000,

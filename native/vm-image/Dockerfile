@@ -33,7 +33,8 @@ WORKDIR /work
 RUN curl -fsSL --retry 5 "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VERSION}.tar.xz" -o linux.tar.xz && \
     echo "${KERNEL_SHA256}  linux.tar.xz" | sha256sum -c - && \
     mkdir linux && tar -xJf linux.tar.xz -C linux --strip-components=1 && rm linux.tar.xz
-COPY kernel.config kernel.arm64.config kernel.amd64.config ./
+COPY kernel.config kernel.arm64.config kernel.arm64-64k.config kernel.amd64.config ./
+ARG NATIVE_VM_VARIANT
 RUN case "$TARGETARCH" in \
       arm64) karch=arm64 base=defconfig target=Image ;; \
       amd64) karch=x86 base=x86_64_defconfig target=bzImage ;; \
@@ -45,6 +46,7 @@ RUN case "$TARGETARCH" in \
     sed -i -E 's/^(CONFIG_[A-Za-z0-9_]+)=m$/# \1 is not set/' .config && \
     if [ "$karch" = arm64 ]; then sed -i -E 's/^(CONFIG_ARCH_[A-Z0-9_]+)=y$/# \1 is not set/' .config; fi && \
     cat ../kernel.config "../kernel.$TARGETARCH.config" > ../kernel.fragment && \
+    if [ "$NATIVE_VM_VARIANT" = arm64-64k ]; then cat ../kernel.arm64-64k.config >> ../kernel.fragment; fi && \
     scripts/kconfig/merge_config.sh -m .config ../kernel.fragment && \
     make ARCH=$karch olddefconfig && \
     for symbol in $(grep -E '^CONFIG_[A-Za-z0-9_]+=y$' ../kernel.fragment); do \
@@ -70,12 +72,19 @@ RUN mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run
     cp tools/fabric-agent rootfs/init && chmod 0755 rootfs/init && chmod 1777 rootfs/tmp && \
     tools/archive rootfs initramfs.cpio && gzip -n -9 < initramfs.cpio > /out/initramfs.cpio.gz && \
     kernel="$(cat kernel.name)" && \
+    case "$(grep -E '^CONFIG_(ARM64_(4K|16K|64K)_PAGES|X86_64)=y$' kernel.final.config)" in \
+      CONFIG_ARM64_4K_PAGES=y|CONFIG_X86_64=y) page_size=4096 ;; \
+      CONFIG_ARM64_16K_PAGES=y) page_size=16384 ;; \
+      CONFIG_ARM64_64K_PAGES=y) page_size=65536 ;; \
+      *) echo "unknown kernel page size" >&2; exit 1 ;; \
+    esac && \
     digest() { sha256sum "$1" | cut -d' ' -f1; } && \
     version() { dpkg-query -W -f '${Version}' "$1"; } && \
     { \
       echo '{'; \
       echo '  "format": 1,'; \
       echo "  \"architecture\": \"$TARGETARCH\","; \
+      echo "  \"pageSize\": $page_size,"; \
       echo '  "agentProtocol": 2,'; \
       echo "  \"kernel\": \"$kernel\","; \
       echo '  "initramfs": "initramfs.cpio.gz",'; \
@@ -96,6 +105,9 @@ RUN mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run
       echo "    \"archive.go\": \"$(digest sources/archive.go)\","; \
       echo "    \"kernel.config\": \"$(digest kernel.config)\","; \
       echo "    \"kernel.$TARGETARCH.config\": \"$(digest "kernel.$TARGETARCH.config")\","; \
+      if [ "$NATIVE_VM_VARIANT" = arm64-64k ]; then \
+        echo "    \"kernel.arm64-64k.config\": \"$(digest kernel.arm64-64k.config)\","; \
+      fi; \
       echo "    \"kernel.final.config\": \"$(digest kernel.final.config)\""; \
       echo '  }'; \
       echo '}'; \

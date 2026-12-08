@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { nativeImageDirectory } from "@fabric/guest/native-image";
 
 // This module runs as src/build-dir.ts in a checkout and as dist/src/build-dir.js
 // from an installed tarball, so the package root is the nearest package.json.
@@ -39,7 +40,7 @@ export function manifestUrl(): URL {
 /** Where benchmark records go by default: the checkout's results, or the working directory of an installed CLI. */
 export const resultsDir = installed ? process.cwd() : resolve(base, "demos/cluster/results");
 
-export const nativeImageDir = resolve(base, process.env.FABRIC_NATIVE_IMAGE_DIR ?? `build/native-vm/${nativeImageArch}`);
+export const nativeImageDir = nativeImageDirectory(base);
 
 /** What `fabric bench local|portable` runs and where it writes, for a checkout or an installed CLI. */
 export const benchLocations = { nodeDir: pathToFileURL(`${nodeBuildDir}/`), nativeImageDir, resultsDir };
