@@ -1,12 +1,16 @@
+import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream, statfsSync } from "node:fs";
-import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, open, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { IncomingMessage } from "node:http";
 import { parseSha256 } from "@fabric/contract";
-import type { GuestReceipt, GuestRoot, GuestRootOffer, JobId, ProviderId, Sha256 } from "@fabric/contract";
-import { buildFleetRoot, RootArchiveError } from "@fabric/guest/root-image";
+import type { GuestReceipt, GuestRoot, GuestRootOffer, JobId, ProviderId, RootRdmaFrame, RootRdmaRequest, Sha256 } from "@fabric/contract";
+import { buildFleetRoot, RootArchiveError, rootBuilderIdentity } from "@fabric/guest/root-image";
+import { sharesRdmaSubnet, startRootRdma } from "@fabric/guest/rdma";
+import type { rootRdmaHelper } from "@fabric/guest/rdma";
 
+const MiB = 2 ** 20;
 const GiB = 2 ** 30;
 const stagingCap = 64 * GiB;
 const diskFloor = 10 * GiB;
@@ -14,33 +18,159 @@ const diskFloor = 10 * GiB;
 export interface GuestRootImage {
   image: string;
   receipt: NonNullable<GuestReceipt["root"]>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+
+interface RdmaReceiver {
+  helper: NonNullable<Awaited<ReturnType<typeof rootRdmaHelper>>>;
+  nativeDigest: string;
+  memoryDirectory: string;
+  log?: (message: string) => void;
+}
+
+type Received = { transferMs: number; buildMs: number };
+type Staged = Received | { status: "fallback" | "failed"; reason: string };
+type ReceiveRoot = (path: string) => Promise<Exclude<Staged, Received> | undefined>;
+interface RootEntry {
+  path: string;
+  bytes: number;
+  built?: { job: JobId; member: ProviderId; ms: number };
+  memory?: { users: number };
 }
 
 /** One enrolled provider owns this directory under its exclusively bound FABRIC_HOME. */
 export async function openGuestRoots(directory: string, native: Omit<Parameters<typeof buildFleetRoot>[3], "signal">,
-  { cap = stagingCap, floor = diskFloor } = {}) {
+  { cap = stagingCap, floor = diskFloor, rdma }: { cap?: number; floor?: number; rdma?: RdmaReceiver } = {}) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const staging = join(directory, ".upload");
   await rm(staging, { recursive: true, force: true });
-  const images = new Map<Sha256, { bytes: number; built?: { job: JobId; member: ProviderId; ms: number } }>();
+  // The provider already owns this root store exclusively. Clear the matching volatile staging
+  // directory after a crash. Durable files use the same names as the TLS-built images.
+  let memory = rdma && join(rdma.memoryDirectory,
+    `fabric-roots-${process.getuid?.()}-${createHash("sha256").update(await realpath(directory)).digest("hex")}`);
+  if (memory) {
+    try {
+      await rm(memory, { recursive: true, force: true });
+      await mkdir(memory, { mode: 0o700 });
+    } catch (error) {
+      rdma?.log?.(`fabric: RoCE staging is unavailable: ${String(error)}`);
+      memory = undefined;
+    }
+  }
+  const images = new Map<Sha256, RootEntry>();
   for (const name of await readdir(directory)) {
+    const path = join(directory, name);
+    if (/^\.persist\.[a-f0-9]{64}$/.test(name)) {
+      await rm(path, { force: true });
+      continue;
+    }
     const digest = parseSha256(name);
     if (!digest.ok) continue;
-    const info = await stat(join(directory, name));
-    if (info.isFile()) images.set(digest.value, { bytes: info.size });
+    const info = await stat(path);
+    if (info.isFile()) images.set(digest.value, { path, bytes: info.size });
   }
   let stored = [...images.values()].reduce((sum, image) => sum + image.bytes, 0);
-  let preparing = false;
+  let pendingDiskBytes = 0;
+  let preparing: Promise<void> | undefined;
+  let pinnedMiB = 0;
+  const flushes = new Set<Promise<void>>();
+  const rdmaOffer = memory && rdma && { addresses: rdma.helper.interfaces.map(link => link.address), builder: rootBuilderIdentity(rdma.nativeDigest) };
 
   function freeBytes() {
     const { bavail, bsize } = statfsSync(directory);
-    return Math.max(0, Math.min(cap - stored, bavail * bsize - floor));
+    return Math.max(0, Math.min(cap - stored, bavail * bsize - floor - pendingDiskBytes));
+  }
+
+  function persistImage(digest: Sha256, entry: RootEntry) {
+    const source = entry.path;
+    const partial = join(directory, `.persist.${digest}`);
+    const target = join(directory, digest);
+    pendingDiskBytes += entry.bytes;
+    const flushed = (async () => {
+      try {
+        await copyFile(source, partial);
+        const file = await open(partial, "r");
+        try { await file.sync(); }
+        finally { await file.close(); }
+        await rename(partial, target);
+        const resident = entry.memory;
+        entry.path = target;
+        delete entry.memory;
+        if (resident?.users === 0) await rm(source, { force: true });
+      } catch (error) {
+        rdma?.log?.(`fabric: Could not persist ${digest}: ${String(error)}`);
+      } finally {
+        pendingDiskBytes -= entry.bytes;
+        await rm(partial, { force: true });
+      }
+    })();
+    flushes.add(flushed);
+    void flushed.then(() => flushes.delete(flushed), error => {
+      rdma?.log?.(`fabric: Could not clean up ${partial}: ${String(error)}`);
+      flushes.delete(flushed);
+    });
+  }
+
+  async function stage(root: GuestRoot, job: JobId, member: ProviderId, signal: AbortSignal,
+    imageOnly: boolean, reserveMiB: number, receive: ReceiveRoot): Promise<Staged | string> {
+    if (preparing) return "This provider is already preparing a root";
+    const required = root.imageBytes + (imageOnly ? 0 : root.archiveBytes);
+    const free = freeBytes();
+    if (required > free) return `Root staging needs ${required} bytes of disk space, with ${free} available within the cache cap and disk floor`;
+
+    const rdmaPath = reserveMiB > 0 && memory ? join(memory, root.sha256) : undefined;
+    let resident = false;
+    const finished = Promise.withResolvers<void>();
+    preparing = finished.promise;
+    pinnedMiB = reserveMiB;
+    try {
+      await mkdir(staging, { mode: 0o700 });
+      signal.throwIfAborted();
+      const archive = !imageOnly && rdmaPath ? rdmaPath : join(staging, "root.tar");
+      const image = imageOnly && rdmaPath ? rdmaPath : join(staging, "root.img");
+      const started = performance.now();
+      const refused = await receive(imageOnly ? image : archive);
+      pinnedMiB = 0;
+      if (refused) return refused;
+      const transferMs = Math.round(performance.now() - started);
+      let buildMs = 0;
+      if (!imageOnly) {
+        const { bavail, bsize } = statfsSync(directory);
+        if (root.imageBytes > bavail * bsize - floor) throw new Error("Root image no longer fits above the provider's disk floor");
+        buildMs = await buildFleetRoot(archive, image, root, { ...native, signal });
+        await rm(archive);
+      }
+      signal.throwIfAborted();
+      const entry: RootEntry = {
+        path: imageOnly ? image : join(directory, root.sha256), bytes: root.imageBytes, built: { job, member, ms: buildMs },
+      };
+      if (imageOnly) {
+        entry.memory = { users: 0 };
+        resident = true;
+        persistImage(root.sha256, entry);
+      } else await rename(image, entry.path);
+      images.set(root.sha256, entry);
+      stored += root.imageBytes;
+      return { transferMs, buildMs };
+    } finally {
+      try {
+        if (rdmaPath && !resident) await rm(rdmaPath, { force: true });
+        await rm(staging, { recursive: true, force: true });
+      } finally { pinnedMiB = 0; preparing = undefined; finished.resolve(); }
+    }
   }
 
   return {
-    offer(): GuestRootOffer {
-      return { cached: [...images.keys()], stagingBytes: preparing ? 0 : freeBytes() };
+    offer(withRdma = false): GuestRootOffer {
+      return { cached: [...images.keys()], stagingBytes: preparing ? 0 : freeBytes(), ...(withRdma && rdmaOffer && { rdma: rdmaOffer }) };
     },
+    pinnedMiB: () => pinnedMiB,
+    async settled() {
+      await preparing;
+      await Promise.all([...flushes]);
+      if (memory) await rm(memory, { recursive: true, force: true });
+    },
+    has: (sha256: Sha256) => images.has(sha256),
     acquire(sha256: Sha256, job: JobId, member: ProviderId): GuestRootImage | undefined {
       const found = images.get(sha256);
       if (!found) return;
@@ -48,42 +178,61 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       const receipt: GuestRootImage["receipt"] = built?.job === job && built.member === member
         ? { sha256, cache: "miss", buildMs: built.ms }
         : { sha256, cache: "hit" };
-      return { image: join(directory, sha256), receipt };
+      const image = found.path;
+      const resident = found.memory;
+      if (resident) resident.users++;
+      return { image, receipt, async [Symbol.asyncDispose]() {
+        if (resident && --resident.users === 0 && found.path !== image) {
+          await rm(image, { force: true }).catch(error => rdma?.log?.(`fabric: Could not clean up ${image}: ${String(error)}`));
+        }
+      } };
     },
-    async stage(request: IncomingMessage, root: GuestRoot, job: JobId, member: ProviderId, signal: AbortSignal,
-      accept: () => void) {
-      if (preparing) return "This provider is already preparing a root";
-      const required = root.archiveBytes + root.imageBytes;
-      const free = freeBytes();
-      if (required > free) return `Root staging needs ${required} bytes of disk space, with ${free} available within the cache cap and disk floor`;
-
-      preparing = true;
-      try {
-        await mkdir(staging, { mode: 0o700 });
-        signal.throwIfAborted();
-        const archive = join(staging, "root.tar");
-        const image = join(staging, "root.img");
-        const started = performance.now();
+    stage(request: IncomingMessage, root: GuestRoot, job: JobId, member: ProviderId, signal: AbortSignal, accept: () => void) {
+      return stage(root, job, member, signal, false, 0, async archive => {
         accept();
-        const output = createWriteStream(archive, { flags: "wx", mode: 0o600, highWaterMark: 1024 * 1024 });
+        const output = createWriteStream(archive, { flags: "wx", mode: 0o600, highWaterMark: MiB });
         await pipeline(request, output, { signal });
         if (!request.complete || output.bytesWritten !== root.archiveBytes) throw new RootArchiveError("The root archive upload is incomplete.");
-        const transferMs = Math.round(performance.now() - started);
-        // The declared image space was reserved before receiving the archive. Recheck after
-        // streaming in case an unrelated process consumed space in the meantime.
-        const { bavail, bsize } = statfsSync(directory);
-        if (root.imageBytes > bavail * bsize - floor) throw new Error("Root image no longer fits above the provider's disk floor");
-        const buildMs = await buildFleetRoot(archive, image, root, { ...native, signal });
-        signal.throwIfAborted();
-        await rm(archive);
-        await rename(image, join(directory, root.sha256));
-        images.set(root.sha256, { bytes: root.imageBytes, built: { job, member, ms: buildMs } });
-        stored += root.imageBytes;
-        return { transferMs, buildMs };
-      } finally {
-        try { await rm(staging, { recursive: true, force: true }); }
-        finally { preparing = false; }
-      }
+        return undefined;
+      });
+    },
+    async stageRdma(request: RootRdmaRequest, root: GuestRoot, job: JobId, member: ProviderId, signal: AbortSignal,
+      headroomMiB: number, memoryFloorMiB: number, connect: (frame: Extract<RootRdmaFrame, { status: "connect" }>) => void): Promise<Staged | string> {
+      const fallback = { status: "fallback", reason: "RoCE is unavailable for this root" } as const;
+      if (!rdma || !memory || !rdmaOffer || (request.builder && request.builder !== rdmaOffer.builder) || !request.links.every(link =>
+        rdma.helper.interfaces.some(local => local.address === link.receiver && sharesRdmaSubnet(local, link.sender)))) return fallback;
+      const bytes = request.builder ? root.imageBytes : root.archiveBytes;
+      const reserve = Math.ceil(bytes / MiB);
+      const { bavail, bsize } = statfsSync(memory);
+      if (reserve > headroomMiB || bytes > bavail * bsize) return fallback;
+      return stage(root, job, member, signal, !!request.builder, reserve, async path => {
+        const secret = parseSha256(randomBytes(32).toString("hex"));
+        if (!secret.ok) throw new Error(secret.error.message);
+        const child = startRootRdma(rdma.helper.path, ["receive", path, String(bytes), root.sha256, String(memoryFloorMiB),
+          ...request.links.flatMap(link => [link.receiver, link.sender, "0"])], secret.value, signal);
+        try {
+          const first = await child.lines.next();
+          const announced = (first.value ?? "").match(/^READY((?: [0-9]{1,5})+)$/)?.[1];
+          signal.throwIfAborted();
+          if (!announced) return fallback;
+          const ports = announced.trim().split(" ").map(Number);
+          if (ports.length !== request.links.length || ports.some(port => port < 1 || port > 65535)) {
+            throw new Error("The RDMA helper returned invalid ports");
+          }
+          connect({ status: "connect", ports, secret: secret.value });
+          const last = await child.lines.next();
+          const result = await child.completion;
+          signal.throwIfAborted();
+          if (result.code === 75) return fallback;
+          if (result.code !== 0 || last.value !== "OK 0" || (await stat(path)).size !== bytes) {
+            return { status: "failed", reason: result.reason || "RDMA transfer did not verify" };
+          }
+          return undefined;
+        } finally {
+          child.stop();
+          await child.completion;
+        }
+      });
     },
   };
 }

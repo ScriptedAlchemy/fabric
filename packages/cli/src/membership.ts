@@ -28,7 +28,8 @@ import { nativeVmUnsupported, wasmUnsupported } from "@fabric/provider/job-serve
 import { providerMemoryLimits } from "@fabric/provider/memory-budget";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
-import { nativeOptions, nodeBuildDir } from "./build-dir.ts";
+import { rootRdmaHelper } from "@fabric/guest/rdma";
+import { nativeOptions, nodeAssetBase, nodeBuildDir } from "./build-dir.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 
@@ -251,6 +252,7 @@ async function launch({ command, args, home }: Launch) {
   await listenControl(control, localPath);
 
   let server: Awaited<ReturnType<typeof createWorkspaceServer>> | undefined;
+  let roots: Awaited<ReturnType<typeof openGuestRoots>> | undefined;
   let stopAnnouncing: (() => void) | undefined;
   const close = async () => {
     stopAnnouncing?.();
@@ -258,6 +260,7 @@ async function launch({ command, args, home }: Launch) {
     try {
       if (server?.listening) await server[Symbol.asyncDispose]();
       await files.close();
+      await roots?.settled();
       await (authority ?? localScopes)?.settled();
     } finally {
       control.closeAllConnections();
@@ -279,8 +282,14 @@ async function launch({ command, args, home }: Launch) {
     // A native VM guest may take the whole guest-RAM budget. Without one, every guest is a Wasm guest.
     const maxMemoryMiB = native.available ? memoryLimits.memoryBudgetMiB : Math.min(memoryLimits.memoryBudgetMiB, wasmGuestMaximumMiB);
     const maxSeconds = 3600;
-    const roots = native.available && Math.min(maxJobCpus, cpus) >= guestRootBuilder.cpus && maxMemoryMiB >= guestRootBuilder.memoryMiB
-      ? await openGuestRoots(join(home, "fleet-roots"), nativeOptions) : undefined;
+    if (native.available && Math.min(maxJobCpus, cpus) >= guestRootBuilder.cpus && maxMemoryMiB >= guestRootBuilder.memoryMiB) {
+      const helper = await rootRdmaHelper(nodeAssetBase, stop.signal);
+      const interfaces = helper?.interfaces.filter(link => host === "0.0.0.0" || link.address === host);
+      roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { ...(helper && interfaces?.length && {
+        rdma: { helper: { ...helper, interfaces }, nativeDigest: native.imageDigest, memoryDirectory: "/dev/shm",
+          log: message => process.stderr.write(`${message}\n`) },
+      }) });
+    }
     const capabilities = parseProviderCapabilities({
       schema: 1, id, name, platform: process.platform,
       release: { name: `fabric_${artifactManifest}`, publisher: id, version: "0.0.0", artifactManifest },
@@ -332,7 +341,7 @@ async function launch({ command, args, home }: Launch) {
     const membership = computeMembership({
       id, authority, ...(localScopes && { localScopes }), verify, address: () => address, capabilities: () => verifiedCapabilities,
       hostSample: sampleFleetHost,
-      offer: withRoots => ({ ...(withRoots && roots && { roots: roots.offer() }), provider: id, freeCores: server?.freeCores() ?? 0, freeSlots: server?.freeSlots() ?? 0,
+      offer: (withRoots, withRdma) => ({ ...(withRoots && roots && { roots: roots.offer(withRdma) }), provider: id, freeCores: server?.freeCores() ?? 0, freeSlots: server?.freeSlots() ?? 0,
         freeMemoryMiB: server?.freeMemoryMiB() ?? 0, freeGuestBudgetMiB: server?.freeGuestBudgetMiB() ?? 0, at: Date.now() }),
     });
     server = await createWorkspaceServer({

@@ -17,6 +17,8 @@ import type { IdentityKey } from "@fabric/contract/membership-tls";
 import type { membershipClient } from "./discovery-enrollment.ts";
 import type { ProviderRegistry } from "./discovery-registry.ts";
 import { stageGuestRoot } from "./guest-root-upload.ts";
+import type { RdmaRootSource } from "./guest-root-upload.ts";
+import type { RootRdmaOffer } from "@fabric/contract";
 import { runEnrolledGuest } from "./enrolled-guest.ts";
 import { listFileExports, requestFileGrant } from "./file-grants.ts";
 
@@ -48,7 +50,8 @@ interface ScheduleOptions {
   signal?: AbortSignal;
   providers?: ReadonlySet<ProviderId>;
   rootArchive?: (root: GuestRoot) => Readable;
-  onRootTransfer?: (transfer: { provider: string; bytes: number; transferMs: number; buildMs: number }) => void;
+  rootRdma?: (offer: RootRdmaOffer, root: GuestRoot) => RdmaRootSource | undefined;
+  onRootTransfer?: (transfer: { provider: string; bytes: number; transferMs: number; buildMs: number; protocol: "tls" | "rdma"; kind: "archive" | "image" }) => void;
   onEvent?: (index: number, event: JobEvent) => void;
 }
 
@@ -85,7 +88,7 @@ function holdsRoot(job: GuestJob, offer: Offer) {
   return job.root !== undefined && offer.roots?.cached.includes(job.root.sha256) === true;
 }
 
-function fit(job: GuestJob, view: ReadyProviderView, offer: Offer) {
+function fit(job: GuestJob, view: ReadyProviderView, offer: Offer, rootRdma?: ScheduleOptions["rootRdma"]) {
   const { capabilities } = view;
   const cpus = job.cpus ?? 1;
   const memoryMiB = job.memoryMiB ?? defaultMemory(capabilities.limits.maxGuestMemoryMiB);
@@ -98,7 +101,8 @@ function fit(job: GuestJob, view: ReadyProviderView, offer: Offer) {
     if (memoryMiB < 128) return { why: "A root guest needs at least 128 MiB" };
     if (!offer.roots) return { why: "No enrolled root storage" };
     if (!holdsRoot(job, offer)) {
-      const bytes = job.root.archiveBytes + job.root.imageBytes;
+      const imageOnly = offer.roots.rdma && rootRdma?.(offer.roots.rdma, job.root)?.request.builder;
+      const bytes = job.root.imageBytes + (imageOnly ? 0 : job.root.archiveBytes);
       if (bytes > offer.roots.stagingBytes) {
         return { why: `Root staging needs ${bytes} bytes of disk space, with ${offer.roots.stagingBytes} available for staging` };
       }
@@ -128,7 +132,8 @@ function fit(job: GuestJob, view: ReadyProviderView, offer: Offer) {
 }
 
 export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderView[],
-  reserved: readonly Pick<Reservation, "provider" | "cpus" | "memoryMiB">[] = [], excluded: ReadonlySet<ProviderId> = new Set()) {
+  reserved: readonly Pick<Reservation, "provider" | "cpus" | "memoryMiB">[] = [], excluded: ReadonlySet<ProviderId> = new Set(),
+  rootRdma?: ScheduleOptions["rootRdma"]) {
   return providers.flatMap(view => {
     const { id } = view.capabilities;
     if (excluded.has(id) || (job.where.kind === "provider" && job.where.id !== id) || job.where.kind === "here") return [];
@@ -139,7 +144,7 @@ export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderVi
         freeGuestBudgetMiB,
       };
     }, view.offer);
-    const resources = fit(job, view, offer);
+    const resources = fit(job, view, offer, rootRdma);
     return resources.why === undefined ? [{ view, offer, ...resources }] : [];
   }).sort((a, b) => Number(holdsRoot(job, b.offer)) - Number(holdsRoot(job, a.offer)) ||
     b.offer.freeSlots - a.offer.freeSlots || b.offer.freeCores - a.offer.freeCores ||
@@ -234,7 +239,7 @@ export class EnrolledProviderPool {
     });
   }
 
-  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, onEvent, rootArchive, onRootTransfer }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
+  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, onEvent, rootArchive, rootRdma, onRootTransfer }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 2_147_483_647) throw new RangeError("Invalid fleet queue deadline");
     const pending = new Map(jobs.map((job, index) => {
       const parsed = parseJob(job);
@@ -264,7 +269,8 @@ export class EnrolledProviderPool {
     let probeFailure: string | undefined;
 
     /** One admission attempt. Its reservation lasts until pre-dispatch is abandoned or the guest settles. */
-    const attempt = (work: Queued, provider: ReturnType<typeof identity>, reservation: Reservation) => Effect.gen(function*() {
+    const attempt = (work: Queued, view: ReadyProviderView, reservation: Reservation) => Effect.gen(function*() {
+      const provider = identity(view);
       const started = performance.now();
       const park = () => { pending.set(work.index, work); };
       const retry = (state: string, why: string) => {
@@ -300,7 +306,9 @@ export class EnrolledProviderPool {
       }
       const root = work.job.root;
       if (root && rootArchive) {
-        const staged = yield* Effect.result(beforeDeadline(request(stop => stageGuestRoot(target, token, id.value, root, () => rootArchive(root), stop))));
+        const offer = view.offer.roots?.rdma;
+        const rdma = offer && rootRdma?.(offer, root);
+        const staged = yield* Effect.result(beforeDeadline(request(stop => stageGuestRoot(target, token, id.value, root, () => rootArchive(root), stop, rdma))));
         const prepared = Result.isSuccess(staged) && Option.isSome(staged.success) ? staged.success.value : undefined;
         if (prepared?.status === "busy") return retry("root staging", prepared.reason);
         if (prepared?.status !== "ready") {
@@ -309,8 +317,8 @@ export class EnrolledProviderPool {
             outcome: { status: "refused", reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready", why }] } } };
           return;
         }
-        if (prepared.transferMs !== undefined && prepared.buildMs !== undefined) {
-          try { onRootTransfer?.({ provider: provider.name, bytes: root.archiveBytes, transferMs: prepared.transferMs, buildMs: prepared.buildMs }); }
+        if (prepared.transfer) {
+          try { onRootTransfer?.({ provider: provider.name, ...prepared.transfer }); }
           catch { /* Observers do not control admission. */ }
         }
       }
@@ -361,14 +369,14 @@ export class EnrolledProviderPool {
               const coolingDown = new Set([...work.retryAt].filter(([, until]) => until > now).map(([id]) => id));
               const { mountable } = work;
               const placement = placeFleetJob(work.job, mountable ? offers.filter(view => mountable.has(view.capabilities.id)) : offers,
-                reservations, coolingDown);
+                reservations, coolingDown, rootRdma);
               if (!placement) continue;
               const { view, cpus, memoryMiB } = placement;
               const reservation = { provider: view.capabilities.id, cpus, memoryMiB, accepted: false };
               pending.delete(index);
               reservations.push(reservation);
               reserved.add(reservation);
-              yield* FiberSet.run(attempts, attempt(work, identity(view), reservation));
+              yield* FiberSet.run(attempts, attempt(work, view, reservation));
             }
           }
         }
@@ -386,7 +394,7 @@ export class EnrolledProviderPool {
         ? { provider: view.capabilities.id, name: view.capabilities.name, state: view.state,
           why: work.job.where.kind === "provider" && work.job.where.id !== view.capabilities.id
             ? "Job is pinned to another provider" : work.mountable && !work.mountable.has(view.capabilities.id)
-              ? "May not mount the job's exports" : fit(work.job, view, view.offer).why ?? "Queue deadline elapsed before admission" }
+              ? "May not mount the job's exports" : fit(work.job, view, view.offer, rootRdma).why ?? "Queue deadline elapsed before admission" }
         : { provider: view.state === "unreachable" ? view.id : view.capabilities.id,
           name: view.state === "unreachable" ? view.name : view.capabilities.name, state: view.state,
           why: view.state === "unreachable" ? view.why : view.state === "incompatible"

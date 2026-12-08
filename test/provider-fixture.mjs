@@ -22,7 +22,7 @@ export function guestResult(job, result = {}) {
 
 /** Exercise the current TLS/membership routes with an in-process guest adapter. */
 export async function providerFixture(t, { cleanup = () => {}, startGuest = () => ({}), guestBackends = [wasmBackend],
-  workspaces, directory: suppliedDirectory, allowOrigins, host = {}, limits = {}, readAvailableMemoryMiB = () => 65_536 } = {}) {
+  workspaces, roots, directory: suppliedDirectory, allowOrigins, host = {}, limits = {}, readAvailableMemoryMiB = () => 65_536 } = {}) {
   const directory = suppliedDirectory ?? await mkdtemp(join(tmpdir(), "fabric-provider-test-"));
   const key = await providerIdentity(join(directory, "identity"));
   const token = randomBytes(32).toString("base64url");
@@ -42,13 +42,13 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
       limits: { cores: config.maxCpus, capacitySlots: config.concurrency,
         maxGuestMemoryMiB: Math.min(config.maxMemoryMiB, budget), maxSeconds: config.maxSeconds },
     }),
-    offer: () => ({ provider: key.id, freeCores: server.freeCores(), freeSlots: server.freeSlots(),
+    offer: (withRoots, withRdma) => ({ ...(withRoots && roots && { roots: roots.offer(withRdma) }), provider: key.id, freeCores: server.freeCores(), freeSlots: server.freeSlots(),
       freeMemoryMiB: server.freeMemoryMiB(), freeGuestBudgetMiB: server.freeGuestBudgetMiB(), at: Date.now() }),
   });
   const adapter = startGuest === null ? {} : { startGuest: async (job, context) => guestResult(job, await startGuest(job, context)) };
   const common = { membership, providerId: key.id, tls: { key: key.key, cert: key.cert,
     requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" }, ...adapter, guestBackends, allowOrigins,
-    readAvailableMemoryMiB };
+    readAvailableMemoryMiB, roots };
   server = workspaces ? await createWorkspaceServer({ ...common, workspaces, name: host.name ?? "test",
     cpus: config.maxCpus, concurrency: config.concurrency, maxSeconds: config.maxSeconds, memoryFloorMiB: config.memoryFloorMiB,
     maxMemoryMiB: config.maxMemoryMiB, memoryBudgetMiB: config.memoryBudgetMiB })

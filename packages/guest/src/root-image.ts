@@ -3,7 +3,7 @@ import { createReadStream } from "node:fs";
 import { link, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { decodeJsonText, guestRootBuilder, parseGuestRoot } from "@fabric/contract";
+import { decodeJsonText, guestRootBuilder, parseGuestRoot, parseSha256 } from "@fabric/contract";
 import type { GuestRoot } from "@fabric/contract";
 import { field, isRecord } from "@fabric/contract/wire";
 import { runNativeJob } from "./native-job.ts";
@@ -231,6 +231,30 @@ async function buildImage(source: string, archive: string, image: string, bytesP
   return build;
 }
 
+/** v1 identifies the ext2 sizing, archive extraction and ownership recipe used by format-1 cache entries. */
+export function rootBuilderIdentity(nativeDigest: string) {
+  const identity = parseSha256(createHash("sha256").update(`fabric-root/ext2/v1\0${nativeDigest}`).digest("hex"));
+  if (!identity.ok) throw new Error(identity.error.message);
+  return identity.value;
+}
+
+function localRootKey(source: string, info: { size: bigint; mtimeNs: bigint }) {
+  return createHash("sha256").update(`fabric-root-1\0${source}\0${info.size}\0${info.mtimeNs}`).digest("hex");
+}
+
+/** Use a complete local build when its source is still the same path, size and mtime. */
+export async function cachedRootSource(archive: string, cacheDir: string) {
+  const source = await realpath(archive);
+  const info = await stat(source, { bigint: true });
+  if (!info.isFile()) return;
+  const directory = join(cacheDir, localRootKey(source, info));
+  const manifest = await cached(directory);
+  if (!manifest || manifest.source.path !== source || manifest.source.bytes !== Number(info.size) ||
+      manifest.source.mtimeNs !== String(info.mtimeNs) || !parseSha256(manifest.builtWith).ok) return;
+  const root = parseGuestRoot({ sha256: manifest.source.sha256, archiveBytes: manifest.source.bytes, imageBytes: manifest.image.bytes });
+  if (root.ok) return { root: root.value, image: join(directory, "root.img"), builder: rootBuilderIdentity(manifest.builtWith) };
+}
+
 /** Inspect the archive before placement so a provider can reserve the exact staging footprint. */
 export async function inspectRootArchive(path: string, signal?: AbortSignal) {
   const info = await stat(path, { bigint: true }).catch(error => {
@@ -340,7 +364,7 @@ export async function prepareRoot(archive: string, { cacheDir, onBuild, signal, 
   const facts = () => stat(source, { bigint: true }).catch(error => { throw unreadable(error); });
   const info = await facts();
   if (!info.isFile()) throw new RootArchiveError(`${archive} is not a regular file. A root is an uncompressed tar archive.`);
-  const key = createHash("sha256").update(`fabric-root-1\0${source}\0${info.size}\0${info.mtimeNs}`).digest("hex");
+  const key = localRootKey(source, info);
   const directory = join(cacheDir, key);
   await mkdir(cacheDir, { recursive: true, mode: 0o700 });
   const hit = async (): Promise<PreparedRoot | undefined> => {

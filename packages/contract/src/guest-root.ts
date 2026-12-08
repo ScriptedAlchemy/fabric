@@ -1,3 +1,5 @@
+import { rootRdmaOfferAt } from "./root-rdma.ts";
+import type { RootRdmaOffer } from "./root-rdma.ts";
 import { sha256At } from "./identifiers.ts";
 import type { ParseResult, Sha256 } from "./types.ts";
 import { arrayAt, checkJsonData, child, fail, jsonParser, numberAt, ok, onlyFields, recordAt } from "./validation.ts";
@@ -13,6 +15,7 @@ export interface GuestRootOffer {
   readonly cached: readonly Sha256[];
   /** Bytes available for the archive and the complete image together. */
   readonly stagingBytes: number;
+  readonly rdma?: RootRdmaOffer;
 }
 
 export const guestRootOfferHeader = "x-fabric-root-offer";
@@ -46,7 +49,7 @@ export const parseGuestRootJson = jsonParser(parseGuestRoot);
 export function guestRootOfferAt(value: unknown, path: string): ParseResult<GuestRootOffer> {
   const record = recordAt(value, path);
   if (!record.ok) return record;
-  const unexpected = onlyFields(record.value, ["cached", "stagingBytes"], path);
+  const unexpected = onlyFields(record.value, ["cached", "stagingBytes", "rdma"], path);
   if (unexpected) return unexpected;
   const staging = bytesAt(record.value.stagingBytes, child(path, "stagingBytes"), 0);
   if (!staging.ok) return staging;
@@ -58,5 +61,6 @@ export function guestRootOfferAt(value: unknown, path: string): ParseResult<Gues
     if (!sha256.ok) return sha256;
     cached.push(sha256.value);
   }
-  return ok({ cached, stagingBytes: staging.value });
+  const rdma = Object.hasOwn(record.value, "rdma") ? rootRdmaOfferAt(record.value.rdma, child(path, "rdma")) : ok(undefined);
+  return rdma.ok ? ok({ cached, stagingBytes: staging.value, ...(rdma.value && { rdma: rdma.value }) }) : rdma;
 }

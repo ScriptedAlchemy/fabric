@@ -115,9 +115,13 @@ The first local run of an archive builds a read-only disk image from it under `F
 
 `--root` needs a native VM on Linux KVM or Apple Virtualization. The `portable` preset and `--mount` refuse it. Locally, replacing an archive builds a new image and removes the old one. To drop local cached images, delete `FABRIC_HOME/roots`. [How the root image is built](#native-linux-images-and-jobs)
 
-Add `--preset fleet` to run on an enrolled native provider. Placement prefers an eligible provider that has the archive's SHA-256. On first use, the client streams the archive over pinned TLS and selects the fastest shared link. The provider verifies the archive and builds the image inside a VM. Later runs of the same content on that provider send zero archive bytes, even from another path. The client reads the archive to identify its content on every invocation. For a large first upload or build, allow more time with `--deadline 5m`. The command's `--timeout` begins at guest admission.
+Add `--preset fleet` to run on an enrolled native provider. Placement prefers an eligible provider that has the archive's SHA-256. Later runs of the same content on that provider send zero root bytes, even from another path. For a large first upload or build, allow more time with `--deadline 5m`. The command's `--timeout` begins at guest admission.
 
-Each provider counts stored images and staging against a 64 GiB cap and leaves 10 GiB free on the cache filesystem at admission. Completed images stay available across provider restarts. When space runs out, stop the provider before removing unused digest files from `FABRIC_HOME/fleet-roots`. The provider discards an interrupted upload or unfinished build.
+When both hosts have the [Linux ARM64 RoCEv2 helper](RELEASING.md#what-runs-from-an-installed-package), Fabric uses up to two shared RoCE links for the transfer. A local cached image from a compatible builder goes as a ready-to-boot disk and the receipt reports `buildMs: 0`. An archive goes as a tar that the provider verifies against its SHA-256 and builds inside a VM. Without an available RoCE path, the client streams the archive over pinned TLS.
+
+RoCE admission and the one-time session key use pinned TLS. The RoCE payload is plaintext with keyed chunk digests. For a disk image the receiver verifies that the bytes match what the admitted sender sent for that archive identity. Enrolled senders are trusted to have built the disk from the named archive. A receiver can boot a verified image from RAM while it is written to disk.
+
+Each provider counts stored images and staging against a 64 GiB cap and leaves 10 GiB free on the cache filesystem at admission. Durable images stay available across provider restarts. When space runs out, stop the provider before removing unused digest files from `FABRIC_HOME/fleet-roots`. Interrupted or mismatched transfers leave no cache entry.
 
 Every result names its backend. Its receipt names the provider that ran the job, the backend, the image digest and the timings. The backend is `native-vm`, emulated `wasm`, or a native process.
 

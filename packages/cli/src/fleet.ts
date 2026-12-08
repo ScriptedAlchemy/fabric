@@ -1,6 +1,11 @@
 import { createReadStream } from "node:fs";
-import { inspectRootArchive } from "@fabric/guest/root-image";
+import { cachedRootSource, inspectRootArchive } from "@fabric/guest/root-image";
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { rootRdmaHelper, selectRootRdmaLinks, startRootRdma } from "@fabric/guest/rdma";
+import { fabricHome } from "@fabric/provider/provider-identity";
+import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
+import { nodeAssetBase } from "./build-dir.ts";
 import { parseArgs } from "node:util";
 import { parseFleetJobJson } from "@fabric/contract";
 import type { GuestJob, JobEvent, Mount } from "@fabric/contract";
@@ -117,11 +122,40 @@ export async function scheduleFleetGuest({ command, size, cwd, env, user, timeou
   { signal, mounts, home, deadlineMs = 60_000, onRootTransfer, onEvent }: { signal: AbortSignal; mounts?: readonly Mount[]; home?: string;
     deadlineMs?: number; onRootTransfer?: FleetRootTransfer; onEvent?: (event: JobEvent) => void }) {
   const pool = await enrolledPool(home);
-  const root = archive === undefined ? undefined : await inspectRootArchive(archive, signal);
+  const helper = archive === undefined ? undefined : await rootRdmaHelper(nodeAssetBase, signal);
+  const cached = archive === undefined || !helper ? undefined :
+    await cachedRootSource(archive, join(home ?? fabricHome(), "roots")).catch(() => undefined);
+  const root = archive === undefined ? undefined : cached?.root ?? await inspectRootArchive(archive, signal);
+  const rootRdma: NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>["rootRdma"] =
+    archive === undefined || !helper ? undefined : (offer, root) => {
+      const links = selectRootRdmaLinks(helper.interfaces, offer.addresses);
+      if (!links.length) return;
+      const image = cached?.builder === offer.builder ? cached : undefined;
+      return {
+        request: { links, ...(image && { builder: image.builder }) },
+        async send(ports, secret, signal) {
+          const child = startRootRdma(helper.path, ["send", image?.image ?? archive, String(image ? root.imageBytes : root.archiveBytes),
+            root.sha256, String(defaultMemoryFloorMiB()), ...links.flatMap((link, index) =>
+              [link.sender, link.receiver, String(ports[index])])], secret, signal);
+          try {
+            const line = await child.lines.next();
+            const result = await child.completion;
+            signal.throwIfAborted();
+            const ns = /^OK ([0-9]+)$/.exec(line.value ?? "")?.[1];
+            return result.code === 0 && ns ? { transferMs: Number(ns) / 1e6 }
+              : { reason: result.reason || "The RDMA sender did not verify the transfer" };
+          } finally {
+            child.stop();
+            await child.completion;
+          }
+        },
+      };
+    };
   const guest = { ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(cwd !== undefined && { cwd }),
     ...(env !== undefined && { env }), ...(user !== undefined && { user }), ...(timeoutMs !== undefined && { timeoutMs }) };
   const [job] = await pool.schedule([mounts?.length ? { ...guest, mounts } : guest], { signal, deadlineMs,
     ...(archive !== undefined && { rootArchive: () => createReadStream(archive, { highWaterMark: 1024 * 1024, signal }) }),
+    ...(rootRdma && { rootRdma }),
     ...(onRootTransfer && { onRootTransfer }),
     ...(onEvent && { onEvent: (_index: number, event: JobEvent) => onEvent(event) }),
   });
@@ -133,8 +167,9 @@ export async function runFleet(request: GuestRequest, { signal, stdout, stderr, 
   { mounts, deadlineMs }: { mounts: readonly Mount[]; deadlineMs: number }) {
   // Output is written as it arrives and in full. The outcome's own copy is capped, so it is printed only when nothing was streamed.
   let streamed = false;
-  const job = await scheduleFleetGuest(request, { signal, mounts, deadlineMs, onRootTransfer: ({ provider, bytes, transferMs, buildMs }) => {
-    report(`fabric: ${provider} received ${bytes} root archive bytes in ${transferMs} ms and built the root image in ${buildMs} ms.`);
+  const job = await scheduleFleetGuest(request, { signal, mounts, deadlineMs, onRootTransfer: ({ provider, bytes, transferMs, buildMs, protocol, kind }) => {
+    const received = `fabric: ${provider} received ${bytes} root ${kind} bytes in ${Number(transferMs.toFixed(3))} ms${protocol === "rdma" ? " over RoCEv2" : ""}`;
+    report(received + (kind === "archive" ? ` and built the root image in ${buildMs} ms.` : "."));
   }, onEvent: event => {
     if (event.type !== "output") return;
     streamed = true;

@@ -1,7 +1,7 @@
 // Build native artifacts after Rsbuild and record their digests for this platform.
 // The local macOS backend uses unkernel-vz.
 //   node scripts/build-native.mjs [dist directory]
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -15,7 +15,14 @@ const manifestPath = join(dist, "node/native/manifest.json");
 if (!existsSync(join(dist, "node/mf-manifest.json"))) throw new Error(`Build the federation remote into ${dist} first`);
 mkdirSync(out, { recursive: true });
 
+const rdma = process.platform === "linux" && process.arch === "arm64"
+  ? spawnSync("pkg-config", ["--cflags", "--libs", "libibverbs", "librdmacm", "libcrypto"], { encoding: "utf8" }) : undefined;
 const targets = {
+  linux: rdma?.status === 0 ? [{
+    name: "fabric-rdma", file: "fabric-rdma",
+    command: ["cc", "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
+      join(root, "native/rdma/fabric-rdma.c"), ...rdma.stdout.trim().split(/\s+/)],
+  }] : [],
   darwin: [
     ...(process.arch === "arm64" ? [{
       name: "unkernel-vz", file: "unkernel-vz",

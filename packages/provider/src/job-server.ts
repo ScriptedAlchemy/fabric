@@ -9,12 +9,12 @@ import type { JobScope } from "@fabric/contract/membership";
 import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
 import { captureOutput, guestRootBuilder, guestRootHeader, parseGuestRootJson, parseJobId, parseJobJson, parseMountGrant,
-  parseProviderId, parseReceipt } from "@fabric/contract";
+  parseProviderId, parseReceipt, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
 import type { GuestJob, Mount, MountGrant } from "@fabric/contract";
 import { guestWorkingSetMiB, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
 import { RootArchiveError } from "@fabric/guest/root-image";
-import type { GuestRootImage, GuestRoots } from "./guest-roots.ts";
+import type { GuestRoots } from "./guest-roots.ts";
 import { defaultMemoryFloorMiB, hostMemorySampler } from "./host-memory.ts";
 import { field } from "@fabric/contract/wire";
 
@@ -246,7 +246,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
 
   function liveMemory() {
     const { availableMiB, at } = sampleHostMemory();
-    let startingMiB = 0;
+    let startingMiB = roots?.pinnedMiB() ?? 0;
     // A sample taken before boot may not account for the guest's resident pages yet.
     for (const slot of active.values()) {
       if (slot.bootedAt === undefined || slot.bootedAt >= at) startingMiB += guestWorkingSetMiB(slot.memoryMiB);
@@ -321,11 +321,16 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     const parsed = parseGuestRootJson(requestHeader(request.headers[guestRootHeader]) ?? "");
     if (!parsed.ok) throw bad(`${parsed.error.path}: ${parsed.error.message}`);
     const root = parsed.value;
-    if (request.headers.expect !== "100-continue" || request.headers["content-type"] !== "application/octet-stream" ||
-        request.headers["content-length"] !== String(root.archiveBytes)) {
+    const rdma = request.method === "POST" ? parseRootRdmaRequest(requestHeader(request.headers[rootRdmaHeader]) ?? "") : undefined;
+    if (rdma && !rdma.ok) throw bad(`${rdma.error.path}: ${rdma.error.message}`);
+    if (!rdma && (request.headers.expect !== "100-continue" || request.headers["content-type"] !== "application/octet-stream" ||
+        request.headers["content-length"] !== String(root.archiveBytes))) {
       throw bad("An archive upload needs Expect: 100-continue and its exact binary Content-Length");
     }
-    if (roots.acquire(root.sha256, id, member)) {
+    if (rdma && (request.headers["transfer-encoding"] || ![undefined, "0"].includes(request.headers["content-length"]))) {
+      throw bad("RDMA staging does not accept an HTTP body");
+    }
+    if (roots.has(root.sha256)) {
       response.writeHead(204).end();
       return;
     }
@@ -333,14 +338,32 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       throw failure(409, "RootBuilderUnavailable", "A root image builder needs two vCPUs and 2048 MiB");
     }
     const { controller, release } = admit(request, response, id, "guest-jobs", member, guestRootBuilder.cpus, guestRootBuilder.memoryMiB);
+    const { signal } = controller;
     cancelOnDisconnect(response, controller);
     try {
-      const prepared = await roots.stage(request, root, id, member, controller.signal, () => response.writeContinue());
+      const prepared = rdma?.ok
+        ? await roots.stageRdma(rdma.value, root, id, member, signal, liveMemory().headroomMiB, memoryFloorMiB, frame => {
+          response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
+          response.write(`${JSON.stringify(frame)}\n`);
+        })
+        : await roots.stage(request, root, id, member, signal, () => response.writeContinue());
       if (typeof prepared === "string") throw failure(429, "RootStorageBusy", prepared);
-      response.writeHead(204, { "server-timing": `root-transfer;dur=${prepared.transferMs}, root-build;dur=${prepared.buildMs}` }).end();
+      if (rdma) {
+        const frame = "status" in prepared
+          ? prepared.status === "fallback" ? { status: "fallback" } : prepared
+          : { status: "ready", ...prepared };
+        if (!response.headersSent) response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
+        response.end(`${JSON.stringify(frame)}\n`);
+      } else if ("transferMs" in prepared) {
+        response.writeHead(204, { "server-timing": `root-transfer;dur=${prepared.transferMs}, root-build;dur=${prepared.buildMs}` }).end();
+      }
     } catch (error) {
-      if (error instanceof RootArchiveError) throw bad(error.message);
-      throw error;
+      if (response.headersSent && !response.destroyed) {
+        response.end(`${JSON.stringify({ status: "failed", reason: serialize(error).message })}\n`);
+      } else {
+        if (error instanceof RootArchiveError) throw bad(error.message);
+        throw error;
+      }
     } finally {
       release();
     }
@@ -354,7 +377,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     if (await membership.route(request, response, pathname)) return;
     const upload = /^\/v1\/guest-roots\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
     const uploadId = upload && upload[1] === self ? parseJobId(upload[2]) : undefined;
-    if (request.method === "PUT" && uploadId?.ok) return stageRoot(request, response, uploadId.value);
+    if ((request.method === "PUT" || request.method === "POST") && uploadId?.ok) return stageRoot(request, response, uploadId.value);
     const typedPath = /^\/v1\/(jobs|guest-jobs)\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
     const typedId = typedPath && parseJobId(typedPath[3]);
     const target = typedId && typedId.ok && typedPath?.[2] === self
@@ -422,11 +445,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       }
       const nativeLimit = backend === "native-vm" ? nativeVmUnsupported(job) : undefined;
       if (nativeLimit) throw bad(job.root ? nativeLimit : `${nativeLimit}. Use the wasm backend`);
-      let root: GuestRootImage | undefined;
-      if (job.root) {
-        root = roots?.acquire(job.root.sha256, guest.id, member);
-        if (!root) throw failure(409, "RootMissing", "The requested root is not prepared on this provider");
-      }
+      const digest = job.root?.sha256;
+      if (digest && !roots?.has(digest)) throw failure(409, "RootMissing", "The requested root is not prepared on this provider");
       const wasmLimit = wasmUnsupported(job);
       if (wasmLimit) {
         if (job.backend === "wasm") throw bad(`${wasmLimit}. Use the native-vm backend`);
@@ -442,6 +462,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       const mounts = job.mounts?.length ? grantedMounts(requestHeader(grants), job.mounts, guest.id) : undefined;
       return async (cpus, context, send) => {
         send({ type: "accepted", job: guest.id, provider: guest.provider });
+        await using root = digest ? roots?.acquire(digest, guest.id, member) : undefined;
         const result = await startGuest!({ ...requestJob, cpus, ...(backend && { backend }), ...(mounts && { mounts }),
           ...(root && { root: { image: root.image } }) },
           { ...context, onEvent: event => {
