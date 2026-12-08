@@ -1,0 +1,646 @@
+{
+  "scope": "Mechanism probe of Linux tiering in one x86-64 QEMU/KVM guest with HMAT-described RAM tiers. The topology models a memory-only NUMA node. The test measures placement and kernel counters without measuring physical CXL performance.",
+  "method": [
+    "Run page-placement/tpp/run.sh promotion, pressure, then reclaim using the same kernel image. Each runs one fresh off boot followed by one fresh on boot.",
+    "Allocate 300 MiB cold and a 256 MiB burst; sample every 256 KiB with move_pages. Unmap the initial allocation and rewarm the last 32 MiB of the burst for 100000 sweeps. The pressure and reclaim variants add MADV_COLD and reclaim tuning. The reclaim variant additionally requests 96 MiB via cgroup v2 memory.reclaim and checks the cold pages before the burst. Every variant checks the initialized byte of each burst page."
+  ],
+  "kernelSha256": "a2e220a57c0b38ca5434ba8373b140bb4c45c201644bca2287dd4254ea0408da",
+  "guest": {
+    "cpus": 2,
+    "tier4Node0MiB": 512,
+    "tier87Node1MiB": 1024,
+    "node0Cpus": [
+      0,
+      1
+    ],
+    "node1Cpus": [],
+    "node0HmatLatencyNs": 90,
+    "node1HmatLatencyNs": 350,
+    "node0HmatBandwidth": "40G",
+    "node1HmatBandwidth": "8G"
+  },
+  "runs": [
+    {
+      "trial": "promotion",
+      "mode": "off",
+      "demotionEnabled": false,
+      "numaBalancing": 0,
+      "samples": {
+        "cold-initial": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "cold-after-burst": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "burst": {
+          "node0": 361,
+          "node1": 663,
+          "unknown": 0
+        },
+        "rewarm-before": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        },
+        "rewarm-after": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        }
+      },
+      "reclaimError": null,
+      "probeExit": 0,
+      "dataOk": true,
+      "vmstatBefore": {
+        "pgpromote_success": 0,
+        "pgpromote_candidate": 0,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 0
+      },
+      "vmstatAfter": {
+        "pgpromote_success": 0,
+        "pgpromote_candidate": 0,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 0
+      },
+      "guestPowerDownSeconds": 17.644315
+    },
+    {
+      "trial": "promotion",
+      "mode": "on",
+      "demotionEnabled": true,
+      "numaBalancing": 2,
+      "samples": {
+        "cold-initial": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "cold-after-burst": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "burst": {
+          "node0": 350,
+          "node1": 674,
+          "unknown": 0
+        },
+        "rewarm-before": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        },
+        "rewarm-after": {
+          "node0": 128,
+          "node1": 0,
+          "unknown": 0
+        }
+      },
+      "reclaimError": null,
+      "probeExit": 0,
+      "dataOk": true,
+      "vmstatBefore": {
+        "pgpromote_success": 0,
+        "pgpromote_candidate": 0,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 0
+      },
+      "vmstatAfter": {
+        "pgpromote_success": 8192,
+        "pgpromote_candidate": 8192,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 8192
+      },
+      "guestPowerDownSeconds": 16.742577
+    },
+    {
+      "trial": "pressure",
+      "mode": "off",
+      "demotionEnabled": false,
+      "numaBalancing": 0,
+      "samples": {
+        "cold-initial": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "cold-after-burst": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "burst": {
+          "node0": 315,
+          "node1": 709,
+          "unknown": 0
+        },
+        "rewarm-before": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        },
+        "rewarm-after": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        }
+      },
+      "reclaimError": null,
+      "probeExit": 0,
+      "dataOk": true,
+      "vmstatBefore": {
+        "pgpromote_success": 0,
+        "pgpromote_candidate": 0,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 0
+      },
+      "vmstatAfter": {
+        "pgpromote_success": 0,
+        "pgpromote_candidate": 0,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 0
+      },
+      "guestPowerDownSeconds": 17.398769
+    },
+    {
+      "trial": "pressure",
+      "mode": "on",
+      "demotionEnabled": true,
+      "numaBalancing": 2,
+      "samples": {
+        "cold-initial": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "cold-after-burst": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "burst": {
+          "node0": 310,
+          "node1": 714,
+          "unknown": 0
+        },
+        "rewarm-before": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        },
+        "rewarm-after": {
+          "node0": 128,
+          "node1": 0,
+          "unknown": 0
+        }
+      },
+      "reclaimError": null,
+      "probeExit": 0,
+      "dataOk": true,
+      "vmstatBefore": {
+        "pgpromote_success": 0,
+        "pgpromote_candidate": 0,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 0
+      },
+      "vmstatAfter": {
+        "pgpromote_success": 8192,
+        "pgpromote_candidate": 8192,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 8192
+      },
+      "guestPowerDownSeconds": 17.346511
+    },
+    {
+      "trial": "reclaim",
+      "mode": "off",
+      "demotionEnabled": false,
+      "numaBalancing": 0,
+      "samples": {
+        "cold-initial": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "cold-after-reclaim": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "cold-after-burst": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "burst": {
+          "node0": 355,
+          "node1": 669,
+          "unknown": 0
+        },
+        "rewarm-before": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        },
+        "rewarm-after": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        }
+      },
+      "reclaimError": "Resource temporarily unavailable",
+      "probeExit": 0,
+      "dataOk": true,
+      "vmstatBefore": {
+        "pgpromote_success": 0,
+        "pgpromote_candidate": 0,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 0
+      },
+      "vmstatAfter": {
+        "pgpromote_success": 0,
+        "pgpromote_candidate": 0,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 0
+      },
+      "guestPowerDownSeconds": 19.700965
+    },
+    {
+      "trial": "reclaim",
+      "mode": "on",
+      "demotionEnabled": true,
+      "numaBalancing": 2,
+      "samples": {
+        "cold-initial": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "cold-after-reclaim": {
+          "node0": 815,
+          "node1": 385,
+          "unknown": 0
+        },
+        "cold-after-burst": {
+          "node0": 815,
+          "node1": 385,
+          "unknown": 0
+        },
+        "burst": {
+          "node0": 675,
+          "node1": 349,
+          "unknown": 0
+        },
+        "rewarm-before": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        },
+        "rewarm-after": {
+          "node0": 128,
+          "node1": 0,
+          "unknown": 0
+        }
+      },
+      "reclaimError": null,
+      "probeExit": 0,
+      "dataOk": true,
+      "vmstatBefore": {
+        "pgpromote_success": 0,
+        "pgpromote_candidate": 0,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 0
+      },
+      "vmstatAfter": {
+        "pgpromote_success": 8193,
+        "pgpromote_candidate": 8193,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 24609,
+        "numa_pages_migrated": 8193
+      },
+      "guestPowerDownSeconds": 17.950801
+    }
+  ],
+  "reproductionRuns": [
+    {
+      "trial": "promotion",
+      "mode": "off",
+      "samples": {
+        "cold-initial": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "cold-after-burst": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "burst": {
+          "node0": 303,
+          "node1": 721,
+          "unknown": 0
+        },
+        "rewarm-before": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        },
+        "rewarm-after": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        }
+      },
+      "vmstatAfter": {
+        "pgpromote_success": 0,
+        "pgpromote_candidate": 0,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 0
+      },
+      "dataOK": true,
+      "probeExit": 0
+    },
+    {
+      "trial": "promotion",
+      "mode": "on",
+      "samples": {
+        "cold-initial": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "cold-after-burst": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "burst": {
+          "node0": 384,
+          "node1": 640,
+          "unknown": 0
+        },
+        "rewarm-before": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        },
+        "rewarm-after": {
+          "node0": 128,
+          "node1": 0,
+          "unknown": 0
+        }
+      },
+      "vmstatAfter": {
+        "pgpromote_success": 8192,
+        "pgpromote_candidate": 8192,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 8192
+      },
+      "dataOK": true,
+      "probeExit": 0
+    },
+    {
+      "trial": "pressure",
+      "mode": "off",
+      "samples": {
+        "cold-initial": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "cold-after-burst": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "burst": {
+          "node0": 331,
+          "node1": 693,
+          "unknown": 0
+        },
+        "rewarm-before": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        },
+        "rewarm-after": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        }
+      },
+      "vmstatAfter": {
+        "pgpromote_success": 0,
+        "pgpromote_candidate": 0,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 0
+      },
+      "dataOK": true,
+      "probeExit": 0
+    },
+    {
+      "trial": "pressure",
+      "mode": "on",
+      "samples": {
+        "cold-initial": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "cold-after-burst": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "burst": {
+          "node0": 315,
+          "node1": 709,
+          "unknown": 0
+        },
+        "rewarm-before": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        },
+        "rewarm-after": {
+          "node0": 128,
+          "node1": 0,
+          "unknown": 0
+        }
+      },
+      "vmstatAfter": {
+        "pgpromote_success": 8192,
+        "pgpromote_candidate": 8192,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 8192
+      },
+      "dataOK": true,
+      "probeExit": 0
+    },
+    {
+      "trial": "reclaim",
+      "mode": "off",
+      "samples": {
+        "cold-initial": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "cold-after-reclaim": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "cold-after-burst": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "burst": {
+          "node0": 305,
+          "node1": 719,
+          "unknown": 0
+        },
+        "rewarm-before": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        },
+        "rewarm-after": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        }
+      },
+      "vmstatAfter": {
+        "pgpromote_success": 0,
+        "pgpromote_candidate": 0,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 0,
+        "numa_pages_migrated": 0
+      },
+      "dataOK": true,
+      "probeExit": 0
+    },
+    {
+      "trial": "reclaim",
+      "mode": "on",
+      "samples": {
+        "cold-initial": {
+          "node0": 1200,
+          "node1": 0,
+          "unknown": 0
+        },
+        "cold-after-reclaim": {
+          "node0": 815,
+          "node1": 385,
+          "unknown": 0
+        },
+        "cold-after-burst": {
+          "node0": 815,
+          "node1": 385,
+          "unknown": 0
+        },
+        "burst": {
+          "node0": 688,
+          "node1": 336,
+          "unknown": 0
+        },
+        "rewarm-before": {
+          "node0": 0,
+          "node1": 128,
+          "unknown": 0
+        },
+        "rewarm-after": {
+          "node0": 128,
+          "node1": 0,
+          "unknown": 0
+        }
+      },
+      "vmstatAfter": {
+        "pgpromote_success": 8193,
+        "pgpromote_candidate": 8193,
+        "pgpromote_candidate_nrl": 0,
+        "pgdemote_kswapd": 0,
+        "pgdemote_direct": 0,
+        "pgdemote_khugepaged": 0,
+        "pgdemote_proactive": 24609,
+        "numa_pages_migrated": 8193
+      },
+      "dataOK": true,
+      "probeExit": 0
+    }
+  ]
+}

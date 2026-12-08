@@ -18,6 +18,62 @@ The more recent workload records help distinguish demonstrated gains from unreso
 
 Pager wait seconds sum concurrent waits and can exceed elapsed time. Guest busy jiffies also include time when a vCPU waits for a remote page or its host thread is not scheduled; they are not a measurement of physical host CPU consumption. Separating file caches can reduce fetches without proving that disk I/O is local to each host or that a workload finishes sooner.
 
+## Experimental shared-guest placement
+
+The [locality launcher and reproduction commands](locality/README.md) exercise ordinary Linux executables inside a single guest on two physical RDMA members. The [page-placement experiments](page-placement/README.md) cover the historical pager and upstream Linux memory tiers. The [Acer enrollment receipt](results/acer-seed-two-gx10-pinned-2026-12-08.json) separately verifies one native guest per provider under an Acer seed.
+
+## Historical: Reproducing the page-locality workloads
+
+Use the historical shared stage containing `demos/fabric/local-pair.mjs`, `dist/node/mf-manifest.json`, the static arm64 `pin` executable, and the residency kernel identified in the [receipt](results/shared-guest-locality-2026-12-08.json). Both endpoints must see the stage at the same path. Copy the [locality directory](locality/README.md) into the stage as `locality`. From the primary's stage root, compile the launcher and set the link parameters for the leaf.
+
+```sh
+ln -s ../demos/fabric/local-pair.mjs locality/pair-driver.mjs
+cc -Wall -Wextra -Werror -O2 -static -o locality/fabric-map locality/fabric-map.c
+cc -O2 -static -o locality/map-control locality/fabric-map.c locality/affinity-control.c -Wl,--wrap=sched_setaffinity
+export CPUS_PER_MEMBER=2 PAIR_MEMORY_MIB=768 PLACEMENT=residency
+export PAIR_POLICY='{"predictor":"window","holdUs":200}'
+export PAIR_REMOTE='ssh -o BatchMode=yes 10.203.0.2'
+export PAIR_REMOTE_STAGE="$PWD" PAIR_REMOTE_ADDRESS=10.203.0.2
+export PAIR_RDMA='{"device":"rocep1s0f1","port":1,"gidIndex":5,"address":"10.203.0.1"}'
+kernel=build/unkernel-numa-residency.wasm
+bin/node locality/measure.mjs "$kernel"
+bin/node locality/measure-map.mjs "$kernel"
+for HOME_FIRST in 0 1 0 1; do
+  export HOME_FIRST
+  bin/node locality/measure-compression.mjs "$kernel"
+done
+```
+
+## Historical: Replaying the pager feedback trial
+
+The [HotBox-inspired trial](page-placement/README.md) changes speculative neighbor reads. In the staged historical checkout, save the following as `run-feedback.sh` and run it with the manifest and treatment for each arm.
+
+```sh
+#!/bin/sh
+# Run on the primary from the historical stage shared with the peer.
+set -eu
+manifest=${1:?usage: run-feedback.sh relative-manifest window|off|0|1}
+case "$manifest" in /*) echo "manifest must be relative to the stage" >&2; exit 2;; esac
+[ -f "$manifest" ] || { echo "manifest missing: $manifest" >&2; exit 2; }
+case ${2:-} in
+window|off) predictor=$2; throttle=0 ;;
+0|1) predictor=window; throttle=$2 ;;
+*) echo "select window, off, 0, or 1" >&2; exit 2 ;;
+esac
+: "${HOTBOX_RDMA:?set the RDMA device, port, GID index and primary address as JSON}"
+: "${HOTBOX_PEER_STAGE:?set the peer stage path}"
+: "${HOTBOX_PEER_ADDRESS:?set the peer address}"
+: "${HOTBOX_SSH_TARGET:?set the SSH target}"
+printf '%s  %s\n' 045b8bf0acaff8c8c21f23dcad27ad3b96f9f3ac6bd7a2f1b3dc864bc5252f0c demos/fabric/scenarios.mjs | sha256sum --check --status
+printf '%s  %s\n' 4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e build/unkernel-numa-residency.wasm | sha256sum --check --status
+export FABRIC_TRIAL_THROTTLE="$throttle" GUEST_JIT=1 KERNEL_ARGS=""
+export CPUS_PER_MEMBER=2 PAIR_MEMORY_MIB=768 PLACEMENT=residency PAIR_TIMEOUT_S=180 SCENARIOS=cpu ARMS=two ROUNDS=1
+export PAIR_POLICY="{\"predictor\":\"$predictor\",\"holdUs\":200}"
+export PAIR_RDMA="$HOTBOX_RDMA" PAIR_REMOTE_STAGE="$HOTBOX_PEER_STAGE" PAIR_REMOTE_ADDRESS="$HOTBOX_PEER_ADDRESS"
+export PAIR_REMOTE="ssh -o BatchMode=yes $HOTBOX_SSH_TARGET 'export FABRIC_TRIAL_THROTTLE=$throttle;'"
+timeout 300 bin/node demos/fabric/scenarios.mjs build/unkernel-numa-residency.wasm pin "$manifest"
+```
+
 ## Native VM on the ARM fleet
 
 Hardware, 2026-12-06, 09:57–10:08 UTC. Every guest in this section that says native-VM ran under KVM on the arm64 image whose manifest SHA-256 is `771478db…a830`. Its receipts name `native-vm`, `kvm` and that image, and no receipt carries a fallback. The Wasm control ran kernel `3ab309e0…c324`. Hosts: spark-a (node-beta) and spark-b (node-alpha), both GX10 with 20 cores, and spark-gn100 (node-gamma), an Acer Veriton GN100 with 20 cores. Each ran `~/fabric-hw/repo4`, the `95ec4e6` tree plus `dist/` and kernels, on Node v24.23.0. Before any timing, `fabric doctor` printed `native-vm (native) ready via kvm. Image SHA-256 771478db…` on all three. The GX10 load averages were 1–2. The Acer ran its own work at load 3–5, with about 9 GiB of its 121 GiB free.

@@ -1,0 +1,675 @@
+{
+  "kernel": {
+    "path": "build/unkernel-numa-residency.wasm",
+    "sha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e"
+  },
+  "guest": {
+    "cpus": 4,
+    "perMember": 2,
+    "memoryMiB": 768,
+    "transport": "rdma direct to 10.203.0.2",
+    "jit": true,
+    "nodeDistance": "10 40"
+  },
+  "policy": {
+    "placement": "residency",
+    "predictor": "window",
+    "holdUs": 200
+  },
+  "scope": "One experimental four-vCPU shared Linux guest on two physical GX10s over direct RDMA. One boot per workload. Primary-only restricts work to two guest CPUs in that same boot. Times include launching and hashing; two repetitions per arm.",
+  "method": [
+    "Compile fabric-map statically on arm64, place it beside measure-map.mjs. From the historical shared stage run bin/node path/to/measure.mjs then bin/node path/to/measure-map.mjs with the link and kernel settings in the accompanying README.",
+    "Each benchmark runs three placements then reverses them. Every measured output must match a digest independently computed on the coordinator. Affinity samples are from a separate preflight.",
+    "Compression compares the same launcher linked normally or with sched_setaffinity wrapped to a no-op. Each fresh guest generates identical inputs before timing. Alternating start order across four boots gives eight observations per arm.",
+    "Reproduction scripts accept the same kernel and driver as inputs; their source hashes identify the portable invocation saved here."
+  ],
+  "sourceHashes": {
+    "affinity-control.c": "4b18221f350f6df332a5c9b26ae33b808cc754279d1f5b3d8095a1c5940a0502",
+    "fabric-map.c": "bdc291b2802d7b591c71d5c129583eec234cfb23efe90b8cc9aee6bab7818597",
+    "measure-compression.mjs": "2c240411b04867dbc020b5673e82fc9e5ef18d74687e5866dfa0a67d030d0640",
+    "measure-map.mjs": "147ec9e4023199c7c607160d85ab9885553d392fe9bda319ff7f428588dc6542",
+    "measure.mjs": "0c40c307df890ba894cf8268783fa0ebdb0bcd6f958e4516c6c7756e855f4df7",
+    "run-shards.sh": "7872322d5559c4cb33750dfa499afbe47310278157b9172cc70f6cb4bbdc1b25"
+  },
+  "shards": {
+    "jobs": 16,
+    "iterations": 300000,
+    "expected": "01b7b5e4263b531ff7b55389558e49be27d3c86e3f905ceca2e1895d07b6a6e9",
+    "runs": [
+      {
+        "phase": "primary",
+        "work": "integer shards",
+        "digest": "01b7b5e4263b531ff7b55389558e49be27d3c86e3f905ceca2e1895d07b6a6e9",
+        "seconds": 30.97,
+        "waits": 72168,
+        "waitSeconds": 7.08,
+        "sentMiB": 149,
+        "readFaults": 34395,
+        "writeFaults": 38123,
+        "busyJiffies": [
+          6056,
+          2
+        ]
+      },
+      {
+        "phase": "free",
+        "work": "integer shards",
+        "digest": "01b7b5e4263b531ff7b55389558e49be27d3c86e3f905ceca2e1895d07b6a6e9",
+        "seconds": 13.19,
+        "waits": 13320,
+        "waitSeconds": 0.99,
+        "sentMiB": 27,
+        "readFaults": 7711,
+        "writeFaults": 6865,
+        "busyJiffies": [
+          2629,
+          2527
+        ]
+      },
+      {
+        "phase": "home",
+        "work": "integer shards",
+        "digest": "01b7b5e4263b531ff7b55389558e49be27d3c86e3f905ceca2e1895d07b6a6e9",
+        "seconds": 13.42,
+        "waits": 14001,
+        "waitSeconds": 1.14,
+        "sentMiB": 28,
+        "readFaults": 8213,
+        "writeFaults": 7257,
+        "busyJiffies": [
+          2591,
+          2531
+        ]
+      },
+      {
+        "phase": "home",
+        "work": "integer shards",
+        "digest": "01b7b5e4263b531ff7b55389558e49be27d3c86e3f905ceca2e1895d07b6a6e9",
+        "seconds": 13.15,
+        "waits": 12596,
+        "waitSeconds": 0.97,
+        "sentMiB": 25,
+        "readFaults": 7516,
+        "writeFaults": 6455,
+        "busyJiffies": [
+          2569,
+          2619
+        ]
+      },
+      {
+        "phase": "free",
+        "work": "integer shards",
+        "digest": "01b7b5e4263b531ff7b55389558e49be27d3c86e3f905ceca2e1895d07b6a6e9",
+        "seconds": 13.8,
+        "waits": 13111,
+        "waitSeconds": 1,
+        "sentMiB": 26,
+        "readFaults": 7820,
+        "writeFaults": 6769,
+        "busyJiffies": [
+          2627,
+          2609
+        ]
+      },
+      {
+        "phase": "primary",
+        "work": "integer shards",
+        "digest": "01b7b5e4263b531ff7b55389558e49be27d3c86e3f905ceca2e1895d07b6a6e9",
+        "seconds": 28.69,
+        "waits": 69216,
+        "waitSeconds": 5.76,
+        "sentMiB": 143,
+        "readFaults": 32809,
+        "writeFaults": 36677,
+        "busyJiffies": [
+          5711,
+          3
+        ]
+      }
+    ]
+  },
+  "commands": {
+    "items": 12,
+    "iterations": 120000,
+    "digest": "9d0b6f05f2c0c7fb0efadd8f047b1fd71fab9dbd49aa270f3cc96042187d47ba",
+    "affinity": [
+      "0-1",
+      "0-1",
+      "0-1",
+      "0-1",
+      "0-1",
+      "0-1",
+      "2-3",
+      "0-1",
+      "2-3",
+      "0-1",
+      "2-3",
+      "2-3"
+    ],
+    "runs": [
+      {
+        "phase": "free",
+        "work": "ordinary executables",
+        "digest": "9d0b6f05f2c0c7fb0efadd8f047b1fd71fab9dbd49aa270f3cc96042187d47ba",
+        "seconds": 4.28,
+        "waits": 13654,
+        "waitSeconds": 0.49,
+        "sentMiB": 28,
+        "readFaults": 6920,
+        "writeFaults": 7315,
+        "busyJiffies": [
+          804,
+          804
+        ]
+      },
+      {
+        "phase": "home",
+        "work": "ordinary executables",
+        "digest": "9d0b6f05f2c0c7fb0efadd8f047b1fd71fab9dbd49aa270f3cc96042187d47ba",
+        "seconds": 4.55,
+        "waits": 10139,
+        "waitSeconds": 0.43,
+        "sentMiB": 21,
+        "readFaults": 5576,
+        "writeFaults": 5347,
+        "busyJiffies": [
+          845,
+          780
+        ]
+      },
+      {
+        "phase": "primary",
+        "work": "ordinary executables",
+        "digest": "9d0b6f05f2c0c7fb0efadd8f047b1fd71fab9dbd49aa270f3cc96042187d47ba",
+        "seconds": 9.25,
+        "waits": 23919,
+        "waitSeconds": 1.7,
+        "sentMiB": 49,
+        "readFaults": 11492,
+        "writeFaults": 12619,
+        "busyJiffies": [
+          1790,
+          0
+        ]
+      },
+      {
+        "phase": "primary",
+        "work": "ordinary executables",
+        "digest": "9d0b6f05f2c0c7fb0efadd8f047b1fd71fab9dbd49aa270f3cc96042187d47ba",
+        "seconds": 8.77,
+        "waits": 23272,
+        "waitSeconds": 1.36,
+        "sentMiB": 48,
+        "readFaults": 11132,
+        "writeFaults": 12269,
+        "busyJiffies": [
+          1745,
+          3
+        ]
+      },
+      {
+        "phase": "home",
+        "work": "ordinary executables",
+        "digest": "9d0b6f05f2c0c7fb0efadd8f047b1fd71fab9dbd49aa270f3cc96042187d47ba",
+        "seconds": 4.47,
+        "waits": 11979,
+        "waitSeconds": 0.45,
+        "sentMiB": 24,
+        "readFaults": 6491,
+        "writeFaults": 6331,
+        "busyJiffies": [
+          846,
+          805
+        ]
+      },
+      {
+        "phase": "free",
+        "work": "ordinary executables",
+        "digest": "9d0b6f05f2c0c7fb0efadd8f047b1fd71fab9dbd49aa270f3cc96042187d47ba",
+        "seconds": 4.7,
+        "waits": 15101,
+        "waitSeconds": 0.52,
+        "sentMiB": 31,
+        "readFaults": 7811,
+        "writeFaults": 7951,
+        "busyJiffies": [
+          853,
+          783
+        ]
+      }
+    ],
+    "reproductionRun": {
+      "affinity": [
+        "0-1",
+        "0-1",
+        "0-1",
+        "0-1",
+        "2-3",
+        "2-3",
+        "0-1",
+        "0-1",
+        "0-1",
+        "2-3",
+        "2-3",
+        "0-1"
+      ],
+      "runs": [
+        {
+          "phase": "free",
+          "work": "ordinary executables",
+          "digest": "9d0b6f05f2c0c7fb0efadd8f047b1fd71fab9dbd49aa270f3cc96042187d47ba",
+          "seconds": 4.17,
+          "waits": 13248,
+          "waitSeconds": 0.37,
+          "sentMiB": 28,
+          "readFaults": 6845,
+          "writeFaults": 7201,
+          "busyJiffies": [
+            791,
+            784
+          ]
+        },
+        {
+          "phase": "home",
+          "work": "ordinary executables",
+          "digest": "9d0b6f05f2c0c7fb0efadd8f047b1fd71fab9dbd49aa270f3cc96042187d47ba",
+          "seconds": 4.44,
+          "waits": 11188,
+          "waitSeconds": 0.39,
+          "sentMiB": 23,
+          "readFaults": 6200,
+          "writeFaults": 5964,
+          "busyJiffies": [
+            848,
+            834
+          ]
+        },
+        {
+          "phase": "primary",
+          "work": "ordinary executables",
+          "digest": "9d0b6f05f2c0c7fb0efadd8f047b1fd71fab9dbd49aa270f3cc96042187d47ba",
+          "seconds": 8.78,
+          "waits": 22451,
+          "waitSeconds": 0.83,
+          "sentMiB": 46,
+          "readFaults": 10741,
+          "writeFaults": 11879,
+          "busyJiffies": [
+            1735,
+            0
+          ]
+        },
+        {
+          "phase": "primary",
+          "work": "ordinary executables",
+          "digest": "9d0b6f05f2c0c7fb0efadd8f047b1fd71fab9dbd49aa270f3cc96042187d47ba",
+          "seconds": 8.78,
+          "waits": 20924,
+          "waitSeconds": 0.99,
+          "sentMiB": 43,
+          "readFaults": 9886,
+          "writeFaults": 11171,
+          "busyJiffies": [
+            1737,
+            1
+          ]
+        },
+        {
+          "phase": "home",
+          "work": "ordinary executables",
+          "digest": "9d0b6f05f2c0c7fb0efadd8f047b1fd71fab9dbd49aa270f3cc96042187d47ba",
+          "seconds": 4.42,
+          "waits": 10517,
+          "waitSeconds": 0.35,
+          "sentMiB": 21,
+          "readFaults": 5913,
+          "writeFaults": 5615,
+          "busyJiffies": [
+            828,
+            788
+          ]
+        },
+        {
+          "phase": "free",
+          "work": "ordinary executables",
+          "digest": "9d0b6f05f2c0c7fb0efadd8f047b1fd71fab9dbd49aa270f3cc96042187d47ba",
+          "seconds": 4.6,
+          "waits": 12156,
+          "waitSeconds": 0.4,
+          "sentMiB": 25,
+          "readFaults": 6649,
+          "writeFaults": 6456,
+          "busyJiffies": [
+            837,
+            793
+          ]
+        }
+      ]
+    }
+  },
+  "compression": {
+    "sizes": [
+      131072,
+      262144,
+      393216,
+      524288,
+      131072,
+      262144,
+      393216,
+      524288
+    ],
+    "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+    "boots": [
+      [
+        {
+          "phase": "map-control",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.76,
+          "waits": 14641,
+          "waitSeconds": 0.31,
+          "sentMiB": 34,
+          "readFaults": 6650,
+          "writeFaults": 8300,
+          "busyJiffies": [
+            108,
+            100
+          ]
+        },
+        {
+          "phase": "fabric-map",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.63,
+          "waits": 8489,
+          "waitSeconds": 0.23,
+          "sentMiB": 19,
+          "readFaults": 4014,
+          "writeFaults": 4776,
+          "busyJiffies": [
+            111,
+            70
+          ]
+        },
+        {
+          "phase": "fabric-map",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.7,
+          "waits": 8569,
+          "waitSeconds": 0.25,
+          "sentMiB": 18,
+          "readFaults": 4149,
+          "writeFaults": 4763,
+          "busyJiffies": [
+            116,
+            68
+          ]
+        },
+        {
+          "phase": "map-control",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.83,
+          "waits": 13268,
+          "waitSeconds": 0.42,
+          "sentMiB": 28,
+          "readFaults": 6602,
+          "writeFaults": 6989,
+          "busyJiffies": [
+            111,
+            102
+          ]
+        }
+      ],
+      [
+        {
+          "phase": "fabric-map",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.74,
+          "waits": 11267,
+          "waitSeconds": 0.33,
+          "sentMiB": 26,
+          "readFaults": 5173,
+          "writeFaults": 6343,
+          "busyJiffies": [
+            115,
+            93
+          ]
+        },
+        {
+          "phase": "map-control",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.79,
+          "waits": 10929,
+          "waitSeconds": 0.34,
+          "sentMiB": 25,
+          "readFaults": 5128,
+          "writeFaults": 6058,
+          "busyJiffies": [
+            85,
+            108
+          ]
+        },
+        {
+          "phase": "map-control",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.74,
+          "waits": 12939,
+          "waitSeconds": 0.32,
+          "sentMiB": 27,
+          "readFaults": 6295,
+          "writeFaults": 6939,
+          "busyJiffies": [
+            105,
+            88
+          ]
+        },
+        {
+          "phase": "fabric-map",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.62,
+          "waits": 8421,
+          "waitSeconds": 0.22,
+          "sentMiB": 17,
+          "readFaults": 4100,
+          "writeFaults": 4611,
+          "busyJiffies": [
+            110,
+            72
+          ]
+        }
+      ],
+      [
+        {
+          "phase": "map-control",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.73,
+          "waits": 13093,
+          "waitSeconds": 0.32,
+          "sentMiB": 30,
+          "readFaults": 6044,
+          "writeFaults": 7306,
+          "busyJiffies": [
+            102,
+            91
+          ]
+        },
+        {
+          "phase": "fabric-map",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.63,
+          "waits": 9337,
+          "waitSeconds": 0.26,
+          "sentMiB": 21,
+          "readFaults": 4408,
+          "writeFaults": 5256,
+          "busyJiffies": [
+            111,
+            72
+          ]
+        },
+        {
+          "phase": "fabric-map",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.74,
+          "waits": 9060,
+          "waitSeconds": 0.28,
+          "sentMiB": 19,
+          "readFaults": 4321,
+          "writeFaults": 5016,
+          "busyJiffies": [
+            112,
+            73
+          ]
+        },
+        {
+          "phase": "map-control",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.72,
+          "waits": 10316,
+          "waitSeconds": 0.3,
+          "sentMiB": 22,
+          "readFaults": 4953,
+          "writeFaults": 5650,
+          "busyJiffies": [
+            84,
+            108
+          ]
+        }
+      ],
+      [
+        {
+          "phase": "fabric-map",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.71,
+          "waits": 11276,
+          "waitSeconds": 0.31,
+          "sentMiB": 26,
+          "readFaults": 5402,
+          "writeFaults": 6207,
+          "busyJiffies": [
+            109,
+            87
+          ]
+        },
+        {
+          "phase": "map-control",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.69,
+          "waits": 12361,
+          "waitSeconds": 0.3,
+          "sentMiB": 27,
+          "readFaults": 6031,
+          "writeFaults": 6727,
+          "busyJiffies": [
+            94,
+            101
+          ]
+        },
+        {
+          "phase": "map-control",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.66,
+          "waits": 11537,
+          "waitSeconds": 0.26,
+          "sentMiB": 25,
+          "readFaults": 5544,
+          "writeFaults": 6326,
+          "busyJiffies": [
+            86,
+            96
+          ]
+        },
+        {
+          "phase": "fabric-map",
+          "work": "eight gzip round trips",
+          "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+          "seconds": 0.66,
+          "waits": 9077,
+          "waitSeconds": 0.21,
+          "sentMiB": 19,
+          "readFaults": 4283,
+          "writeFaults": 5041,
+          "busyJiffies": [
+            110,
+            71
+          ]
+        }
+      ]
+    ],
+    "reproductionRun": [
+      {
+        "phase": "map-control",
+        "work": "eight gzip round trips",
+        "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+        "seconds": 0.66,
+        "waits": 10843,
+        "waitSeconds": 0.24,
+        "sentMiB": 25,
+        "readFaults": 5006,
+        "writeFaults": 6150,
+        "busyJiffies": [
+          90,
+          108
+        ]
+      },
+      {
+        "phase": "fabric-map",
+        "work": "eight gzip round trips",
+        "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+        "seconds": 0.66,
+        "waits": 10238,
+        "waitSeconds": 0.28,
+        "sentMiB": 23,
+        "readFaults": 4904,
+        "writeFaults": 5621,
+        "busyJiffies": [
+          117,
+          70
+        ]
+      },
+      {
+        "phase": "fabric-map",
+        "work": "eight gzip round trips",
+        "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+        "seconds": 0.7,
+        "waits": 8648,
+        "waitSeconds": 0.22,
+        "sentMiB": 18,
+        "readFaults": 4220,
+        "writeFaults": 4762,
+        "busyJiffies": [
+          114,
+          69
+        ]
+      },
+      {
+        "phase": "map-control",
+        "work": "eight gzip round trips",
+        "digest": "ec295608d3f50a9a31bf74a84b1d0ce593271857e2163d0877b7a15dd659bafb",
+        "seconds": 0.65,
+        "waits": 11045,
+        "waitSeconds": 0.21,
+        "sentMiB": 24,
+        "readFaults": 5341,
+        "writeFaults": 5979,
+        "busyJiffies": [
+          94,
+          103
+        ]
+      }
+    ]
+  }
+}

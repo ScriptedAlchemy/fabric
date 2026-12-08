@@ -1,0 +1,199 @@
+{
+  "scope": "Physical Fabric enrollment and pinned guest execution across an Acer GN100 seed and two GX10 joiners. Three serial single-job submissions from the Acer. These samples establish placement and guest isolation, not throughput or shared-guest behavior.",
+  "method": [
+    "Use ~/fabric-hw/repo6 and its Node v24.23.0 on all three hosts. Set a fresh private FABRIC_HOME per host. On the Acer run fabric up --fabric-name \"$FLEET\" --name acer --no-announce --max-jobs 1.",
+    "For each GX10 in the recorded order, create a fresh invite with fabric invite --out \"$INVITE\" on the Acer, transfer it over SSH, then run fabric join --name \"$HOST\" --invite-file \"$INVITE\" --no-announce --max-jobs 1 on that GX10.",
+    "From the Acer, run fabric ls and require three ready providers. For each request below, substitute the current provider ID from fabric ls into where.id, write that object as one JSON line in job.jsonl, and run fabric batch job.jsonl --deadline 30s --json. Wait for each batch to finish before starting the next.",
+    "Compare the returned provider ID and name to the requested member. Require done, exit 0, native-vm on KVM, Linux aarch64, the expected argument echoed, and three distinct kernel boot IDs. Hash build/native-vm/arm64/Image and initramfs.cpio.gz with sha256sum on each host."
+  ],
+  "kernelSha256": "0d5ff880d12281630955766296527c430bd1169151907061b2a0732d9b528ee7",
+  "initramfsSha256": "737f0d9ffa8dd03d16f33ca4adbf97d8988b09c8ec3888a65f462848d5aafd47",
+  "runs": [
+    {
+      "hostname": "node-gamma",
+      "role": "seed",
+      "completedUtc": "2026-12-08T02:07:14+00:00",
+      "request": {
+        "command": "/bin/sh",
+        "args": [
+          "-ec",
+          "echo \"$1\"; uname -sm; cat /proc/sys/kernel/random/boot_id",
+          "sh",
+          "acer"
+        ],
+        "where": {
+          "kind": "provider",
+          "id": "SHA256:ee778c55a75132849b57a44a312ceadb28812b8e7d90feb4ee44c48e014aa72d"
+        },
+        "backend": "native-vm",
+        "cpus": 1,
+        "memoryMiB": 128
+      },
+      "status": "done",
+      "exitCode": 0,
+      "stdout": "acer\nLinux aarch64\ne71b8e9e-db18-403a-b1d8-1cdd684ecdbd\n",
+      "stderr": "",
+      "receipt": {
+        "job": "a0ba8898-7bbb-4f6f-ab81-89595dd4f471",
+        "provider": {
+          "id": "SHA256:ee778c55a75132849b57a44a312ceadb28812b8e7d90feb4ee44c48e014aa72d",
+          "name": "acer"
+        },
+        "timings": {
+          "queuedMs": 0,
+          "bootMs": 126.66688799999974,
+          "execMs": 1.905,
+          "stopMs": 5.046988000001875
+        },
+        "decided": {
+          "provider": "pinned",
+          "backend": "pinned"
+        },
+        "kind": "guest",
+        "backend": {
+          "kind": "native-vm",
+          "cost": "native",
+          "hypervisor": "kvm",
+          "nativeLinuxImage": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9"
+        },
+        "placement": {
+          "onlineCpus": 1,
+          "cpuList": "0",
+          "memoryMiB": 108
+        }
+      },
+      "summary": {
+        "type": "summary",
+        "done": 1,
+        "failed": 0,
+        "queued": [],
+        "deadlineMs": 30000,
+        "elapsedMs": 218.032988
+      }
+    },
+    {
+      "hostname": "node-beta",
+      "role": "join",
+      "completedUtc": "2026-12-08T02:07:15+00:00",
+      "request": {
+        "command": "/bin/sh",
+        "args": [
+          "-ec",
+          "echo \"$1\"; uname -sm; cat /proc/sys/kernel/random/boot_id",
+          "sh",
+          "node-beta"
+        ],
+        "where": {
+          "kind": "provider",
+          "id": "SHA256:eb006ebc1dac04f82fe08abe7c919b3c2647843aa52440036ab3e31ee6ef3cf1"
+        },
+        "backend": "native-vm",
+        "cpus": 1,
+        "memoryMiB": 128
+      },
+      "status": "done",
+      "exitCode": 0,
+      "stdout": "node-beta\nLinux aarch64\nafa94cd4-e645-46e5-b46c-3ddc625bded4\n",
+      "stderr": "",
+      "receipt": {
+        "job": "33089849-990e-42ab-b0ab-d131bd03080d",
+        "provider": {
+          "id": "SHA256:eb006ebc1dac04f82fe08abe7c919b3c2647843aa52440036ab3e31ee6ef3cf1",
+          "name": "node-beta"
+        },
+        "timings": {
+          "queuedMs": 0,
+          "bootMs": 118.31617700000061,
+          "execMs": 2.072,
+          "stopMs": 4.104835999998613
+        },
+        "decided": {
+          "provider": "pinned",
+          "backend": "pinned"
+        },
+        "kind": "guest",
+        "backend": {
+          "kind": "native-vm",
+          "cost": "native",
+          "hypervisor": "kvm",
+          "nativeLinuxImage": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9"
+        },
+        "placement": {
+          "onlineCpus": 1,
+          "cpuList": "0",
+          "memoryMiB": 108
+        }
+      },
+      "summary": {
+        "type": "summary",
+        "done": 1,
+        "failed": 0,
+        "queued": [],
+        "deadlineMs": 30000,
+        "elapsedMs": 226.637221
+      }
+    },
+    {
+      "hostname": "node-alpha",
+      "role": "join",
+      "completedUtc": "2026-12-08T02:07:15+00:00",
+      "request": {
+        "command": "/bin/sh",
+        "args": [
+          "-ec",
+          "echo \"$1\"; uname -sm; cat /proc/sys/kernel/random/boot_id",
+          "sh",
+          "node-alpha"
+        ],
+        "where": {
+          "kind": "provider",
+          "id": "SHA256:ca0288f281a2d48d0fbf7f56fb2cedad4f0c138237944456cff4c30bec0a48c4"
+        },
+        "backend": "native-vm",
+        "cpus": 1,
+        "memoryMiB": 128
+      },
+      "status": "done",
+      "exitCode": 0,
+      "stdout": "node-alpha\nLinux aarch64\ncf4ec5ed-b012-4378-96de-79bd3ffbc5d4\n",
+      "stderr": "",
+      "receipt": {
+        "job": "9c8dfae7-8da4-4824-a912-64cfcb20b63b",
+        "provider": {
+          "id": "SHA256:ca0288f281a2d48d0fbf7f56fb2cedad4f0c138237944456cff4c30bec0a48c4",
+          "name": "node-alpha"
+        },
+        "timings": {
+          "queuedMs": 0,
+          "bootMs": 147.16773399999875,
+          "execMs": 1.716,
+          "stopMs": 5.55740799999694
+        },
+        "decided": {
+          "provider": "pinned",
+          "backend": "pinned"
+        },
+        "kind": "guest",
+        "backend": {
+          "kind": "native-vm",
+          "cost": "native",
+          "hypervisor": "kvm",
+          "nativeLinuxImage": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9"
+        },
+        "placement": {
+          "onlineCpus": 1,
+          "cpuList": "0",
+          "memoryMiB": 108
+        }
+      },
+      "summary": {
+        "type": "summary",
+        "done": 1,
+        "failed": 0,
+        "queued": [],
+        "deadlineMs": 30000,
+        "elapsedMs": 265.66086900000005
+      }
+    }
+  ]
+}

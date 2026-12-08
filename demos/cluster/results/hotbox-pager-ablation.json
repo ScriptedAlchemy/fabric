@@ -1,0 +1,477 @@
+{
+  "scope": "Four predictor-ablation runs and four instrumented feedback runs on one physical ARM64 pair using direct RDMA. One CPU workload per boot; the guest uses four vCPUs with two per member. The results measure this pager and workload, without establishing an application-wide or CXL benefit.",
+  "method": [
+    "Run original pager with predictors window, off, off, window.",
+    "An instrumented attempt failed with env: cd: No such file or directory and emitted no measurement.",
+    "On the same instrumented pager, run FABRIC_TRIAL_THROTTLE=0, 1, 1, 0, keeping the window predictor enabled. See the run-feedback.sh recipe in BENCHMARKS.md."
+  ],
+  "kernelSha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e",
+  "source": {
+    "pagerCommit": "ce2144beb49c160a3a9c2ecabf5d16c5bb21b02f",
+    "pagerSha256": "85de8d185f1e4c85c0f873519da8f37ebf40307e2b12c3a75b1c7a206345ff0b",
+    "scenarioCommit": "76835f5e1795c33007d4348379722d4258e6b833",
+    "scenarioSha256": "045b8bf0acaff8c8c21f23dcad27ad3b96f9f3ac6bd7a2f1b3dc864bc5252f0c"
+  },
+  "pagerBinaries": {
+    "originalSha256": "38d53aaac5c1d8e680558ad0e4ff5dbcea222bba90185eeef32b157539c38b35",
+    "instrumentedSha256": "c8edac5af944fea2d2c0a3478ad994941b18b9d75af00e9c66d18e9a1b77ceb7"
+  },
+  "runs": [
+    {
+      "series": "predictor",
+      "order": 1,
+      "treatment": "window",
+      "kernel": {
+        "path": "build/unkernel-numa-residency.wasm",
+        "sha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e"
+      },
+      "kernelArgs": "",
+      "policy": {
+        "placement": "residency",
+        "predictor": "window",
+        "holdUs": 200
+      },
+      "guest": {
+        "cpus": 4,
+        "perMember": 2,
+        "memoryMiB": 768,
+        "transport": "RDMA direct between physical hosts",
+        "jit": true,
+        "nodeDistance": "10 40"
+      },
+      "rounds": 1,
+      "results": [
+        {
+          "scenario": "cpu",
+          "medianSeconds": {
+            "two": 2.5
+          },
+          "arms": [
+            {
+              "arm": "two",
+              "digest": "1226be91620ba487d59e8168e46b7e0401dae2f2e965f821e01567a99e50d25a",
+              "seconds": 2.5,
+              "waits": 6951,
+              "waitSeconds": 0.24,
+              "sentMiB": 16,
+              "readFaults": 3459,
+              "writeFaults": 4040,
+              "busyJiffies": [
+                456,
+                416
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "series": "predictor",
+      "order": 2,
+      "treatment": "off",
+      "kernel": {
+        "path": "build/unkernel-numa-residency.wasm",
+        "sha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e"
+      },
+      "kernelArgs": "",
+      "policy": {
+        "placement": "residency",
+        "predictor": "off",
+        "holdUs": 200
+      },
+      "guest": {
+        "cpus": 4,
+        "perMember": 2,
+        "memoryMiB": 768,
+        "transport": "RDMA direct between physical hosts",
+        "jit": true,
+        "nodeDistance": "10 40"
+      },
+      "rounds": 1,
+      "results": [
+        {
+          "scenario": "cpu",
+          "medianSeconds": {
+            "two": 2.41
+          },
+          "arms": [
+            {
+              "arm": "two",
+              "digest": "1226be91620ba487d59e8168e46b7e0401dae2f2e965f821e01567a99e50d25a",
+              "seconds": 2.41,
+              "waits": 6055,
+              "waitSeconds": 0.2,
+              "sentMiB": 14,
+              "readFaults": 2922,
+              "writeFaults": 3548,
+              "busyJiffies": [
+                441,
+                423
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "series": "predictor",
+      "order": 3,
+      "treatment": "off",
+      "kernel": {
+        "path": "build/unkernel-numa-residency.wasm",
+        "sha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e"
+      },
+      "kernelArgs": "",
+      "policy": {
+        "placement": "residency",
+        "predictor": "off",
+        "holdUs": 200
+      },
+      "guest": {
+        "cpus": 4,
+        "perMember": 2,
+        "memoryMiB": 768,
+        "transport": "RDMA direct between physical hosts",
+        "jit": true,
+        "nodeDistance": "10 40"
+      },
+      "rounds": 1,
+      "results": [
+        {
+          "scenario": "cpu",
+          "medianSeconds": {
+            "two": 2.45
+          },
+          "arms": [
+            {
+              "arm": "two",
+              "digest": "1226be91620ba487d59e8168e46b7e0401dae2f2e965f821e01567a99e50d25a",
+              "seconds": 2.45,
+              "waits": 6898,
+              "waitSeconds": 0.2,
+              "sentMiB": 16,
+              "readFaults": 3387,
+              "writeFaults": 3986,
+              "busyJiffies": [
+                444,
+                420
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "series": "predictor",
+      "order": 4,
+      "treatment": "window",
+      "kernel": {
+        "path": "build/unkernel-numa-residency.wasm",
+        "sha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e"
+      },
+      "kernelArgs": "",
+      "policy": {
+        "placement": "residency",
+        "predictor": "window",
+        "holdUs": 200
+      },
+      "guest": {
+        "cpus": 4,
+        "perMember": 2,
+        "memoryMiB": 768,
+        "transport": "RDMA direct between physical hosts",
+        "jit": true,
+        "nodeDistance": "10 40"
+      },
+      "rounds": 1,
+      "results": [
+        {
+          "scenario": "cpu",
+          "medianSeconds": {
+            "two": 2.47
+          },
+          "arms": [
+            {
+              "arm": "two",
+              "digest": "1226be91620ba487d59e8168e46b7e0401dae2f2e965f821e01567a99e50d25a",
+              "seconds": 2.47,
+              "waits": 6154,
+              "waitSeconds": 0.19,
+              "sentMiB": 14,
+              "readFaults": 2915,
+              "writeFaults": 3641,
+              "busyJiffies": [
+                451,
+                415
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "series": "feedback",
+      "order": 1,
+      "treatment": "control",
+      "kernel": {
+        "path": "build/unkernel-numa-residency.wasm",
+        "sha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e"
+      },
+      "kernelArgs": "",
+      "policy": {
+        "placement": "residency",
+        "predictor": "window",
+        "holdUs": 200
+      },
+      "guest": {
+        "cpus": 4,
+        "perMember": 2,
+        "memoryMiB": 768,
+        "transport": "RDMA direct between physical hosts",
+        "jit": true,
+        "nodeDistance": "10 40"
+      },
+      "rounds": 1,
+      "results": [
+        {
+          "scenario": "cpu",
+          "medianSeconds": {
+            "two": 2.37
+          },
+          "arms": [
+            {
+              "arm": "two",
+              "digest": "1226be91620ba487d59e8168e46b7e0401dae2f2e965f821e01567a99e50d25a",
+              "seconds": 2.37,
+              "waits": 7430,
+              "waitSeconds": 0.23,
+              "sentMiB": 17,
+              "readFaults": 3508,
+              "writeFaults": 4308,
+              "busyJiffies": [
+                443,
+                421
+              ]
+            }
+          ]
+        }
+      ],
+      "feedbackCounters": [
+        {
+          "primary": 1,
+          "enabled": 0,
+          "pauses": 1,
+          "resumes": 1,
+          "suppressed": 0,
+          "prefetched": 0
+        },
+        {
+          "primary": 0,
+          "enabled": 0,
+          "pauses": 1,
+          "resumes": 0,
+          "suppressed": 0,
+          "prefetched": 9
+        }
+      ]
+    },
+    {
+      "series": "feedback",
+      "order": 2,
+      "treatment": "throttle",
+      "kernel": {
+        "path": "build/unkernel-numa-residency.wasm",
+        "sha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e"
+      },
+      "kernelArgs": "",
+      "policy": {
+        "placement": "residency",
+        "predictor": "window",
+        "holdUs": 200
+      },
+      "guest": {
+        "cpus": 4,
+        "perMember": 2,
+        "memoryMiB": 768,
+        "transport": "RDMA direct between physical hosts",
+        "jit": true,
+        "nodeDistance": "10 40"
+      },
+      "rounds": 1,
+      "results": [
+        {
+          "scenario": "cpu",
+          "medianSeconds": {
+            "two": 2.5
+          },
+          "arms": [
+            {
+              "arm": "two",
+              "digest": "1226be91620ba487d59e8168e46b7e0401dae2f2e965f821e01567a99e50d25a",
+              "seconds": 2.5,
+              "waits": 7123,
+              "waitSeconds": 0.32,
+              "sentMiB": 16,
+              "readFaults": 3407,
+              "writeFaults": 4166,
+              "busyJiffies": [
+                455,
+                416
+              ]
+            }
+          ]
+        }
+      ],
+      "feedbackCounters": [
+        {
+          "primary": 1,
+          "enabled": 1,
+          "pauses": 2,
+          "resumes": 1,
+          "suppressed": 13,
+          "prefetched": 0
+        },
+        {
+          "primary": 0,
+          "enabled": 1,
+          "pauses": 1,
+          "resumes": 0,
+          "suppressed": 8,
+          "prefetched": 0
+        }
+      ]
+    },
+    {
+      "series": "feedback",
+      "order": 3,
+      "treatment": "throttle",
+      "kernel": {
+        "path": "build/unkernel-numa-residency.wasm",
+        "sha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e"
+      },
+      "kernelArgs": "",
+      "policy": {
+        "placement": "residency",
+        "predictor": "window",
+        "holdUs": 200
+      },
+      "guest": {
+        "cpus": 4,
+        "perMember": 2,
+        "memoryMiB": 768,
+        "transport": "RDMA direct between physical hosts",
+        "jit": true,
+        "nodeDistance": "10 40"
+      },
+      "rounds": 1,
+      "results": [
+        {
+          "scenario": "cpu",
+          "medianSeconds": {
+            "two": 2.62
+          },
+          "arms": [
+            {
+              "arm": "two",
+              "digest": "1226be91620ba487d59e8168e46b7e0401dae2f2e965f821e01567a99e50d25a",
+              "seconds": 2.62,
+              "waits": 7855,
+              "waitSeconds": 0.49,
+              "sentMiB": 17,
+              "readFaults": 3701,
+              "writeFaults": 4457,
+              "busyJiffies": [
+                466,
+                442
+              ]
+            }
+          ]
+        }
+      ],
+      "feedbackCounters": [
+        {
+          "primary": 1,
+          "enabled": 1,
+          "pauses": 4,
+          "resumes": 3,
+          "suppressed": 0,
+          "prefetched": 0
+        },
+        {
+          "primary": 0,
+          "enabled": 1,
+          "pauses": 1,
+          "resumes": 0,
+          "suppressed": 2,
+          "prefetched": 0
+        }
+      ]
+    },
+    {
+      "series": "feedback",
+      "order": 4,
+      "treatment": "control",
+      "kernel": {
+        "path": "build/unkernel-numa-residency.wasm",
+        "sha256": "4fd2435aa77e10ff0e51c4f83f3e6a9ebaabad90f235d96c1686d1f1cb9a3a6e"
+      },
+      "kernelArgs": "",
+      "policy": {
+        "placement": "residency",
+        "predictor": "window",
+        "holdUs": 200
+      },
+      "guest": {
+        "cpus": 4,
+        "perMember": 2,
+        "memoryMiB": 768,
+        "transport": "RDMA direct between physical hosts",
+        "jit": true,
+        "nodeDistance": "10 40"
+      },
+      "rounds": 1,
+      "results": [
+        {
+          "scenario": "cpu",
+          "medianSeconds": {
+            "two": 2.53
+          },
+          "arms": [
+            {
+              "arm": "two",
+              "digest": "1226be91620ba487d59e8168e46b7e0401dae2f2e965f821e01567a99e50d25a",
+              "seconds": 2.53,
+              "waits": 7018,
+              "waitSeconds": 0.4,
+              "sentMiB": 16,
+              "readFaults": 3211,
+              "writeFaults": 4111,
+              "busyJiffies": [
+                459,
+                431
+              ]
+            }
+          ]
+        }
+      ],
+      "feedbackCounters": [
+        {
+          "primary": 1,
+          "enabled": 0,
+          "pauses": 2,
+          "resumes": 2,
+          "suppressed": 0,
+          "prefetched": 0
+        },
+        {
+          "primary": 0,
+          "enabled": 0,
+          "pauses": 1,
+          "resumes": 0,
+          "suppressed": 0,
+          "prefetched": 6
+        }
+      ]
+    }
+  ]
+}
