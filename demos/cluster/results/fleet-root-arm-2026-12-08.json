@@ -1,0 +1,446 @@
+{
+  "scope": "Hardware, ARM64 KVM. An Acer GN100 schedules a rooted guest on node-beta while node-alpha stays enrolled with a smaller guest budget. The timings describe one 3 GiB public root, a single stream and shared hosts with their installed services active.",
+  "method": [
+    "Build the source revision with Node.js 24.23.0 in separate scratch checkouts and state on all three hosts. Start scratch providers on ports 47920\u201347922 after the preceding timed run exits. Limit the Acer and node-alpha to 8192 MiB and node-beta to 49152 MiB, with a 22528 MiB memory floor.",
+    "Export the existing public alpine:latest ARM64 image from a newly created stopped container. Append one 3 GiB incompressible file and calculate the SHA-256 of both the tar and the file. Remove the temporary container and padding source.",
+    "Run fabric run --preset fleet --root with 20 vCPUs and 49152 MiB, --cwd /bench and --user 0. In the guest, check nproc, MemTotal, the environment and the padding digest. Time the CLI end to end. The provider times receipt of the archive separately from integrity verification and image construction. Sample Acer ss every 100 ms and retain the largest TCP byte counter for the destination port.",
+    "Run cable cold, cable warm and LAN cold in that order. For LAN cold, stop the scratch node-beta provider, remove its scratch image and restart it explicitly bound to 192.168.231.63 on the same port. Warm transfer bytes come from the upload protocol and are cross-checked against the largest sampled TCP counter, which includes TLS and job traffic.",
+    "After the jobs, compare the same byte count over the same cable using the pinned HTTP request helper against a sink with files disabled or enabled, plus one pinned raw TLS memory-to-memory transfer with 256 KiB writes. Measure a separate local cached read and SHA-256 command on the Acer. Each control is a single observation per configuration.",
+    "Repeat memory-to-memory TCP and TLS controls on the two cables, using 4 GiB total and 256 KiB writes. TLS uses AES-256-GCM and verifies the receiver with a dedicated scratch certificate. The parallel arm uses separate sending Node processes and one receiving Node process. The timer spans the first and last received bytes. CPU time comes from process.cpuUsage and covers the respective Node processes."
+  ],
+  "sourceCommit": "45d1269f3eed0a0b0aeda27d1459bfeabdd4f0ed",
+  "kernelSha256": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270",
+  "archive": {
+    "sourceImage": "sha256:1c3ba173e3fb1617630b113a9388a568220cb505b52e5b356d637105925ea999 arm64",
+    "bytes": 3230177280,
+    "sha256": "4c943efcf1f450270fc6b581d50b628c01b22676dfcaeb96df57e202fdd5ea77"
+  },
+  "runs": [
+    {
+      "run": "cable-cold",
+      "exitCode": 0,
+      "elapsedSeconds": 29.01,
+      "ssPeer": "10.203.12.1",
+      "ssMaxSingleConnectionBytesSent": 3234661874,
+      "uploadedArchiveBytes": 3230177280,
+      "transferMs": 5518,
+      "transferGiBPerSecond": 0.545,
+      "guestMemTotalKiB": 49261852,
+      "payloadSha256": "accc0e2e0ef91e13592901a366668d75b8fe8a45a5befa9d32170736a2bcb5ff",
+      "receipt": {
+        "job": "8157d747-59e5-4e86-bb12-4fd088e61123",
+        "provider": {
+          "id": "SHA256:87d7ade3d8137b7bd5b7e897e3a999e77a42d24143a036dd8d3e3bb26d2c46f5",
+          "name": "proof-gx6"
+        },
+        "timings": {
+          "queuedMs": 0,
+          "bootMs": 565.0908340000024,
+          "execMs": 12763.253,
+          "stopMs": 47.75425799999357
+        },
+        "decided": {
+          "provider": "first-fit",
+          "backend": "pinned"
+        },
+        "kind": "guest",
+        "backend": {
+          "kind": "native-vm",
+          "cost": "native",
+          "hypervisor": "kvm",
+          "nativeLinuxImage": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270"
+        },
+        "placement": {
+          "onlineCpus": 20,
+          "cpuList": "0-19",
+          "memoryMiB": 48107
+        },
+        "root": {
+          "sha256": "4c943efcf1f450270fc6b581d50b628c01b22676dfcaeb96df57e202fdd5ea77",
+          "cache": "miss",
+          "buildMs": 6818
+        }
+      }
+    },
+    {
+      "run": "cable-warm",
+      "exitCode": 0,
+      "elapsedSeconds": 16.45,
+      "ssPeer": "10.203.12.1",
+      "ssMaxSingleConnectionBytesSent": 2320,
+      "uploadedArchiveBytes": 0,
+      "transferMs": null,
+      "transferGiBPerSecond": null,
+      "guestMemTotalKiB": 49261852,
+      "payloadSha256": "accc0e2e0ef91e13592901a366668d75b8fe8a45a5befa9d32170736a2bcb5ff",
+      "receipt": {
+        "job": "a5bd58ae-0089-4d23-9be8-7dd258674e05",
+        "provider": {
+          "id": "SHA256:87d7ade3d8137b7bd5b7e897e3a999e77a42d24143a036dd8d3e3bb26d2c46f5",
+          "name": "proof-gx6"
+        },
+        "timings": {
+          "queuedMs": 0,
+          "bootMs": 602.6086630000063,
+          "execMs": 12645.181,
+          "stopMs": 48.533812000008766
+        },
+        "decided": {
+          "provider": "first-fit",
+          "backend": "pinned"
+        },
+        "kind": "guest",
+        "backend": {
+          "kind": "native-vm",
+          "cost": "native",
+          "hypervisor": "kvm",
+          "nativeLinuxImage": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270"
+        },
+        "placement": {
+          "onlineCpus": 20,
+          "cpuList": "0-19",
+          "memoryMiB": 48107
+        },
+        "root": {
+          "sha256": "4c943efcf1f450270fc6b581d50b628c01b22676dfcaeb96df57e202fdd5ea77",
+          "cache": "hit"
+        }
+      }
+    },
+    {
+      "run": "lan-cold",
+      "exitCode": 0,
+      "elapsedSeconds": 27.23,
+      "ssPeer": "192.168.231.63",
+      "ssMaxSingleConnectionBytesSent": 3234520032,
+      "uploadedArchiveBytes": 3230177280,
+      "transferMs": 5266,
+      "transferGiBPerSecond": 0.571,
+      "guestMemTotalKiB": 49261856,
+      "payloadSha256": "accc0e2e0ef91e13592901a366668d75b8fe8a45a5befa9d32170736a2bcb5ff",
+      "receipt": {
+        "job": "33c42294-718e-4bfc-895d-92f43815ca60",
+        "provider": {
+          "id": "SHA256:87d7ade3d8137b7bd5b7e897e3a999e77a42d24143a036dd8d3e3bb26d2c46f5",
+          "name": "proof-gx6"
+        },
+        "timings": {
+          "queuedMs": 0,
+          "bootMs": 579.4133199999997,
+          "execMs": 12128.476,
+          "stopMs": 49.03614899999957
+        },
+        "decided": {
+          "provider": "first-fit",
+          "backend": "pinned"
+        },
+        "kind": "guest",
+        "backend": {
+          "kind": "native-vm",
+          "cost": "native",
+          "hypervisor": "kvm",
+          "nativeLinuxImage": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270"
+        },
+        "placement": {
+          "onlineCpus": 20,
+          "cpuList": "0-19",
+          "memoryMiB": 48107
+        },
+        "root": {
+          "sha256": "4c943efcf1f450270fc6b581d50b628c01b22676dfcaeb96df57e202fdd5ea77",
+          "cache": "miss",
+          "buildMs": 5811
+        }
+      }
+    }
+  ],
+  "throughputControls": [
+    {
+      "protocol": "pinned TLS + HTTP",
+      "requestedSocketHwm": "default",
+      "source": "memory",
+      "sink": "null",
+      "actualSocketHwm": 65536,
+      "bytes": 3230177280,
+      "ms": 3091.564,
+      "GiBPerSecond": 0.973
+    },
+    {
+      "protocol": "pinned TLS + HTTP",
+      "requestedSocketHwm": "default",
+      "source": "file",
+      "sink": "null",
+      "actualSocketHwm": 65536,
+      "bytes": 3230177280,
+      "ms": 4263.198,
+      "GiBPerSecond": 0.706
+    },
+    {
+      "protocol": "pinned TLS + HTTP",
+      "requestedSocketHwm": "default",
+      "source": "file",
+      "sink": "file",
+      "actualSocketHwm": 65536,
+      "bytes": 3230177280,
+      "ms": 4438.829,
+      "GiBPerSecond": 0.678
+    },
+    {
+      "protocol": "pinned TLS + HTTP",
+      "requestedSocketHwm": "1 MiB socket high-water mark",
+      "source": "memory",
+      "sink": "null",
+      "actualSocketHwm": 65536,
+      "bytes": 3230177280,
+      "ms": 3305.786,
+      "GiBPerSecond": 0.91
+    },
+    {
+      "protocol": "pinned TLS + HTTP",
+      "requestedSocketHwm": "1 MiB socket high-water mark",
+      "source": "file",
+      "sink": "null",
+      "actualSocketHwm": 65536,
+      "bytes": 3230177280,
+      "ms": 3957.76,
+      "GiBPerSecond": 0.76
+    },
+    {
+      "protocol": "pinned TLS + HTTP",
+      "requestedSocketHwm": "1 MiB socket high-water mark",
+      "source": "file",
+      "sink": "file",
+      "actualSocketHwm": 65536,
+      "bytes": 3230177280,
+      "ms": 5008.678,
+      "GiBPerSecond": 0.601
+    },
+    {
+      "protocol": "pinned raw TLS",
+      "source": "memory",
+      "sink": "null",
+      "bytes": 3230177280,
+      "ms": 2781.623,
+      "GiBPerSecond": 1.082
+    }
+  ],
+  "linkProbes": [
+    {
+      "transport": "tcp",
+      "cable": "12",
+      "width": 1,
+      "runs": [
+        {
+          "bytes": 4294967296,
+          "ms": 1041.475618,
+          "cpuMs": 1405.492
+        }
+      ],
+      "bytes": 4294967296,
+      "ms": 1041.475618,
+      "totalSinkCpuMs": 1405.923,
+      "sender": [
+        {
+          "ms": 1043.679808,
+          "cpuMs": 336.218
+        }
+      ],
+      "Gbps": 32.991
+    },
+    {
+      "transport": "tls",
+      "cable": "12",
+      "width": 1,
+      "runs": [
+        {
+          "bytes": 4294967296,
+          "ms": 2054.965206,
+          "cpuMs": 2432.115
+        }
+      ],
+      "bytes": 4294967296,
+      "ms": 2054.965206,
+      "totalSinkCpuMs": 2432.47,
+      "sender": [
+        {
+          "ms": 2057.8142810000004,
+          "cpuMs": 1204.378
+        }
+      ],
+      "Gbps": 16.72
+    },
+    {
+      "transport": "tcp",
+      "cable": "14",
+      "width": 1,
+      "runs": [
+        {
+          "bytes": 4294967296,
+          "ms": 937.903271,
+          "cpuMs": 1251.589
+        }
+      ],
+      "bytes": 4294967296,
+      "ms": 937.903271,
+      "totalSinkCpuMs": 1251.973,
+      "sender": [
+        {
+          "ms": 940.135797,
+          "cpuMs": 533.366
+        }
+      ],
+      "Gbps": 36.635
+    },
+    {
+      "transport": "tls",
+      "cable": "14",
+      "width": 1,
+      "runs": [
+        {
+          "bytes": 4294967296,
+          "ms": 1829.2746880000002,
+          "cpuMs": 2159.256
+        }
+      ],
+      "bytes": 4294967296,
+      "ms": 1829.2746880000002,
+      "totalSinkCpuMs": 2159.607,
+      "sender": [
+        {
+          "ms": 1832.148539,
+          "cpuMs": 1125.293
+        }
+      ],
+      "Gbps": 18.783
+    },
+    {
+      "transport": "tcp",
+      "cable": "12",
+      "width": 4,
+      "runs": [
+        {
+          "bytes": 1073741824,
+          "ms": 1111.586384,
+          "cpuMs": 1369.402
+        },
+        {
+          "bytes": 1073741824,
+          "ms": 1147.348577,
+          "cpuMs": 1419.02
+        },
+        {
+          "bytes": 1073741824,
+          "ms": 1163.4554210000001,
+          "cpuMs": 1439.505
+        },
+        {
+          "bytes": 1073741824,
+          "ms": 1178.890935,
+          "cpuMs": 1462.072
+        }
+      ],
+      "bytes": 4294967296,
+      "ms": 1179.548345,
+      "totalSinkCpuMs": 1462.814,
+      "sender": [
+        {
+          "ms": 1115.062496,
+          "cpuMs": 212.025
+        },
+        {
+          "ms": 1150.01019,
+          "cpuMs": 118.04
+        },
+        {
+          "ms": 1165.377395,
+          "cpuMs": 129.472
+        },
+        {
+          "ms": 1181.063992,
+          "cpuMs": 139.757
+        }
+      ],
+      "Gbps": 29.13
+    },
+    {
+      "transport": "tls",
+      "cable": "12",
+      "width": 4,
+      "runs": [
+        {
+          "bytes": 1073741824,
+          "ms": 1859.359746,
+          "cpuMs": 2160.116
+        },
+        {
+          "bytes": 1073741824,
+          "ms": 1920.996154,
+          "cpuMs": 2237.715
+        },
+        {
+          "bytes": 1073741824,
+          "ms": 1916.1897410000001,
+          "cpuMs": 2230.38
+        },
+        {
+          "bytes": 1073741824,
+          "ms": 1999.5284309999997,
+          "cpuMs": 2329.276
+        }
+      ],
+      "bytes": 4294967296,
+      "ms": 2020.2977839999999,
+      "totalSinkCpuMs": 2358.442,
+      "sender": [
+        {
+          "ms": 1862.172487,
+          "cpuMs": 641.212
+        },
+        {
+          "ms": 1924.193417,
+          "cpuMs": 331.34
+        },
+        {
+          "ms": 1921.360917,
+          "cpuMs": 756.405
+        },
+        {
+          "ms": 2003.588577,
+          "cpuMs": 715.007
+        }
+      ],
+      "Gbps": 17.007
+    },
+    {
+      "transport": "tls",
+      "cable": "12",
+      "width": 1,
+      "runs": [
+        {
+          "bytes": 4294967296,
+          "ms": 1867.418056,
+          "cpuMs": 2231.332
+        }
+      ],
+      "bytes": 4294967296,
+      "ms": 1867.418056,
+      "totalSinkCpuMs": 2231.677,
+      "sender": [
+        {
+          "ms": 1870.514704,
+          "cpuMs": 1176.636
+        }
+      ],
+      "Gbps": 18.4
+    }
+  ],
+  "acerCachedReadSeconds": 0.85,
+  "acerSha256Seconds": 2.55,
+  "interpretation": [
+    "Cable cold reached 0.545 GiB/s against the 1 GiB/s target. In the first set of controls raw TLS reached 1.082 GiB/s. Pinned HTTP with generated bytes and a discard sink reached 0.910\u20130.973 GiB/s. Substituting the archive file lowered that to 0.706\u20130.760 GiB/s. Writing the archive to a file lowered it to 0.601\u20130.678 GiB/s. Both the single-stream encrypted HTTP path and file I/O constrained throughput.",
+    "The subsequent 4 GiB controls reproduced the earlier single-stream Node TLS rates at 16.72\u201318.78 Gb/s (2.09\u20132.35 GB/s), while plain TCP reached 32.99\u201336.64 Gb/s. Both direct links reported 200000 Mb/s and MTU 9000. Four senders fed one Node receiver at 17.01 Gb/s over TLS, pointing to the single receiving process as a ceiling in this configuration. The first 9.29 Gb/s raw TLS run was slower than the later controls. The reason for that difference remains unisolated.",
+    "The separate cached read took 0.85 s and hashing the full archive took 2.55 s. The command hashes before placement, and the provider verifies after upload. The reported receive rate covers the byte stream and destination writes.",
+    "Ship the original archive because it can be checked against its SHA-256 before building in the provider VM, and the client needs no VM builder. The earlier real-project measurements were 7.2 GB for the archive and 10.2 GB for the built image, with a 37 s image build. Here the cable run built this public root in 6.818 s, including archive verification."
+  ],
+  "cleanup": "Removed the scratch provider processes, ports, checkouts, cached images, archive and diagnostic files. The installed fabric.service was active on all three hosts before and after."
+}
