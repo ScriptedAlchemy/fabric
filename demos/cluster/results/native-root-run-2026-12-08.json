@@ -1,0 +1,151 @@
+{
+ "date": "2026-12-08",
+ "scope": "Hardware, one Acer GN100 (aarch64, 20 cores, 121 GiB, 4 KiB pages) with KVM, while its owner's containers kept it at load 3.9 to 8.6. Two things: the boot time of the native image before and after the kernel gained IPv6, per-thread children lists and the pinned cgroup, tmpfs and ext4 options; and one `fabric run --root` of a stock Debian root, first with a cache miss and then with a hit. Does not show x86-64, Apple Virtualization, a quiet host, a large archive or a real test suite.",
+ "method": [
+  "Boot. Two images built from one tree with Docker on an Apple Silicon Mac: the parent commit 6282287 (base) and the same tree with only native/vm-image/kernel.config changed (new). Both hold the same initramfs, SHA-256 737f0d9f. Alternating base then new, ten rounds, runNativeJob(\"true\", [], { cpus: 1, memoryMiB: 512, imageDir }) on the host code of commit b909598. The number is bootMs, from starting QEMU to the agent's hello. Load was 3.88 before every run and no other QEMU process was running. Every run exited 0 and reported the digest of its arm.",
+  "Root. docker export of a container created from debian:trixie-slim (arm64, image 486bbdb6) to a 103,129,088-byte tar, SHA-256 4c408601. With an empty FABRIC_HOME, the checkout at commit f9fa4ee ran `fabric run --root debian-trixie-slim.tar --cpus 8 --memory-mib 8192 --user 65534 --cwd /tmp -- sh -c 'id; nproc; grep MemTotal /proc/meminfo; cat /proc/self/cgroup; ls /proc/self/task/*/children; cat /etc/os-release | head -2'` twice. Wall time is the whole fabric process, from date +%s.%N before to after. One run of each, so these are single observations, not medians.",
+  "The command's `ls /proc/self/task/*/children` fails in any Linux: the shell expands the pattern with its own thread ID and ls then looks under its own /proc/self. A third run listed /proc/$$/task/*/children from the shell and read it."
+ ],
+ "kernels": {
+  "base": {
+   "commit": "6282287",
+   "manifestSha256": "def9f0873434561be0c6e668821950d0ede92d105ecade5bdd4bb15edd221af0",
+   "imageSha256": "0d5ff880d12281630955766296527c430bd1169151907061b2a0732d9b528ee7",
+   "imageBytes": 17023488
+  },
+  "new": {
+   "commit": "b91fab8",
+   "manifestSha256": "6bbcd1807678b66d942486a255c9c3fe2210ba37c3e176357d816267af50da03",
+   "imageSha256": "9fba9c98099a2164325340a96c32793fc7bd3177e7ff1446a7a0db5489389184",
+   "imageBytes": 17428992
+  },
+  "root": {
+   "commit": "f9fa4ee",
+   "manifestSha256": "7beee46f96c24b2461a530f92513627a902a8133bb7f90dcc408981a4a91dbff",
+   "imageSha256": "9fba9c98099a2164325340a96c32793fc7bd3177e7ff1446a7a0db5489389184",
+   "note": "The kernel of the new arm with the agent of commit c59a83e."
+  }
+ },
+ "boot": {
+  "unit": "ms",
+  "runs": [
+   {
+    "round": 0,
+    "baseBootMs": 211.4,
+    "newBootMs": 202.1
+   },
+   {
+    "round": 1,
+    "baseBootMs": 178.3,
+    "newBootMs": 178.3
+   },
+   {
+    "round": 2,
+    "baseBootMs": 166.5,
+    "newBootMs": 170.8
+   },
+   {
+    "round": 3,
+    "baseBootMs": 176.8,
+    "newBootMs": 171.8
+   },
+   {
+    "round": 4,
+    "baseBootMs": 159.4,
+    "newBootMs": 166.7
+   },
+   {
+    "round": 5,
+    "baseBootMs": 143.2,
+    "newBootMs": 188.8
+   },
+   {
+    "round": 6,
+    "baseBootMs": 188.1,
+    "newBootMs": 186.5
+   },
+   {
+    "round": 7,
+    "baseBootMs": 187.7,
+    "newBootMs": 185.3
+   },
+   {
+    "round": 8,
+    "baseBootMs": 190.5,
+    "newBootMs": 181.4
+   },
+   {
+    "round": 9,
+    "baseBootMs": 194.8,
+    "newBootMs": 194.9
+   }
+  ],
+  "base": {
+   "median": 183.0,
+   "min": 143.2,
+   "max": 211.4
+  },
+  "new": {
+   "median": 183.35,
+   "min": 166.7,
+   "max": 202.1
+  },
+  "verdict": "No measurable difference. The medians differ by 0.35 ms and the runs of one arm span 35 to 68 ms.",
+  "limiter": "Not profiled. bootMs covers QEMU start, kernel boot and the agent's setup; the kernel image grew by 405,504 bytes."
+ },
+ "root": {
+  "runs": [
+   {
+    "run": "first",
+    "cache": "miss",
+    "wallSeconds": 1.324,
+    "buildMs": 495,
+    "bootMs": 238.5,
+    "execMs": 14.8,
+    "stopMs": 26.3,
+    "exitCode": 0,
+    "loadBefore": "8.55 7.40 5.56"
+   },
+   {
+    "run": "second",
+    "cache": "hit",
+    "wallSeconds": 0.976,
+    "bootMs": 246.6,
+    "execMs": 12.6,
+    "stopMs": 26.8,
+    "exitCode": 0,
+    "loadBefore": "8.34 7.37 5.57"
+   }
+  ],
+  "observedInGuest": {
+   "id": "uid=65534(nobody) gid=65534(nogroup) groups=65534(nogroup)",
+   "nproc": 8,
+   "memTotalKiB": 8144420,
+   "cgroup": "0::/",
+   "osRelease": "Debian GNU/Linux 13 (trixie)",
+   "shell": "/bin/sh -> dash",
+   "home": "/nonexistent",
+   "path": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  },
+  "receiptRoot": {
+   "sha256": "4c408601acc1f084dd7d50e9b1bfb44e83ea008cc2bbf906937913c8ce876316",
+   "matchesSha256sumOfTheArchive": true
+  },
+  "image": {
+   "entries": 3269,
+   "apparentBytes": 400916480,
+   "onDiskMiB": 109
+  },
+  "children": {
+   "asWritten": "ls: cannot access '/proc/self/task/92/children': No such file or directory",
+   "fromTheShell": "/proc/92/task/92/children, holding the shell's two children"
+  },
+  "defaultTimeout": "A run of `sleep 65` without --timeout exited 0 after 65 s. A native job was cut off at 60 s before this change."
+ },
+ "whatTheNumbersDoNotShow": [
+  "A large root. The archive is 98 MiB with 3,269 entries, and its image built in 0.5 s. The measured project archive is tens of GiB with about 1.5 million entries, and nothing here says how long that build takes.",
+  "A workload. The command ran for 15 ms. The earlier disk-root records measure a real suite and found the guest slower than Docker for reasons a root disk does not change.",
+  "Whether the wall times repeat. Each is one run on a host at load 8.",
+  "File capabilities and other extended attributes, which the builder does not keep, and symbolic link timestamps, which BusyBox tar does not restore."
+ ]
+}
