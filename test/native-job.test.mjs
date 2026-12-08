@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
-import { frame, frames, jobPayload, probeNativeJob, qemuJobArguments, runNativeJob, validateMounts } from "@fabric/guest/native-job";
+import { frame, frames, jobPayload, probeNativeJob, qemuJobArguments, runNativeJob, validateDisks, validateMounts } from "@fabric/guest/native-job";
 
 const probe = await probeNativeJob();
 const vm = (name, run) => test(name, { skip: probe.available ? false : probe.reason }, run);
@@ -89,6 +89,31 @@ test("QEMU uses an independent control port, KVM and explicit read-only shares",
   assert.ok(args.includes("local,id=fabric0,path=/one,,two,security_model=none,readonly=on"));
   const x86 = qemuJobArguments("x86_64", { kernel: "bzImage", initrd: "initrd", append: "console=hvc0", cpus: 1, memoryMiB: 768 });
   assert.ok(x86.includes("virtio-balloon-pci,free-page-reporting=on"));
+});
+
+test("QEMU attaches each job disk as a virtio-blk device with its serial", async () => {
+  const image = { kernel: "Image", initrd: "initrd", append: "console=hvc0", cpus: 1, memoryMiB: 768 };
+  assert.ok(!qemuJobArguments("arm64", image).includes("-blockdev"));
+  const args = qemuJobArguments("arm64", { ...image, disks: [
+    { host: "/data/root.img", serial: "fabric-root", readOnly: true }, { host: "/data/scratch,1.img", serial: "scratch", readOnly: false }] });
+  const blockdevs = args.flatMap((arg, index) => args[index - 1] === "-blockdev" ? [JSON.parse(arg)] : []);
+  assert.deepEqual(blockdevs, [
+    { driver: "raw", "node-name": "disk0", "read-only": true, file: { driver: "file", filename: "/data/root.img", "read-only": true } },
+    { driver: "raw", "node-name": "disk1", "read-only": false, file: { driver: "file", filename: "/data/scratch,1.img", "read-only": false } },
+  ]);
+  assert.ok(args.includes("virtio-blk-pci,drive=disk0,serial=fabric-root"));
+  assert.ok(args.includes("virtio-blk-pci,drive=disk1,serial=scratch"));
+  const directory = await mkdtemp(join(tmpdir(), "native-job-disks-"));
+  try {
+    await writeFile(join(directory, "disk"), "");
+    const disk = { host: join(directory, "disk"), serial: "one", readOnly: true };
+    await assert.rejects(validateDisks([disk, disk]), /duplicated disk serial one/);
+    await assert.rejects(validateDisks([{ ...disk, serial: "a,readonly=off" }]), /Invalid/);
+    await assert.rejects(validateDisks([{ ...disk, serial: "x".repeat(21) }]), /Invalid/);
+    await assert.rejects(validateDisks([{ ...disk, host: directory }]), /not a regular file/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("a KVM guest returns memory it has freed to the host", {
@@ -279,6 +304,29 @@ vm("native VM shares a host directory in both directions with calling-user owner
     assert.notEqual(readonly.exitCode, 0);
     assert.deepEqual(readonly.stdout, data);
     await assert.rejects(stat(join(directory, "denied")), { code: "ENOENT" });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+vm("a disk written by one guest is read read-only by the next, each found by its serial", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "native-job-disk-"));
+  try {
+    const [scratch, other] = [join(directory, "scratch.img"), join(directory, "other.img")];
+    await writeFile(scratch, Buffer.alloc(1 << 20));
+    await writeFile(other, Buffer.alloc(1 << 20, "o"));
+    const find = 'for d in /sys/block/vd*; do if [ "$(cat "$d/serial")" = scratch ]; then dev=/dev/${d##*/}; fi; done';
+    const written = await runNativeJob("sh", ["-ec", `${find}; printf fabric-disk | dd of="$dev" conv=fsync 2>/dev/null`], { disks: [
+      { host: other, serial: "other", readOnly: true }, { host: scratch, serial: "scratch", readOnly: false }] });
+    assert.equal(written.exitCode, 0, written.stderr.toString());
+    const afterWrite = await readFile(scratch);
+    assert.equal(afterWrite.subarray(0, 11).toString(), "fabric-disk");
+    const read = await runNativeJob("sh", ["-c",
+      `${find}; head -c 11 "$dev"; cat "/sys/block/\${dev##*/}/ro"; printf x | dd of="$dev" conv=fsync 2>/dev/null; echo "write $?"`], { disks: [
+      { host: scratch, serial: "scratch", readOnly: true }, { host: other, serial: "other", readOnly: true }] });
+    assert.equal(read.stdout.toString(), "fabric-disk1\nwrite 1\n", read.stderr.toString());
+    assert.equal(digest(await readFile(scratch)), digest(afterWrite));
+    assert.equal(digest(await readFile(other)), digest(Buffer.alloc(1 << 20, "o")));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

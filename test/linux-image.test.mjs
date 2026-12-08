@@ -18,7 +18,8 @@ test("native images reject distributed options before any host or image lookup",
 test("KVM boots the matching CPU with a read-only raw disk and virtio console", () => {
   for (const [arch, machine] of [["x64", "q35"], ["arm64", "virt,gic-version=host"]]) {
     const path = "/tmp/image,ro=off";
-    const args = qemuArguments(arch, { kernel: "/k", root: path, initrd: "/rd", append: "console=hvc0", cpus: 3, memoryMiB: 1024 });
+    const args = qemuArguments(arch, { kernel: "/k", disks: [{ host: path, serial: "root", readOnly: true }], initrd: "/rd",
+      append: "console=hvc0", cpus: 3, memoryMiB: 1024 });
     const arg = flag => args[args.indexOf(flag) + 1];
     assert.equal(arg("-accel"), "kvm");
     assert.equal(arg("-machine"), machine);
@@ -28,8 +29,9 @@ test("KVM boots the matching CPU with a read-only raw disk and virtio console", 
     assert.equal(arg("-initrd"), "/rd");
     assert.equal(arg("-nic"), "none");
     const image = JSON.parse(arg("-blockdev"));
-    assert.deepEqual(image, { driver: "raw", "node-name": "rootdisk", "read-only": true,
+    assert.deepEqual(image, { driver: "raw", "node-name": "disk0", "read-only": true,
       file: { driver: "file", filename: path, "read-only": true } });
+    assert.ok(args.includes("virtio-blk-pci,drive=disk0,serial=root"));
   }
 });
 

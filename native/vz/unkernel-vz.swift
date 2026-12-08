@@ -10,7 +10,7 @@ func fail(_ message: String, _ status: Int32 = 1) -> Never {
 struct Probe: Encodable {
     let supported = VZVirtualMachine.isSupported
     let architecture = "arm64"
-    let nativeJobProtocol = 1
+    let nativeJobProtocol = 2
     let minCpus = VZVirtualMachineConfiguration.minimumAllowedCPUCount
     let maxCpus = VZVirtualMachineConfiguration.maximumAllowedCPUCount
     let minMemoryBytes = VZVirtualMachineConfiguration.minimumAllowedMemorySize
@@ -18,7 +18,7 @@ struct Probe: Encodable {
 }
 
 func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineConfiguration {
-    let allowed = ["--kernel", "--initrd", "--root", "--append", "--cpus", "--memory-mib", "--job", "--shares"]
+    let allowed = ["--kernel", "--initrd", "--disks", "--append", "--cpus", "--memory-mib", "--job", "--shares"]
     var options: [String: String] = [:]
     var pairs = args.makeIterator()
     while let option = pairs.next() {
@@ -44,9 +44,14 @@ func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineCon
     if let initrd = options["--initrd"] { loader.initialRamdiskURL = URL(fileURLWithPath: initrd) }
     loader.commandLine = options["--append"] ?? ""
     config.bootLoader = loader
-    if let path = options["--root"] {
-        let disk = try VZDiskImageStorageDeviceAttachment(url: URL(fileURLWithPath: path), readOnly: true)
-        config.storageDevices = [VZVirtioBlockDeviceConfiguration(attachment: disk)]
+    if let disks = options["--disks"] {
+        struct Disk: Decodable { let host: String; let serial: String; let readOnly: Bool }
+        config.storageDevices = try JSONDecoder().decode([Disk].self, from: Data(disks.utf8)).map { disk in
+            let device = VZVirtioBlockDeviceConfiguration(attachment: try VZDiskImageStorageDeviceAttachment(
+                url: URL(fileURLWithPath: disk.host), readOnly: disk.readOnly))
+            if #available(macOS 12.3, *) { device.blockDeviceIdentifier = disk.serial }
+            return device
+        }
     }
     let console = VZVirtioConsoleDeviceSerialPortConfiguration()
     console.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: .standardInput, fileHandleForWriting: .standardOutput)

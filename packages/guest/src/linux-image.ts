@@ -44,10 +44,17 @@ export interface LinuxImageOptions {
   onConsole?: (chunk: Buffer) => void;
 }
 
+// One raw image file attached as a virtio-blk device. A guest finds it by the serial under /sys/block.
+export interface Disk {
+  host: string;
+  serial: string;
+  readOnly: boolean;
+}
+
 export interface LocalImage {
   kernel: string;
   initrd?: string;
-  root?: string;
+  disks?: readonly Disk[];
   append: string;
   cpus: number;
   memoryMiB: number;
@@ -92,15 +99,18 @@ async function imagePath(source: ImageSource, directory: string, name: string, b
   return path;
 }
 
-export function qemuArguments(arch: string, { kernel, initrd, root, append, cpus, memoryMiB }: LocalImage) {
+export function qemuArguments(arch: string, { kernel, initrd, disks = [], append, cpus, memoryMiB }: LocalImage) {
   const args = ["-no-user-config", "-nodefaults", "-display", "none", "-nic", "none", "-monitor", "none",
     "-accel", "kvm", "-machine", arch === "arm64" ? "virt,gic-version=host" : "q35",
     "-cpu", "host", "-smp", String(cpus), "-m", String(memoryMiB), "-no-reboot",
     "-chardev", "stdio,id=console,signal=off", "-device", "virtio-serial-pci", "-device", "virtconsole,chardev=console",
     "-kernel", kernel, "-append", append];
   if (initrd) args.push("-initrd", initrd);
-  if (root) args.push("-blockdev", JSON.stringify({ driver: "raw", "node-name": "rootdisk", "read-only": true,
-    file: { driver: "file", filename: root, "read-only": true } }), "-device", "virtio-blk-pci,drive=rootdisk");
+  for (const [index, { host, serial, readOnly }] of disks.entries()) {
+    args.push("-blockdev", JSON.stringify({ driver: "raw", "node-name": `disk${index}`, "read-only": readOnly,
+      file: { driver: "file", filename: host, "read-only": readOnly } }),
+      "-device", `virtio-blk-pci,drive=disk${index},serial=${serial}`);
+  }
   return args;
 }
 
@@ -185,10 +195,10 @@ export async function runLinuxImage(options: Partial<LinuxImageOptions> = {}) {
     const image: LocalImage = { append, cpus, memoryMiB,
       kernel: await imagePath(kernel, directory, "kernel", assetBase, signal) };
     if (initrd !== undefined) image.initrd = await imagePath(initrd, directory, "initrd", assetBase, signal);
-    if (root !== undefined) image.root = await imagePath(root, directory, "root", assetBase, signal);
+    if (root !== undefined) image.disks = [{ host: await imagePath(root, directory, "root", assetBase, signal), serial: "root", readOnly: true }];
     signal?.throwIfAborted();
     const args = backend === "kvm" ? qemuArguments(process.arch, image)
-      : ["boot", "--kernel", image.kernel, ...(image.initrd ? ["--initrd", image.initrd] : []), ...(image.root ? ["--root", image.root] : []),
+      : ["boot", "--kernel", image.kernel, ...(image.initrd ? ["--initrd", image.initrd] : []), ...(image.disks ? ["--disks", JSON.stringify(image.disks)] : []),
         "--cpus", String(cpus), "--memory-mib", String(memoryMiB), "--append", append];
     // Ubuntu QEMU 8 has no exit-with-parent option. Check PPID after arming the signal to cover parent exit during exec.
     const child = backend === "kvm"

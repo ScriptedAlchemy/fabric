@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import { kvmUnavailable, qemuArguments } from "./linux-image.ts";
-import type { Hypervisor, LocalImage } from "./linux-image.ts";
+import type { Disk, Hypervisor, LocalImage } from "./linux-image.ts";
 import type { GuestEvent, LocalPlacement, RunTiming } from "./run.ts";
 import type { Duplex, Writable } from "node:stream";
 import { field, isRecord } from "@fabric/contract/wire";
@@ -87,6 +87,7 @@ export interface NativeJobOptions extends ProbeOptions, PayloadOptions {
   bootTimeoutMs?: number;
   maxOutputBytes?: number;
   mounts?: readonly Mount[];
+  disks?: readonly Disk[];
   onStdout?: (data: Buffer) => void;
   onStderr?: (data: Buffer) => void;
   onConsole?: (data: Buffer) => void;
@@ -167,7 +168,7 @@ export async function probeNativeJob({
       if (!isRecord(support) || !support.supported) {
         return { available: false, reason: "Apple Virtualization is unavailable on this host" };
       }
-      if (support.nativeJobProtocol !== 1) throw new Error("The signed helper predates native job support");
+      if (support.nativeJobProtocol !== 2) throw new Error("The signed helper predates job disks");
     } else if (process.platform === "linux" && ["arm64", "amd64"].includes(architecture)) {
       hypervisor = "kvm";
       executable = architecture === "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64";
@@ -238,6 +239,21 @@ export async function validateMounts(mounts: readonly Mount[]) {
   }));
 }
 
+/** A virtio-blk serial holds at most 20 bytes, and the helper and QEMU take it as an option value. */
+export async function validateDisks(disks: readonly Disk[]): Promise<Disk[]> {
+  const serials = new Set<string>();
+  return Promise.all(disks.map(async ({ host, serial, readOnly }) => {
+    if (typeof serial !== "string" || !/^[A-Za-z0-9_-]{1,20}$/.test(serial) || serials.has(serial)) {
+      throw new TypeError(`Invalid or duplicated disk serial ${serial}`);
+    }
+    serials.add(serial);
+    if (typeof readOnly !== "boolean") throw new TypeError("readOnly must be a boolean");
+    host = resolve(host);
+    if (!(await stat(host)).isFile()) throw new TypeError(`${host} is not a regular file`);
+    return { host, serial, readOnly };
+  }));
+}
+
 export function qemuJobArguments(arch: string, image: LocalImage, mounts: readonly TransportMount[] = []) {
   const args = qemuArguments(arch, image);
   args.push("-chardev", "socket,id=control,fd=3", "-device", "virtserialport,chardev=control,name=fabric.control",
@@ -296,6 +312,7 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   if (input !== undefined && typeof input !== "string" && !(input instanceof Uint8Array)) throw new TypeError("input must be a string or bytes");
   signal?.throwIfAborted();
   const mounts = await validateMounts(options.mounts ?? []);
+  const disks = await validateDisks(options.disks ?? []);
   jobPayload(command, args, options);
   const probe = await probeNativeJob(options);
   if (!probe.available) throw new FabricUnavailableError("native-vm", probe.reason);
@@ -304,14 +321,15 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   const image = { kernel: join(imageDir, kernel), initrd: join(imageDir, "initramfs.cpio.gz"),
     // On x86-64, skipping the PS/2 controller probe and PCI buses past 0 saves about 250 ms of KVM boot.
     append: process.arch === "x64" ? "console=hvc0 panic=1 i8042.noaux i8042.nokbd pci=lastbus=0" : "console=hvc0 panic=1",
-    cpus, memoryMiB };
+    cpus, memoryMiB, disks };
   const payload = jobPayload(command, args, options, mounts.map(({ tag, path, readOnly }) => ({
     tag, path, readOnly, type: vz ? "virtiofs" : "9p",
   })));
   if (payload.length > maxFrame) throw new RangeError("Native job frame exceeds 1 MiB");
   const vmArgs = vz
     ? ["boot", "--job", "1", "--kernel", image.kernel, "--initrd", image.initrd, "--append", image.append,
-      "--cpus", String(cpus), "--memory-mib", String(memoryMiB), "--shares", JSON.stringify(mounts)]
+      "--cpus", String(cpus), "--memory-mib", String(memoryMiB), "--shares", JSON.stringify(mounts),
+      "--disks", JSON.stringify(disks)]
     : ["--pdeathsig", "KILL", "--", "sh", "-c", 'test "$PPID" = "$1" || exit 1; shift; exec "$@"',
       "fabric-kvm", String(process.pid), executable, ...qemuJobArguments(process.arch, image, mounts)];
   signal?.throwIfAborted();
