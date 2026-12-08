@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,19 @@ const vm = (name, run) => test(name, { skip: probe.available ? false : probe.rea
 const digest = data => createHash("sha256").update(data).digest("hex");
 
 function helperPid(helper) {
+  if (process.platform === "linux") {
+    for (const entry of readdirSync("/proc")) {
+      if (!/^\d+$/.test(entry)) continue;
+      let stat, command;
+      try {
+        stat = readFileSync(`/proc/${entry}/stat`, "utf8");
+        command = readFileSync(`/proc/${entry}/comm`, "utf8").trim();
+      } catch { continue; }
+      const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+      if (parent === process.pid && command.includes(helper)) return Number(entry);
+    }
+    return undefined;
+  }
   const children = execFileSync("ps", ["-axo", "pid=,ppid=,comm="], { encoding: "utf8" });
   for (const line of children.split("\n")) {
     const [child, parent, command] = line.trim().split(/\s+/, 3);
@@ -24,13 +37,16 @@ function helperPid(helper) {
 }
 
 function qemuPidForMemory(memoryMiB) {
-  const children = execFileSync("ps", ["-axo", "pid=,ppid=,args="], { encoding: "utf8" });
   const marker = new RegExp(`(?:^|\\s)-m ${memoryMiB}(?:\\s|$)`);
-  for (const line of children.split("\n")) {
-    const match = /^(\d+)\s+(\d+)\s+(.*)$/.exec(line.trim());
-    if (match && Number(match[2]) === process.pid && match[3].includes("qemu-system") && marker.test(match[3])) {
-      return Number(match[1]);
-    }
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    let stat;
+    try { stat = readFileSync(`/proc/${entry}/stat`, "utf8"); } catch { continue; }
+    const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    if (Number(rest[1]) !== process.pid) continue;
+    let command;
+    try { command = readFileSync(`/proc/${entry}/cmdline`).toString().replaceAll("\0", " "); } catch { continue; }
+    if (command.includes("qemu-system") && marker.test(command)) return Number(entry);
   }
   return undefined;
 }
