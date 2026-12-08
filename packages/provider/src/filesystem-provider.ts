@@ -7,7 +7,7 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { isAbsolute, parse, resolve } from "node:path";
 import type { Fs, FsAttr, FsFile, FsSetAttr } from "@fabric/guest/filesystem";
-import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader, legacyFilesystemChunkBytes } from "@fabric/contract";
+import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
 import { field, isRecord } from "@fabric/contract/wire";
 
 interface ScopedAccess {
@@ -148,21 +148,12 @@ function openFlags(value: unknown) {
   return flags;
 }
 
-function bytes(value: unknown) {
-  if (Buffer.isBuffer(value)) return value;
-  if (typeof value !== "string" || value.length > 4 * Math.ceil(legacyFilesystemChunkBytes / 3)) throw new RequestError("EINVAL", "Invalid write data");
-  const decoded = Buffer.from(value, "base64");
-  if (decoded.length > legacyFilesystemChunkBytes || decoded.toString("base64") !== value) throw new RequestError("EINVAL", "Invalid write data");
-  return decoded;
-}
-
 function cacheAttributes(attr: FsAttr) {
-  if (attr.type !== "file") return attr;
   const { dev, ino, size, mtimeMs, ctimeMs } = attr;
   // Keep the sub-millisecond precision of nodeFs's bigint stat conversion.
   // Atime changes on reads, so including it would invalidate useful pages.
-  const readaheadVersion = digest(`${dev}:${ino}:${size}:${mtimeMs}:${ctimeMs}`).readUInt32LE(0) || 1;
-  return { ...attr, version: 0, readaheadVersion };
+  const version = digest(`${dev}:${ino}:${size}:${mtimeMs}:${ctimeMs}`).readUInt32LE(0) || 1;
+  return { ...attr, version };
 }
 
 function digest(value: string) {
@@ -239,7 +230,7 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
       const file = await open() as NodeFile;
       const handle = randomUUID();
       handles.set(handle, { file, lastUsed: Date.now(), tail: Promise.resolve(), access: permission });
-      return { handle, writable: !!file.write, binary: true, chunkBytes: filesystemChunkBytes };
+      return { handle, writable: !!file.write };
     } finally {
       opening--;
     }
@@ -304,8 +295,8 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
     },
     write(file, offset, data) {
       if (!file.write) throw new RequestError("EBADF", "Handle is read-only");
-      const chunk = bytes(data);
-      return file.write(integer(offset, Number.MAX_SAFE_INTEGER - chunk.length), chunk);
+      if (!Buffer.isBuffer(data)) throw new RequestError("EINVAL", "Expected a binary write body");
+      return file.write(integer(offset, Number.MAX_SAFE_INTEGER - data.length), data);
     },
     async fileGetattr(file) { return cacheAttributes(await file.getattr()); },
     fileSetattr(file, attr) { return file.setattr(attributes(attr)); },
@@ -319,7 +310,7 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
     if (permission.mode === "ro" && !readOnlyOperations.has(op)) throw new RequestError("EROFS", "Mount grant is read-only", 403);
   }
 
-  async function dispatch(body: unknown, permission: FilesystemAccess | undefined, binaryRead: boolean) {
+  async function dispatch(body: unknown, permission: FilesystemAccess | undefined) {
     const { op, args } = object(body);
     if (typeof op !== "string" || !Array.isArray(args)) throw new RequestError("EINVAL", "Expected a filesystem operation and arguments");
     checkAccess(permission, op);
@@ -351,7 +342,6 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
     const fileOp = Object.hasOwn(fileOps, op) ? fileOps[op] : undefined;
     if (fileOp && args.length === fileOp.length) {
       if (!entry || entry.closing) throw new RequestError("EBADF", "Unknown or expired file handle");
-      if (op === "read") integer(rest[1], binaryRead ? filesystemChunkBytes : legacyFilesystemChunkBytes);
       entry.lastUsed = Date.now();
       const run = entry.tail.then(() => {
         checkAccess(permission, op);
@@ -363,10 +353,10 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
     throw new RequestError("EINVAL", "Invalid filesystem operation or arguments");
   }
 
-  async function execute(body: Buffer, binaryRead: boolean, writeArgs: string | undefined, permission: FilesystemAccess | undefined) {
-    const result = await dispatch(parseRequest(body, writeArgs), permission, binaryRead);
-    if (Buffer.isBuffer(result) && binaryRead) return { status: 200, binary: true, body: result };
-    return json(200, { result: Buffer.isBuffer(result) ? result.toString("base64") : result ?? null });
+  async function execute(body: Buffer, writeArgs: string | undefined, permission: FilesystemAccess | undefined) {
+    const result = await dispatch(parseRequest(body, writeArgs), permission);
+    if (Buffer.isBuffer(result)) return { status: 200, binary: true, body: result };
+    return json(200, { result: result ?? null });
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
@@ -391,7 +381,7 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
       const header = request.headers[filesystemWriteHeader];
       const writeArgs = binaryWrite ? (typeof header === "string" ? header : "null") : undefined;
       reply = await execute(await readBody(request, binaryWrite ? filesystemChunkBytes : maxBodyBytes),
-        request.headers.accept === filesystemBytesType, writeArgs, permission);
+        writeArgs, permission);
     } catch (error) {
       reply = filesystemFailure(error);
     }

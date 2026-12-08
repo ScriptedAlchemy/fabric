@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { openSharedFilesystem } from "@fabric/client/filesystem-client";
-import { parseJob } from "@fabric/contract";
+import { filesystemBytesType, filesystemWriteHeader, parseJob } from "@fabric/contract";
 import { mountJobShare, parseMountArgument, runShareCommand } from "@fabric/cli/share";
 
 const exporter = `SHA256:${"1".repeat(64)}`;
@@ -39,15 +39,20 @@ test("the share command names an export and the filesystem handler scopes each r
   const second = share.approve({ ...identity, mode: "rw", expiresAt });
 
   async function post(op, args, { grant = rw, session = "approved", url = share.url } = {}) {
+    const writing = op === "write";
     const response = await fetch(new URL("v1/filesystem", url), {
       method: "POST",
       headers: {
-        "content-type": "application/json",
+        "content-type": writing ? filesystemBytesType : "application/json",
+        ...(writing && { [filesystemWriteHeader]: JSON.stringify(args.slice(0, 2)) }),
         ...(grant && { authorization: `Bearer ${grant.token}` }),
         ...(session && { "x-fixture-session": session }),
       },
-      body: JSON.stringify({ op, args }),
+      body: writing ? args[2] : JSON.stringify({ op, args }),
     });
+    if (response.headers.get("content-type") === filesystemBytesType) {
+      return { status: response.status, result: Buffer.from(await response.arrayBuffer()) };
+    }
     return { status: response.status, ...await response.json() };
   }
 
@@ -62,14 +67,14 @@ test("the share command names an export and the filesystem handler scopes each r
   const { result: writer } = await post("open", ["/source", { ...flags, write: true }]);
   const { result: reader } = await post("open", ["/source", flags], { grant: ro });
   assert.equal(reader.writable, false);
-  assert.equal((await post("read", [reader.handle, 0, 6], { grant: ro })).result, "c291cmNl");
+  assert.deepEqual((await post("read", [reader.handle, 0, 6], { grant: ro })).result, Buffer.from("source"));
   for (const [op, args] of [
     ["create", ["/new", 0o644]], ["open", ["/source", { ...flags, write: true }]],
     ["open", ["/source", { ...flags, write: true, truncate: true }]],
     ["open", ["/source", { ...flags, append: true }]], ["mkdir", ["/dir", 0o755]],
     ["symlink", ["/new", "source"]], ["link", ["/source", "/new"]], ["remove", ["/source", false]],
     ["rename", ["/source", "/new"]], ["setattr", ["/source", { size: 0 }]],
-    ["fileSetattr", [reader.handle, { size: 0 }]], ["write", [writer.handle, 0, "YQ=="]],
+    ["fileSetattr", [reader.handle, { size: 0 }]], ["write", [writer.handle, 0, Buffer.from("a")]],
   ]) {
     const reply = await post(op, args, { grant: ro });
     assert.equal(reply.status, 403, op);
@@ -77,10 +82,10 @@ test("the share command names an export and the filesystem handler scopes each r
   }
   assert.equal((await post("closeFile", [writer.handle], { grant: second })).error.code, "EBADF");
   assert.equal((await post("read", [writer.handle, 0, 1], { grant: second })).error.code, "EBADF");
-  assert.equal((await post("write", [writer.handle, 6, "IQ=="])).result, 1);
+  assert.equal((await post("write", [writer.handle, 6, Buffer.from("!")])).result, 1);
   const forgedExpiry = { ...rw, expiresAt: expiresAt + 10_000 };
   t.mock.timers.tick(1000);
-  for (const [op, args] of [["getattr", ["/source"]], ["write", [writer.handle, 0, "YQ=="]]]) {
+  for (const [op, args] of [["getattr", ["/source"]], ["write", [writer.handle, 0, Buffer.from("a")]]]) {
     const reply = await post(op, args, { grant: forgedExpiry });
     assert.equal(reply.status, 403, op);
     assert.equal(reply.error.code, "EACCES", op);

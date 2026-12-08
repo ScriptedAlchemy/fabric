@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { filesystemBytesType, filesystemWriteHeader } from "@fabric/contract";
 import { createFilesystemServer } from "@fabric/provider/filesystem-provider";
 
 const token = "test-filesystem-credential";
@@ -23,10 +24,15 @@ async function filesystem(t) {
   });
   const url = `http://127.0.0.1:${server.address().port}/v1/filesystem`;
   async function post(op, args, headers = { authorization: `Bearer ${token}` }) {
+    const writing = op === "write";
     const res = await fetch(url, {
-      method: "POST", headers: { "content-type": "application/json", ...headers },
-      body: JSON.stringify({ op, args }),
+      method: "POST", headers: { "content-type": writing ? filesystemBytesType : "application/json", ...headers,
+        ...(writing && { [filesystemWriteHeader]: JSON.stringify(args.slice(0, 2)) }) },
+      body: writing ? args[2] : JSON.stringify({ op, args }),
     });
+    if (res.headers.get("content-type") === filesystemBytesType) {
+      return { status: res.status, result: Buffer.from(await res.arrayBuffer()) };
+    }
     return { status: res.status, ...await res.json() };
   }
   async function call(op, ...args) {
@@ -43,12 +49,12 @@ test("filesystem HTTP server shares binary files, stable inodes and open handles
   await call("mkdir", "/src", 0o755);
   const { handle, writable } = await call("create", "/src/code", 0o644);
   assert.equal(writable, true);
-  assert.equal(await call("write", handle, 0, binary.toString("base64")), binary.length);
+  assert.equal(await call("write", handle, 0, binary), binary.length);
   await call("fsync", handle);
   assert.deepEqual(await readFile(join(root, "src", "code")), binary);
   const { ino, version, size } = await call("getattr", "/src/code");
   assert.match(ino, /^\d+$/);
-  assert.equal(version, 0);
+  assert.ok(Number.isInteger(version) && version > 0);
   assert.equal(size, binary.length);
   assert.equal((await call("readdir", "/src"))[0].ino, ino);
 
@@ -58,9 +64,9 @@ test("filesystem HTTP server shares binary files, stable inodes and open handles
   const reader = await call("open", "/alias", readonly);
   assert.equal(reader.writable, false);
   assert.equal((await call("fileGetattr", reader.handle)).ino, ino);
-  assert.equal((await post("write", [reader.handle, 0, ""])).error.code, "EBADF");
+  assert.equal((await post("write", [reader.handle, 0, Buffer.alloc(0)])).error.code, "EBADF");
   await call("remove", "/alias", false);
-  assert.deepEqual(Buffer.from(await call("read", reader.handle, 0, binary.length), "base64"), binary);
+  assert.deepEqual(await call("read", reader.handle, 0, binary.length), binary);
   await call("fileSetattr", handle, { size: 17 });
   assert.equal((await call("fileGetattr", reader.handle)).size, 17);
   await call("closeFile", handle);

@@ -54,7 +54,7 @@ export type { PlacementResult, WorkspaceOwners, WorkspaceOwnership } from "./pla
 export { readLines } from "./streaming.ts";
 export { decodeJsonText, MAX_JSON_BYTES } from "./validation.ts";
 export { negotiateContract } from "./negotiate.ts";
-export { filesystemChunkBytes, legacyFilesystemChunkBytes, filesystemBytesType, filesystemWriteHeader } from "./filesystem.ts";
+export { filesystemChunkBytes, filesystemBytesType, filesystemWriteHeader } from "./filesystem.ts";
 export type {
   ArtifactCapability,
   ArtifactFile,

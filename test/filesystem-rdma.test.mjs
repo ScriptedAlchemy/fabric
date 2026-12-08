@@ -10,7 +10,7 @@ import { openFilesystem, openSharedFilesystem } from "@fabric/client/filesystem-
 import { requestFileGrant } from "@fabric/client/file-grants";
 import { filesystemChunkBytes, readLines } from "@fabric/contract";
 import { pinnedRequest } from "@fabric/contract/membership-tls";
-import { parseRdmaFilesystemRequest, parseRdmaFilesystemResponse, rdmaFilesystemFrame, rdmaFrameBytes } from "@fabric/contract/filesystem-rdma";
+import { parseRdmaFilesystemRequest, parseRdmaFilesystemResponse, rdmaFilesystemHeader, rdmaFrameBytes } from "@fabric/contract/filesystem-rdma";
 import { rootRdmaHelper } from "@fabric/guest/rdma";
 import { startRdmaChannel } from "@fabric/guest/rdma-channel";
 import { createFileExports } from "@fabric/provider/file-exports";
@@ -20,6 +20,10 @@ import { mountChannel, openMountChannel } from "../packages/cli/src/mounted-rdma
 const secret = "a".repeat(64);
 const writeFlags = { read: true, write: true, truncate: false, append: false };
 const interfaces = [{ address: "10.80.0.1", netmask: "255.255.255.252", mbps: 200_000 }];
+
+function rdmaFilesystemFrame(metadata, body) {
+  return Buffer.concat([rdmaFilesystemHeader(metadata, body.length), body]);
+}
 
 test("one pinned RoCEv2 mount channel serves multiple grants and reads current membership for every request", { timeout: 15_000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), "fabric-mount-rdma-"));
@@ -120,10 +124,9 @@ if (mode === 'listen') {
   try {
     await raw.ready();
     const scope = createHash("sha256").update(firstGrant.token).digest("hex");
-    await raw.send(rdmaFilesystemFrame({ export: "first", scope, binaryRead: false },
+    await raw.send(rdmaFilesystemFrame({ export: "first", scope },
       Buffer.from(JSON.stringify({ op: "open", args: ["/payload", writeFlags] }))));
     const opened = JSON.parse(parseRdmaFilesystemResponse(await raw.receive()).body).result;
-    assert.equal(opened.chunkBytes, filesystemChunkBytes);
     lost = opened.handle;
   } finally { raw.close(); await raw.completion; }
   assert.equal((await lines.next()).done, true);
@@ -157,14 +160,14 @@ test("cancelling an active exchange closes the channel without replaying it or d
   assert.equal(sent[0].scope, createHash("sha256").update(secret).digest("hex"));
   assert.deepEqual(await (await post("closeFile")).json(), { result: null });
   assert.equal(sent.length, 1);
-  assert.throws(() => parseRdmaFilesystemRequest(rdmaFilesystemFrame({ export: "first", scope: secret }, Buffer.alloc(0))));
+  assert.throws(() => parseRdmaFilesystemRequest(rdmaFilesystemFrame({ export: "first", scope: "invalid" }, Buffer.alloc(0))));
 });
 
 test("binary mount replies use the received frame's owned buffer", async t => {
   const data = Buffer.alloc(64 * 1024, 0x2c);
   const frame = rdmaFilesystemFrame({ status: 200, binary: true }, data);
   const handle = rdmaFilesystemFrame({ status: 200, binary: false },
-    Buffer.from(JSON.stringify({ result: { handle: "payload", writable: false, binary: true } })));
+    Buffer.from(JSON.stringify({ result: { handle: "payload", writable: false } })));
   const ok = rdmaFilesystemFrame({ status: 200, binary: false }, Buffer.from('{"result":null}'));
   const frames = [handle, frame, ok];
   const channel = mountChannel({

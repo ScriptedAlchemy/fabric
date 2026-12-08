@@ -66,8 +66,8 @@ test("an enrolled mount reuses one verified socket and never replays an interrup
         else response.end(Buffer.of(1, 2, 3, 4));
       } else {
         response.setHeader("content-type", "application/json");
-        const result = op === "open" ? { handle: "file", writable: false, binary: true }
-          : op === "getattr" ? { type: "dir" } : null;
+        const result = op === "open" ? { handle: "file", writable: false }
+          : op === "getattr" ? { type: "dir", version: 1 } : null;
         response.end(JSON.stringify({ result }));
       }
     });
@@ -85,7 +85,7 @@ test("an enrolled mount reuses one verified socket and never replays an interrup
       await assert.rejects(file.read(8, 4), { code: "ENOTCONN" });
       assert.deepEqual(operations, ["open", "read", "read", "read"]);
       assert.equal(handshakes, 1);
-      assert.deepEqual(await fs.getattr("/"), { type: "dir" });
+      assert.deepEqual(await fs.getattr("/"), { type: "dir", version: 1 });
       const controller = new AbortController();
       const pending = assert.rejects(fetch(url, {
         method: "POST", signal: controller.signal, body: JSON.stringify({ op: "read", args: ["file", 12, 4] }),

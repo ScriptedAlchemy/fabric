@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp, open, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { openFilesystem } from "@fabric/client/filesystem-client";
 import { createFilesystemServer } from "@fabric/provider/filesystem-provider";
-import { filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader, legacyFilesystemChunkBytes } from "@fabric/contract";
+import { filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
 
 test("job cancellation stops pending filesystem I/O and still releases opened handles", { timeout: 2000 }, async () => {
   const controller = new AbortController();
@@ -73,15 +74,21 @@ test("filesystem client preserves errno, inode identity, and binary file data", 
       assert.equal(init.headers.authorization, "Bearer test-token");
       assert.equal(init.redirect, "error");
       assert.equal(init.credentials, "omit");
+      if (init.body instanceof Uint8Array) {
+        const [handle, offset] = JSON.parse(init.headers[filesystemWriteHeader]);
+        requests.push(["write", handle, offset, [...init.body]]);
+        return Response.json({ result: init.body.length });
+      }
       const { op, args } = JSON.parse(init.body);
       requests.push([op, ...args]);
       switch (op) {
         case "open": return Response.json({ result: { handle: "readonly", writable: false } });
         case "create": return Response.json({ result: { handle: "writer", writable: true } });
         case "readdir": return Response.json({ result: [{ name: "a", type: "file", ino: inode, dev: "7" }] });
-        case "fileGetattr": return Response.json({ result: { type: "file", ino: inode, dev: "7", version: 0 } });
-        case "read": return Response.json({ result: "AP+ACQ==" });
-        case "write": return Response.json({ result: Buffer.from(args[2], "base64").length });
+        case "fileGetattr": return Response.json({ result: { type: "file", ino: inode, dev: "7", version: 31 } });
+        case "read": return new Response(Uint8Array.of(0, 255, 128, 9), {
+          headers: { "content-type": filesystemBytesType, "content-length": "4" },
+        });
         case "closeFile": return Response.json({});
         default: return Response.json({ error: { code: "ENOENT", message: "missing" } }, { status: 404 });
       }
@@ -92,7 +99,7 @@ test("filesystem client preserves errno, inode identity, and binary file data", 
   const writer = await fs.create("/b", 0o600);
   const identity = { ino: BigInt(inode), dev: 7n };
   assert.deepEqual(await fs.readdir("/"), [{ ...identity, name: "a", type: "file" }]);
-  assert.deepEqual(await reader.getattr(), { ...identity, type: "file", version: 0 });
+  assert.deepEqual(await reader.getattr(), { ...identity, type: "file", version: 31 });
   assert.equal(reader.write, undefined);
   assert.deepEqual(await reader.read(2, 200_000), Uint8Array.of(0, 255, 128, 9));
   assert.equal(await writer.write(4, bytes), bytes.length);
@@ -103,7 +110,7 @@ test("filesystem client preserves errno, inode identity, and binary file data", 
   await assert.rejects(writer.read(0, 4), { code: "EBADF" });
   assert.deepEqual(requests, [
     ["open", "/a", flags], ["create", "/b", 0o600], ["readdir", "/"], ["fileGetattr", "readonly"],
-    ["read", "readonly", 2, 131_072], ["write", "writer", 4, "/wCACQ=="], ["getattr", "/missing"],
+    ["read", "readonly", 2, 200_000], ["write", "writer", 4, [...bytes]], ["getattr", "/missing"],
     ["closeFile", "readonly"], ["closeFile", "writer"],
   ]);
 });
@@ -128,7 +135,7 @@ test("closing a filesystem also releases handles still opening", async () => {
   assert.deepEqual(closed, ["late"]);
 });
 
-test("a byte-capable filesystem transfers bounded raw data and still serves legacy JSON reads and writes", async () => {
+test("a filesystem transfers at most 1 MiB of raw data per operation and refuses JSON file writes", async () => {
   const root = await mkdtemp(join(tmpdir(), "fabric-filesystem-bytes-"));
   const token = "test-filesystem-token";
   try {
@@ -170,24 +177,33 @@ test("a byte-capable filesystem transfers bounded raw data and still serves lega
         method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ op, args }),
       });
-      assert.equal(response.status, 200);
-      return (await response.json()).result;
+      return response;
     };
-    const { handle } = await post("open", "/bytes", { read: true, write: true, append: false, truncate: false });
-    assert.equal(await post("read", handle, 1, 3), "AAeA");
-    assert.equal(await post("write", handle, 1, "AQ=="), 1);
-    assert.deepEqual((await readFile(join(root, "bytes"))).subarray(0, 4), Buffer.of(0, 1, 7, 128));
-    await post("closeFile", handle);
-    const response = await fetch(`${origin}/v1/filesystem`, {
+    const opened = await post("open", "/bytes", { read: true, write: true, append: false, truncate: false });
+    assert.equal(opened.status, 200);
+    const { result: { handle, ...attributes } } = await opened.json();
+    assert.deepEqual(attributes, { writable: true });
+    const raw = await post("read", handle, 1, 3);
+    assert.equal(raw.headers.get("content-type"), filesystemBytesType);
+    assert.deepEqual(new Uint8Array(await raw.arrayBuffer()), Uint8Array.of(0, 7, 128));
+    const rejected = await post("write", handle, 1, "AQ==");
+    assert.equal(rejected.status, 400);
+    assert.equal((await rejected.json()).error.code, "EINVAL");
+    assert.deepEqual((await readFile(join(root, "bytes"))).subarray(0, 4), Buffer.of(0, 0, 7, 128));
+    assert.equal((await post("closeFile", handle)).status, 200);
+    const oversized = request(`${origin}/v1/filesystem`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${token}`, "content-type": filesystemBytesType,
+        "content-length": payload.length,
         [filesystemWriteHeader]: JSON.stringify([handle, 0]),
       },
-      body: payload,
     });
-    assert.equal(response.status, 413);
-    await response.body.cancel();
+    const received = once(oversized, "response");
+    oversized.end();
+    const [response] = await received;
+    response.resume();
+    assert.equal(response.statusCode, 413);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -208,46 +224,21 @@ test("read-ahead versions change on same-size rewrites with preserved mtime", as
   try {
     const file = await fs.open("/payload", { read: true, write: false, append: false, truncate: false });
     const before = await file.getattr();
-    assert.equal(before.version, 0, "clients without read revalidation keep direct reads");
-    assert.ok(Number.isInteger(before.readaheadVersion) && before.readaheadVersion > 0);
-    assert.equal((await fs.getattr("/payload")).readaheadVersion, before.readaheadVersion);
+    assert.ok(Number.isInteger(before.version) && before.version > 0);
+    assert.equal((await fs.getattr("/payload")).version, before.version);
     await file.read(0, 5);
-    assert.equal((await file.getattr()).readaheadVersion, before.readaheadVersion, "reading does not change the data version");
+    assert.equal((await file.getattr()).version, before.version, "reading does not change the data version");
     await writeFile(path, "after");
     await utimes(path, mtime, mtime);
     const after = await file.getattr();
     assert.equal(after.ino, before.ino);
     assert.equal(after.size, before.size);
     assert.equal(after.mtimeMs, before.mtimeMs);
-    assert.notEqual(after.readaheadVersion, before.readaheadVersion);
-    assert.equal((await fs.getattr("/payload")).readaheadVersion, after.readaheadVersion);
+    assert.notEqual(after.version, before.version);
+    assert.equal((await fs.getattr("/payload")).version, after.version);
   } finally {
     await fs.close();
   }
-});
-
-test("a peer with only the original byte capability still receives 128 KiB operations", async () => {
-  const fs = openFilesystem("https://example.test", {
-    token: "test-token",
-    async fetch(_url, init) {
-      if (init.body instanceof Uint8Array) {
-        assert.equal(init.body.length, legacyFilesystemChunkBytes);
-        return Response.json({ result: init.body.length });
-      }
-      const { op, args } = JSON.parse(init.body);
-      if (op === "open") return Response.json({ result: { handle: "file", writable: true, binary: true } });
-      if (op === "closeFile") return Response.json({ result: null });
-      assert.equal(op, "read");
-      assert.equal(args[2], legacyFilesystemChunkBytes);
-      return new Response(new Uint8Array(args[2]), {
-        headers: { "content-type": filesystemBytesType, "content-length": String(args[2]) },
-      });
-    },
-  });
-  const file = await fs.open("/file", { read: true, write: true, truncate: false, append: false });
-  assert.equal(await file.write(0, new Uint8Array(filesystemChunkBytes)), legacyFilesystemChunkBytes);
-  assert.equal((await file.read(0, filesystemChunkBytes)).length, legacyFilesystemChunkBytes);
-  await fs.close();
 });
 
 test("a truncated byte response is an error instead of a successful short read", async () => {
@@ -255,7 +246,7 @@ test("a truncated byte response is an error instead of a successful short read",
     token: "test-token",
     async fetch(_url, init) {
       const { op } = JSON.parse(init.body);
-      if (op === "open") return Response.json({ result: { handle: "file", writable: false, binary: true } });
+      if (op === "open") return Response.json({ result: { handle: "file", writable: false } });
       if (op === "closeFile") return Response.json({ result: null });
       assert.equal(op, "read");
       return new Response(Uint8Array.of(1, 2), { headers: { "content-type": filesystemBytesType, "content-length": "4" } });
@@ -264,6 +255,16 @@ test("a truncated byte response is an error instead of a successful short read",
   const file = await fs.open("/file", { read: true, write: false, truncate: false, append: false });
   await assert.rejects(file.read(0, 4), { code: "EPROTO" });
   await fs.close();
+});
+
+test("filesystem attributes require a nonzero 9p version", async () => {
+  for (const version of [undefined, 0, 1.5, 2 ** 32]) {
+    const fs = openFilesystem("https://example.test", {
+      token: "test-token",
+      async fetch() { return Response.json({ result: { type: "file", version } }); },
+    });
+    await assert.rejects(fs.getattr("/payload"), { code: "EPROTO" });
+  }
 });
 
 test("filesystem mutations map empty wire results to the Unkernel void API", async () => {

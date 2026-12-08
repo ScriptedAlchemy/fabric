@@ -14,9 +14,6 @@ name that now holds another file (another qid.path) or none drops the
 dentry, and negative dentries expire after the same time unless
 negtimeout says otherwise.
 
-kw9p mounts announce open-fid revalidation as a suffix on Tversion.
-Hosts may use it to opt files into readahead while replying 9P2000.L.
-
 This bounds how stale the cache can get without a way for the server
 to invalidate it: a server whose files also change behind the client
 (a host directory shared with a guest) can still let the client skip
@@ -43,8 +40,7 @@ changes.
  fs/9p/vfs_inode_dotl.c  | 52 ++++++++++++++++++++++++++++++++++++++++++++++---
  fs/9p/vfs_super.c       | 10 ++++++++++
  include/net/9p/client.h |  2 ++
- net/9p/client.c         | 12 +++++++++---
- 10 files changed, 132 insertions(+), 7 deletions(-)
+ 9 files changed, 123 insertions(+), 4 deletions(-)
 
 diff --git a/fs/9p/v9fs.c b/fs/9p/v9fs.c
 --- a/fs/9p/v9fs.c
@@ -377,39 +373,3 @@ diff --git a/include/net/9p/client.h b/include/net/9p/client.h
  #ifdef CONFIG_9P_FSCACHE
  	char *cachetag;
  #endif
-diff --git a/net/9p/client.c b/net/9p/client.c
---- a/net/9p/client.c
-+++ b/net/9p/client.c
-@@ -786,7 +786,7 @@ void do_trace_9p_fid_put(struct p9_fid *fid)
- }
- EXPORT_SYMBOL(do_trace_9p_fid_put);
- 
--static int p9_client_version(struct p9_client *c)
-+static int p9_client_version(struct p9_client *c, bool read_revalidation)
- {
- 	int err;
- 	struct p9_req_t *req;
-@@ -799,7 +799,8 @@ static int p9_client_version(struct p9_client *c)
- 	switch (c->proto_version) {
- 	case p9_proto_2000L:
- 		req = p9_client_rpc(c, P9_TVERSION, "ds",
--				    c->msize, "9P2000.L");
-+				    c->msize, read_revalidation ?
-+				    "9P2000.L.unkernel-read-revalidate" : "9P2000.L");
- 		break;
- 	case p9_proto_2000u:
- 		req = p9_client_rpc(c, P9_TVERSION, "ds",
-@@ -912,7 +913,12 @@ struct p9_client *p9_client_create(struct fs_context *fc)
- 		goto close_trans;
- 	}
- 
--	err = p9_client_version(clnt);
-+	/*
-+	 * kw9p's server accepts the 9P2000.L prefix even on older hosts.
-+	 * Leave the version negotiation of unrelated 9p mounts alone.
-+	 */
-+	err = p9_client_version(clnt, fc->source &&
-+				str_has_prefix(fc->source, "kw9p:"));
- 	if (err)
- 		goto close_trans;
- 

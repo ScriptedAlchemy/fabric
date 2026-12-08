@@ -67,7 +67,6 @@ export function mountChannel(channel: Pick<ReturnType<typeof startRdmaChannel>, 
         if (url !== route || init?.method !== "POST") throw new Error("Unexpected mount grant request");
         const headers = new Headers(init.headers);
         const writeArgs = headers.get(filesystemWriteHeader) ?? undefined;
-        const binaryRead = headers.get("accept") === filesystemBytesType;
         const body = init.body;
         if (typeof body !== "string" && !(body instanceof Uint8Array)) throw new TypeError("Expected a filesystem request body");
         // The exporter releases this channel's handles when it closes, including handles whose replies were lost.
@@ -78,7 +77,7 @@ export function mountChannel(channel: Pick<ReturnType<typeof startRdmaChannel>, 
           signal.throwIfAborted();
           if (failure !== undefined) throw failure;
           const payload = typeof body === "string" ? Buffer.from(body) : body;
-          const header = rdmaFilesystemHeader({ export: grant.export, scope, binaryRead, writeArgs }, payload.length);
+          const header = rdmaFilesystemHeader({ export: grant.export, scope, writeArgs }, payload.length);
           const stop = () => channel.close();
           signal.addEventListener("abort", stop, { once: true });
           try {

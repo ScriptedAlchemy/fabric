@@ -15,10 +15,6 @@ export function rdmaFilesystemHeader(metadata: unknown, bodyBytes: number) {
   return frame;
 }
 
-export function rdmaFilesystemFrame(metadata: unknown, body: Uint8Array) {
-  return Buffer.concat([rdmaFilesystemHeader(metadata, body.length), body]);
-}
-
 function parse(frame: Buffer) {
   if (frame.length < 4 || frame.length > rdmaFrameBytes) throw new Error("Invalid RoCEv2 filesystem frame size");
   const end = 4 + frame.readUInt32BE();
@@ -31,12 +27,12 @@ function parse(frame: Buffer) {
 export function parseRdmaFilesystemRequest(frame: Buffer) {
   const { meta, body } = parse(frame);
   const name = parseExportName(meta.export);
-  const { scope, binaryRead, writeArgs } = meta;
+  const { scope, writeArgs } = meta;
   if (!name.ok || typeof scope !== "string" || !/^[a-f0-9]{64}$/.test(scope) ||
-      typeof binaryRead !== "boolean" || writeArgs !== undefined && (typeof writeArgs !== "string" || binaryRead)) {
+      writeArgs !== undefined && typeof writeArgs !== "string") {
     throw new Error("Invalid RoCEv2 filesystem request");
   }
-  return { name: name.value, scope, binaryRead, writeArgs, body };
+  return { name: name.value, scope, writeArgs, body };
 }
 
 export function parseRdmaFilesystemResponse(frame: Buffer) {

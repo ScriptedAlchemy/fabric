@@ -232,7 +232,7 @@ export function createFileExports(options: {
             const entry = published.get(frame.name);
             if (!entry) throw filesystemAccessError(404, "unknown export");
             used.add(entry);
-            reply = await entry.execute(frame.body, frame.binaryRead, frame.writeArgs, { ...permission, channel: owner });
+            reply = await entry.execute(frame.body, frame.writeArgs, { ...permission, channel: owner });
           } catch (error) {
             reply = filesystemFailure(error);
           }
