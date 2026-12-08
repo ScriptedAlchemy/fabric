@@ -77,7 +77,7 @@ npx fabric run -- uname -a
 Node.js v26.12.1
 Fabric 0.0.0 from the checkout at /path/to/checkout
 wasm (emulated) ready. Kernel SHA-256 3ab309e0…6c324
-native-vm (native) ready via vz. Image SHA-256 7beee46f…91dbff
+native-vm (native) ready via vz. Image SHA-256 ca3a57ae…251270. Guest pages 4 KiB
 ```
 
 Without the image, the `native-vm` line names what is missing and the command that builds it, `scripts/build-native-vm-image.sh arm64`. That build uses Docker and takes a few minutes. Until then, `fabric run` says it fell back to Wasm.
@@ -355,6 +355,8 @@ On Apple Silicon, `npm run build` builds and signs the Virtualization.framework 
 ```sh
 scripts/build-native-vm-image.sh arm64
 ```
+
+On Linux ARM64 hosts with 64 KiB pages, Fabric selects `build/native-vm/arm64-64k` when it is available. Build it with `scripts/build-native-vm-image.sh arm64-64k`. Fabric uses the default image until then, and `FABRIC_NATIVE_IMAGE_DIR` overrides automatic selection. On one host, a 699-test suite took 1.32–1.35 times Docker's time with 4 KiB guest pages. Matching page sizes cut guest page faults about fourfold and brought that ratio to 1.005. Peak guest memory rose from 7.5 to 13.9 GiB in the suite. An idle 2 GiB VM used about 12 MiB more host memory after 10 seconds. [Suite measurements](demos/cluster/results/large-guest-cpu-gap-2026-12-08.json) and [boot and idle measurements](demos/cluster/results/native-image-64k-pages-2026-12-08.json).
 
 `runNativeJob()` boots a fresh VM for one command and returns its exit status, stdout and stderr as separate byte streams, and a receipt:
 

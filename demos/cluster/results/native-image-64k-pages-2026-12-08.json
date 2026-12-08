@@ -1,0 +1,811 @@
+{
+  "scope": "ARM64 KVM on one 64 KiB-page host, node-alpha. Boot latency for a fresh 1-vCPU 512 MiB or 20-vCPU 49152 MiB VM that runs BusyBox true, and QEMU VmRSS for a 1-vCPU 2048 MiB VM 10 seconds after its idle command starts.",
+  "method": [
+    "From the same worktree build scripts/build-native-vm-image.sh arm64 and scripts/build-native-vm-image.sh arm64-64k. The variant adds CONFIG_ARM64_64K_PAGES=y. Both builds use the same pinned inputs, package versions, shared sources, agent protocol and byte-identical initramfs. Kconfig selects the corresponding dependent ARM64 options.",
+    "For each boot group run runNativeJob(\"true\", [], { cpus, memoryMiB, imageDir }), default image then variant, for ten pairs. The timer starts at VM spawn and ends at receipt of the guest agent's hello. Invocation time also measures the preflight, command and teardown. Validate exit zero, empty output, the guest's CPU and plausible RAM observations, and the manifest digest.",
+    "For the idle group run runNativeJob(\"sh\", [\"-ec\", \"printf 'IDLE\\n'; sleep 12; printf 'DONE\\n'\"], { cpus: 1, memoryMiB: 2048, imageDir }), default image then variant, for five pairs. At 10 seconds after the agent reported command start, read VmRSS, RssAnon, RssFile and RssShmem from the matching QEMU child's /proc/<pid>/status. Verify both markers, exit zero, image digest and sample time. The sample precedes command exit and QEMU teardown.",
+    "Read host uptime, 1/5/15-minute load, available memory, boot ID, the top process names by lifetime CPU percentage, QEMU processes, and Docker container inventory before and after every run. Record Docker starts and exits in the timed interval. Owner containers (oq-* and ai-train*) are ambient. The run had no observed foreign QEMU or container changes. Leave caches warm after diagnostic runs.",
+    "Before timing, collect QEMU CPU ticks, faults and RSS at hello and read the guest dmesg and vmstat through the normal job channel. After timing, record application-side wall time to the console's kernel Run /init announcement and the agent hello in a separate pair of 48 GiB page-size probes. Diagnostics are excluded from scored medians."
+  ],
+  "estimator": {
+    "frozenAt": "2026-12-08T13:25:04.067Z",
+    "expectedClaim": "Measure whether boot time is observably different at 1 vCPU and at 20 vCPUs, and quantify idle QEMU RSS cost.",
+    "method": "For each size compare the ratio of side medians (64 KiB / 4 KiB), the difference of medians, and the full ranges. A median difference smaller than the spread is inconclusive for a timing effect. Report every A/B sample. Boot starts at VM spawn and ends at the agent hello; invocation starts before runNativeJob and ends on teardown."
+  },
+  "sourceCommit": "52fe4977d61d81227a70cd0d01132a83a7675a0a",
+  "kernels": [
+    {
+      "variant": "arm64",
+      "imageDir": "/home/operator/fabric-hw/pages64/build/native-vm/arm64",
+      "manifestSha256": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270",
+      "pageSize": 4096,
+      "kernelSha256": "9fba9c98099a2164325340a96c32793fc7bd3177e7ff1446a7a0db5489389184",
+      "initramfsSha256": "5270bac5ce4459ba70ddb6191a550a28d5aaea3bde99805ac446f45eb3ed3caa",
+      "finalConfigSha256": "7839f8b1b826c9b723996d5eab6c811b8ec7f606bd799389fc5ff55f19f339f0"
+    },
+    {
+      "variant": "arm64-64k",
+      "imageDir": "/home/operator/fabric-hw/pages64/build/native-vm/arm64-64k",
+      "manifestSha256": "85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b",
+      "pageSize": 65536,
+      "kernelSha256": "82f4c41db2eef253c44ec612a5e7d410e55fc2b0236c7b3de7f9161340d19f6a",
+      "initramfsSha256": "5270bac5ce4459ba70ddb6191a550a28d5aaea3bde99805ac446f45eb3ed3caa",
+      "finalConfigSha256": "6525d9189dc2a5cd1ba6727337d91ece003f3b0cade8399cf43d6b7d66c6e394"
+    }
+  ],
+  "commonInputs": {
+    "inputs": [
+      {
+        "kind": "container",
+        "name": "golang",
+        "reference": "docker.io/library/golang:1.26.4-alpine3.22@sha256:727cfc3c40be55cd1bc9a4a059406b28a059857e3be752aa9d09531e12c20c56"
+      },
+      {
+        "kind": "container",
+        "name": "debian",
+        "reference": "docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
+      },
+      {
+        "kind": "apt-index",
+        "name": "debian-snapshot",
+        "url": "http://snapshot.debian.org/archive/debian/20261201T000000Z/dists/trixie/InRelease",
+        "sha256": "bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870"
+      },
+      {
+        "kind": "source",
+        "name": "linux",
+        "version": "6.12.120",
+        "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.120.tar.xz",
+        "sha256": "00cef364529fbbb19aa0b69b28292af615d60d395caff411c76c753e3292ac24"
+      }
+    ],
+    "agentProtocol": 2,
+    "packages": {
+      "busybox-static": "1:1.37.0-6+b9",
+      "gcc": "4:14.2.0-1",
+      "binutils": "2.44-3"
+    },
+    "sources": {
+      "agent/main.go": "0425622e78cbb8231a6bfd130af0cdc23e9312e5054a553e832a5a1515dd417c",
+      "agent/go.mod": "ae20c7b193337722d0c4403db456c621872636a1a5656b67e2962da1aeb82e4b",
+      "archive.go": "900ebdeefc1aec775455c7818f78e0c26af33a3872176de8cf353f1a834c4168",
+      "kernel.config": "fa39e74340b710be3cb33dc96baca9523fdc1446325a2ad225ee0b6b829f25c0",
+      "kernel.arm64.config": "3f9a8c9196d7a86111b9ee8187d843c87d829014e94bb45c31569cf89513792e"
+    }
+  },
+  "environment": {
+    "host": "node-alpha",
+    "kernel": "7.0.0-1027-nvidia-64k",
+    "arch": "aarch64",
+    "pageSize": 65536,
+    "ticksPerSecond": 100,
+    "nproc": 20,
+    "memory": "129732992 kB",
+    "hostThp": "always madvise [never]",
+    "node": "v24.23.0",
+    "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)"
+  },
+  "verification": {
+    "command": "node --test --test-concurrency=4 test/native-job.test.mjs test/native-vm-image.test.mjs test/fleet-native.test.mjs test/native-root.test.mjs test/run-root.test.mjs",
+    "selectedManifestSha256": "85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b",
+    "tests": 43,
+    "passed": 43,
+    "failed": 0,
+    "skipped": 0,
+    "loadBefore": [
+      9.76,
+      8.03,
+      5.85
+    ],
+    "loadAfter": [
+      7.1,
+      7.59,
+      5.78
+    ]
+  },
+  "summary": [
+    {
+      "name": "boot-512",
+      "unit": "ms",
+      "arms": [
+        {
+          "variant": "arm64",
+          "median": 144.153,
+          "range": [
+            138.313,
+            164.187
+          ]
+        },
+        {
+          "variant": "arm64-64k",
+          "median": 146.226,
+          "range": [
+            118.084,
+            174.451
+          ]
+        }
+      ],
+      "ratioOfMedians": 1.0143805539947137,
+      "differenceOfMedians": 2.073,
+      "pairs": 10,
+      "verdict": "Inconclusive within run-to-run variation"
+    },
+    {
+      "name": "boot-49152",
+      "unit": "ms",
+      "arms": [
+        {
+          "variant": "arm64",
+          "median": 508.053,
+          "range": [
+            493.668,
+            525.275
+          ]
+        },
+        {
+          "variant": "arm64-64k",
+          "median": 277.264,
+          "range": [
+            269.903,
+            306.567
+          ]
+        }
+      ],
+      "ratioOfMedians": 0.5457383383229703,
+      "differenceOfMedians": -230.789,
+      "pairs": 10,
+      "verdict": "64 KiB image booted faster in every pair"
+    },
+    {
+      "name": "idle-2048",
+      "unit": "KiB",
+      "arms": [
+        {
+          "variant": "arm64",
+          "median": 156672,
+          "range": [
+            155968,
+            158016
+          ]
+        },
+        {
+          "variant": "arm64-64k",
+          "median": 168384,
+          "range": [
+            168192,
+            169216
+          ]
+        }
+      ],
+      "ratioOfMedians": 1.0747549019607843,
+      "differenceOfMedians": 11712,
+      "pairs": 5,
+      "verdict": "64 KiB image used more idle resident memory in every pair"
+    }
+  ],
+  "benchmarkChecklist": {
+    "limiter": "The 48 GiB difference accrued before Linux announced /init. In a separate console-timed pair, that marker arrived at 469.4 versus 288.9 ms from spawn, and the hello at 472.6 versus 293.9 ms. The primary diagnostic pair saw QEMU accumulate 1190 versus 870 ms of CPU across threads and 19799 versus 7872 host minor faults. The guest reported roughly 1.02 GiB versus 0.24 GiB reserved, excluding the separately reported CMA reservation. These counters point to lower early memory-initialization work with larger pages. They cannot resolve individual kernel functions. The 512 MiB effect was within the spread. The idle RSS delta was anonymous memory, with 22336 KiB file-backed RSS and zero shmem on every run.",
+    "tuning": "Both arms used production image builds, the normal QEMU/KVM launcher, the same arm64 host, userspace, resources and commands. Diagnostic runs warmed the host cache without changing either image. Host THP remained never.",
+    "limits": "The largest median boot-time saving was 230.789 ms within the 508.053 ms baseline boot to hello. BusyBox true did no sustained CPU, network or disk work. Minimum MemAvailable at the recorded run boundaries was 87440960 KiB. The 2 GiB guest limit is distinct from QEMU's measured VmRSS.",
+    "errors": "50 scored runs, zero failed commands, sample failures or excluded runs. All reported the expected manifest digest and completed their command. All four pre-run diagnostics and both page-size verification probes exited successfully.",
+    "repeatability": "Alternating 4 KiB and 64 KiB images yielded 10 pairs per boot size and 5 idle pairs. The large boot and idle RSS ranges did not overlap. The small boot ratio of 1.014 falls within the observed sample variation.",
+    "relevance": "These runs isolate startup and idle host RSS. The largest measured boot saving is about 0.12% of the prior 185-second suite run. The earlier large-guest-cpu-gap-2026-12-08.json record captures the 699-test application workload, about fourfold fewer guest faults and the increase in peak guest memory.",
+    "execution": "Real KVM guests reported the requested online CPU counts and observed memory. Agent hello, command-start and teardown events arrived, both idle markers surrounded the timed RSS sample, and the 20-vCPU verification probes independently read 4096 and 65536 from guest procfs."
+  },
+  "whatTheNumbersDoNotShow": [
+    "Costs on 4 KiB-page hosts, Apple Virtualization, x86-64, or other KVM host configurations.",
+    "Cold-cache behavior, steady-state throughput, packed guest density, or the peak resident memory of a loaded VM.",
+    "The relative contributions of the base granule, page-table geometry and other Kconfig changes implied by the 64 KiB choice.",
+    "The effect of isolating the host from owner container churn or varying guest concurrency."
+  ],
+  "phaseProfile": [
+    {
+      "pageSize": 4096,
+      "imageDigest": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270",
+      "loadBefore": [
+        1.66,
+        4.63,
+        4.98
+      ],
+      "loadAfter": [
+        1.66,
+        4.63,
+        4.98
+      ],
+      "initAnnouncedMs": 469.386,
+      "helloMs": 472.584
+    },
+    {
+      "pageSize": 65536,
+      "imageDigest": "85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b",
+      "loadBefore": [
+        1.66,
+        4.63,
+        4.98
+      ],
+      "loadAfter": [
+        1.66,
+        4.63,
+        4.98
+      ],
+      "initAnnouncedMs": 288.933,
+      "helloMs": 293.933
+    }
+  ],
+  "diagnostics": [
+    {
+      "name": "boot-512",
+      "pair": 0,
+      "variant": "arm64",
+      "startedAt": "2026-12-08T13:25:04.380Z",
+      "before": {
+        "uptime": "05:25:04 up 10:06,  7 users,  load average: 6.77, 7.51, 5.77",
+        "load": [
+          6.77,
+          7.51,
+          5.77
+        ],
+        "memAvailableKiB": 88865920,
+        "bootId": "140d971c-7613-40e3-82c5-76c7ff7128dd",
+        "containers": [
+          "oq-*",
+          "oq-*",
+          "oq-*",
+          "oq-*"
+        ],
+        "top": [
+          "136863 ray::Reader.sco 86.9",
+          "2063654 MainThread      50.0",
+          "125171 python           2.6",
+          "2551 dockerd          2.6",
+          "2538 containerd       2.4",
+          "758210 raylet           2.3"
+        ],
+        "qemu": []
+      },
+      "bootCounters": {
+        "minorFaults": 2573,
+        "majorFaults": 0,
+        "userTicks": 8,
+        "systemTicks": 4,
+        "VmRSS": 136896,
+        "RssAnon": 114560,
+        "RssFile": 22336,
+        "RssShmem": 0
+      },
+      "nodeCpuAtHelloUs": {
+        "user": 30876,
+        "system": 8692
+      },
+      "invocationMs": 224.054,
+      "bootMs": 146.742,
+      "runMs": 3.902,
+      "exitCode": 0,
+      "observed": {
+        "online": "0",
+        "onlineCpus": 1,
+        "linuxMemTotalMiB": 485,
+        "present": "0",
+        "presentCpus": 1,
+        "reservedCpus": 0
+      },
+      "imageDigest": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270",
+      "guestDiagnostic": [
+        "[    0.001851] smp: Brought up 1 node, 1 CPU",
+        "[    0.002925] Memory: 458028K/524288K available (10944K kernel code, 1212K rwdata, 3352K rodata, 1408K init, 631K bss, 31368K reserved, 32768K cma-reserved)",
+        "[    0.083038] Run /init as init process",
+        "pgfault 516",
+        "pgmajfault 0"
+      ],
+      "endedAt": "2026-12-08T13:25:04.605Z",
+      "after": {
+        "uptime": "05:25:04 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75",
+        "load": [
+          6.47,
+          7.44,
+          5.75
+        ],
+        "memAvailableKiB": 88857600,
+        "bootId": "140d971c-7613-40e3-82c5-76c7ff7128dd",
+        "containers": [
+          "oq-*",
+          "oq-*",
+          "oq-*",
+          "oq-*"
+        ],
+        "top": [
+          "136863 ray::Reader.sco 86.9",
+          "2063654 MainThread      31.8",
+          "125171 python           2.6",
+          "2551 dockerd          2.6",
+          "2538 containerd       2.4",
+          "758210 raylet           2.3"
+        ],
+        "qemu": []
+      },
+      "containerEvents": [],
+      "eligible": true
+    },
+    {
+      "name": "boot-512",
+      "pair": 0,
+      "variant": "arm64-64k",
+      "startedAt": "2026-12-08T13:25:04.873Z",
+      "before": {
+        "uptime": "05:25:04 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75",
+        "load": [
+          6.47,
+          7.44,
+          5.75
+        ],
+        "memAvailableKiB": 88822912,
+        "bootId": "140d971c-7613-40e3-82c5-76c7ff7128dd",
+        "containers": [
+          "oq-*",
+          "oq-*",
+          "oq-*",
+          "oq-*"
+        ],
+        "top": [
+          "136863 ray::Reader.sco 86.9",
+          "2063654 MainThread      27.7",
+          "125171 python           2.6",
+          "2551 dockerd          2.6",
+          "2538 containerd       2.4",
+          "758210 raylet           2.3"
+        ],
+        "qemu": []
+      },
+      "bootCounters": {
+        "minorFaults": 3033,
+        "majorFaults": 0,
+        "userTicks": 8,
+        "systemTicks": 3,
+        "VmRSS": 164800,
+        "RssAnon": 142464,
+        "RssFile": 22336,
+        "RssShmem": 0
+      },
+      "nodeCpuAtHelloUs": {
+        "user": 21817,
+        "system": 13273
+      },
+      "invocationMs": 189.756,
+      "bootMs": 128.151,
+      "runMs": 3.159,
+      "exitCode": 0,
+      "observed": {
+        "online": "0",
+        "onlineCpus": 1,
+        "linuxMemTotalMiB": 491,
+        "present": "0",
+        "presentCpus": 1,
+        "reservedCpus": 0
+      },
+      "imageDigest": "85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b",
+      "guestDiagnostic": [
+        "[    0.001657] smp: Brought up 1 node, 1 CPU",
+        "[    0.002567] Memory: 493056K/524288K available (10880K kernel code, 1378K rwdata, 3776K rodata, 1984K init, 1009K bss, 25280K reserved, 0K cma-reserved)",
+        "[    0.068435] Run /init as init process",
+        "pgfault 234",
+        "pgmajfault 0"
+      ],
+      "endedAt": "2026-12-08T13:25:05.062Z",
+      "after": {
+        "uptime": "05:25:05 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75",
+        "load": [
+          6.47,
+          7.44,
+          5.75
+        ],
+        "memAvailableKiB": 88907840,
+        "bootId": "140d971c-7613-40e3-82c5-76c7ff7128dd",
+        "containers": [
+          "oq-*",
+          "oq-*",
+          "oq-*",
+          "oq-*"
+        ],
+        "top": [
+          "136863 ray::Reader.sco 86.9",
+          "2063654 MainThread      23.8",
+          "125171 python           2.6",
+          "2551 dockerd          2.6",
+          "2538 containerd       2.4",
+          "758210 raylet           2.3"
+        ],
+        "qemu": []
+      },
+      "containerEvents": [],
+      "eligible": true
+    },
+    {
+      "name": "boot-49152",
+      "pair": 0,
+      "variant": "arm64",
+      "startedAt": "2026-12-08T13:25:05.315Z",
+      "before": {
+        "uptime": "05:25:05 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75",
+        "load": [
+          6.47,
+          7.44,
+          5.75
+        ],
+        "memAvailableKiB": 88895296,
+        "bootId": "140d971c-7613-40e3-82c5-76c7ff7128dd",
+        "containers": [
+          "oq-*",
+          "oq-*",
+          "oq-*",
+          "oq-*"
+        ],
+        "top": [
+          "136863 ray::Reader.sco 86.9",
+          "2063654 MainThread      21.2",
+          "125171 python           2.6",
+          "2551 dockerd          2.6",
+          "2538 containerd       2.4",
+          "758210 raylet           2.3"
+        ],
+        "qemu": []
+      },
+      "bootCounters": {
+        "minorFaults": 19799,
+        "majorFaults": 0,
+        "userTicks": 101,
+        "systemTicks": 18,
+        "VmRSS": 1222912,
+        "RssAnon": 1199360,
+        "RssFile": 23552,
+        "RssShmem": 0
+      },
+      "nodeCpuAtHelloUs": {
+        "user": 19185,
+        "system": 12025
+      },
+      "invocationMs": 617.573,
+      "bootMs": 523.689,
+      "runMs": 5.179,
+      "exitCode": 0,
+      "observed": {
+        "online": "0-19",
+        "onlineCpus": 20,
+        "linuxMemTotalMiB": 48107,
+        "present": "0-19",
+        "presentCpus": 20,
+        "reservedCpus": 0
+      },
+      "imageDigest": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270",
+      "guestDiagnostic": [
+        "[    0.014306] smp: Brought up 1 node, 20 CPUs",
+        "[    0.043977] Memory: 49210328K/50331648K available (10944K kernel code, 1212K rwdata, 3352K rodata, 1408K init, 631K bss, 1073120K reserved, 32768K cma-reserved)",
+        "[    0.166444] Run /init as init process",
+        "pgfault 394",
+        "pgmajfault 0"
+      ],
+      "endedAt": "2026-12-08T13:25:05.932Z",
+      "after": {
+        "uptime": "05:25:05 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75",
+        "load": [
+          6.47,
+          7.44,
+          5.75
+        ],
+        "memAvailableKiB": 88910208,
+        "bootId": "140d971c-7613-40e3-82c5-76c7ff7128dd",
+        "containers": [
+          "oq-*",
+          "oq-*",
+          "oq-*",
+          "oq-*"
+        ],
+        "top": [
+          "136863 ray::Reader.sco 86.9",
+          "2063654 MainThread      16.0",
+          "2064201 sh               6.2",
+          "125171 python           2.6",
+          "2551 dockerd          2.6",
+          "2538 containerd       2.4"
+        ],
+        "qemu": []
+      },
+      "containerEvents": [],
+      "eligible": true
+    },
+    {
+      "name": "boot-49152",
+      "pair": 0,
+      "variant": "arm64-64k",
+      "startedAt": "2026-12-08T13:25:06.201Z",
+      "before": {
+        "uptime": "05:25:06 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75",
+        "load": [
+          6.47,
+          7.44,
+          5.75
+        ],
+        "memAvailableKiB": 88913408,
+        "bootId": "140d971c-7613-40e3-82c5-76c7ff7128dd",
+        "containers": [
+          "oq-*",
+          "oq-*",
+          "oq-*",
+          "oq-*"
+        ],
+        "top": [
+          "136863 ray::Reader.sco 86.9",
+          "2063654 MainThread      14.8",
+          "125171 python           2.6",
+          "2551 dockerd          2.6",
+          "2538 containerd       2.4",
+          "758210 raylet           2.3"
+        ],
+        "qemu": []
+      },
+      "bootCounters": {
+        "minorFaults": 7872,
+        "majorFaults": 0,
+        "userTicks": 72,
+        "systemTicks": 15,
+        "VmRSS": 458432,
+        "RssAnon": 434880,
+        "RssFile": 23552,
+        "RssShmem": 0
+      },
+      "nodeCpuAtHelloUs": {
+        "user": 35262,
+        "system": 12157
+      },
+      "invocationMs": 363.115,
+      "bootMs": 280.862,
+      "runMs": 4.74,
+      "exitCode": 0,
+      "observed": {
+        "online": "0-19",
+        "onlineCpus": 20,
+        "linuxMemTotalMiB": 48915,
+        "present": "0-19",
+        "presentCpus": 20,
+        "reservedCpus": 0
+      },
+      "imageDigest": "85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b",
+      "guestDiagnostic": [
+        "[    0.016730] smp: Brought up 1 node, 20 CPUs",
+        "[    0.037493] Memory: 49538368K/50331648K available (10880K kernel code, 1378K rwdata, 3776K rodata, 1984K init, 1009K bss, 246848K reserved, 524288K cma-reserved)",
+        "[    0.153946] Run /init as init process",
+        "pgfault 241",
+        "pgmajfault 0"
+      ],
+      "endedAt": "2026-12-08T13:25:06.564Z",
+      "after": {
+        "uptime": "05:25:06 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75",
+        "load": [
+          6.47,
+          7.44,
+          5.75
+        ],
+        "memAvailableKiB": 89117184,
+        "bootId": "140d971c-7613-40e3-82c5-76c7ff7128dd",
+        "containers": [
+          "oq-*",
+          "oq-*",
+          "oq-*",
+          "oq-*"
+        ],
+        "top": [
+          "136863 ray::Reader.sco 86.9",
+          "2063654 MainThread      14.3",
+          "125171 python           2.6",
+          "2551 dockerd          2.6",
+          "2538 containerd       2.4",
+          "758210 raylet           2.3"
+        ],
+        "qemu": []
+      },
+      "containerEvents": [],
+      "eligible": true
+    }
+  ],
+  "runs": [
+    { "name":"boot-512","pair":1,"variant":"arm64","startedAt":"2026-12-08T13:25:06.802Z","invocationMs":208.486,"bootMs":144.544,"runMs":2.245,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:07.010Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":485,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:06 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75","load":[6.47,7.44,5.75],"memAvailableKiB":89103552,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2064577 sh              25.0","2063654 MainThread      13.7","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]},
+      "after": {"uptime":"05:25:07 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75","load":[6.47,7.44,5.75],"memAvailableKiB":88982208,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2064763 ps               100","136863 ray::Reader.sco 86.9","2063654 MainThread      14.1","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"boot-512","pair":1,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:07.266Z","invocationMs":198.397,"bootMs":133.512,"runMs":1.808,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:07.465Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":491,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:07 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75","load":[6.47,7.44,5.75],"memAvailableKiB":88982208,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      13.6","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:07 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75","load":[6.47,7.44,5.75],"memAvailableKiB":88871872,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      14.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-512","pair":2,"variant":"arm64","startedAt":"2026-12-08T13:25:07.733Z","invocationMs":200.471,"bootMs":140.294,"runMs":1.989,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:07.933Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":485,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:07 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75","load":[6.47,7.44,5.75],"memAvailableKiB":88862976,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2064840 ps               200","136863 ray::Reader.sco 86.9","2063654 MainThread      13.8","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]},
+      "after": {"uptime":"05:25:07 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75","load":[6.47,7.44,5.75],"memAvailableKiB":88821888,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2065042 ps               100","136863 ray::Reader.sco 86.9","2063654 MainThread      13.9","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"boot-512","pair":2,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:08.192Z","invocationMs":208.559,"bootMs":152.47,"runMs":2.283,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:08.401Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":491,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:08 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75","load":[6.47,7.44,5.75],"memAvailableKiB":88824512,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      13.7","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:08 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75","load":[6.47,7.44,5.75],"memAvailableKiB":88784768,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      13.8","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-512","pair":3,"variant":"arm64","startedAt":"2026-12-08T13:25:08.656Z","invocationMs":211.618,"bootMs":145.476,"runMs":1.804,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:08.868Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":485,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:08 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75","load":[6.47,7.44,5.75],"memAvailableKiB":88796224,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2065121 ps               200","136863 ray::Reader.sco 86.9","2063654 MainThread      13.8","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]},
+      "after": {"uptime":"05:25:08 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75","load":[6.47,7.44,5.75],"memAvailableKiB":88777920,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2065312 ps               200","136863 ray::Reader.sco 86.9","2063654 MainThread      14.1","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"boot-512","pair":3,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:09.124Z","invocationMs":173.185,"bootMs":118.084,"runMs":1.795,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:09.298Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":491,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:09 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75","load":[6.47,7.44,5.75],"memAvailableKiB":88770432,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2065356 ps               100","136863 ray::Reader.sco 86.9","2063654 MainThread      13.9","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]},
+      "after": {"uptime":"05:25:09 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75","load":[6.47,7.44,5.75],"memAvailableKiB":88701952,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      13.9","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-512","pair":4,"variant":"arm64","startedAt":"2026-12-08T13:25:09.536Z","invocationMs":217.06,"bootMs":163.469,"runMs":2.542,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:09.753Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":485,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:09 up 10:06,  7 users,  load average: 6.47, 7.44, 5.75","load":[6.47,7.44,5.75],"memAvailableKiB":88708992,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      13.6","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:09 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88643456,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      13.5","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-512","pair":4,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:09.988Z","invocationMs":204.41,"bootMs":141.557,"runMs":2.143,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:10.193Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":491,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:09 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88660992,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2065642 ps               100","136863 ray::Reader.sco 86.9","2063654 MainThread      13.2","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]},
+      "after": {"uptime":"05:25:10 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88598336,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      13.2","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-512","pair":5,"variant":"arm64","startedAt":"2026-12-08T13:25:10.454Z","invocationMs":190.837,"bootMs":143.762,"runMs":1.958,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:10.645Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":485,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:10 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88595520,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      12.9","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:10 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88532160,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2065765 ps               100","136863 ray::Reader.sco 86.9","2063654 MainThread      12.9","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"boot-512","pair":5,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:10.905Z","invocationMs":236.307,"bootMs":174.451,"runMs":1.953,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:11.141Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":491,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:10 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88518656,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2065952 ps               200","136863 ray::Reader.sco 86.9","2063654 MainThread      12.6","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]},
+      "after": {"uptime":"05:25:11 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88517952,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2066205 mlnx_qos        33.3","2063654 MainThread      12.5","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"boot-512","pair":6,"variant":"arm64","startedAt":"2026-12-08T13:25:11.393Z","invocationMs":207.426,"bootMs":143.623,"runMs":2.288,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:11.601Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":485,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:11 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88499328,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2066249 mlnx_qos         100","136863 ray::Reader.sco 86.9","2063654 MainThread      12.5","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]},
+      "after": {"uptime":"05:25:11 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88452544,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      12.3","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-512","pair":6,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:11.860Z","invocationMs":177.844,"bootMs":120.799,"runMs":2.671,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:12.038Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":491,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:11 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88438080,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      12.2","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:12 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88401920,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      12.3","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-512","pair":7,"variant":"arm64","startedAt":"2026-12-08T13:25:12.281Z","invocationMs":219.419,"bootMs":164.187,"runMs":2.209,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:12.501Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":485,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:12 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88393664,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      12.1","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:12 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88347008,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      12.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-512","pair":7,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:12.764Z","invocationMs":184.341,"bootMs":120.759,"runMs":1.793,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:12.948Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":491,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:12 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88337600,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2066587 ps               200","136863 ray::Reader.sco 86.9","2063654 MainThread      11.9","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]},
+      "after": {"uptime":"05:25:12 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88321152,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      12.1","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-512","pair":8,"variant":"arm64","startedAt":"2026-12-08T13:25:13.201Z","invocationMs":202.131,"bootMs":139.959,"runMs":2.117,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:13.403Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":485,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:13 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88317504,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2066814 ps               100","136863 ray::Reader.sco 86.9","2063654 MainThread      12.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]},
+      "after": {"uptime":"05:25:13 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88252992,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      11.9","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-512","pair":8,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:13.653Z","invocationMs":225.774,"bootMs":153.212,"runMs":1.8,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:13.879Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":491,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:13 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88248384,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      11.8","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:13 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88223360,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      11.8","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-512","pair":9,"variant":"arm64","startedAt":"2026-12-08T13:25:14.136Z","invocationMs":195.67,"bootMs":138.313,"runMs":1.908,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:14.332Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":485,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:14 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88225664,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      11.6","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:14 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88229952,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader     86.9","2063654 MainThread      11.6","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-512","pair":9,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:14.556Z","invocationMs":219.52,"bootMs":151.494,"runMs":3.034,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:14.775Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":491,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:14 up 10:06,  7 users,  load average: 6.35, 7.40, 5.75","load":[6.35,7.4,5.75],"memAvailableKiB":88231872,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      11.7","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:14 up 10:06,  7 users,  load average: 6.32, 7.37, 5.75","load":[6.32,7.37,5.75],"memAvailableKiB":88311616,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      11.8","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-512","pair":10,"variant":"arm64","startedAt":"2026-12-08T13:25:15.004Z","invocationMs":219.47,"bootMs":160.897,"runMs":2.08,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:15.224Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":485,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:14 up 10:06,  7 users,  load average: 6.32, 7.37, 5.75","load":[6.32,7.37,5.75],"memAvailableKiB":88325312,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      11.7","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:15 up 10:06,  7 users,  load average: 6.32, 7.37, 5.75","load":[6.32,7.37,5.75],"memAvailableKiB":88266752,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      11.6","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-512","pair":10,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:15.461Z","invocationMs":220.735,"bootMs":150.895,"runMs":2.064,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:15.681Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":491,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:15 up 10:06,  7 users,  load average: 6.32, 7.37, 5.75","load":[6.32,7.37,5.75],"memAvailableKiB":88260288,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      11.6","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:15 up 10:06,  7 users,  load average: 6.32, 7.37, 5.75","load":[6.32,7.37,5.75],"memAvailableKiB":88305728,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2067573 ps               100","136863 ray::Reader.sco 86.9","2063654 MainThread      11.5","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"boot-49152","pair":1,"variant":"arm64","startedAt":"2026-12-08T13:25:15.930Z","invocationMs":565.988,"bootMs":493.668,"runMs":2.361,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:16.496Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48107,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:15 up 10:06,  7 users,  load average: 6.32, 7.37, 5.75","load":[6.32,7.37,5.75],"memAvailableKiB":88298240,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      11.5","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:16 up 10:06,  7 users,  load average: 6.32, 7.37, 5.75","load":[6.32,7.37,5.75],"memAvailableKiB":88360768,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      11.1","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-49152","pair":1,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:16.765Z","invocationMs":341.568,"bootMs":273.682,"runMs":2.05,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:17.106Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48915,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:16 up 10:06,  7 users,  load average: 6.32, 7.37, 5.75","load":[6.32,7.37,5.75],"memAvailableKiB":88363904,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      11.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:17 up 10:06,  7 users,  load average: 6.32, 7.37, 5.75","load":[6.32,7.37,5.75],"memAvailableKiB":88603008,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2068201 ps               200","136863 ray::Reader.sco 86.9","2063654 MainThread      11.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"boot-49152","pair":2,"variant":"arm64","startedAt":"2026-12-08T13:25:17.366Z","invocationMs":576.398,"bootMs":494.725,"runMs":2.86,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:17.942Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48107,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:17 up 10:06,  7 users,  load average: 6.32, 7.37, 5.75","load":[6.32,7.37,5.75],"memAvailableKiB":88597568,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      11.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:17 up 10:06,  7 users,  load average: 6.32, 7.37, 5.75","load":[6.32,7.37,5.75],"memAvailableKiB":88648512,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2068451 ps               200","136863 ray::Reader.sco 86.9","2063654 MainThread      10.6","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"boot-49152","pair":2,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:18.189Z","invocationMs":381.32,"bootMs":293.978,"runMs":2.464,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:18.571Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48915,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:18 up 10:06,  7 users,  load average: 6.32, 7.37, 5.75","load":[6.32,7.37,5.75],"memAvailableKiB":88631872,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2068478 ps               100","136863 ray::Reader.sco 86.9","2063654 MainThread      10.6","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]},
+      "after": {"uptime":"05:25:18 up 10:06,  7 users,  load average: 6.32, 7.37, 5.75","load":[6.32,7.37,5.75],"memAvailableKiB":88568384,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2068520 ps               100","136863 ray::Reader.sco 86.9","2063654 MainThread      10.4","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"boot-49152","pair":3,"variant":"arm64","startedAt":"2026-12-08T13:25:18.825Z","invocationMs":592.982,"bootMs":525.275,"runMs":1.687,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:19.418Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48107,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:18 up 10:06,  7 users,  load average: 6.32, 7.37, 5.75","load":[6.32,7.37,5.75],"memAvailableKiB":88559488,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2068670 ps               100","136863 ray::Reader.sco 86.9","2068572 sh              16.6","2063654 MainThread      10.4","125171 python           2.6","2551 dockerd          2.6"],"qemu":[]},
+      "after": {"uptime":"05:25:19 up 10:06,  7 users,  load average: 6.32, 7.37, 5.75","load":[6.32,7.37,5.75],"memAvailableKiB":87903424,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      10.1","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-49152","pair":3,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:19.697Z","invocationMs":343.937,"bootMs":269.903,"runMs":2.626,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:20.041Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48915,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:19 up 10:06,  7 users,  load average: 6.06, 7.30, 5.73","load":[6.06,7.3,5.73],"memAvailableKiB":87899072,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      10.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:20 up 10:06,  7 users,  load average: 6.06, 7.30, 5.73","load":[6.06,7.3,5.73],"memAvailableKiB":87589504,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      10.2","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-49152","pair":4,"variant":"arm64","startedAt":"2026-12-08T13:25:20.285Z","invocationMs":594.251,"bootMs":514.345,"runMs":2.494,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:20.880Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48107,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:20 up 10:06,  7 users,  load average: 6.06, 7.30, 5.73","load":[6.06,7.3,5.73],"memAvailableKiB":87571904,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread      10.1","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:20 up 10:06,  7 users,  load average: 6.06, 7.30, 5.73","load":[6.06,7.3,5.73],"memAvailableKiB":87498368,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread       9.9","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-49152","pair":4,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:21.109Z","invocationMs":364.292,"bootMs":284.693,"runMs":2.32,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:21.474Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48915,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:21 up 10:06,  7 users,  load average: 6.06, 7.30, 5.73","load":[6.06,7.3,5.73],"memAvailableKiB":87494848,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2069557 ps               100","136863 ray::Reader.sco 86.9","2063654 MainThread       9.9","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]},
+      "after": {"uptime":"05:25:21 up 10:06,  7 users,  load average: 6.06, 7.30, 5.73","load":[6.06,7.3,5.73],"memAvailableKiB":87443712,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread       9.8","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-49152","pair":5,"variant":"arm64","startedAt":"2026-12-08T13:25:21.716Z","invocationMs":578.076,"bootMs":500.277,"runMs":2.274,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:22.294Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48107,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:21 up 10:06,  7 users,  load average: 6.06, 7.30, 5.73","load":[6.06,7.3,5.73],"memAvailableKiB":87440960,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread       9.8","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:22 up 10:06,  7 users,  load average: 6.06, 7.30, 5.73","load":[6.06,7.3,5.73],"memAvailableKiB":87515584,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread       9.6","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-49152","pair":5,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:22.550Z","invocationMs":364.181,"bootMs":291.082,"runMs":2.595,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:22.914Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48915,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:22 up 10:06,  7 users,  load average: 6.06, 7.30, 5.73","load":[6.06,7.3,5.73],"memAvailableKiB":87504128,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread       9.6","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:22 up 10:06,  7 users,  load average: 6.06, 7.30, 5.73","load":[6.06,7.3,5.73],"memAvailableKiB":87525120,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2070086 ps               100","136863 ray::Reader.sco 86.9","2063654 MainThread       9.5","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"boot-49152","pair":6,"variant":"arm64","startedAt":"2026-12-08T13:25:23.157Z","invocationMs":605.968,"bootMs":522.982,"runMs":2.603,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:23.763Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48107,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:23 up 10:06,  7 users,  load average: 6.06, 7.30, 5.73","load":[6.06,7.3,5.73],"memAvailableKiB":87534912,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread       9.5","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:23 up 10:06,  7 users,  load average: 6.06, 7.30, 5.73","load":[6.06,7.3,5.73],"memAvailableKiB":87823232,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2070328 ps               100","136863 ray::Reader.sco 86.9","2063654 MainThread       9.3","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"boot-49152","pair":6,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:24.006Z","invocationMs":353.199,"bootMs":277.357,"runMs":2.198,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:24.359Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48915,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:23 up 10:06,  7 users,  load average: 6.06, 7.30, 5.73","load":[6.06,7.3,5.73],"memAvailableKiB":87835264,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread       9.3","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:24 up 10:06,  7 users,  load average: 6.06, 7.30, 5.73","load":[6.06,7.3,5.73],"memAvailableKiB":87819904,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2070418 ps               100","136863 ray::Reader.sco 86.9","2063654 MainThread       9.2","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"boot-49152","pair":7,"variant":"arm64","startedAt":"2026-12-08T13:25:24.619Z","invocationMs":586.473,"bootMs":503.747,"runMs":2.456,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:25.205Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48107,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:24 up 10:06,  7 users,  load average: 6.06, 7.30, 5.73","load":[6.06,7.3,5.73],"memAvailableKiB":87808128,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2070471 ps               200","136863 ray::Reader.sco 86.9","2063654 MainThread       9.2","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]},
+      "after": {"uptime":"05:25:25 up 10:06,  7 users,  load average: 5.81, 7.23, 5.72","load":[5.81,7.23,5.72],"memAvailableKiB":87868672,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2070712 ps               200","136863 ray::Reader.sco 87.0","2063654 MainThread       9.1","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"boot-49152","pair":7,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:25.461Z","invocationMs":387.639,"bootMs":306.567,"runMs":2.569,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:25.848Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48915,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:25 up 10:06,  7 users,  load average: 5.81, 7.23, 5.72","load":[5.81,7.23,5.72],"memAvailableKiB":87864128,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2063654 MainThread       9.1","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:25 up 10:06,  7 users,  load average: 5.81, 7.23, 5.72","load":[5.81,7.23,5.72],"memAvailableKiB":87881024,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader     87.0","2063654 MainThread       9.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-49152","pair":8,"variant":"arm64","startedAt":"2026-12-08T13:25:26.042Z","invocationMs":574.624,"bootMs":510.565,"runMs":2.822,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:26.617Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48107,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:25 up 10:06,  7 users,  load average: 5.81, 7.23, 5.72","load":[5.81,7.23,5.72],"memAvailableKiB":87864640,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader     86.9","2063654 MainThread       9.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:26 up 10:06,  7 users,  load average: 5.81, 7.23, 5.72","load":[5.81,7.23,5.72],"memAvailableKiB":88614272,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 86.9","2063654 MainThread       8.9","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-49152","pair":8,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:26.861Z","invocationMs":354.452,"bootMs":276.74,"runMs":2.296,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:27.216Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48915,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:26 up 10:06,  7 users,  load average: 5.81, 7.23, 5.72","load":[5.81,7.23,5.72],"memAvailableKiB":88598336,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2071431 ps               100","136863 ray::Reader.sco 86.9","2063654 MainThread       8.8","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]},
+      "after": {"uptime":"05:25:27 up 10:06,  7 users,  load average: 5.81, 7.23, 5.72","load":[5.81,7.23,5.72],"memAvailableKiB":88644992,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2063654 MainThread       8.8","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-49152","pair":9,"variant":"arm64","startedAt":"2026-12-08T13:25:27.472Z","invocationMs":583.093,"bootMs":505.541,"runMs":2.852,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:28.055Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48107,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:27 up 10:06,  7 users,  load average: 5.81, 7.23, 5.72","load":[5.81,7.23,5.72],"memAvailableKiB":88626048,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2063654 MainThread       8.8","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:28 up 10:06,  7 users,  load average: 5.81, 7.23, 5.72","load":[5.81,7.23,5.72],"memAvailableKiB":87935168,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2063654 MainThread       8.7","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-49152","pair":9,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:28.289Z","invocationMs":353.329,"bootMs":274.796,"runMs":2.527,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:28.643Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48915,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:28 up 10:06,  7 users,  load average: 5.81, 7.23, 5.72","load":[5.81,7.23,5.72],"memAvailableKiB":87935040,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2063654 MainThread       8.7","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:28 up 10:06,  7 users,  load average: 5.81, 7.23, 5.72","load":[5.81,7.23,5.72],"memAvailableKiB":87803072,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2071851 ps               100","136863 ray::Reader.sco 87.0","2063654 MainThread       8.8","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"boot-49152","pair":10,"variant":"arm64","startedAt":"2026-12-08T13:25:28.909Z","invocationMs":588.425,"bootMs":510.661,"runMs":2.695,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","endedAt":"2026-12-08T13:25:29.497Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48107,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:28 up 10:06,  7 users,  load average: 5.81, 7.23, 5.72","load":[5.81,7.23,5.72],"memAvailableKiB":87783360,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2063654 MainThread       8.8","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:29 up 10:06,  7 users,  load average: 5.81, 7.23, 5.72","load":[5.81,7.23,5.72],"memAvailableKiB":88061056,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2063654 MainThread       8.7","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"boot-49152","pair":10,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:29.741Z","invocationMs":365.524,"bootMs":277.171,"runMs":2.377,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","endedAt":"2026-12-08T13:25:30.107Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0-19","onlineCpus":20,"linuxMemTotalMiB":48915,"present":"0-19","presentCpus":20,"reservedCpus":0},
+      "before": {"uptime":"05:25:29 up 10:06,  7 users,  load average: 5.59, 7.16, 5.70","load":[5.59,7.16,5.7],"memAvailableKiB":88071552,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2063654 MainThread       8.6","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:25:30 up 10:06,  7 users,  load average: 5.59, 7.16, 5.70","load":[5.59,7.16,5.7],"memAvailableKiB":88084224,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2072348 ps               100","136863 ray::Reader.sco 87.0","2063654 MainThread       8.6","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"idle-2048","pair":1,"variant":"arm64","startedAt":"2026-12-08T13:25:30.364Z","invocationMs":12182.998,"bootMs":125.034,"runMs":12003.907,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","idle":{"delayMs":10011.037,"VmRSS":156672,"RssAnon":134336,"RssFile":22336,"RssShmem":0},"endedAt":"2026-12-08T13:25:42.548Z","containerEvents":[["start","oq-*"]],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":1990,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:30 up 10:06,  7 users,  load average: 5.59, 7.16, 5.70","load":[5.59,7.16,5.7],"memAvailableKiB":88078848,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2072373 ps               100","136863 ray::Reader.sco 87.0","2063654 MainThread       8.6","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]},
+      "after": {"uptime":"05:25:42 up 10:07,  8 users,  load average: 5.27, 7.04, 5.68","load":[5.27,7.04,5.68],"memAvailableKiB":88135296,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2076465 docker-compose   8.1","2063654 MainThread       5.9","2076574 docker-init      3.4","2076773 nvidia_entrypoi  2.7","125171 python           2.6"],"qemu":[]} },
+    { "name":"idle-2048","pair":1,"variant":"arm64-64k","startedAt":"2026-12-08T13:25:42.837Z","invocationMs":12211.955,"bootMs":148.57,"runMs":12004.314,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","idle":{"delayMs":10005.144,"VmRSS":168192,"RssAnon":145856,"RssFile":22336,"RssShmem":0},"endedAt":"2026-12-08T13:25:55.049Z","containerEvents":[["die","oq-*"]],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":2022,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:42 up 10:07,  8 users,  load average: 5.27, 7.04, 5.68","load":[5.27,7.04,5.68],"memAvailableKiB":88079680,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*","oq-*"],"top":["2077119 ps               200","2076773 python          88.5","136863 ray::Reader.sco 87.0","2076465 docker-compose   7.2","2063654 MainThread       5.9","2076574 docker-init      2.9"],"qemu":[]},
+      "after": {"uptime":"05:25:55 up 10:07,  7 users,  load average: 4.68, 6.82, 5.63","load":[4.68,6.82,5.63],"memAvailableKiB":88810624,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2063654 MainThread       4.5","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"idle-2048","pair":2,"variant":"arm64","startedAt":"2026-12-08T13:25:55.303Z","invocationMs":12205.664,"bootMs":146.241,"runMs":12002.817,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","idle":{"delayMs":10005.674,"VmRSS":156800,"RssAnon":134464,"RssFile":22336,"RssShmem":0},"endedAt":"2026-12-08T13:26:07.509Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":1990,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:25:55 up 10:07,  7 users,  load average: 4.68, 6.82, 5.63","load":[4.68,6.82,5.63],"memAvailableKiB":88820480,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2063654 MainThread       4.6","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:26:07 up 10:07,  7 users,  load average: 4.35, 6.68, 5.60","load":[4.35,6.68,5.6],"memAvailableKiB":89073664,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2083197 ps               100","136863 ray::Reader.sco 87.0","2063654 MainThread       3.7","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4"],"qemu":[]} },
+    { "name":"idle-2048","pair":2,"variant":"arm64-64k","startedAt":"2026-12-08T13:26:07.737Z","invocationMs":12195.635,"bootMs":134.557,"runMs":12003.793,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","idle":{"delayMs":10005.412,"VmRSS":168384,"RssAnon":146048,"RssFile":22336,"RssShmem":0},"endedAt":"2026-12-08T13:26:19.933Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":2022,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:26:07 up 10:07,  7 users,  load average: 4.35, 6.68, 5.60","load":[4.35,6.68,5.6],"memAvailableKiB":89072320,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2063654 MainThread       3.7","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:26:19 up 10:07,  7 users,  load average: 3.83, 6.45, 5.54","load":[3.83,6.45,5.54],"memAvailableKiB":89216384,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2063654 MainThread       3.1","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"idle-2048","pair":3,"variant":"arm64","startedAt":"2026-12-08T13:26:20.168Z","invocationMs":12193.628,"bootMs":130.851,"runMs":12003.752,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","idle":{"delayMs":10005.704,"VmRSS":155968,"RssAnon":133632,"RssFile":22336,"RssShmem":0},"endedAt":"2026-12-08T13:26:32.362Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":1990,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:26:20 up 10:07,  7 users,  load average: 3.83, 6.45, 5.54","load":[3.83,6.45,5.54],"memAvailableKiB":89230784,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2063654 MainThread       3.1","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:26:32 up 10:08,  7 users,  load average: 3.55, 6.30, 5.50","load":[3.55,6.3,5.5],"memAvailableKiB":89283968,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2063654 MainThread       2.7","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"idle-2048","pair":3,"variant":"arm64-64k","startedAt":"2026-12-08T13:26:32.609Z","invocationMs":12195.183,"bootMs":139.564,"runMs":12004.563,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","idle":{"delayMs":10005.076,"VmRSS":169024,"RssAnon":146688,"RssFile":22336,"RssShmem":0},"endedAt":"2026-12-08T13:26:44.804Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":2022,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:26:32 up 10:08,  7 users,  load average: 3.55, 6.30, 5.50","load":[3.55,6.3,5.5],"memAvailableKiB":89266240,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","2063654 MainThread       2.7","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:26:44 up 10:08,  8 users,  load average: 3.21, 6.09, 5.44","load":[3.21,6.09,5.44],"memAvailableKiB":89297408,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","125171 python           2.6","2551 dockerd          2.6","2063654 MainThread       2.4","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"idle-2048","pair":4,"variant":"arm64","startedAt":"2026-12-08T13:26:45.031Z","invocationMs":12199.333,"bootMs":133.413,"runMs":12004.009,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","idle":{"delayMs":10004.197,"VmRSS":156672,"RssAnon":134336,"RssFile":22336,"RssShmem":0},"endedAt":"2026-12-08T13:26:57.230Z","containerEvents":[["start","oq-*"],["die","oq-*"]],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":1990,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:26:44 up 10:08,  8 users,  load average: 3.21, 6.09, 5.44","load":[3.21,6.09,5.44],"memAvailableKiB":89302592,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","125171 python           2.6","2551 dockerd          2.6","2063654 MainThread       2.4","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]},
+      "after": {"uptime":"05:26:57 up 10:08,  7 users,  load average: 3.02, 5.96, 5.41","load":[3.02,5.96,5.41],"memAvailableKiB":89136192,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2097017 ps               100","136863 ray::Reader.sco 87.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"idle-2048","pair":4,"variant":"arm64-64k","startedAt":"2026-12-08T13:26:57.478Z","invocationMs":12201.427,"bootMs":137.117,"runMs":12005.236,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","idle":{"delayMs":10005.148,"VmRSS":168256,"RssAnon":145920,"RssFile":22336,"RssShmem":0},"endedAt":"2026-12-08T13:27:09.680Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":2022,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:26:57 up 10:08,  7 users,  load average: 3.02, 5.96, 5.41","load":[3.02,5.96,5.41],"memAvailableKiB":89129920,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3","2063654 MainThread       2.2"],"qemu":[]},
+      "after": {"uptime":"05:27:09 up 10:08,  7 users,  load average: 2.86, 5.78, 5.36","load":[2.86,5.78,5.36],"memAvailableKiB":89312896,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["2099808 ps               200","136863 ray::Reader.sco 87.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3"],"qemu":[]} },
+    { "name":"idle-2048","pair":5,"variant":"arm64","startedAt":"2026-12-08T13:27:09.927Z","invocationMs":12194.044,"bootMs":137.629,"runMs":12002.998,"exitCode":0,"imageDigest":"ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270","idle":{"delayMs":10005.488,"VmRSS":158016,"RssAnon":135680,"RssFile":22336,"RssShmem":0},"endedAt":"2026-12-08T13:27:22.121Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":1990,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:27:09 up 10:08,  7 users,  load average: 2.86, 5.78, 5.36","load":[2.86,5.78,5.36],"memAvailableKiB":89293888,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3","2063654 MainThread       2.0"],"qemu":[]},
+      "after": {"uptime":"05:27:22 up 10:08,  7 users,  load average: 2.81, 5.67, 5.33","load":[2.81,5.67,5.33],"memAvailableKiB":89334464,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3","2063654 MainThread       1.9"],"qemu":[]} },
+    { "name":"idle-2048","pair":5,"variant":"arm64-64k","startedAt":"2026-12-08T13:27:22.369Z","invocationMs":12211.932,"bootMs":151.01,"runMs":12004.475,"exitCode":0,"imageDigest":"85c400679c4c5232b0f61a0c3c293416a06931c69978b5e7a7bae7adb8fb6f7b","idle":{"delayMs":10005.275,"VmRSS":169216,"RssAnon":146880,"RssFile":22336,"RssShmem":0},"endedAt":"2026-12-08T13:27:34.581Z","containerEvents":[],"eligible":true,
+      "observed": {"online":"0","onlineCpus":1,"linuxMemTotalMiB":2022,"present":"0","presentCpus":1,"reservedCpus":0},
+      "before": {"uptime":"05:27:22 up 10:08,  7 users,  load average: 2.81, 5.67, 5.33","load":[2.81,5.67,5.33],"memAvailableKiB":89337408,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3","2063654 MainThread       1.9"],"qemu":[]},
+      "after": {"uptime":"05:27:34 up 10:09,  7 users,  load average: 2.40, 5.44, 5.25","load":[2.4,5.44,5.25],"memAvailableKiB":89361024,"bootId":"140d971c-7613-40e3-82c5-76c7ff7128dd","containers":["oq-*","oq-*","oq-*","oq-*"],"top":["136863 ray::Reader.sco 87.0","125171 python           2.6","2551 dockerd          2.6","2538 containerd       2.4","758210 raylet           2.3","2063654 MainThread       1.7"],"qemu":[]} }
+  ]
+}
