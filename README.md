@@ -394,7 +394,14 @@ The Node remote selects the memory64 kernel above 4 GiB and banked Wasm memory a
 ### Files, shared memory and other exposes
 
 - `node scripts/filesystem-smoke.mjs` serves a temporary directory over HTTP, mounts it in Node and Chromium guests through the `./filesystem` expose, and checks the writes from a native shell on one machine. [Filesystem provider setup](demos/fabric/workspace-shell.md#share-files-with-browser-and-node-guests)
-- `npm run demo:shared-memory` shares a named buffer between Python and Node on one host through `./sharedMemory`. [Example](demos/shared-memory/python_owner.py)
+- `npm run demo:shared-memory` maps the same POSIX shared-memory object into host Python and Node processes. It requires Python 3 and a Node build with `--experimental-ffi` (tested with Node 26). [Host example](demos/shared-memory/python_owner.py)
+- To try sharing a page between **two Linux guests**, run the following from an installed checkout with Docker. The example first verifies that a private page stays isolated, then checks that both guests see the same writes through the shared page. [Guest example](demos/shared-memory/separate-guests.mjs)
+
+  ```sh
+  docker run --rm --platform linux/arm64 -v "$PWD:/work:ro" -w /work node:26.13.1-bookworm \
+    node --experimental-wasm-memory-control demos/shared-memory/separate-guests.mjs
+  ```
+
 - Publishers can add a startup module or snapshot as separate exposes. [Python and Node services](demos/services/README.md) · [Omarchy guest](demos/omarchy/README.md)
 
 ## Packages and build
