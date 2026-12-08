@@ -3,7 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
-import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -372,6 +372,51 @@ vm("native VM shares a host directory in both directions with calling-user owner
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("a running native guest sees host mount edits within 1.5 seconds", {
+  skip: !probe.available && "needs KVM",
+  timeout: 70_000,
+}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-mount-live-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, "existing"), "old");
+  await writeFile(join(directory, "staging"), "new");
+  const ready = Promise.withResolvers();
+  let output = "", observed;
+  const guest = runNativeJob("sh", ["-ec", `
+    test "$(cat existing)" = old
+    test "$(stat -c %s existing)" = 3
+    test ! -e added
+    echo ready
+    while true; do
+      if [ "$(stat -c %s existing)" = 7 ] && [ "$(cat existing)" = updated ] &&
+         [ -e added ] && [ "$(cat added)" = new ]; then
+        echo observed
+        exit 0
+      fi
+      sleep 0.05
+    done
+  `], {
+    cwd: "/work", mounts: [{ host: directory, guest: "/work", readOnly: true }],
+    timeoutMs: 6000, signal: t.signal,
+    onStdout(chunk) {
+      output += chunk.toString();
+      if (output.includes("ready\n")) ready.resolve();
+      if (output.includes("observed\n")) observed ??= performance.now();
+    },
+  });
+  await Promise.race([ready.promise, guest.then(result => {
+    assert.ok(output.includes("ready\n"), result.stderr.toString());
+  })]);
+  const changed = performance.now();
+  await writeFile(join(directory, "existing"), "updated");
+  await rename(join(directory, "staging"), join(directory, "added"));
+  const result = await guest;
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+  const elapsed = observed === undefined ? Infinity : observed - changed;
+  assert.ok(elapsed <= 1500, `Host edits appeared after ${elapsed} ms`);
+  t.diagnostic(`${probe.hypervisor}: observed host changes in ${elapsed.toFixed(1)} ms`);
 });
 
 vm("a disk written by one guest is read read-only by the next, each found by its serial", async () => {
