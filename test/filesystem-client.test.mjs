@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { openFilesystem } from "@fabric/client/filesystem-client";
 import { createFilesystemServer } from "@fabric/provider/filesystem-provider";
-import { filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
+import { filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader, legacyFilesystemChunkBytes } from "@fabric/contract";
 
 test("job cancellation stops pending filesystem I/O and still releases opened handles", { timeout: 2000 }, async () => {
   const controller = new AbortController();
@@ -157,9 +157,12 @@ test("a byte-capable filesystem transfers bounded raw data and still serves lega
     });
     const file = await fs.create("/bytes", 0o600);
     assert.equal(await file.write(0, payload), filesystemChunkBytes);
-    assert.deepEqual(await file.read(1, 3), Uint8Array.of(0, 255, 128));
+    assert.deepEqual(await file.read(0, payload.length), payload.subarray(0, filesystemChunkBytes));
+    await using native = await open(join(root, "bytes"), "r+");
+    await native.write(Uint8Array.of(7), 0, 1, 2);
+    assert.deepEqual(await file.read(1, 3), Uint8Array.of(0, 7, 128));
     assert.deepEqual(await file.read(filesystemChunkBytes, 8), new Uint8Array());
-    assert.deepEqual(transfers, ["write", "read", "read"]);
+    assert.deepEqual(transfers, ["write", "read", "read", "read"]);
     await fs.close();
 
     const post = async (op, ...args) => {
@@ -171,9 +174,9 @@ test("a byte-capable filesystem transfers bounded raw data and still serves lega
       return (await response.json()).result;
     };
     const { handle } = await post("open", "/bytes", { read: true, write: true, append: false, truncate: false });
-    assert.equal(await post("read", handle, 1, 3), "AP+A");
+    assert.equal(await post("read", handle, 1, 3), "AAeA");
     assert.equal(await post("write", handle, 1, "AQ=="), 1);
-    assert.deepEqual((await readFile(join(root, "bytes"))).subarray(0, 4), Buffer.of(0, 1, 255, 128));
+    assert.deepEqual((await readFile(join(root, "bytes"))).subarray(0, 4), Buffer.of(0, 1, 7, 128));
     await post("closeFile", handle);
     const response = await fetch(`${origin}/v1/filesystem`, {
       method: "POST",
@@ -188,6 +191,30 @@ test("a byte-capable filesystem transfers bounded raw data and still serves lega
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("a peer with only the original byte capability still receives 128 KiB operations", async () => {
+  const fs = openFilesystem("https://example.test", {
+    token: "test-token",
+    async fetch(_url, init) {
+      if (init.body instanceof Uint8Array) {
+        assert.equal(init.body.length, legacyFilesystemChunkBytes);
+        return Response.json({ result: init.body.length });
+      }
+      const { op, args } = JSON.parse(init.body);
+      if (op === "open") return Response.json({ result: { handle: "file", writable: true, binary: true } });
+      if (op === "closeFile") return Response.json({ result: null });
+      assert.equal(op, "read");
+      assert.equal(args[2], legacyFilesystemChunkBytes);
+      return new Response(new Uint8Array(args[2]), {
+        headers: { "content-type": filesystemBytesType, "content-length": String(args[2]) },
+      });
+    },
+  });
+  const file = await fs.open("/file", { read: true, write: true, truncate: false, append: false });
+  assert.equal(await file.write(0, new Uint8Array(filesystemChunkBytes)), legacyFilesystemChunkBytes);
+  assert.equal((await file.read(0, filesystemChunkBytes)).length, legacyFilesystemChunkBytes);
+  await fs.close();
 });
 
 test("a truncated byte response is an error instead of a successful short read", async () => {

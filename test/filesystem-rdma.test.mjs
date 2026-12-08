@@ -8,9 +8,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { openSharedFilesystem } from "@fabric/client/filesystem-client";
 import { requestFileGrant } from "@fabric/client/file-grants";
-import { readLines } from "@fabric/contract";
+import { filesystemChunkBytes, legacyFilesystemChunkBytes, readLines } from "@fabric/contract";
 import { pinnedRequest } from "@fabric/contract/membership-tls";
-import { parseRdmaFilesystemRequest, parseRdmaFilesystemResponse, rdmaFilesystemFrame } from "@fabric/contract/filesystem-rdma";
+import { parseRdmaFilesystemRequest, parseRdmaFilesystemResponse, rdmaFilesystemFrame, rdmaFrameBytes, rdmaFrameHeader } from "@fabric/contract/filesystem-rdma";
 import { rootRdmaHelper } from "@fabric/guest/rdma";
 import { startRdmaChannel } from "@fabric/guest/rdma-channel";
 import { createFileExports } from "@fabric/provider/file-exports";
@@ -87,7 +87,7 @@ if (mode === 'listen') {
     const mount = grant => openSharedFilesystem(grant, { ...grant, fetch: channel.bind(grant, t.signal), signal: t.signal });
     const first = mount(firstGrant), otherMount = mount(secondGrant);
     const file = await first.open("/payload", writeFlags);
-    const bytes = new Uint8Array(128 * 1024).fill(9);
+    const bytes = new Uint8Array(filesystemChunkBytes).fill(9);
     const [size, info] = await Promise.all([file.write(0, bytes), otherMount.getattr("/payload")]);
     assert.equal(size, bytes.length);
     assert.equal(Number(info.size), 13);
@@ -113,6 +113,7 @@ if (mode === 'listen') {
     method: "POST", headers: { authorization }, body: '{"sender":"10.80.0.2","receiver":"10.80.0.1"}', signal: t.signal,
   }, runner);
   assert.equal(control.statusCode, 200);
+  assert.equal(control.headers[rdmaFrameHeader], undefined);
   const lines = readLines(control)[Symbol.asyncIterator]();
   const connect = JSON.parse((await lines.next()).value);
   const raw = startRdmaChannel(helperPath, ["connect", "10.80.0.2", "10.80.0.1", String(connect.ports[0]), "0"], connect.secret, t.signal);
@@ -122,7 +123,9 @@ if (mode === 'listen') {
     const scope = createHash("sha256").update(firstGrant.token).digest("hex");
     await raw.send(rdmaFilesystemFrame({ export: "first", scope, binaryRead: false },
       Buffer.from(JSON.stringify({ op: "open", args: ["/payload", writeFlags] }))));
-    lost = JSON.parse(parseRdmaFilesystemResponse(await raw.receive()).body).result.handle;
+    const opened = JSON.parse(parseRdmaFilesystemResponse(await raw.receive()).body).result;
+    assert.equal(opened.chunkBytes, legacyFilesystemChunkBytes);
+    lost = opened.handle;
   } finally { raw.close(); await raw.completion; }
   assert.equal((await lines.next()).done, true);
   const afterDrop = await pinnedRequest(target, new URL("v1/filesystem", firstGrant.url).pathname, {
@@ -159,32 +162,39 @@ test("cancelling an active exchange closes the channel without replaying it or d
 });
 
 const helper = await rootRdmaHelper(new URL("../dist/node/", import.meta.url));
-test("the native RoCEv2 channel refuses a wrong secret and reuses its queue for ordered round trips", { skip: !helper && "needs RDMA", timeout: 20_000 }, async t => {
-  const { address } = helper.interfaces[0];
-  const receiver = startRdmaChannel(helper.path, ["listen", address, address, "0", "1024"], secret, t.signal);
-  let sender;
-  try {
-    const port = await receiver.listening();
-    const args = ["connect", address, address, String(port), "1024"];
-    const wrong = startRdmaChannel(helper.path, args, "b".repeat(64), t.signal);
-    await assert.rejects(wrong.ready());
-    await wrong.completion;
-    sender = startRdmaChannel(helper.path, args, secret, t.signal);
-    await Promise.all([receiver.ready(), sender.ready()]);
-    for (const size of [1, 32, 131_048, 4, 256 * 1024]) {
-      const message = Buffer.alloc(size, size % 251);
-      await sender.send(message);
-      assert.deepEqual(await receiver.receive(), message);
-      const reply = Buffer.from(message).reverse();
-      await receiver.send(reply);
-      assert.deepEqual(await sender.receive(), reply);
+for (const mode of ["socket", "mapped"]) {
+  test(`the native RoCEv2 channel authenticates ordered round trips with ${mode} buffers`, {
+    skip: (!helper || mode === "mapped" && !helper.allocate) && "needs RDMA",
+    timeout: 20_000,
+  }, async t => {
+    const { address } = helper.interfaces[0];
+    const allocate = mode === "mapped" ? helper.allocate : undefined;
+    const receiver = startRdmaChannel(helper.path, ["listen", address, address, "0", "1024"], secret, t.signal, rdmaFrameBytes, allocate);
+    let sender;
+    try {
+      const port = await receiver.listening();
+      const args = ["connect", address, address, String(port), "1024"];
+      const wrong = startRdmaChannel(helper.path, args, "b".repeat(64), t.signal);
+      await assert.rejects(wrong.ready());
+      await wrong.completion;
+      sender = startRdmaChannel(helper.path, args, secret, t.signal, rdmaFrameBytes, allocate);
+      await Promise.all([receiver.ready(), sender.ready()]);
+      for (const size of [1, 32, 131_048, 4, 256 * 1024, rdmaFrameBytes]) {
+        const message = Buffer.alloc(size, size % 251);
+        await sender.send(message);
+        if (allocate) await assert.rejects(sender.send(Buffer.of(0)), /Cannot send the RoCEv2 frame/);
+        assert.deepEqual(await receiver.receive(), message);
+        const reply = Buffer.from(message).reverse();
+        await receiver.send(reply);
+        assert.deepEqual(await sender.receive(), reply);
+      }
+      await sender.send(Buffer.from("no reply"));
+      assert.equal((await receiver.receive()).toString(), "no reply");
+      receiver.close();
+      await assert.rejects(sender.receive());
+    } finally {
+      receiver.close(); sender?.close();
+      await Promise.all([receiver.completion, sender?.completion]);
     }
-    await sender.send(Buffer.from("no reply"));
-    assert.equal((await receiver.receive()).toString(), "no reply");
-    receiver.close();
-    await assert.rejects(sender.receive());
-  } finally {
-    receiver.close(); sender?.close();
-    await Promise.all([receiver.completion, sender?.completion]);
-  }
-});
+  });
+}

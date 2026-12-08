@@ -63,7 +63,7 @@ import { errorText } from "./output.ts";
 /** The 9p server's vsock port (the 9P well-known port; kw9p's). */
 export const P9_PORT = 564;
 /** The msize the server offers: the largest message, header included (kw9p asks for the same). */
-const MSIZE = 128 * 1024 + 24; // Linux's P9_IOHDRSZ is separate from the I/O payload.
+const MSIZE = 1024 * 1024; // Linux trans=fd caps the whole message, including its 24-byte I/O header.
 /** How long a handler may take before the guest gets ETIMEDOUT, in ms (MountOptions.requestTimeout). */
 const DEFAULT_TIMEOUT = 30000;
 const P9_VERSION = "9P2000.L";

@@ -50,7 +50,8 @@ void OPENSSL_cleanse(void *ptr, size_t len);
 
 enum {
     digest_bytes = 32, tag_bytes = 16, max_links = 2, queues_per_link = 4, max_lanes = max_links * queues_per_link,
-    message_bytes = 1 << 20, chunk_bytes = 8 << 20, frame_bytes = 256 << 10, frame_slot = 2 * frame_bytes,
+    message_bytes = 1 << 20, chunk_bytes = 8 << 20,
+    legacy_frame_bytes = 256 << 10, large_frame_bytes = (1 << 20) + 4096,
     depth = 32, setup_ms = 15000, io_ms = 15000,
     unavailable = 75
 };
@@ -61,8 +62,9 @@ struct link {
 };
 
 struct session {
-    bool receiver, framed;
+    bool receiver, framed, shared_frames;
     size_t bytes;
+    unsigned frame_bytes, frame_slot;
     unsigned links, lanes;
     uint8_t *mapping;
     uint8_t secret[digest_bytes], archive[digest_bytes], data_key[digest_bytes];
@@ -605,7 +607,7 @@ static bool read_secret(struct session *s, const uint8_t *context, size_t length
 
 static bool post_frame_receive(struct lane *lane)
 {
-    return receive(lane, lane->base, frame_bytes + tag_bytes, lane->data->lkey, 0);
+    return receive(lane, lane->base, lane->session->frame_bytes + tag_bytes, lane->data->lkey, 0);
 }
 
 /* A lane has one receive buffer and one send buffer. Only the initiating peer
@@ -625,7 +627,7 @@ static int frame_receive(struct lane *lane, EVP_CIPHER_CTX *cipher, uint64_t seq
         if (n < 0) return -1;
         if (n) {
             if (wc.status != IBV_WC_SUCCESS || wc.opcode != IBV_WC_RECV ||
-                wc.byte_len < tag_bytes || wc.byte_len > frame_bytes + tag_bytes) return -1;
+                wc.byte_len < tag_bytes || wc.byte_len > lane->session->frame_bytes + tag_bytes) return -1;
             unsigned length = wc.byte_len - tag_bytes;
             uint8_t expected[tag_bytes];
             if (!chunk_tag(cipher, lane->session->data_key, !lane->session->receiver, seq,
@@ -649,7 +651,7 @@ static int frame_receive(struct lane *lane, EVP_CIPHER_CTX *cipher, uint64_t seq
 
 static bool frame_send(struct lane *lane, EVP_CIPHER_CTX *cipher, uint64_t seq, unsigned length)
 {
-    uint8_t *buffer = lane->base + frame_slot;
+    uint8_t *buffer = lane->base + lane->session->frame_slot;
     return chunk_tag(cipher, lane->session->data_key, lane->session->receiver, seq, buffer + tag_bytes, length, buffer) &&
         post_send(lane, buffer, length + tag_bytes, lane->data->lkey, 0, true) && sent(lane, 0);
 }
@@ -674,14 +676,16 @@ static int frame_from_node(struct lane *lane)
     uint32_t size;
     if (ready <= 0 || fds[1].revents || !pipe_transfer(STDIN_FILENO, (uint8_t *)&size, sizeof(size))) return -1;
     size = ntohl(size);
-    if (size > frame_bytes || !pipe_transfer(STDIN_FILENO, lane->base + frame_slot + tag_bytes, size)) return -1;
+    if (size > lane->session->frame_bytes || (!lane->session->shared_frames &&
+        !pipe_transfer(STDIN_FILENO, lane->base + lane->session->frame_slot + tag_bytes, size))) return -1;
     return size;
 }
 
 static bool frame_to_node(struct lane *lane, unsigned length)
 {
-    uint8_t *start = lane->base + tag_bytes - sizeof(uint32_t);
     uint32_t size = htonl(length);
+    if (lane->session->shared_frames) return pipe_transfer(STDOUT_FILENO, (uint8_t *)&size, sizeof(size));
+    uint8_t *start = lane->base + tag_bytes - sizeof(size);
     memcpy(start, &size, sizeof(size));
     return pipe_transfer(STDOUT_FILENO, start, sizeof(size) + length);
 }
@@ -700,9 +704,9 @@ static bool exchange_frames(struct lane *lane)
     for (uint64_t seq = 1; opened && seq; seq++) {
         if (listener) {
             int length = frame_receive(lane, cipher, seq, -1);
-            if (length < 0 || !frame_to_node(lane, length) || !post_frame_receive(lane)) break;
+            if (length < 0 || !frame_to_node(lane, length)) break;
             int reply = frame_from_node(lane);
-            if (reply < 0 || !frame_send(lane, cipher, seq, reply)) break;
+            if (reply < 0 || !post_frame_receive(lane) || !frame_send(lane, cipher, seq, reply)) break;
         } else {
             int length = frame_from_node(lane);
             if (length < 0 || !post_frame_receive(lane) || !frame_send(lane, cipher, seq, length)) break;
@@ -778,14 +782,26 @@ static int run_channel(struct session *s, struct lane *lanes, void *(*request)(v
 static int frame_channel(int argc, char **argv)
 {
     const uint8_t context[] = "fabric channel v1";
-    struct session s = { .receiver = !strcmp(argv[1], "listen"), .framed = true, .links = 1, .lanes = 1, .bytes = 2 * frame_slot };
-    unsigned long long floor = argc == 6 ? decimal(argv[5]) : 0;
-    if (argc != 6 || (!floor && strcmp(argv[5], "0")) || floor > UINT32_MAX ||
+    if (argc < 6 || argc > 8 || (argc == 8 && strcmp(argv[7], "shared"))) return 2;
+    unsigned long long frame_bytes = argc >= 7 ? decimal(argv[6]) : legacy_frame_bytes;
+    if (frame_bytes != legacy_frame_bytes && frame_bytes != large_frame_bytes) return 2;
+    struct session s = { .receiver = !strcmp(argv[1], "listen"), .framed = true, .links = 1, .lanes = 1,
+        .frame_bytes = frame_bytes, .frame_slot = frame_bytes + 4096, .shared_frames = argc == 8 };
+    s.bytes = 2 * s.frame_slot;
+    unsigned long long floor = decimal(argv[5]);
+    if ((!floor && strcmp(argv[5], "0")) || floor > UINT32_MAX ||
         !read_link(&s.link[0], argv[2], argv[3], argv[4], s.receiver)) return 2;
     setvbuf(stdin, NULL, _IONBF, 0);
     if (!read_secret(&s, context, sizeof(context) - 1)) return 2;
     if (!memory_available(s.bytes, floor)) return unavailable;
-    s.mapping = mmap(NULL, s.bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (s.shared_frames) {
+        struct stat st;
+        if (fstat(3, &st) || st.st_size < 0 || (size_t)st.st_size != s.bytes) return 2;
+        s.mapping = mmap(NULL, s.bytes, PROT_READ | PROT_WRITE, MAP_SHARED, 3, 0);
+        close(3);
+    } else {
+        s.mapping = mmap(NULL, s.bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    }
     if (s.mapping == MAP_FAILED) return unavailable;
     struct lane lane = { .session = &s, .base = s.mapping, .bytes = s.bytes };
     return run_channel(&s, &lane, request_frames, serve_frames);

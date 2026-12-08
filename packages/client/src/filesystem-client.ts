@@ -1,4 +1,4 @@
-import { filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader, parseMountGrant } from "@fabric/contract";
+import { filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader, legacyFilesystemChunkBytes, parseMountGrant } from "@fabric/contract";
 import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import type { Fs, FsAttr, FsDirEntry, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
 import { field, isRecord } from "@fabric/contract/wire";
@@ -72,9 +72,11 @@ function isStatFs(value: unknown): value is FsStatFs {
   return isRecord(value) && hasNumberFields(value, ["bsize", "blocks", "bfree", "bavail", "files", "ffree", "namelen"]);
 }
 
-function isHandle(value: unknown): value is { handle: string; writable: boolean; binary?: boolean } {
+function isHandle(value: unknown): value is { handle: string; writable: boolean; binary?: boolean; chunkBytes?: number } {
   return isRecord(value) && typeof value.handle === "string" && typeof value.writable === "boolean" &&
-    (value.binary === undefined || typeof value.binary === "boolean");
+    (value.binary === undefined || typeof value.binary === "boolean") &&
+    (value.chunkBytes === undefined || (value.binary === true && typeof value.chunkBytes === "number" &&
+      Number.isSafeInteger(value.chunkBytes) && value.chunkBytes >= legacyFilesystemChunkBytes));
 }
 
 function isNumber(value: unknown): value is number { return typeof value === "number"; }
@@ -160,7 +162,8 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
 
   async function openFile(op: "open" | "create", ...args: [string, FsOpenFlags | number]) {
     const pending = call(op, ...args).then(value => {
-      const { handle, writable, binary } = result(value, isHandle);
+      const { handle, writable, binary, chunkBytes = legacyFilesystemChunkBytes } = result(value, isHandle);
+      const transferLimit = Math.min(chunkBytes, filesystemChunkBytes);
       let closing: Promise<void> | undefined;
       let released = false;
       const fileRequest = async (method: string, fileArgs: unknown[], transfer?: "read" | Uint8Array<ArrayBuffer>) => {
@@ -181,13 +184,13 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
       handles.add(close);
       return {
         read: async (offset: number, length: number) => {
-          const args = [offset, Math.min(length, filesystemChunkBytes)];
+          const args = [offset, Math.min(length, transferLimit)];
           return binary
             ? result(await fileRequest("read", args, "read"), (data): data is Uint8Array<ArrayBuffer> => data instanceof Uint8Array)
             : decodeBytes(await fileRequest("read", args));
         },
         ...(writable && { write: async (offset: number, bytes: Uint8Array) => {
-          const chunk = bytes.subarray(0, filesystemChunkBytes);
+          const chunk = bytes.subarray(0, transferLimit);
           return result(await (binary ? fileRequest("write", [offset], chunk.slice())
             : fileCall("write", offset, encodeBytes(chunk))), isNumber);
         } }),

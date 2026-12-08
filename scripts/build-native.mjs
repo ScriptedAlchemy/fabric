@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = resolve(process.argv[2] ?? process.env.UNKERNEL_BUILD_DIR ?? join(root, "dist"));
 const key = `${process.platform}-${process.arch}`;
+const nodeHeaders = resolve(dirname(process.execPath), "../include/node");
 const out = join(dist, "node/native", key);
 const manifestPath = join(dist, "node/native/manifest.json");
 if (!existsSync(join(dist, "node/mf-manifest.json"))) throw new Error(`Build the federation remote into ${dist} first`);
@@ -29,7 +30,11 @@ const targets = {
     name: "fabric-rdma", file: "fabric-rdma",
     command: ["cc", "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
       join(root, "native/rdma/fabric-rdma.c"), ...rdma.stdout.trim().split(/\s+/)],
-  }] : [],
+  }, ...(existsSync(join(nodeHeaders, "node_api.h")) ? [{
+    name: "fabric-rdma-memory", file: "fabric-rdma-memory.node",
+    command: ["cc", "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-I", nodeHeaders,
+      join(root, "native/rdma/channel-memory.c")],
+  }] : [])] : [],
   darwin: [
     ...(process.arch === "arm64" ? [{
       name: "unkernel-vz", file: "unkernel-vz",

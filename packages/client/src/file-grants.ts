@@ -1,12 +1,10 @@
-import { parseExportName, parseMountGrant, parseProviderId } from "@fabric/contract";
+import { filesystemChunkBytes, parseExportName, parseMountGrant, parseProviderId } from "@fabric/contract";
 import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { openPinnedConnection, pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 import { untilAbort } from "./abort.ts";
-
-const filesystemBody = 256 * 1024;
 
 function headerRecord(headers: HeadersInit | undefined) {
   if (headers === undefined) return {};
@@ -88,7 +86,7 @@ export function memberFetch(target: ProviderAddress, key: IdentityKey) {
           const response = await connection.request(`${url.pathname}${url.search}`, {
             method: init?.method, headers: headerRecord(init?.headers), ...(body !== undefined && { body }), signal,
           });
-          const bytes = await readMembershipBody(response, filesystemBody);
+          const bytes = await readMembershipBody(response, filesystemChunkBytes);
           if (response.headers.connection === "close") disconnect();
           const headers = new Headers();
           for (const name of ["content-type", "content-length"]) {

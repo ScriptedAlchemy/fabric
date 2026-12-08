@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { filesystemBytesType, filesystemWriteHeader, parseRootRdmaFrame, readLines } from "@fabric/contract";
 import type { MountGrant } from "@fabric/contract";
-import { parseRdmaFilesystemResponse, rdmaFilesystemFrame } from "@fabric/contract/filesystem-rdma";
+import { legacyRdmaFrameBytes, parseRdmaFilesystemResponse, rdmaFilesystemFrame, rdmaFrameBytes, rdmaFrameHeader } from "@fabric/contract/filesystem-rdma";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { certificateIdentity, pinnedRequest } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
@@ -27,15 +27,17 @@ export async function openMountChannel(target: ProviderAddress, key: IdentityKey
   try {
     const url = new URL("v1/rdma", grant.url);
     const reply = await pinnedRequest(target, url.pathname, {
-      signal, method: "POST", headers: { authorization: `Bearer ${grant.token}`, "content-type": "application/json" },
+      signal, method: "POST", headers: { authorization: `Bearer ${grant.token}`, "content-type": "application/json",
+        [rdmaFrameHeader]: String(rdmaFrameBytes) },
       body: JSON.stringify(link),
     }, key);
     if (reply.statusCode !== 200) return;
     const lines = readLines(reply)[Symbol.asyncIterator]();
     const connect = parseRootRdmaFrame((await lines.next()).value ?? "");
     if (!connect.ok || connect.value.status !== "connect" || connect.value.ports.length !== 1) return;
+    const frameBytes = reply.headers[rdmaFrameHeader] === String(rdmaFrameBytes) ? rdmaFrameBytes : legacyRdmaFrameBytes;
     channel = startRdmaChannel(helper.path, ["connect", link.sender, link.receiver, String(connect.value.ports[0]), String(floorMiB)],
-      connect.value.secret, signal);
+      connect.value.secret, signal, frameBytes, helper.allocate);
     await untilAbort(() => channel!.ready(), signal);
     opened = true;
     void lines.next().catch(() => {}).finally(() => control.abort());
