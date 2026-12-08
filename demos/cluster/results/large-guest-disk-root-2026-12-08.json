@@ -1,0 +1,4857 @@
+{
+  "scope": "One ARM64 Linux KVM host with 20 cores (10 at 3.9 GHz, 10 at 2.8 GHz) and 121 GiB, shared all session with the owner's other jobs at a one-minute load of 7 to 24. A 20-vCPU, 49152 MiB native guest ran a 699-test subset and one full pass of a private TypeScript monorepo from a prepared root image attached read-only over virtio-blk under a tmpfs overlay, against Docker on the same host. Throwaway harness; no product code. It does not show the guest on a quiet host, a cold host page cache, x86-64, Apple Virtualization, fleet placement, or the agent changes the design proposes.",
+  "kernelSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+  "kernelFileSha256": "0d5ff880d12281630955766296527c430bd1169151907061b2a0732d9b528ee7",
+  "method": [
+    "Rebuilt the root archive the 2026-12-08 large-guest record describes, from the same workload commit: a Debian Bookworm ARM64 container with the committed source, Node 26.13.1, pnpm 12.14.0, lockfile dependencies installed with lifecycle scripts disabled, Rust 1.100.0, cached crates, headless Chromium, a static subreaper and a checksum-verified desktop runtime, exported with docker export. Unlike the earlier archive, the work tree and toolchain homes are owned by UID 1000 inside the archive, and one directory holds a character device, a FIFO, a hard-link pair and a setuid file for fidelity checks.",
+    "Disks: a scratch copy of the checkout patched qemuJobArguments to add raw virtio-blk devices with a serial from an environment variable (-blockdev plus -device virtio-blk-pci,drive=...,serial=...). The guest finds a device through /sys/block/vd*/serial. Defaults: host page cache, aio=threads, no iothread, read-ahead 128 KiB.",
+    "Image: built inside a 4-vCPU, 2048 MiB guest with the native image's own BusyBox. The archive was a read-only block device and a 24 GiB sparse file the target. The script counted entries with tar -t, ran mke2fs -F -b 4096 -I 256 -i BYTES_PER_INODE -m 0, mounted, ran tar -xpf, synced and unmounted. The host then truncated the file to the filesystem size. No host tools and no sudo.",
+    "Guest arm: 20 vCPUs, 49152 MiB. The script mounts the image read-only, mounts a tmpfs (default size, half of RAM) for the overlay upper and work directories, mounts the overlay, mounts proc, sysfs and cgroup2 inside it, binds /dev, writes /etc/hosts, then chroots and switches to UID 1000 and GID 1000 with no supplementary groups.",
+    "Docker arm as a user would run it: docker import of the same archive once, then docker run --rm --network none --cpuset-cpus 0-19 --memory 48g --shm-size 1g -u 1000:1000 -w /work IMAGE with nothing unpacked in the timed region. Docker arm as the earlier record ran it: an Alpine container with SYS_ADMIN that unpacks the archive into tmpfs and chroots, all inside the timed region.",
+    "Parity, identical in both arms and printed by every run from the first decision pair on: the same suite script by SHA-256, started as env -i with HOME, CI, LANG and PATH under the subreaper; UID 1000, GID 1000, groups 1000; umask 077 set by the suite script; 15 environment variables with one digest; 16 workers for the server integration files and 4 for the provider unit files; no blocked or ignored signals. Selected tests are pinned by the suite script and checked by a digest over each file's registered case count. Process 1 differs: the guest agent in the guest, the subreaper in Docker.",
+    "Content parity: the archive's work tree was compared blob for blob with the commit, and a SHA-256 over every regular file under the work tree, /usr, /opt and /home was taken as root inside each arm.",
+    "Timing: externalWallSeconds runs from just before the VM helper or docker run is started to after it exits, so it includes image verification, boot, root setup and teardown. suiteSeconds is the sum of the suite's own per-component times. Guest and Docker runs alternate. Before each run the driver recorded uptime, other QEMU processes, running containers and MemAvailable, and sampled load and MemAvailable every second; from decision pair 4 on it also recorded busy fast and slow cores for five seconds before and during the run.",
+    "Order: a pilot pair and two alternating pairs were taken before the parent agent asked for pinned parity, external wall time and an isolation fixture. Those runs used the same commands and are marked takenBeforeParentAdditions. Then the fixtures, five alternating decision pairs, one full pass per arm, a two-round warm run, a profiled run, whole-tree read arms, single-test runs, the earlier Docker shape three times, and two profiling pairs.",
+    "Guest memory is MemTotal minus MemAvailable sampled each second inside the guest. Guest CPU shares, root disk reads and page faults are deltas of /proc/stat, /proc/diskstats and /proc/vmstat around the command."
+  ],
+  "environment": {
+    "architecture": "arm64",
+    "hostCpus": 20,
+    "hostFastCores": 10,
+    "hostSlowCores": 10,
+    "hostFastCoreMaxMHz": 3900,
+    "hostSlowCoreMaxMHz": 2808,
+    "hostMemoryGiB": 121,
+    "hostKernel": "7.0.0-1027-nvidia",
+    "guestKernel": "6.12.120",
+    "hostPageBytes": 4096,
+    "qemuVersion": "8.2.2",
+    "dockerVersion": "29.6.2",
+    "nodeVersion": "24.23.0",
+    "hostTransparentHugePages": "madvise",
+    "hostTransparentHugePageDefrag": "madvise",
+    "guestTransparentHugePages": "always",
+    "kvmHaltPollNs": 500000,
+    "guestCpus": 20,
+    "guestMemoryMiB": 49152,
+    "virtioBlk": {
+      "cache": "host page cache (QEMU default)",
+      "aio": "threads",
+      "iothread": false,
+      "queues": 20,
+      "guestReadAheadKiB": 128
+    },
+    "schedulerGroups": "QEMU ran in the measuring login session's group under user.slice. The Docker arm ran as one of about eighteen containers under system.slice, beside the owner's jobs. Both slices have weight 100.",
+    "rootArchive": {
+      "bytes": 7231803392,
+      "sha256": "28826af4e38d1b147fe8f25b6609471a9e0ba74b437ee07261ade38dfe110959",
+      "entries": 310476
+    },
+    "rootImage": {
+      "bytes": 10133073920,
+      "allocatedKiB": 7704652,
+      "sha256": "98762a24e16ad2677263ef13f3ef7ba999f2cf9f3238ed19fc129f0a93fd4be3",
+      "filesystem": "ext2 features (dir_index, filetype, sparse_super), mounted by the ext4 driver"
+    },
+    "dockerImportedImageId": "sha256:f1bd6f790fd54a16e87055a2e003122a0b4ade7cf3acb7bc18142cfe1a5b3b52",
+    "dockerImportedImageBytes": 6974099803,
+    "earlierRecordArchiveSha256": "f573fe31bba7a69c596884666a9e71644ac9afd412f9a8e887a8360d24f66152"
+  },
+  "fixtures": {
+    "imageBuild": {
+      "where": "inside a 4-vCPU, 2048 MiB guest, BusyBox 1.37.0 mke2fs and tar",
+      "externalWallSeconds": 18.36,
+      "guestSeconds": {
+        "countEntries": 1.69,
+        "mke2fs": 0.05,
+        "extract": 13.9,
+        "listForComparison": 1.08,
+        "syncAndUnmount": 1.16
+      },
+      "archiveEntries": 310476,
+      "inodes": 350208,
+      "inodesUsed": 276174,
+      "blocks": 2473895,
+      "blocksUsed": 1926109,
+      "e2fsckOnHost": "clean (e2fsck -fn 1.47.0, 3.8% non-contiguous)",
+      "dockerImportOfSameArchiveSeconds": 63.5
+    },
+    "imageAgainstArchive": {
+      "method": "Every archive entry compared with a listing of the built image taken by the root's own find: type, mode, owner, size, link count and inode, symlink target.",
+      "archiveByKind": {
+        "regular": 235402,
+        "directory": 31890,
+        "symlink": 8869,
+        "hardLink": 34313,
+        "characterDevice": 1,
+        "fifo": 1
+      },
+      "missingInImage": 0,
+      "typeMismatches": 0,
+      "modeMismatches": 0,
+      "sizeMismatches": 0,
+      "symlinkTargetMismatches": 0,
+      "hardLinksNotShared": 0,
+      "setuidOrSetgidFilesKept": 15,
+      "deviceNodeAndFifoKept": true,
+      "ownerMismatches": 6284,
+      "ownerMismatchNote": "All 6284 are symbolic links owned by UID 1000 in the archive and by root in the image. Every one of the 8869 symlinks in the image is owned by root: BusyBox tar does not restore symlink ownership.",
+      "imageOnlyEntries": [
+        "lost+found"
+      ]
+    },
+    "isolation": {
+      "label": "isolation-fixture",
+      "guest": "2 vCPUs, 2048 MiB",
+      "externalWallSeconds": 1.576,
+      "bootMs": 329,
+      "markerReadFromImage": true,
+      "markerOverwrittenInGuest": true,
+      "newFileWrittenInGuest": true,
+      "hardLinkRemovedInGuest": true,
+      "imageSha256Before": "98762a24e16ad2677263ef13f3ef7ba999f2cf9f3238ed19fc129f0a93fd4be3",
+      "imageSha256After": "98762a24e16ad2677263ef13f3ef7ba999f2cf9f3238ed19fc129f0a93fd4be3",
+      "imageSizeAndMtimeUnchanged": true,
+      "secondBootSawOriginalMarkerAndNoNewFile": true,
+      "everyGuestRunLeftImageSizeAndMtimeUnchanged": true
+    },
+    "commit": {
+      "commitBlobs": 34892,
+      "comparedAndIdenticalInArchive": 34883,
+      "different": 0,
+      "notCompared": 9,
+      "notComparedNote": "Committed files under a node_modules path, which the check skipped. The in-arm digest covers them.",
+      "archiveWorkTreeFilesOutsideCommitAndDependencies": 0
+    },
+    "contentDigestInsideEachArm": {
+      "files": 266928,
+      "guestSha256": "f8eec8d1e3677eb668960069bc0cb34b8970ba53c9489c789d3f53c041bb56a9",
+      "dockerSha256": "f8eec8d1e3677eb668960069bc0cb34b8970ba53c9489c789d3f53c041bb56a9",
+      "identical": true
+    }
+  },
+  "decision": {
+    "rule": "PROCEED if the guest's median suite time is at most 1.10 times Docker's median on the same subset, with identical pass, fail and skip counts in every pair. Fixed before the runs.",
+    "verdict": "NOT MET",
+    "decisionPairs": [
+      {
+        "guest": "parity-guest-disk-1",
+        "docker": "parity-docker-b-1",
+        "guestWallSeconds": 299.129,
+        "dockerWallSeconds": 239.094,
+        "wallRatio": 1.251,
+        "guestSuiteSeconds": 289.67,
+        "dockerSuiteSeconds": 237.73,
+        "counts": [
+          699,
+          0,
+          1
+        ],
+        "countsIdentical": true,
+        "registeredCasesIdentical": true
+      },
+      {
+        "guest": "parity-guest-disk-2",
+        "docker": "parity-docker-b-2",
+        "guestWallSeconds": 284.138,
+        "dockerWallSeconds": 289.121,
+        "wallRatio": 0.983,
+        "guestSuiteSeconds": 282.04,
+        "dockerSuiteSeconds": 287.73,
+        "counts": [
+          699,
+          0,
+          1
+        ],
+        "countsIdentical": true,
+        "registeredCasesIdentical": true
+      },
+      {
+        "guest": "parity-guest-disk-3",
+        "docker": "parity-docker-b-3",
+        "guestWallSeconds": 267.114,
+        "dockerWallSeconds": 217.068,
+        "wallRatio": 1.231,
+        "guestSuiteSeconds": 264.13,
+        "dockerSuiteSeconds": 214.54,
+        "counts": [
+          699,
+          0,
+          1
+        ],
+        "countsIdentical": true,
+        "registeredCasesIdentical": true
+      },
+      {
+        "guest": "parity-guest-disk-4",
+        "docker": "parity-docker-b-4",
+        "guestWallSeconds": 276.114,
+        "dockerWallSeconds": 274.127,
+        "wallRatio": 1.007,
+        "guestSuiteSeconds": 273.75,
+        "dockerSuiteSeconds": 272.49,
+        "counts": [
+          699,
+          0,
+          1
+        ],
+        "countsIdentical": true,
+        "registeredCasesIdentical": true
+      },
+      {
+        "guest": "parity-guest-disk-5",
+        "docker": "parity-docker-b-5",
+        "guestWallSeconds": 264.135,
+        "dockerWallSeconds": 223.077,
+        "wallRatio": 1.184,
+        "guestSuiteSeconds": 260.98,
+        "dockerSuiteSeconds": 222.04,
+        "counts": [
+          699,
+          0,
+          1
+        ],
+        "countsIdentical": true,
+        "registeredCasesIdentical": true
+      }
+    ],
+    "decisionSummary": {
+      "pairs": 5,
+      "guestMedianWallSeconds": 276.114,
+      "dockerMedianWallSeconds": 239.094,
+      "medianRatio": 1.155,
+      "guestRangeWallSeconds": [
+        264.135,
+        299.129
+      ],
+      "dockerRangeWallSeconds": [
+        217.068,
+        289.121
+      ],
+      "guestMedianSuiteSeconds": 273.75,
+      "dockerMedianSuiteSeconds": 237.73,
+      "pairsWithGuestSlower": 4,
+      "medianOfPairRatios": 1.184,
+      "rankSumOneSidedP": 0.111,
+      "everyPairCountsIdentical": true
+    },
+    "allPairsIncludingThoseBeforeParentAdditions": [
+      {
+        "guest": "pilot-guest-2",
+        "docker": "pilot-docker-b-1",
+        "guestWallSeconds": 219.087,
+        "dockerWallSeconds": 215.079,
+        "wallRatio": 1.019,
+        "guestSuiteSeconds": 217.03,
+        "dockerSuiteSeconds": 213.96,
+        "counts": [
+          699,
+          0,
+          1
+        ],
+        "countsIdentical": true,
+        "registeredCasesIdentical": true
+      },
+      {
+        "guest": "subset-guest-disk-1",
+        "docker": "subset-docker-b-1",
+        "guestWallSeconds": 232.096,
+        "dockerWallSeconds": 212.08,
+        "wallRatio": 1.094,
+        "guestSuiteSeconds": 230.31,
+        "dockerSuiteSeconds": 211.25,
+        "counts": [
+          699,
+          0,
+          1
+        ],
+        "countsIdentical": true,
+        "registeredCasesIdentical": true
+      },
+      {
+        "guest": "subset-guest-disk-2",
+        "docker": "subset-docker-b-2",
+        "guestWallSeconds": 192.065,
+        "dockerWallSeconds": 172.053,
+        "wallRatio": 1.116,
+        "guestSuiteSeconds": 190.11,
+        "dockerSuiteSeconds": 170.65,
+        "counts": [
+          699,
+          0,
+          1
+        ],
+        "countsIdentical": true,
+        "registeredCasesIdentical": true
+      },
+      {
+        "guest": "parity-guest-disk-1",
+        "docker": "parity-docker-b-1",
+        "guestWallSeconds": 299.129,
+        "dockerWallSeconds": 239.094,
+        "wallRatio": 1.251,
+        "guestSuiteSeconds": 289.67,
+        "dockerSuiteSeconds": 237.73,
+        "counts": [
+          699,
+          0,
+          1
+        ],
+        "countsIdentical": true,
+        "registeredCasesIdentical": true
+      },
+      {
+        "guest": "parity-guest-disk-2",
+        "docker": "parity-docker-b-2",
+        "guestWallSeconds": 284.138,
+        "dockerWallSeconds": 289.121,
+        "wallRatio": 0.983,
+        "guestSuiteSeconds": 282.04,
+        "dockerSuiteSeconds": 287.73,
+        "counts": [
+          699,
+          0,
+          1
+        ],
+        "countsIdentical": true,
+        "registeredCasesIdentical": true
+      },
+      {
+        "guest": "parity-guest-disk-3",
+        "docker": "parity-docker-b-3",
+        "guestWallSeconds": 267.114,
+        "dockerWallSeconds": 217.068,
+        "wallRatio": 1.231,
+        "guestSuiteSeconds": 264.13,
+        "dockerSuiteSeconds": 214.54,
+        "counts": [
+          699,
+          0,
+          1
+        ],
+        "countsIdentical": true,
+        "registeredCasesIdentical": true
+      },
+      {
+        "guest": "parity-guest-disk-4",
+        "docker": "parity-docker-b-4",
+        "guestWallSeconds": 276.114,
+        "dockerWallSeconds": 274.127,
+        "wallRatio": 1.007,
+        "guestSuiteSeconds": 273.75,
+        "dockerSuiteSeconds": 272.49,
+        "counts": [
+          699,
+          0,
+          1
+        ],
+        "countsIdentical": true,
+        "registeredCasesIdentical": true
+      },
+      {
+        "guest": "parity-guest-disk-5",
+        "docker": "parity-docker-b-5",
+        "guestWallSeconds": 264.135,
+        "dockerWallSeconds": 223.077,
+        "wallRatio": 1.184,
+        "guestSuiteSeconds": 260.98,
+        "dockerSuiteSeconds": 222.04,
+        "counts": [
+          699,
+          0,
+          1
+        ],
+        "countsIdentical": true,
+        "registeredCasesIdentical": true
+      }
+    ],
+    "allPairsSummary": {
+      "pairs": 8,
+      "guestMedianWallSeconds": 265.625,
+      "dockerMedianWallSeconds": 220.072,
+      "medianRatio": 1.207,
+      "guestRangeWallSeconds": [
+        192.065,
+        299.129
+      ],
+      "dockerRangeWallSeconds": [
+        172.053,
+        289.121
+      ],
+      "guestMedianSuiteSeconds": 262.555,
+      "dockerMedianSuiteSeconds": 218.29,
+      "pairsWithGuestSlower": 7,
+      "medianOfPairRatios": 1.105,
+      "rankSumOneSidedP": 0.117,
+      "everyPairCountsIdentical": true
+    },
+    "componentSecondsInDecisionPairs": {
+      "server-integration": {
+        "guestSeconds": [
+          186.82,
+          155.68,
+          154.05,
+          165.1,
+          165.63
+        ],
+        "dockerSeconds": [
+          150.92,
+          190.86,
+          141.49,
+          170.48,
+          144.82
+        ],
+        "guestMedian": 165.1,
+        "dockerMedian": 150.92
+      },
+      "provider-unit": {
+        "guestSeconds": [
+          5.89,
+          8.25,
+          7.55,
+          6.01,
+          7.2
+        ],
+        "dockerSeconds": [
+          5.5,
+          5.4,
+          5.35,
+          7.23,
+          5.18
+        ],
+        "guestMedian": 7.2,
+        "dockerMedian": 5.4
+      },
+      "native-and-node-binding": {
+        "guestSeconds": [
+          6.73,
+          10.16,
+          9.72,
+          8.82,
+          8.95
+        ],
+        "dockerSeconds": [
+          7.68,
+          8.63,
+          6.46,
+          11.18,
+          7.45
+        ],
+        "guestMedian": 8.95,
+        "dockerMedian": 7.68
+      },
+      "native-resource-monitor": {
+        "guestSeconds": [
+          4.01,
+          5.21,
+          5.18,
+          4.37,
+          4.79
+        ],
+        "dockerSeconds": [
+          4.11,
+          5.49,
+          3.68,
+          5.91,
+          4.07
+        ],
+        "guestMedian": 4.79,
+        "dockerMedian": 4.11
+      },
+      "scenario": {
+        "guestSeconds": [
+          86.22,
+          102.74,
+          87.63,
+          89.45,
+          74.41
+        ],
+        "dockerSeconds": [
+          69.52,
+          77.35,
+          57.56,
+          77.69,
+          60.52
+        ],
+        "guestMedian": 87.63,
+        "dockerMedian": 69.52
+      }
+    },
+    "reading": "The ratio is 1.155 on external wall time and 1.152 on the suite's own time, with identical counts and registered cases in every pair. The 37 s gap between medians is about as large as the run-to-run spread (35 s for the guest, 72 s for Docker), and the rank-sum test does not separate the arms at five pairs. The guest was slower in four of the five decision pairs and in seven of all eight. The verdict holds against the rule; the size of the gap on a quiet host is not established."
+  },
+  "whereTheTimeGoes": {
+    "bootAndRootSetup": {
+      "spawnToCommandStartMsInDecisionPairs": [
+        4930,
+        420,
+        740,
+        400,
+        565
+      ],
+      "bootMsInDecisionPairs": [
+        4696,
+        401,
+        709,
+        376,
+        537
+      ],
+      "note": "Mount, overlay and chroot take about 20 ms after boot. Boot itself took 0.4 to 0.7 s in most runs and 4.7 s and 7.3 s in two runs that started with 9 or more fast cores busy."
+    },
+    "disk": {
+      "rootDiskReadMiBPerSubsetRun": 927,
+      "requestsPerSubsetRun": 28700,
+      "guestIowaitShareInDecisionPairs": [
+        0.0042,
+        0.0019,
+        0.0019,
+        0.0049,
+        0.0029
+      ],
+      "warmRun": "In one VM the second round made 1 read from the image and took 351.1 s of suite time against 202.3 s for the cold first round, while host load rose. Cold reads through virtio-blk are not what the subset pays for.",
+      "qemuMainThreadCpuSecondsInProfiledRun": 3.8,
+      "profiledRunWallSeconds": 414.3
+    },
+    "memory": {
+      "guestPeakUsedKiBInDecisionPairs": [
+        7465168,
+        7658116,
+        7585824,
+        7678724,
+        7846272
+      ],
+      "overlayUpperUsedKiBSubset": 699500,
+      "guestPeakUsedKiBFullPass": 18176676,
+      "overlayUpperUsedKiBFullPass": 1668784,
+      "hostHugePageBackingOfGuestMemory": "AnonHugePages was 57% to 97% of QEMU's resident memory in four samples"
+    },
+    "cpu": {
+      "guestStealShareInDecisionPairs": [
+        0.0224,
+        0.0377,
+        0.0305,
+        0.0114,
+        0.0185
+      ],
+      "guestIdleShareInDecisionPairs": [
+        0.8459,
+        0.8152,
+        0.8279,
+        0.8525,
+        0.8405
+      ],
+      "note": "Steal is a share of all 20 vCPUs while about 15% of them were busy, so the busy vCPUs lost roughly 8% to 21% of their time waiting for a host core.",
+      "placementPairs": [
+        {
+          "guest": {
+            "kind": "guest",
+            "seconds": 479.0,
+            "samples": 478,
+            "threadsSeen": 40,
+            "fastCpuSeconds": 430.4,
+            "slowCpuSeconds": 958.5,
+            "waitSeconds": 454.5,
+            "fastShareOfCpuTime": 0.31,
+            "waitPerCpuSecond": 0.327,
+            "cgroupCpuSeconds": null,
+            "coverageOfCgroupCpu": null
+          },
+          "guestWallSeconds": 480.28,
+          "docker": {
+            "kind": "docker",
+            "seconds": 441.7,
+            "samples": 437,
+            "threadsSeen": 2124,
+            "fastCpuSeconds": 335.3,
+            "slowCpuSeconds": 444.9,
+            "waitSeconds": 112.5,
+            "fastShareOfCpuTime": 0.43,
+            "waitPerCpuSecond": 0.144,
+            "cgroupCpuSeconds": 1021.3,
+            "coverageOfCgroupCpu": 0.764
+          },
+          "dockerWallSeconds": 442.213
+        },
+        {
+          "guest": {
+            "kind": "guest",
+            "seconds": 178.3,
+            "samples": 178,
+            "threadsSeen": 52,
+            "fastCpuSeconds": 300.5,
+            "slowCpuSeconds": 295.9,
+            "waitSeconds": 49.5,
+            "fastShareOfCpuTime": 0.504,
+            "waitPerCpuSecond": 0.083,
+            "cgroupCpuSeconds": null,
+            "coverageOfCgroupCpu": null
+          },
+          "guestWallSeconds": 179.051,
+          "docker": {
+            "kind": "docker",
+            "seconds": 286.0,
+            "samples": 283,
+            "threadsSeen": 1928,
+            "fastCpuSeconds": 387.8,
+            "slowCpuSeconds": 173.4,
+            "waitSeconds": 32.4,
+            "fastShareOfCpuTime": 0.691,
+            "waitPerCpuSecond": 0.058,
+            "cgroupCpuSeconds": 742.4,
+            "coverageOfCgroupCpu": 0.756
+          },
+          "dockerWallSeconds": 287.143
+        }
+      ],
+      "placementReading": "In both profiling pairs the guest's threads ran less on the fast cores than Docker's (31% and 50% against 43% and 69%) and waited longer per CPU-second (0.33 and 0.08 s against 0.14 and 0.06 s). The sampler caught about 76% of the container's CPU time. The guest was slower in the first pair and much faster in the second, so these shares do not by themselves predict wall time."
+    },
+    "limiter": "CPU time on a host whose fast cores were mostly taken. Not the root disk, the overlay, boot, or memory backing. The limiter is named from counters, not isolated: no run had a quiet host."
+  },
+  "changesTried": {
+    "note": "The two changes were tried on a whole-tree read (find, then sha256sum over 266928 files as root), not on the suite: the subset spends under 1% of its time on disk and its run-to-run spread is about 30%. One run per changed arm.",
+    "wholeTreeReadSeconds": {
+      "dockerPreparedImage": [
+        25.31,
+        55.94,
+        67.8
+      ],
+      "guestDefault": [
+        75.25,
+        93.32,
+        52.88
+      ],
+      "guestIothread": [
+        54.19
+      ],
+      "guestIothreadDirectNative": [
+        42.31
+      ]
+    },
+    "firstGuestRead": {
+      "requests": 306788,
+      "readMiB": 7474,
+      "summedRequestWaitMs": 61460,
+      "guestIowaitShareOf20Cpus": 0.028
+    },
+    "reading": "The default arm alone spans 52.9 to 93.3 s as host load moved, so the arms are not ranked. Only the direct and native arm falls outside that range, once.",
+    "notRun": "-mem-prealloc or huge pages: committing 48 GiB would have left less than the 20 GiB of MemAvailable this run had to keep free."
+  },
+  "fullPass": {
+    "guest": {
+      "label": "full-guest-disk-1",
+      "externalWallSeconds": 1041.786,
+      "testsPassed": 38084,
+      "testsFailed": 20,
+      "testsSkipped": 46
+    },
+    "docker": {
+      "label": "full-docker-b-1",
+      "externalWallSeconds": 1319.686,
+      "testsPassed": 38089,
+      "testsFailed": 17,
+      "testsSkipped": 46
+    },
+    "timingNote": "Not a speed comparison: host load peaked at 32 during the guest run and at 40 during the Docker run.",
+    "registeredCases": "Docker registered two more cases than the guest in one desktop unit file, from an IPv6 probe, as in the earlier record. Every other file registered the same number in both.",
+    "failureLabels": {
+      "guest": 21,
+      "docker": 18,
+      "shared": 16,
+      "guestOnly": 5,
+      "dockerOnly": 2
+    },
+    "earlierGuestOnlyFailures": [
+      {
+        "failure": "IPv6 loopback bind",
+        "now": "still fails",
+        "why": "The guest kernel has no IPv6: binding ::1 returns EAFNOSUPPORT."
+      },
+      {
+        "failure": "unified cgroup entry",
+        "now": "passes",
+        "why": "The harness mounts cgroup2 inside the root, so /proc/self/cgroup reads 0::/."
+      },
+      {
+        "failure": "two process-tree tests that still saw running children",
+        "now": "both still fail",
+        "why": "Not orphan reaping. The code under test lists children from /proc/PID/task/TID/children. That file is absent in the guest kernel and present on the Docker host, so in the guest it finds no children and signals none. The tests ran under a subreaper in both arms."
+      },
+      {
+        "failure": "signal-handling assertion (a child that aborts itself must be reported as failed, and was reported as cancelled)",
+        "now": "still fails",
+        "why": "A race in the workload that the Docker host hides. In Docker the aborted child takes 100 to 200 ms to exit because the host pipes core dumps to a handler; in the guest it exits in about 3 ms. With the core handler skipped in Docker (core limit of 1 byte) the child exits in 1 ms and the same test fails there with the same message.",
+        "underNewPidNamespaceInGuest": "still fails (unshare -fp --mount-proc, subreaper as process 1)",
+        "childExitMs": {
+          "guest": 3.0,
+          "guestInNewPidNamespace": 2.5,
+          "docker": 200.8,
+          "dockerCoreLimit0": 104.8,
+          "dockerCoreLimit1Byte": 1.1
+        },
+        "singleTestOutcome": {
+          "guest": "fails",
+          "guestInNewPidNamespace": "fails",
+          "docker": "passes",
+          "dockerCoreLimit0": "passes",
+          "dockerCoreLimit1Byte": "fails"
+        }
+      }
+    ],
+    "otherDifferences": "One browser scroll-position assertion failed only in the guest this time; it failed only in Docker in the earlier record. Two other browser tests failed only in Docker. All three are in a headless browser suite under heavy host load."
+  },
+  "designFindings": [
+    "BusyBox mke2fs ignores -N: asked for 300000 inodes on a 1 GiB probe it made 65536. The inode count has to be set with -i (bytes per inode).",
+    "BusyBox tar does not restore symlink ownership. An image built with it differs from the archive for every symlink not owned by root.",
+    "The overlay root takes its mode and owner from the upper directory. An upper directory made under umask 077 locks an unprivileged user out of /; the first pilot failed on this.",
+    "The two process-tree failures need the kernel option that provides /proc/PID/task/TID/children, not a reaper in process 1.",
+    "The signal-handling failure is not explained by the command not being process 1 of a PID namespace.",
+    "Reading and hashing the whole tree cold took 75.3 s in the guest against 25.3 s in Docker in the first pair (one run each, Docker second): about 0.2 ms per virtio-blk request with one reader and default settings."
+  ],
+  "whatTheNumbersDoNotShow": [
+    "The gap on a quiet host. Every run shared the host with the owner's jobs, and the gap between medians is about the size of the run-to-run spread.",
+    "A cold host page cache. The image and Docker's layer had just been written or read on the host in every run.",
+    "An isolated limiter. Steal, core placement and run-queue wait were measured; no change was shown to close the gap.",
+    "The effect of the scheduler-group difference between the arms. Under saturation it should favour the guest, and the guest won the one full pass.",
+    "Equal writable storage: the guest writes to tmpfs in guest RAM, Docker to its overlay2 layer on the host disk.",
+    "Which virtio-blk settings are best. The changed arms ran once each.",
+    "The agent path the design proposes. Here a shell script in the BusyBox initramfs did the mounts and chroot, and the command ran under the existing agent.",
+    "Per-test identity between arms beyond per-file registered case counts and the names of failing tests."
+  ],
+  "runs": [
+    {
+      "label": "pilot-guest-1",
+      "arm": "guest-disk",
+      "purpose": "First pilot. Failed at command start: the overlay root inherited mode 700 from an upper directory made under umask 077",
+      "startedAt": "2026-12-08T05:24:58Z",
+      "takenBeforeParentAdditions": true,
+      "externalWallSeconds": 2.001,
+      "exitCode": 127,
+      "host": {
+        "uptimeBefore": "21:24:58 up 2 days, 21:16,  9 users,  load average: 7.04, 6.50, 7.37",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 16,
+        "memAvailableKiBBefore": 68099308,
+        "minMemAvailableKiB": 67212608,
+        "load1AtStart": 7.04,
+        "peakLoad1": 7.04,
+        "cpuBusyFractionDuring": 0.2696
+      },
+      "guest": {
+        "bootMs": 424,
+        "spawnToCommandStartMs": 438,
+        "imageVerificationMs": 85,
+        "peakUsedKiB": 427040,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": null
+      },
+      "order": 1
+    },
+    {
+      "label": "pilot-guest-2",
+      "arm": "guest-disk",
+      "purpose": "Pilot after giving the overlay upper directory mode 755",
+      "startedAt": "2026-12-08T05:25:12Z",
+      "takenBeforeParentAdditions": true,
+      "externalWallSeconds": 219.087,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "21:25:12 up 2 days, 21:16,  9 users,  load average: 9.24, 7.05, 7.54",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 17,
+        "memAvailableKiBBefore": 68159880,
+        "minMemAvailableKiB": 56587352,
+        "load1AtStart": 9.24,
+        "peakLoad1": 10.51,
+        "cpuBusyFractionDuring": 0.4639
+      },
+      "guest": {
+        "bootMs": 376,
+        "spawnToCommandStartMs": 394,
+        "imageVerificationMs": 43,
+        "peakUsedKiB": 7847288,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": null
+      },
+      "suiteSeconds": 217.03,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 130.41,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 5.62,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 7.7,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 4.68,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 68.62,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "guestCpuShare": {
+        "user": 0.0918,
+        "nice": 0.0011,
+        "system": 0.0447,
+        "idle": 0.8534,
+        "iowait": 0.0018,
+        "steal": 0.005
+      },
+      "rootDiskReads": {
+        "reads": 28599,
+        "readMiB": 926.8,
+        "readWaitMs": 8514
+      },
+      "overlayUpperUsedKiB": 699328,
+      "guestPageFaults": 28071650,
+      "commandSeconds": 217.15,
+      "kernelProbe": {
+        "ipv6LoopbackBind": "EAFNOSUPPORT",
+        "unifiedCgroupEntry": true
+      },
+      "order": 2
+    },
+    {
+      "label": "pilot-docker-b-1",
+      "arm": "docker-prepared",
+      "purpose": "Pilot",
+      "startedAt": "2026-12-08T05:28:59Z",
+      "takenBeforeParentAdditions": true,
+      "externalWallSeconds": 215.079,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "21:28:59 up 2 days, 21:20,  9 users,  load average: 7.61, 7.67, 7.72",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 16,
+        "memAvailableKiBBefore": 67361104,
+        "minMemAvailableKiB": 57383164,
+        "load1AtStart": 7.61,
+        "peakLoad1": 13.09,
+        "cpuBusyFractionDuring": 0.4264
+      },
+      "suiteSeconds": 213.96,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 138.9,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 5.46,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 6.72,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 4.2,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 58.68,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "kernelProbe": {
+        "ipv6LoopbackBind": "ok",
+        "unifiedCgroupEntry": true
+      },
+      "order": 3
+    },
+    {
+      "label": "subset-guest-disk-1",
+      "arm": "guest-disk",
+      "purpose": "Alternating pair taken before the parity preamble and fixtures existed",
+      "startedAt": "2026-12-08T05:32:57Z",
+      "takenBeforeParentAdditions": true,
+      "externalWallSeconds": 232.096,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "21:32:57 up 2 days, 21:24,  9 users,  load average: 9.14, 8.85, 8.20",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 18,
+        "memAvailableKiBBefore": 66222520,
+        "minMemAvailableKiB": 59936336,
+        "load1AtStart": 9.14,
+        "peakLoad1": 12.61,
+        "cpuBusyFractionDuring": 0.5964
+      },
+      "guest": {
+        "bootMs": 571,
+        "spawnToCommandStartMs": 596,
+        "imageVerificationMs": 99,
+        "peakUsedKiB": 7796604,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": null
+      },
+      "suiteSeconds": 230.31,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 143.85,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 6.55,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 9.43,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 4.64,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 65.84,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "guestCpuShare": {
+        "user": 0.0925,
+        "nice": 0.0009,
+        "system": 0.048,
+        "idle": 0.8394,
+        "iowait": 0.0022,
+        "steal": 0.0143
+      },
+      "rootDiskReads": {
+        "reads": 28694,
+        "readMiB": 926.7,
+        "readWaitMs": 13077
+      },
+      "overlayUpperUsedKiB": 699132,
+      "guestPageFaults": 27687284,
+      "commandSeconds": 230.46,
+      "kernelProbe": {
+        "ipv6LoopbackBind": "EAFNOSUPPORT",
+        "unifiedCgroupEntry": true
+      },
+      "order": 4
+    },
+    {
+      "label": "subset-docker-b-1",
+      "arm": "docker-prepared",
+      "purpose": "Alternating pair taken before the parity preamble and fixtures existed",
+      "startedAt": "2026-12-08T05:36:50Z",
+      "takenBeforeParentAdditions": true,
+      "externalWallSeconds": 212.08,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "21:36:49 up 2 days, 21:27, 10 users,  load average: 12.16, 10.40, 8.97",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 18,
+        "memAvailableKiBBefore": 78554448,
+        "minMemAvailableKiB": 73569508,
+        "load1AtStart": 12.16,
+        "peakLoad1": 13.04,
+        "cpuBusyFractionDuring": 0.38
+      },
+      "suiteSeconds": 211.25,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 135.77,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 4.99,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 6.99,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 4.6,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 58.9,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "kernelProbe": {
+        "ipv6LoopbackBind": "ok",
+        "unifiedCgroupEntry": true
+      },
+      "order": 5
+    },
+    {
+      "label": "subset-guest-disk-2",
+      "arm": "guest-disk",
+      "purpose": "Alternating pair taken before the parity preamble and fixtures existed",
+      "startedAt": "2026-12-08T05:40:22Z",
+      "takenBeforeParentAdditions": true,
+      "externalWallSeconds": 192.065,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "21:40:22 up 2 days, 21:31, 10 users,  load average: 7.89, 9.47, 8.94",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 17,
+        "memAvailableKiBBefore": 78110120,
+        "minMemAvailableKiB": 65824612,
+        "load1AtStart": 7.89,
+        "peakLoad1": 13.03,
+        "cpuBusyFractionDuring": 0.4902
+      },
+      "guest": {
+        "bootMs": 372,
+        "spawnToCommandStartMs": 391,
+        "imageVerificationMs": 78,
+        "peakUsedKiB": 7163104,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": null
+      },
+      "suiteSeconds": 190.11,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 127.05,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 5.04,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 5.87,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 3.11,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 49.04,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "guestCpuShare": {
+        "user": 0.0894,
+        "nice": 0.001,
+        "system": 0.0456,
+        "idle": 0.8534,
+        "iowait": 0.002,
+        "steal": 0.0063
+      },
+      "rootDiskReads": {
+        "reads": 28799,
+        "readMiB": 926.4,
+        "readWaitMs": 7787
+      },
+      "overlayUpperUsedKiB": 698812,
+      "guestPageFaults": 27493169,
+      "commandSeconds": 190.32,
+      "kernelProbe": {
+        "ipv6LoopbackBind": "EAFNOSUPPORT",
+        "unifiedCgroupEntry": true
+      },
+      "order": 6
+    },
+    {
+      "label": "subset-docker-b-2",
+      "arm": "docker-prepared",
+      "purpose": "Alternating pair taken before the parity preamble and fixtures existed",
+      "startedAt": "2026-12-08T05:43:35Z",
+      "takenBeforeParentAdditions": true,
+      "externalWallSeconds": 172.053,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "21:43:35 up 2 days, 21:34, 11 users,  load average: 10.74, 10.49, 9.48",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 18,
+        "memAvailableKiBBefore": 75935100,
+        "minMemAvailableKiB": 67283020,
+        "load1AtStart": 10.74,
+        "peakLoad1": 15.34,
+        "cpuBusyFractionDuring": 0.4379
+      },
+      "suiteSeconds": 170.65,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 95.75,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 4.25,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 5.69,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 3.95,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 61.01,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "kernelProbe": {
+        "ipv6LoopbackBind": "ok",
+        "unifiedCgroupEntry": true
+      },
+      "order": 7
+    },
+    {
+      "label": "tree-digest-guest-disk",
+      "arm": "guest-disk",
+      "purpose": "Parity fixture: SHA-256 over every regular file under the work tree, /usr, /opt and /home, as root. Not a suite timing",
+      "startedAt": "2026-12-08T05:47:01Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 80.036,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "21:47:01 up 2 days, 21:38, 10 users,  load average: 16.67, 12.35, 10.32",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 21,
+        "memAvailableKiBBefore": 70636792,
+        "minMemAvailableKiB": 61152368,
+        "load1AtStart": 16.67,
+        "peakLoad1": 17.74,
+        "cpuBusyFractionDuring": 0.6621
+      },
+      "guest": {
+        "bootMs": 2167,
+        "spawnToCommandStartMs": 2306,
+        "imageVerificationMs": 89,
+        "peakUsedKiB": 753012,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "treeRead": {
+        "files": 266928,
+        "sha256": "f8eec8d1e3677eb668960069bc0cb34b8970ba53c9489c789d3f53c041bb56a9",
+        "seconds": 75.25
+      },
+      "order": 8
+    },
+    {
+      "label": "tree-digest-docker-b",
+      "arm": "docker-prepared",
+      "purpose": "Parity fixture: the same digest inside the imported image. Not a suite timing",
+      "startedAt": "2026-12-08T05:48:21Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 27.012,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "21:48:21 up 2 days, 21:39, 10 users,  load average: 14.91, 12.98, 10.73",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 21,
+        "memAvailableKiBBefore": 70486660,
+        "minMemAvailableKiB": 56784528,
+        "load1AtStart": 14.91,
+        "peakLoad1": 14.91,
+        "cpuBusyFractionDuring": 0.5909
+      },
+      "treeRead": {
+        "files": 266928,
+        "sha256": "f8eec8d1e3677eb668960069bc0cb34b8970ba53c9489c789d3f53c041bb56a9",
+        "seconds": 25.31
+      },
+      "order": 9
+    },
+    {
+      "label": "parity-guest-disk-1",
+      "arm": "guest-disk",
+      "purpose": "Decision pair",
+      "startedAt": "2026-12-08T05:48:48Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 299.129,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "21:48:48 up 2 days, 21:39, 10 users,  load average: 14.57, 13.05, 10.81",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 21,
+        "memAvailableKiBBefore": 57024788,
+        "minMemAvailableKiB": 41222840,
+        "load1AtStart": 14.57,
+        "peakLoad1": 20.48,
+        "cpuBusyFractionDuring": 0.6679
+      },
+      "guest": {
+        "bootMs": 4696,
+        "spawnToCommandStartMs": 4930,
+        "imageVerificationMs": 127,
+        "peakUsedKiB": 7465168,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "suiteSeconds": 289.67,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 186.82,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 5.89,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 6.73,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 4.01,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 86.22,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "guestCpuShare": {
+        "user": 0.0788,
+        "nice": 0.0008,
+        "system": 0.0447,
+        "idle": 0.8459,
+        "iowait": 0.0042,
+        "steal": 0.0224
+      },
+      "rootDiskReads": {
+        "reads": 28635,
+        "readMiB": 926.9,
+        "readWaitMs": 30198
+      },
+      "overlayUpperUsedKiB": 699284,
+      "guestPageFaults": 27640992,
+      "commandSeconds": 292.17,
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=init node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "EAFNOSUPPORT",
+        "unifiedCgroupEntry": true
+      },
+      "order": 10,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "parity-docker-b-1",
+      "arm": "docker-prepared",
+      "purpose": "Decision pair",
+      "startedAt": "2026-12-08T05:53:58Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 239.094,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "21:53:58 up 2 days, 21:45, 10 users,  load average: 13.31, 13.95, 11.97",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 20,
+        "memAvailableKiBBefore": 55424500,
+        "minMemAvailableKiB": 51409532,
+        "load1AtStart": 13.31,
+        "peakLoad1": 17.93,
+        "cpuBusyFractionDuring": 0.541
+      },
+      "suiteSeconds": 237.73,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 150.92,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 5.5,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 7.68,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 4.11,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 69.52,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=tini node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "ok",
+        "unifiedCgroupEntry": true
+      },
+      "order": 11,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "parity-guest-disk-2",
+      "arm": "guest-disk",
+      "purpose": "Decision pair",
+      "startedAt": "2026-12-08T05:57:57Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 284.138,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "21:57:57 up 2 days, 21:49, 10 users,  load average: 12.40, 13.19, 12.14",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 19,
+        "memAvailableKiBBefore": 68864088,
+        "minMemAvailableKiB": 49455068,
+        "load1AtStart": 12.4,
+        "peakLoad1": 17.88,
+        "cpuBusyFractionDuring": 0.7307
+      },
+      "guest": {
+        "bootMs": 401,
+        "spawnToCommandStartMs": 420,
+        "imageVerificationMs": 60,
+        "peakUsedKiB": 7658116,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "suiteSeconds": 282.04,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 155.68,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 8.25,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 10.16,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 5.21,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 102.74,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "guestCpuShare": {
+        "user": 0.09,
+        "nice": 0.0009,
+        "system": 0.051,
+        "idle": 0.8152,
+        "iowait": 0.0019,
+        "steal": 0.0377
+      },
+      "rootDiskReads": {
+        "reads": 28697,
+        "readMiB": 926.8,
+        "readWaitMs": 15106
+      },
+      "overlayUpperUsedKiB": 699600,
+      "guestPageFaults": 27412919,
+      "commandSeconds": 282.27,
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=init node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "EAFNOSUPPORT",
+        "unifiedCgroupEntry": true
+      },
+      "order": 12,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "parity-docker-b-2",
+      "arm": "docker-prepared",
+      "purpose": "Decision pair",
+      "startedAt": "2026-12-08T06:02:41Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 289.121,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "22:02:41 up 2 days, 21:53, 10 users,  load average: 17.32, 15.08, 13.17",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 20,
+        "memAvailableKiBBefore": 61470476,
+        "minMemAvailableKiB": 46859688,
+        "load1AtStart": 17.32,
+        "peakLoad1": 19.33,
+        "cpuBusyFractionDuring": 0.6606
+      },
+      "suiteSeconds": 287.73,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 190.86,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 5.4,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 8.63,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 5.49,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 77.35,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=tini node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "ok",
+        "unifiedCgroupEntry": true
+      },
+      "order": 13,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "parity-guest-disk-3",
+      "arm": "guest-disk",
+      "purpose": "Decision pair",
+      "startedAt": "2026-12-08T06:07:30Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 267.114,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "22:07:30 up 2 days, 21:58, 10 users,  load average: 17.53, 15.81, 13.98",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 19,
+        "memAvailableKiBBefore": 63200012,
+        "minMemAvailableKiB": 48694348,
+        "load1AtStart": 17.53,
+        "peakLoad1": 19.49,
+        "cpuBusyFractionDuring": 0.6809
+      },
+      "guest": {
+        "bootMs": 709,
+        "spawnToCommandStartMs": 740,
+        "imageVerificationMs": 120,
+        "peakUsedKiB": 7585824,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "suiteSeconds": 264.13,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 154.05,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 7.55,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 9.72,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 5.18,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 87.63,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "guestCpuShare": {
+        "user": 0.0842,
+        "nice": 0.0009,
+        "system": 0.0506,
+        "idle": 0.8279,
+        "iowait": 0.0019,
+        "steal": 0.0305
+      },
+      "rootDiskReads": {
+        "reads": 28695,
+        "readMiB": 926.9,
+        "readWaitMs": 15134
+      },
+      "overlayUpperUsedKiB": 699536,
+      "guestPageFaults": 27551750,
+      "commandSeconds": 264.52,
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=init node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "EAFNOSUPPORT",
+        "unifiedCgroupEntry": true
+      },
+      "order": 14,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "parity-docker-b-3",
+      "arm": "docker-prepared",
+      "purpose": "Decision pair",
+      "startedAt": "2026-12-08T06:11:58Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 217.068,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "22:11:57 up 2 days, 22:03, 10 users,  load average: 16.65, 16.05, 14.53",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 17,
+        "memAvailableKiBBefore": 58581900,
+        "minMemAvailableKiB": 55358596,
+        "load1AtStart": 16.65,
+        "peakLoad1": 16.9,
+        "cpuBusyFractionDuring": 0.5206
+      },
+      "suiteSeconds": 214.54,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 141.49,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 5.35,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 6.46,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 3.68,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 57.56,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=tini node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "ok",
+        "unifiedCgroupEntry": true
+      },
+      "order": 15,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "parity-guest-disk-4",
+      "arm": "guest-disk",
+      "purpose": "Decision pair",
+      "startedAt": "2026-12-08T06:15:40Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 276.114,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "22:15:40 up 2 days, 22:06, 11 users,  load average: 10.22, 13.69, 13.97",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 15,
+        "memAvailableKiBBefore": 64352456,
+        "minMemAvailableKiB": 52276980,
+        "load1AtStart": 10.22,
+        "peakLoad1": 13.86,
+        "cpuBusyFractionDuring": 0.5377,
+        "busyFastCoresBefore": 3.46,
+        "busySlowCoresBefore": 1.0,
+        "busyFastCoresDuring": 6.43,
+        "busySlowCoresDuring": 3.11
+      },
+      "guest": {
+        "bootMs": 376,
+        "spawnToCommandStartMs": 400,
+        "imageVerificationMs": 50,
+        "peakUsedKiB": 7678724,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "suiteSeconds": 273.75,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 165.1,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 6.01,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 8.82,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 4.37,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 89.45,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "guestCpuShare": {
+        "user": 0.0858,
+        "nice": 0.0009,
+        "system": 0.0422,
+        "idle": 0.8525,
+        "iowait": 0.0049,
+        "steal": 0.0114
+      },
+      "rootDiskReads": {
+        "reads": 28676,
+        "readMiB": 927.0,
+        "readWaitMs": 23468
+      },
+      "overlayUpperUsedKiB": 699608,
+      "guestPageFaults": 27545268,
+      "commandSeconds": 274.09,
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=init node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "EAFNOSUPPORT",
+        "unifiedCgroupEntry": true
+      },
+      "order": 16,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "parity-docker-b-4",
+      "arm": "docker-prepared",
+      "purpose": "Decision pair",
+      "startedAt": "2026-12-08T06:20:21Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 274.127,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "22:20:21 up 2 days, 22:11, 11 users,  load average: 11.87, 12.46, 13.36",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 18,
+        "memAvailableKiBBefore": 62324452,
+        "minMemAvailableKiB": 58600456,
+        "load1AtStart": 11.87,
+        "peakLoad1": 12.12,
+        "cpuBusyFractionDuring": 0.5072,
+        "busyFastCoresBefore": 4.38,
+        "busySlowCoresBefore": 1.76,
+        "busyFastCoresDuring": 7.22,
+        "busySlowCoresDuring": 2.86
+      },
+      "suiteSeconds": 272.49,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 170.48,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 7.23,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 11.18,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 5.91,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 77.69,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=tini node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "ok",
+        "unifiedCgroupEntry": true
+      },
+      "order": 17,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "parity-guest-disk-5",
+      "arm": "guest-disk",
+      "purpose": "Decision pair",
+      "startedAt": "2026-12-08T06:25:00Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 264.135,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "22:25:00 up 2 days, 22:16, 11 users,  load average: 9.79, 11.13, 12.57",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 19,
+        "memAvailableKiBBefore": 64181944,
+        "minMemAvailableKiB": 54412960,
+        "load1AtStart": 9.79,
+        "peakLoad1": 12.06,
+        "cpuBusyFractionDuring": 0.5917,
+        "busyFastCoresBefore": 5.37,
+        "busySlowCoresBefore": 1.45,
+        "busyFastCoresDuring": 7.36,
+        "busySlowCoresDuring": 3.32
+      },
+      "guest": {
+        "bootMs": 537,
+        "spawnToCommandStartMs": 565,
+        "imageVerificationMs": 108,
+        "peakUsedKiB": 7846272,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "suiteSeconds": 260.98,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 165.63,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 7.2,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 8.95,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 4.79,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 74.41,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "guestCpuShare": {
+        "user": 0.0876,
+        "nice": 0.0009,
+        "system": 0.0467,
+        "idle": 0.8405,
+        "iowait": 0.0029,
+        "steal": 0.0185
+      },
+      "rootDiskReads": {
+        "reads": 28773,
+        "readMiB": 926.7,
+        "readWaitMs": 16950
+      },
+      "overlayUpperUsedKiB": 699120,
+      "guestPageFaults": 27738291,
+      "commandSeconds": 261.44,
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=init node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "EAFNOSUPPORT",
+        "unifiedCgroupEntry": true
+      },
+      "order": 18,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "parity-docker-b-5",
+      "arm": "docker-prepared",
+      "purpose": "Decision pair",
+      "startedAt": "2026-12-08T06:29:29Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 223.077,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "22:29:29 up 2 days, 22:20, 11 users,  load average: 10.75, 10.79, 12.05",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 15,
+        "memAvailableKiBBefore": 79784052,
+        "minMemAvailableKiB": 67633856,
+        "load1AtStart": 10.75,
+        "peakLoad1": 11.96,
+        "cpuBusyFractionDuring": 0.4593,
+        "busyFastCoresBefore": 3.06,
+        "busySlowCoresBefore": 1.41,
+        "busyFastCoresDuring": 5.82,
+        "busySlowCoresDuring": 3.34
+      },
+      "suiteSeconds": 222.04,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 144.82,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 5.18,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 7.45,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 4.07,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 60.52,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=tini node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "ok",
+        "unifiedCgroupEntry": true
+      },
+      "order": 19,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "full-guest-disk-1",
+      "arm": "guest-disk",
+      "purpose": "Full pass from the image",
+      "startedAt": "2026-12-08T06:33:18Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 1041.786,
+      "exitCode": 1,
+      "host": {
+        "uptimeBefore": "22:33:18 up 2 days, 22:24, 11 users,  load average: 11.32, 10.58, 11.66",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 19,
+        "memAvailableKiBBefore": 73359280,
+        "minMemAvailableKiB": 52069920,
+        "load1AtStart": 11.32,
+        "peakLoad1": 32.48,
+        "cpuBusyFractionDuring": 0.8884,
+        "busyFastCoresBefore": 4.93,
+        "busySlowCoresBefore": 1.94,
+        "busyFastCoresDuring": 8.99,
+        "busySlowCoresDuring": 7.78
+      },
+      "guest": {
+        "bootMs": 411,
+        "spawnToCommandStartMs": 427,
+        "imageVerificationMs": 90,
+        "peakUsedKiB": 18176676,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "suiteSeconds": 1038.92,
+      "testsPassed": 38084,
+      "testsFailed": 20,
+      "testsSkipped": 46,
+      "suites": {
+        "server-parallel": {
+          "exitCode": 1,
+          "seconds": 508.72,
+          "files": {
+            "passed": 624,
+            "failed": 4,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 12118,
+            "failed": 14,
+            "skipped": 25,
+            "todo": 0
+          },
+          "registeredFiles": 628,
+          "registeredCases": 12157,
+          "registeredCasesDigest": "a74db5c79d21adad"
+        },
+        "recursive": {
+          "exitCode": 1,
+          "seconds": 254.93,
+          "files": {
+            "passed": 1208,
+            "failed": 4,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 16908,
+            "failed": 4,
+            "skipped": 20,
+            "todo": 0
+          },
+          "workspaceTasks": 39,
+          "registeredFiles": 1212,
+          "registeredCases": 16932,
+          "registeredCasesDigest": "20ddbd1e7ad631e5"
+        },
+        "web": {
+          "exitCode": 1,
+          "seconds": 197.71,
+          "files": {
+            "passed": 731,
+            "failed": 1,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 8663,
+            "failed": 2,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 732,
+          "registeredCases": 8665,
+          "registeredCasesDigest": "596e2c5b7fc4342e"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 5.02,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 6.64,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 5.3,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 60.6,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "guestCpuShare": {
+        "user": 0.267,
+        "nice": 0.003,
+        "system": 0.1618,
+        "idle": 0.4095,
+        "iowait": 0.0016,
+        "steal": 0.1492
+      },
+      "rootDiskReads": {
+        "reads": 57299,
+        "readMiB": 1896.1,
+        "readWaitMs": 40586
+      },
+      "overlayUpperUsedKiB": 1668784,
+      "guestPageFaults": 240795731,
+      "commandSeconds": 1039.14,
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=init node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "EAFNOSUPPORT",
+        "unifiedCgroupEntry": true
+      },
+      "order": 20,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "full-docker-b-1",
+      "arm": "docker-prepared",
+      "purpose": "Full pass from the imported image",
+      "startedAt": "2026-12-08T06:50:45Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 1319.686,
+      "exitCode": 1,
+      "host": {
+        "uptimeBefore": "22:50:45 up 2 days, 22:41,  9 users,  load average: 17.07, 20.09, 18.91",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 18,
+        "memAvailableKiBBefore": 71918968,
+        "minMemAvailableKiB": 58201276,
+        "load1AtStart": 17.07,
+        "peakLoad1": 39.77,
+        "cpuBusyFractionDuring": 0.7689,
+        "busyFastCoresBefore": 4.35,
+        "busySlowCoresBefore": 2.53,
+        "busyFastCoresDuring": 8.48,
+        "busySlowCoresDuring": 6.88
+      },
+      "suiteSeconds": 1318.14,
+      "testsPassed": 38089,
+      "testsFailed": 17,
+      "testsSkipped": 46,
+      "suites": {
+        "server-parallel": {
+          "exitCode": 1,
+          "seconds": 573.95,
+          "files": {
+            "passed": 625,
+            "failed": 3,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 12120,
+            "failed": 12,
+            "skipped": 25,
+            "todo": 0
+          },
+          "registeredFiles": 628,
+          "registeredCases": 12157,
+          "registeredCasesDigest": "0df487ecd41092bd"
+        },
+        "recursive": {
+          "exitCode": 1,
+          "seconds": 345.7,
+          "files": {
+            "passed": 1209,
+            "failed": 3,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 16912,
+            "failed": 2,
+            "skipped": 20,
+            "todo": 0
+          },
+          "workspaceTasks": 39,
+          "registeredFiles": 1212,
+          "registeredCases": 16934,
+          "registeredCasesDigest": "d949f15d59078427"
+        },
+        "web": {
+          "exitCode": 1,
+          "seconds": 297.48,
+          "files": {
+            "passed": 729,
+            "failed": 3,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 8662,
+            "failed": 3,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 732,
+          "registeredCases": 8665,
+          "registeredCasesDigest": "282779821d528590"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 7.33,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 11.49,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 6.01,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 76.18,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=tini node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "ok",
+        "unifiedCgroupEntry": true
+      },
+      "order": 21,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "warm-guest-disk-1",
+      "arm": "guest-disk",
+      "purpose": "Two rounds of the subset in one VM: the second starts with the image in the guest page cache and a fresh overlay. Diagnostic, not a decision timing",
+      "startedAt": "2026-12-08T07:12:50Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 557.26,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "23:12:50 up 2 days, 23:03,  9 users,  load average: 14.91, 22.84, 22.93",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 17,
+        "memAvailableKiBBefore": 72071480,
+        "minMemAvailableKiB": 60332972,
+        "load1AtStart": 14.91,
+        "peakLoad1": 22.79,
+        "cpuBusyFractionDuring": 0.7387,
+        "busyFastCoresBefore": 6.68,
+        "busySlowCoresBefore": 2.23,
+        "busyFastCoresDuring": 8.68,
+        "busySlowCoresDuring": 5.34
+      },
+      "guest": {
+        "bootMs": 415,
+        "spawnToCommandStartMs": 438,
+        "imageVerificationMs": 84,
+        "peakUsedKiB": 7765144,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "rounds": [
+        {
+          "suiteSeconds": 202.34,
+          "testsPassed": 699,
+          "testsFailed": 0,
+          "testsSkipped": 1,
+          "suites": {
+            "server-integration": {
+              "exitCode": 0,
+              "seconds": 122.49,
+              "files": {
+                "passed": 5,
+                "failed": 0,
+                "skipped": 0,
+                "todo": 0
+              },
+              "tests": {
+                "passed": 304,
+                "failed": 0,
+                "skipped": 0,
+                "todo": 0
+              },
+              "registeredFiles": 5,
+              "registeredCases": 304,
+              "registeredCasesDigest": "6803cbc25c98f738"
+            },
+            "provider-unit": {
+              "exitCode": 0,
+              "seconds": 4.53,
+              "files": {
+                "passed": 18,
+                "failed": 0,
+                "skipped": 0,
+                "todo": 0
+              },
+              "tests": {
+                "passed": 356,
+                "failed": 0,
+                "skipped": 1,
+                "todo": 0
+              },
+              "registeredFiles": 18,
+              "registeredCases": 357,
+              "registeredCasesDigest": "2ce0a45a1c44d440"
+            },
+            "native-and-node-binding": {
+              "exitCode": 0,
+              "seconds": 5.41,
+              "rustTests": {
+                "passed": 6,
+                "failed": 0,
+                "skipped": 0
+              },
+              "nodeTests": {
+                "pass": 6,
+                "fail": 0,
+                "skipped": 0
+              }
+            },
+            "native-resource-monitor": {
+              "exitCode": 0,
+              "seconds": 3.21,
+              "rustTests": {
+                "passed": 21,
+                "failed": 0,
+                "skipped": 0
+              },
+              "nodeTests": {}
+            },
+            "scenario": {
+              "exitCode": 0,
+              "seconds": 66.7,
+              "files": {
+                "passed": 6,
+                "failed": 0,
+                "skipped": 0,
+                "todo": 0
+              },
+              "tests": {
+                "passed": 6,
+                "failed": 0,
+                "skipped": 0,
+                "todo": 0
+              }
+            }
+          },
+          "guestCpuShare": {
+            "user": 0.0868,
+            "nice": 0.0011,
+            "system": 0.0443,
+            "idle": 0.8454,
+            "iowait": 0.0026,
+            "steal": 0.017
+          },
+          "rootDiskReads": {
+            "reads": 28681,
+            "readMiB": 926.8,
+            "readWaitMs": 11665
+          },
+          "overlayUpperUsedKiB": 699292,
+          "guestPageFaults": 28030857,
+          "commandSeconds": 202.7
+        },
+        {
+          "suiteSeconds": 351.13,
+          "testsPassed": 699,
+          "testsFailed": 0,
+          "testsSkipped": 1,
+          "suites": {
+            "server-integration": {
+              "exitCode": 0,
+              "seconds": 224.9,
+              "files": {
+                "passed": 5,
+                "failed": 0,
+                "skipped": 0,
+                "todo": 0
+              },
+              "tests": {
+                "passed": 304,
+                "failed": 0,
+                "skipped": 0,
+                "todo": 0
+              },
+              "registeredFiles": 5,
+              "registeredCases": 304,
+              "registeredCasesDigest": "6803cbc25c98f738"
+            },
+            "provider-unit": {
+              "exitCode": 0,
+              "seconds": 8.11,
+              "files": {
+                "passed": 18,
+                "failed": 0,
+                "skipped": 0,
+                "todo": 0
+              },
+              "tests": {
+                "passed": 356,
+                "failed": 0,
+                "skipped": 1,
+                "todo": 0
+              },
+              "registeredFiles": 18,
+              "registeredCases": 357,
+              "registeredCasesDigest": "2ce0a45a1c44d440"
+            },
+            "native-and-node-binding": {
+              "exitCode": 0,
+              "seconds": 9.07,
+              "rustTests": {
+                "passed": 6,
+                "failed": 0,
+                "skipped": 0
+              },
+              "nodeTests": {
+                "pass": 6,
+                "fail": 0,
+                "skipped": 0
+              }
+            },
+            "native-resource-monitor": {
+              "exitCode": 0,
+              "seconds": 6.25,
+              "rustTests": {
+                "passed": 21,
+                "failed": 0,
+                "skipped": 0
+              },
+              "nodeTests": {}
+            },
+            "scenario": {
+              "exitCode": 0,
+              "seconds": 102.8,
+              "files": {
+                "passed": 6,
+                "failed": 0,
+                "skipped": 0,
+                "todo": 0
+              },
+              "tests": {
+                "passed": 6,
+                "failed": 0,
+                "skipped": 0,
+                "todo": 0
+              }
+            }
+          },
+          "guestCpuShare": {
+            "user": 0.0811,
+            "nice": 0.0009,
+            "system": 0.0536,
+            "idle": 0.8133,
+            "iowait": 0.0,
+            "steal": 0.047
+          },
+          "rootDiskReads": {
+            "reads": 1,
+            "readMiB": 0.1,
+            "readWaitMs": 4
+          },
+          "overlayUpperUsedKiB": 699876,
+          "guestPageFaults": 27648653,
+          "commandSeconds": 351.26
+        }
+      ],
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=init node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "EAFNOSUPPORT",
+        "unifiedCgroupEntry": true
+      },
+      "order": 22,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "profile-guest-disk",
+      "arm": "guest-disk",
+      "purpose": "Profiled run: QEMU thread CPU and huge-page backing sampled. Not a timing",
+      "startedAt": "2026-12-08T07:22:13Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 414.254,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "23:22:13 up 2 days, 23:13,  9 users,  load average: 20.36, 19.54, 20.79",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 22,
+        "memAvailableKiBBefore": 70945504,
+        "minMemAvailableKiB": 60546548,
+        "load1AtStart": 20.36,
+        "peakLoad1": 23.31,
+        "cpuBusyFractionDuring": 0.8612,
+        "busyFastCoresBefore": 9.46,
+        "busySlowCoresBefore": 5.9,
+        "busyFastCoresDuring": 9.7,
+        "busySlowCoresDuring": 7.14
+      },
+      "guest": {
+        "bootMs": 685,
+        "spawnToCommandStartMs": 761,
+        "imageVerificationMs": 372,
+        "peakUsedKiB": 7542184,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "suiteSeconds": 408.94,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 255.79,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 11.46,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 12.2,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 5.88,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 123.61,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "guestCpuShare": {
+        "user": 0.0744,
+        "nice": 0.0008,
+        "system": 0.0483,
+        "idle": 0.8207,
+        "iowait": 0.004,
+        "steal": 0.048
+      },
+      "rootDiskReads": {
+        "reads": 28711,
+        "readMiB": 926.9,
+        "readWaitMs": 30605
+      },
+      "overlayUpperUsedKiB": 700628,
+      "guestPageFaults": 27624658,
+      "commandSeconds": 411.02,
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=init node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "EAFNOSUPPORT",
+        "unifiedCgroupEntry": true
+      },
+      "profile": {
+        "seconds": 414.8,
+        "samples": 207,
+        "cpu": {
+          "mainSystemSeconds": 2.43,
+          "mainThreads": 1,
+          "mainUserSeconds": 1.37,
+          "qemu-system-aarSystemSeconds": 161.34,
+          "qemu-system-aarThreads": 50,
+          "qemu-system-aarUserSeconds": 1014.11
+        },
+        "lastSmapsRollupKiB": {
+          "Rss": 9617188,
+          "Anonymous": 9596616,
+          "AnonHugePages": 7139328
+        },
+        "hostThp": "always [madvise] never"
+      },
+      "order": 23,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "digest-docker-b-2",
+      "arm": "docker-prepared",
+      "purpose": "Whole-tree read inside the imported image. Not a suite timing",
+      "startedAt": "2026-12-08T07:29:13Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 58.033,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "23:29:13 up 2 days, 23:20,  9 users,  load average: 21.64, 20.85, 20.95",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 19,
+        "memAvailableKiBBefore": 71230948,
+        "minMemAvailableKiB": 69343200,
+        "load1AtStart": 21.64,
+        "peakLoad1": 22.02,
+        "cpuBusyFractionDuring": 0.7484,
+        "busyFastCoresBefore": 8.73,
+        "busySlowCoresBefore": 3.68,
+        "busyFastCoresDuring": 9.34,
+        "busySlowCoresDuring": 5.56
+      },
+      "treeRead": {
+        "files": 266928,
+        "sha256": "f8eec8d1e3677eb668960069bc0cb34b8970ba53c9489c789d3f53c041bb56a9",
+        "seconds": 55.94
+      },
+      "order": 24
+    },
+    {
+      "label": "digest-guest-default",
+      "arm": "guest-disk",
+      "purpose": "Whole-tree read arm, default virtio-blk settings. Not a suite timing",
+      "startedAt": "2026-12-08T07:30:17Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 96.051,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "23:30:17 up 2 days, 23:21,  8 users,  load average: 21.54, 20.78, 20.91",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 21,
+        "memAvailableKiBBefore": 70811564,
+        "minMemAvailableKiB": 60911924,
+        "load1AtStart": 21.54,
+        "peakLoad1": 21.54,
+        "cpuBusyFractionDuring": 0.7773,
+        "busyFastCoresBefore": 9.4,
+        "busySlowCoresBefore": 4.89,
+        "busyFastCoresDuring": 9.18,
+        "busySlowCoresDuring": 6.24
+      },
+      "guest": {
+        "bootMs": 735,
+        "spawnToCommandStartMs": 766,
+        "imageVerificationMs": 109,
+        "peakUsedKiB": 746532,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "treeRead": {
+        "files": 266928,
+        "sha256": "f8eec8d1e3677eb668960069bc0cb34b8970ba53c9489c789d3f53c041bb56a9",
+        "seconds": 93.32
+      },
+      "profile": {
+        "seconds": 96.2,
+        "samples": 48,
+        "cpu": {
+          "mainSystemSeconds": 13.75,
+          "mainThreads": 1,
+          "mainUserSeconds": 5.52,
+          "qemu-system-aarSystemSeconds": 103.18,
+          "qemu-system-aarThreads": 25,
+          "qemu-system-aarUserSeconds": 36.32
+        },
+        "lastSmapsRollupKiB": {
+          "Rss": 8982944,
+          "Anonymous": 8962428,
+          "AnonHugePages": 7176192
+        },
+        "hostThp": "always [madvise] never"
+      },
+      "order": 25
+    },
+    {
+      "label": "digest-guest-iothread",
+      "arm": "guest-disk-iothread",
+      "purpose": "Whole-tree read arm with a virtio-blk iothread. Not a suite timing",
+      "startedAt": "2026-12-08T07:31:58Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 56.023,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "23:31:58 up 2 days, 23:23,  9 users,  load average: 16.89, 19.66, 20.51",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 21,
+        "memAvailableKiBBefore": 70794772,
+        "minMemAvailableKiB": 62819480,
+        "load1AtStart": 16.89,
+        "peakLoad1": 17.07,
+        "cpuBusyFractionDuring": 0.6493,
+        "busyFastCoresBefore": 7.29,
+        "busySlowCoresBefore": 4.05,
+        "busyFastCoresDuring": 8.1,
+        "busySlowCoresDuring": 4.65
+      },
+      "guest": {
+        "bootMs": 647,
+        "spawnToCommandStartMs": 686,
+        "imageVerificationMs": 88,
+        "peakUsedKiB": 794420,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "treeRead": {
+        "files": 266928,
+        "sha256": "f8eec8d1e3677eb668960069bc0cb34b8970ba53c9489c789d3f53c041bb56a9",
+        "seconds": 54.19
+      },
+      "profile": {
+        "seconds": 56.1,
+        "samples": 28,
+        "cpu": {
+          "mainSystemSeconds": 0.06,
+          "mainThreads": 1,
+          "mainUserSeconds": 0.05,
+          "qemu-system-aarSystemSeconds": 61.37,
+          "qemu-system-aarThreads": 26,
+          "qemu-system-aarUserSeconds": 37.02
+        },
+        "lastSmapsRollupKiB": {
+          "Rss": 9376248,
+          "Anonymous": 9356124,
+          "AnonHugePages": 8144896
+        },
+        "hostThp": "always [madvise] never"
+      },
+      "order": 26
+    },
+    {
+      "label": "digest-guest-direct-native",
+      "arm": "guest-disk-iothread-direct-native",
+      "purpose": "Whole-tree read arm with an iothread, cache.direct and aio=native. Not a suite timing",
+      "startedAt": "2026-12-08T07:33:00Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 45.023,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "23:33:00 up 2 days, 23:24, 10 users,  load average: 14.42, 18.51, 20.06",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 19,
+        "memAvailableKiBBefore": 72643528,
+        "minMemAvailableKiB": 64605160,
+        "load1AtStart": 14.42,
+        "peakLoad1": 14.42,
+        "cpuBusyFractionDuring": 0.5045,
+        "busyFastCoresBefore": 7.57,
+        "busySlowCoresBefore": 2.43,
+        "busyFastCoresDuring": 6.91,
+        "busySlowCoresDuring": 2.79
+      },
+      "guest": {
+        "bootMs": 638,
+        "spawnToCommandStartMs": 664,
+        "imageVerificationMs": 96,
+        "peakUsedKiB": 783980,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "treeRead": {
+        "files": 266928,
+        "sha256": "f8eec8d1e3677eb668960069bc0cb34b8970ba53c9489c789d3f53c041bb56a9",
+        "seconds": 42.31
+      },
+      "profile": {
+        "seconds": 44.0,
+        "samples": 22,
+        "cpu": {
+          "mainSystemSeconds": 0.07,
+          "mainThreads": 1,
+          "mainUserSeconds": 0.07,
+          "qemu-system-aarSystemSeconds": 39.12,
+          "qemu-system-aarThreads": 23,
+          "qemu-system-aarUserSeconds": 37.15
+        },
+        "lastSmapsRollupKiB": {
+          "Rss": 5387056,
+          "Anonymous": 5366592,
+          "AnonHugePages": 5318656
+        },
+        "hostThp": "always [madvise] never"
+      },
+      "order": 27
+    },
+    {
+      "label": "digest-docker-b-3",
+      "arm": "docker-prepared",
+      "purpose": "Whole-tree read inside the imported image. Not a suite timing",
+      "startedAt": "2026-12-08T07:33:50Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 72.034,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "23:33:50 up 2 days, 23:24, 10 users,  load average: 12.08, 17.24, 19.55",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 18,
+        "memAvailableKiBBefore": 74046172,
+        "minMemAvailableKiB": 70127668,
+        "load1AtStart": 12.08,
+        "peakLoad1": 14.11,
+        "cpuBusyFractionDuring": 0.6101,
+        "busyFastCoresBefore": 5.67,
+        "busySlowCoresBefore": 1.94,
+        "busyFastCoresDuring": 8.37,
+        "busySlowCoresDuring": 3.75
+      },
+      "treeRead": {
+        "files": 266928,
+        "sha256": "f8eec8d1e3677eb668960069bc0cb34b8970ba53c9489c789d3f53c041bb56a9",
+        "seconds": 67.8
+      },
+      "order": 28
+    },
+    {
+      "label": "digest-guest-default-2",
+      "arm": "guest-disk",
+      "purpose": "Whole-tree read arm, default virtio-blk settings. Not a suite timing",
+      "startedAt": "2026-12-08T07:35:07Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 55.024,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "23:35:07 up 2 days, 23:26, 10 users,  load average: 14.88, 16.81, 19.20",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 20,
+        "memAvailableKiBBefore": 70189056,
+        "minMemAvailableKiB": 64516904,
+        "load1AtStart": 14.88,
+        "peakLoad1": 16.9,
+        "cpuBusyFractionDuring": 0.7898,
+        "busyFastCoresBefore": 8.59,
+        "busySlowCoresBefore": 4.84,
+        "busyFastCoresDuring": 9.55,
+        "busySlowCoresDuring": 6.06
+      },
+      "guest": {
+        "bootMs": 697,
+        "spawnToCommandStartMs": 730,
+        "imageVerificationMs": 87,
+        "peakUsedKiB": 770136,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "treeRead": {
+        "files": 266928,
+        "sha256": "f8eec8d1e3677eb668960069bc0cb34b8970ba53c9489c789d3f53c041bb56a9",
+        "seconds": 52.88
+      },
+      "profile": {
+        "seconds": 54.1,
+        "samples": 27,
+        "cpu": {
+          "mainSystemSeconds": 12.41,
+          "mainThreads": 1,
+          "mainUserSeconds": 4.77,
+          "qemu-system-aarSystemSeconds": 54.12,
+          "qemu-system-aarThreads": 23,
+          "qemu-system-aarUserSeconds": 33.45
+        },
+        "lastSmapsRollupKiB": {
+          "Rss": 9556608,
+          "Anonymous": 9536048,
+          "AnonHugePages": 9267200
+        },
+        "hostThp": "always [madvise] never"
+      },
+      "order": 29
+    },
+    {
+      "label": "signal-guest-disk",
+      "arm": "guest-disk",
+      "purpose": "One signal-handling test, as the suite runs it and again under unshare -fp --mount-proc. Not a timing",
+      "startedAt": "2026-12-08T07:36:08Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 33.023,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "23:36:08 up 2 days, 23:27, 10 users,  load average: 17.44, 17.14, 19.16",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 19,
+        "memAvailableKiBBefore": 72537800,
+        "minMemAvailableKiB": 61639832,
+        "load1AtStart": 17.44,
+        "peakLoad1": 21.5,
+        "cpuBusyFractionDuring": 0.8688,
+        "busyFastCoresBefore": 9.73,
+        "busySlowCoresBefore": 6.18,
+        "busyFastCoresDuring": 9.61,
+        "busySlowCoresDuring": 7.51
+      },
+      "guest": {
+        "bootMs": 647,
+        "spawnToCommandStartMs": 680,
+        "imageVerificationMs": 121,
+        "peakUsedKiB": 2014000,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "order": 30
+    },
+    {
+      "label": "signal-docker-b",
+      "arm": "docker-prepared",
+      "purpose": "The same single test in Docker. Not a timing",
+      "startedAt": "2026-12-08T07:36:46Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 28.019,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "23:36:46 up 2 days, 23:27, 10 users,  load average: 21.22, 18.18, 19.43",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 20,
+        "memAvailableKiBBefore": 65355400,
+        "minMemAvailableKiB": 63360688,
+        "load1AtStart": 21.22,
+        "peakLoad1": 21.92,
+        "cpuBusyFractionDuring": 0.8359,
+        "busyFastCoresBefore": 9.69,
+        "busySlowCoresBefore": 5.48,
+        "busyFastCoresDuring": 9.82,
+        "busySlowCoresDuring": 6.86
+      },
+      "order": 31
+    },
+    {
+      "label": "subset-docker-a-1",
+      "arm": "docker-as-earlier-record",
+      "purpose": "The earlier record's Docker shape: unpack the archive into tmpfs and chroot inside the timed region",
+      "startedAt": "2026-12-08T07:37:19Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 390.206,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "23:37:19 up 2 days, 23:28,  9 users,  load average: 20.54, 18.40, 19.46",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 19,
+        "memAvailableKiBBefore": 71200940,
+        "minMemAvailableKiB": 49059864,
+        "load1AtStart": 20.54,
+        "peakLoad1": 24.85,
+        "cpuBusyFractionDuring": 0.7077,
+        "busyFastCoresBefore": 9.17,
+        "busySlowCoresBefore": 3.72,
+        "busyFastCoresDuring": 8.51,
+        "busySlowCoresDuring": 5.61
+      },
+      "suiteSeconds": 353.41,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 266.07,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 15.98,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 8.37,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 3.44,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 59.55,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=sh node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "ok",
+        "unifiedCgroupEntry": true
+      },
+      "order": 32,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "subset-docker-a-2",
+      "arm": "docker-as-earlier-record",
+      "purpose": "The earlier record's Docker shape: unpack the archive into tmpfs and chroot inside the timed region",
+      "startedAt": "2026-12-08T07:43:54Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 365.134,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "23:43:54 up 2 days, 23:35, 11 users,  load average: 18.68, 20.01, 19.93",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 20,
+        "memAvailableKiBBefore": 71431540,
+        "minMemAvailableKiB": 57918668,
+        "load1AtStart": 18.68,
+        "peakLoad1": 29.58,
+        "cpuBusyFractionDuring": 0.5387,
+        "busyFastCoresBefore": 3.26,
+        "busySlowCoresBefore": 1.85,
+        "busyFastCoresDuring": 6.81,
+        "busySlowCoresDuring": 3.92
+      },
+      "suiteSeconds": 315.95,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 179.61,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 4.23,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 20.64,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 4.53,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 106.94,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=sh node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "ok",
+        "unifiedCgroupEntry": true
+      },
+      "order": 33,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "subset-docker-a-3",
+      "arm": "docker-as-earlier-record",
+      "purpose": "The earlier record's Docker shape: unpack the archive into tmpfs and chroot inside the timed region",
+      "startedAt": "2026-12-08T07:50:05Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 437.221,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "23:50:05 up 2 days, 23:41, 11 users,  load average: 23.76, 21.67, 20.45",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 20,
+        "memAvailableKiBBefore": 70370580,
+        "minMemAvailableKiB": 54513012,
+        "load1AtStart": 23.76,
+        "peakLoad1": 23.76,
+        "cpuBusyFractionDuring": 0.7594,
+        "busyFastCoresBefore": 9.57,
+        "busySlowCoresBefore": 5.89,
+        "busyFastCoresDuring": 9.41,
+        "busySlowCoresDuring": 5.72
+      },
+      "suiteSeconds": 417.75,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 269.76,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 8.99,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 9.05,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 7.0,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 122.95,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=sh node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "ok",
+        "unifiedCgroupEntry": true
+      },
+      "order": 34,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "placement-guest-disk",
+      "arm": "guest-disk",
+      "purpose": "Profiling run: host cores and run-queue wait of the VM's threads sampled each second. Not a timing",
+      "startedAt": "2026-12-08T07:57:30Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 480.28,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "23:57:30 up 2 days, 23:48, 10 users,  load average: 17.23, 17.76, 18.89",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 19,
+        "memAvailableKiBBefore": 65825612,
+        "minMemAvailableKiB": 50436896,
+        "load1AtStart": 17.23,
+        "peakLoad1": 24.08,
+        "cpuBusyFractionDuring": 0.8739,
+        "busyFastCoresBefore": 9.45,
+        "busySlowCoresBefore": 3.51,
+        "busyFastCoresDuring": 9.85,
+        "busySlowCoresDuring": 7.29
+      },
+      "guest": {
+        "bootMs": 7286,
+        "spawnToCommandStartMs": 7626,
+        "imageVerificationMs": 189,
+        "peakUsedKiB": 7628220,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "suiteSeconds": 469.99,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 308.88,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 11.97,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 13.65,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 7.27,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 128.22,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "guestCpuShare": {
+        "user": 0.0734,
+        "nice": 0.0007,
+        "system": 0.0496,
+        "idle": 0.8228,
+        "iowait": 0.0021,
+        "steal": 0.0469
+      },
+      "rootDiskReads": {
+        "reads": 28787,
+        "readMiB": 926.6,
+        "readWaitMs": 23724
+      },
+      "overlayUpperUsedKiB": 700428,
+      "guestPageFaults": 27179617,
+      "commandSeconds": 470.43,
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=init node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "EAFNOSUPPORT",
+        "unifiedCgroupEntry": true
+      },
+      "placement": {
+        "kind": "guest",
+        "seconds": 479.0,
+        "samples": 478,
+        "threadsSeen": 40,
+        "fastCpuSeconds": 430.4,
+        "slowCpuSeconds": 958.5,
+        "waitSeconds": 454.5,
+        "fastShareOfCpuTime": 0.31,
+        "waitPerCpuSecond": 0.327,
+        "cgroupCpuSeconds": null,
+        "coverageOfCgroupCpu": null
+      },
+      "order": 35,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "placement-docker-b",
+      "arm": "docker-prepared",
+      "purpose": "Profiling run: host cores and run-queue wait of the container's threads sampled each second. Not a timing",
+      "startedAt": "2026-12-08T08:05:35Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 442.213,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "00:05:35 up 2 days, 23:56, 10 users,  load average: 22.45, 20.25, 19.63",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 19,
+        "memAvailableKiBBefore": 59724020,
+        "minMemAvailableKiB": 55130648,
+        "load1AtStart": 22.45,
+        "peakLoad1": 23.28,
+        "cpuBusyFractionDuring": 0.7364,
+        "busyFastCoresBefore": 9.97,
+        "busySlowCoresBefore": 6.06,
+        "busyFastCoresDuring": 8.92,
+        "busySlowCoresDuring": 5.76
+      },
+      "suiteSeconds": 440.9,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 310.76,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 11.14,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 12.41,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 7.63,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 98.96,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=tini node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "ok",
+        "unifiedCgroupEntry": true
+      },
+      "placement": {
+        "kind": "docker",
+        "seconds": 441.7,
+        "samples": 437,
+        "threadsSeen": 2124,
+        "fastCpuSeconds": 335.3,
+        "slowCpuSeconds": 444.9,
+        "waitSeconds": 112.5,
+        "fastShareOfCpuTime": 0.43,
+        "waitPerCpuSecond": 0.144,
+        "cgroupCpuSeconds": 1021.3,
+        "coverageOfCgroupCpu": 0.764
+      },
+      "order": 36,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "placement-guest-disk-2",
+      "arm": "guest-disk",
+      "purpose": "Profiling run: host cores and run-queue wait of the VM's threads sampled each second. Not a timing",
+      "startedAt": "2026-12-08T08:13:03Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 179.051,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "00:13:03 up 3 days, 4 min, 10 users,  load average: 19.81, 19.90, 19.63",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 18,
+        "memAvailableKiBBefore": 73236936,
+        "minMemAvailableKiB": 67086612,
+        "load1AtStart": 19.81,
+        "peakLoad1": 20.64,
+        "cpuBusyFractionDuring": 0.5743,
+        "busyFastCoresBefore": 8.97,
+        "busySlowCoresBefore": 3.26,
+        "busyFastCoresDuring": 6.64,
+        "busySlowCoresDuring": 3.6
+      },
+      "guest": {
+        "bootMs": 478,
+        "spawnToCommandStartMs": 501,
+        "imageVerificationMs": 98,
+        "peakUsedKiB": 7823308,
+        "cgroup2": "mounted",
+        "rootImageUnchangedAfter": true
+      },
+      "suiteSeconds": 176.64,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 113.72,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 4.39,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 5.76,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 3.28,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 49.49,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "guestCpuShare": {
+        "user": 0.0914,
+        "nice": 0.0011,
+        "system": 0.0444,
+        "idle": 0.8451,
+        "iowait": 0.0022,
+        "steal": 0.0132
+      },
+      "rootDiskReads": {
+        "reads": 28757,
+        "readMiB": 926.8,
+        "readWaitMs": 9213
+      },
+      "overlayUpperUsedKiB": 698260,
+      "guestPageFaults": 27512837,
+      "commandSeconds": 177.03,
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=init node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "EAFNOSUPPORT",
+        "unifiedCgroupEntry": true
+      },
+      "placement": {
+        "kind": "guest",
+        "seconds": 178.3,
+        "samples": 178,
+        "threadsSeen": 52,
+        "fastCpuSeconds": 300.5,
+        "slowCpuSeconds": 295.9,
+        "waitSeconds": 49.5,
+        "fastShareOfCpuTime": 0.504,
+        "waitPerCpuSecond": 0.083,
+        "cgroupCpuSeconds": null,
+        "coverageOfCgroupCpu": null
+      },
+      "order": 37,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "placement-docker-b-2",
+      "arm": "docker-prepared",
+      "purpose": "Profiling run: host cores and run-queue wait of the container's threads sampled each second. Not a timing",
+      "startedAt": "2026-12-08T08:16:07Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 287.143,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "00:16:07 up 3 days, 7 min, 10 users,  load average: 12.42, 16.84, 18.53",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 16,
+        "memAvailableKiBBefore": 78084468,
+        "minMemAvailableKiB": 68987184,
+        "load1AtStart": 12.42,
+        "peakLoad1": 14.39,
+        "cpuBusyFractionDuring": 0.5181,
+        "busyFastCoresBefore": 3.48,
+        "busySlowCoresBefore": 1.11,
+        "busyFastCoresDuring": 7.05,
+        "busySlowCoresDuring": 3.26
+      },
+      "suiteSeconds": 285.55,
+      "testsPassed": 699,
+      "testsFailed": 0,
+      "testsSkipped": 1,
+      "suites": {
+        "server-integration": {
+          "exitCode": 0,
+          "seconds": 182.08,
+          "files": {
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 304,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "registeredFiles": 5,
+          "registeredCases": 304,
+          "registeredCasesDigest": "6803cbc25c98f738"
+        },
+        "provider-unit": {
+          "exitCode": 0,
+          "seconds": 7.21,
+          "files": {
+            "passed": 18,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 356,
+            "failed": 0,
+            "skipped": 1,
+            "todo": 0
+          },
+          "registeredFiles": 18,
+          "registeredCases": 357,
+          "registeredCasesDigest": "2ce0a45a1c44d440"
+        },
+        "native-and-node-binding": {
+          "exitCode": 0,
+          "seconds": 10.8,
+          "rustTests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {
+            "pass": 6,
+            "fail": 0,
+            "skipped": 0
+          }
+        },
+        "native-resource-monitor": {
+          "exitCode": 0,
+          "seconds": 6.4,
+          "rustTests": {
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0
+          },
+          "nodeTests": {}
+        },
+        "scenario": {
+          "exitCode": 0,
+          "seconds": 79.06,
+          "files": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "tests": {
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          }
+        }
+      },
+      "identity": [
+        "signals SigBlk: 0000000000000000 SigIgn: 0000000000000000 ",
+        "uid=1000 gid=1000 groups=1000 umask=0077 cwd=/work pid1=tini node=v26.13.1 pnpm=12.14.0"
+      ],
+      "environmentDigest": "9a803c2a7a952c9c",
+      "kernelProbe": {
+        "ipv6LoopbackBind": "ok",
+        "unifiedCgroupEntry": true
+      },
+      "placement": {
+        "kind": "docker",
+        "seconds": 286.0,
+        "samples": 283,
+        "threadsSeen": 1928,
+        "fastCpuSeconds": 387.8,
+        "slowCpuSeconds": 173.4,
+        "waitSeconds": 32.4,
+        "fastShareOfCpuTime": 0.691,
+        "waitPerCpuSecond": 0.058,
+        "cgroupCpuSeconds": 742.4,
+        "coverageOfCgroupCpu": 0.756
+      },
+      "order": 38,
+      "environmentVariableCount": 15
+    },
+    {
+      "label": "signal-docker-b-core0",
+      "arm": "docker-prepared",
+      "purpose": "The same single test in Docker with the core file limit set to 0. Not a timing",
+      "startedAt": "2026-12-08T08:21:00Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 20.01,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "00:21:00 up 3 days, 12 min,  9 users,  load average: 13.02, 14.03, 16.80",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 17,
+        "memAvailableKiBBefore": 75428844,
+        "minMemAvailableKiB": 74579872,
+        "load1AtStart": 13.02,
+        "peakLoad1": 13.02,
+        "cpuBusyFractionDuring": 0.4904,
+        "busyFastCoresBefore": 5.9,
+        "busySlowCoresBefore": 1.63,
+        "busyFastCoresDuring": 7.08,
+        "busySlowCoresDuring": 2.68
+      },
+      "order": 39
+    },
+    {
+      "label": "signal-docker-b-core1",
+      "arm": "docker-prepared",
+      "purpose": "The same single test in Docker. Not a timing",
+      "startedAt": "2026-12-08T08:21:56Z",
+      "takenBeforeParentAdditions": false,
+      "externalWallSeconds": 20.009,
+      "exitCode": 0,
+      "host": {
+        "uptimeBefore": "00:21:56 up 3 days, 13 min,  8 users,  load average: 10.76, 13.23, 16.36",
+        "otherQemuAtStart": 0,
+        "otherRunningContainers": 17,
+        "memAvailableKiBBefore": 75760524,
+        "minMemAvailableKiB": 74691264,
+        "load1AtStart": 10.76,
+        "peakLoad1": 10.76,
+        "cpuBusyFractionDuring": 0.4597,
+        "busyFastCoresBefore": 5.86,
+        "busySlowCoresBefore": 1.73,
+        "busyFastCoresDuring": 6.82,
+        "busySlowCoresDuring": 2.32
+      },
+      "order": 40
+    }
+  ]
+}
