@@ -5503,5 +5503,62 @@
  "hosts": {
   "node-alpha": "=== 2026-12-07T20:26:55-08:00 start ===\nnode-alpha\n 20:26:55 up  1:08,  8 users,  load average: 0.84, 1.18, 0.98\nnproc 20\npage 65536\n               total        used        free      shared  buff/cache   available\nMem:          126692       35770       76703        9359       24719       90922\nSwap:          16383           0       16383\nqemu:\n=== 2026-12-07T20:30:39-08:00 after-reclaim ===\nnode-alpha\n 20:30:39 up  1:12,  9 users,  load average: 0.65, 0.81, 0.87\nnproc 20\npage 65536\n               total        used        free      shared  buff/cache   available\nMem:          126692       23118       88359        9341       25695      103573\nSwap:          16383           0       16383\nqemu:\n=== 2026-12-07T20:30:47-08:00 after-boot ===\nnode-alpha\n 20:30:47 up  1:12,  9 users,  load average: 1.00, 0.88, 0.89\nnproc 20\npage 65536\n               total        used        free      shared  buff/cache   available\nMem:          126692       24127       87341        9341       25704      102564\nSwap:          16383           0       16383\nqemu:\n=== 2026-12-07T20:32:11-08:00 after-hash ===\nnode-alpha\n 20:32:11 up  1:13,  9 users,  load average: 14.31, 5.17, 2.40\nnproc 20\npage 65536\n               total        used        free      shared  buff/cache   available\nMem:          126692       23301       88125        9341       25747      103391\nSwap:          16383           0       16383\nqemu:\n",
   "vm-primary": "=== 2026-12-08T04:38:32+00:00 start ===\nvm-primary\n 04:38:32 up 30 days,  1:29,  6 users,  load average: 45.83, 25.29, 13.16\nnproc 96\npage 4096\n               total        used        free      shared  buff/cache   available\nMem:           95589       34579       39758          26       29022       61009\nSwap:          71596        6863       64733\nqemu:\n=== 2026-12-08T04:50:38+00:00 after-reclaim ===\nvm-primary\n 04:50:38 up 30 days,  1:42,  6 users,  load average: 61.33, 57.43, 37.90\nnproc 96\npage 4096\n               total        used        free      shared  buff/cache   available\nMem:           95589       37850       40111          24       25397       57738\nSwap:          71596        7007       64588\nqemu:\n=== 2026-12-08T04:51:21+00:00 after-boot ===\nvm-primary\n 04:51:21 up 30 days,  1:42,  6 users,  load average: 54.59, 56.22, 38.32\nnproc 96\npage 4096\n               total        used        free      shared  buff/cache   available\nMem:           95589       42084       38336          24       22938       53504\nSwap:          71596        7098       64498\nqemu:\n=== 2026-12-08T04:51:41+00:00 reclaim-rerun ===\n 04:51:41 up 30 days,  1:43,  6 users,  load average: 81.21, 62.00, 40.59\n               total        used        free      shared  buff/cache   available\nMem:           95589       41733       38198          24       23427       53856\nSwap:          71596        7095       64500\n8\n=== 2026-12-08T04:54:17+00:00 reclaim-rerun ===\n 04:54:17 up 30 days,  1:45,  6 users,  load average: 66.49, 63.29, 44.38\n               total        used        free      shared  buff/cache   available\nMem:           95589       37087       44485          23       21785       58501\nSwap:          71596        7093       64502\n"
+ },
+ "parentCheck": {
+  "why": "Independent rerun by the coordinating agent on a second ARM host, to check the result and to separate the QEMU device from the kernel options.",
+  "host": "node-beta (aarch64, 20 cores, 64 KiB pages), load 2.0 to 2.8, no other QEMU",
+  "method": "Commit 33438df, so every run has the virtio-balloon device. Same guest as the reclaim block (2 vCPUs, 12288 MiB, fill 8 GiB of tmpfs, remove, wait 32 s, refill 4 GiB). Old image f6215b84 and new image def9f087, alternating old, new, old, new. Host VmRSS of the QEMU process in MiB, sampled at 5, 10, 20 and 30 s after the removal.",
+  "runs": [
+   {
+    "image": "f6215b84 (old)",
+    "filledMiB": 8639,
+    "after": {
+     "5": 6321,
+     "10": 4785,
+     "20": 945,
+     "30": 433
+    },
+    "returnedMiB": 8206,
+    "refillBytes": 4294967296
+   },
+   {
+    "image": "def9f087 (new)",
+    "filledMiB": 8637,
+    "after": {
+     "5": 6323,
+     "10": 4787,
+     "20": 949,
+     "30": 433
+    },
+    "returnedMiB": 8204,
+    "refillBytes": 4294967296
+   },
+   {
+    "image": "f6215b84 (old)",
+    "filledMiB": 8639,
+    "after": {
+     "5": 7109,
+     "10": 4805,
+     "20": 965,
+     "30": 437
+    },
+    "returnedMiB": 8202,
+    "refillBytes": 4294967296
+   },
+   {
+    "image": "def9f087 (new)",
+    "filledMiB": 8639,
+    "after": {
+     "5": 7113,
+     "10": 4809,
+     "20": 969,
+     "30": 435
+    },
+    "returnedMiB": 8204,
+    "refillBytes": 4294967296
+   }
+  ],
+  "finding": "On arm64 the old image already contains the virtio_balloon driver and page reporting, because the architecture's defconfig enables them. With the device attached, the old and new images return the same memory. So on arm64 the QEMU device is what makes a guest return memory; the three kernel options only pin a driver the build already had, so a later defconfig cannot drop it silently. The reclaim block above compares old image without the device against new image with it, and should be read that way.",
+  "x86": "On vm-primary (load 35 to 45, a cloud VM running KVM nested) the new test passed in 77 s: a 4 GiB guest filled 2 GiB and the host got at least 1 GiB back. An 8 GiB fill there did not finish within 300 s under that load, so the coordinating agent did not repeat the 8 GiB x86 measurement. Whether the old x86-64 image had the driver was not checked; the old images were already removed."
  }
 }
