@@ -68,6 +68,11 @@ test("tiny speed mode records enrolled Wasm and transport work, and removes its 
       { env: { ...process.env, TMPDIR: scratch }, timeout: 170_000, signal: t.signal, maxBuffer: 1024 * 1024 })
       .catch(error => {
         if (error.code === 3 && typeof error.stdout === "string") return { stdout: error.stdout };
+        // Exit 1 means a measurement failed. Name it, so the cause is in the test output and not in a deleted record.
+        if (error.code === 1 && typeof error.stdout === "string") {
+          const failed = (JSON.parse(error.stdout) as SpeedRecord).measurements.flatMap(row => row.status === "failed" ? [`${row.id}: ${row.reason}`] : []);
+          throw new Error(`Speed measurements failed: ${failed.join("; ")}`, { cause: error });
+        }
         throw error;
       });
     const actual = JSON.parse(result.stdout) as SpeedRecord;
