@@ -21,6 +21,7 @@ export interface FilesystemAccess {
   readonly scope: string;
   readonly mode: "ro" | "rw";
   readonly expiresAt: number;
+  readonly channel?: symbol;
 }
 
 export type FilesystemServerOptions = {
@@ -58,9 +59,20 @@ class RequestError extends Error {
   }
 }
 
-function json(response: ServerResponse, status: number, body: unknown) {
-  response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
-  response.end(JSON.stringify(body, (_, value: unknown) => typeof value === "bigint" ? value.toString() : value));
+function json(status: number, value: unknown) {
+  const body = Buffer.from(JSON.stringify(value, (_, field: unknown) => typeof field === "bigint" ? field.toString() : field));
+  return { status, binary: false, body };
+}
+
+export function filesystemFailure(error: unknown) {
+  const errno = field(error, "code");
+  const code = typeof errno === "string" && /^E[A-Z0-9]+$/.test(errno) ? errno : "EIO";
+  const declared = field(error, "status");
+  const status = error instanceof RequestError ? error.status : typeof declared === "number" ? declared : 500;
+  const message = error instanceof RequestError || typeof declared === "number"
+    ? error instanceof Error ? error.message : code
+    : code;
+  return json(status, { error: { code, message } });
 }
 
 async function readBody(request: IncomingMessage, limit: number) {
@@ -83,14 +95,15 @@ function parseJson(text: string): unknown {
   return decoded.value;
 }
 
-async function readRequest(request: IncomingMessage): Promise<unknown> {
-  if (request.headers["content-type"] === filesystemBytesType) {
-    const header = request.headers[filesystemWriteHeader];
-    const args = typeof header === "string" ? parseJson(header) : undefined;
+function parseRequest(body: Buffer, writeArgs?: string): unknown {
+  if (writeArgs !== undefined) {
+    if (body.length > chunkBytes) throw new RequestError("E2BIG", "Filesystem request exceeds the size limit", 413);
+    const args = parseJson(writeArgs);
     if (!Array.isArray(args) || args.length !== 2) throw new RequestError("EINVAL", "Expected a binary write handle and offset");
-    return { op: "write", args: [...args, await readBody(request, chunkBytes)] };
+    return { op: "write", args: [...args, body] };
   }
-  return parseJson((await readBody(request, maxBodyBytes)).toString());
+  if (body.length > maxBodyBytes) throw new RequestError("E2BIG", "Filesystem request exceeds the size limit", 413);
+  return parseJson(body.toString());
 }
 
 function integer(value: unknown, limit = Number.MAX_SAFE_INTEGER) {
@@ -344,6 +357,12 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
     throw new RequestError("EINVAL", "Invalid filesystem operation or arguments");
   }
 
+  async function execute(body: Buffer, binaryRead: boolean, writeArgs: string | undefined, permission: FilesystemAccess | undefined) {
+    const result = await dispatch(parseRequest(body, writeArgs), permission);
+    if (Buffer.isBuffer(result) && binaryRead) return { status: 200, binary: true, body: result };
+    return json(200, { result: Buffer.isBuffer(result) ? result.toString("base64") : result ?? null });
+  }
+
   async function handle(request: IncomingMessage, response: ServerResponse) {
     response.setHeader("vary", "origin");
     const origin = request.headers.origin;
@@ -353,6 +372,7 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
       response.setHeader("access-control-allow-methods", "POST");
       response.setHeader("access-control-max-age", "600");
     }
+    let reply;
     try {
       if (request.url !== route) throw new RequestError("ENOENT", "Unknown filesystem route", 404);
       if (request.method === "OPTIONS") return response.writeHead(204).end();
@@ -361,24 +381,18 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
       if (access ? !permission : !authorization || !timingSafeEqual(digest(request.headers.authorization ?? ""), authorization)) {
         throw new RequestError("EACCES", access ? "A valid mount grant and job credential are required" : "A valid filesystem bearer token is required", 401);
       }
-      const result = await dispatch(await readRequest(request), permission);
-      if (Buffer.isBuffer(result) && request.headers.accept === filesystemBytesType) {
-        response.writeHead(200, { "content-type": filesystemBytesType, "content-length": result.length, "cache-control": "no-store" });
-        response.end(result);
-      } else {
-        json(response, 200, { result: Buffer.isBuffer(result) ? result.toString("base64") : result ?? null });
-      }
+      const binaryWrite = request.headers["content-type"] === filesystemBytesType;
+      const header = request.headers[filesystemWriteHeader];
+      const writeArgs = binaryWrite ? (typeof header === "string" ? header : "null") : undefined;
+      reply = await execute(await readBody(request, binaryWrite ? chunkBytes : maxBodyBytes),
+        request.headers.accept === filesystemBytesType, writeArgs, permission);
     } catch (error) {
-      const errno = field(error, "code");
-      const code = typeof errno === "string" && /^E[A-Z0-9]+$/.test(errno) ? errno : "EIO";
-      const declared = field(error, "status");
-      const status = error instanceof RequestError ? error.status : typeof declared === "number" ? declared : 500;
-      if (status === 413) response.setHeader("connection", "close");
-      const message = error instanceof RequestError || typeof declared === "number"
-        ? error instanceof Error ? error.message : code
-        : code;
-      json(response, status, { error: { code, message } });
+      reply = filesystemFailure(error);
     }
+    if (reply.status === 413) response.setHeader("connection", "close");
+    response.writeHead(reply.status, { "cache-control": "no-store", "content-type": reply.binary ? filesystemBytesType : "application/json",
+      ...(reply.binary && { "content-length": reply.body.length }) });
+    response.end(reply.body);
   }
 
   const server = tls ? createHttpsServer(tls, handle) : createHttpServer(handle);
@@ -404,6 +418,10 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
   const disposeServer = server[Symbol.asyncDispose].bind(server);
   let closed: Promise<void> | undefined;
   return Object.assign(server, {
+    execute,
+    async closeChannel(owner: symbol) {
+      await Promise.allSettled([...handles].flatMap(([handle, entry]) => entry.access?.channel === owner ? [closeFile(handle)] : []));
+    },
     [Symbol.asyncDispose]() {
       // Exports embed this handler in their provider's server and never listen on this server itself.
       return closed ??= Promise.all([disposeFiles(), ...(server.listening ? [disposeServer()] : [])]).then(() => {});

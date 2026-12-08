@@ -6,6 +6,10 @@ import { parseMountGrant } from "@fabric/contract";
 import type { GuestExecutionJob } from "@fabric/provider/job-server";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
+import type { rootRdmaHelper } from "@fabric/guest/rdma";
+import { openMountChannel } from "./mounted-rdma.ts";
+
+export type MountedRdma = { helper: NonNullable<Awaited<ReturnType<typeof rootRdmaHelper>>>; floorMiB: number };
 
 interface MountableGuest {
   mount(at: string, filesystem: object, options?: { readOnly?: boolean }): Promise<unknown>;
@@ -26,12 +30,14 @@ interface Bootable {
 export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | WebAssembly.Module, key: IdentityKey, job: GuestExecutionJob,
   { signal, onEvent }: { signal: AbortSignal; onEvent(event: { type: string }): void },
   providers?: () => Promise<readonly ProviderAddress[]>,
+  rdma?: MountedRdma,
 ) {
   const mounts = job.mounts ?? [];
   signal.throwIfAborted();
   const started = performance.now();
   const vm = await machine.boot(kernel, { cpus: job.cpus, memoryMiB: job.memoryMiB, signal });
   const opened: { close?(): Promise<void> | void }[] = [];
+  const channels = new Map<string, Awaited<ReturnType<typeof openMountChannel>>>();
   let stopping: Promise<number> | undefined;
   const stop = () => stopping ??= (async () => {
     const from = performance.now();
@@ -51,9 +57,13 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
       const links = locations.find(location => location.id === grant.value.exporter && location.url === endpoint.origin)?.links;
       const target = { id: grant.value.exporter, url: endpoint.origin, ...(links && { links }) };
       const fetch = memberFetch(target, key);
+      const peer = `${target.id}@${target.url}`;
+      if (rdma && !channels.has(peer)) {
+        channels.set(peer, await openMountChannel(target, key, grant.value, rdma.helper, rdma.floorMiB, signal));
+      }
       const filesystem = openSharedFilesystem(grant.value, {
         export: grant.value.export, mode: grant.value.mode, job: grant.value.job, exporter: grant.value.exporter,
-        url: grant.value.url, fetch, signal,
+        url: grant.value.url, fetch: channels.get(peer)?.bind(grant.value, signal) ?? fetch, signal,
       });
       opened.push({ async close() {
         try { await filesystem.close?.(); }
@@ -83,6 +93,7 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
   } finally {
     signal.removeEventListener("abort", onAbort);
     await stop().catch(() => {});
-    await Promise.all(opened.map(async filesystem => { await filesystem.close?.(); }));
+    try { await Promise.all(opened.map(async filesystem => { await filesystem.close?.(); })); }
+    finally { await Promise.all([...channels.values()].map(channel => channel?.close())); }
   }
 }

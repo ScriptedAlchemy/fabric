@@ -1,4 +1,4 @@
-export { maxRootRdmaLinks, parseRootRdmaFrame, parseRootRdmaRequest, rootRdmaHeader } from "./root-rdma.ts";
+export { maxRootRdmaLinks, parseRdmaLink, parseRootRdmaFrame, parseRootRdmaRequest, rootRdmaHeader } from "./root-rdma.ts";
 export type { RootRdmaFrame, RootRdmaLink, RootRdmaOffer, RootRdmaRequest } from "./root-rdma.ts";
 export { guestRootBuilder, guestRootHeader, guestRootOfferHeader, parseGuestRoot, parseGuestRootJson } from "./guest-root.ts";
 export type { GuestRoot, GuestRootOffer } from "./guest-root.ts";

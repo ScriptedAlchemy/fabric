@@ -1,11 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { TLSSocket } from "node:tls";
-import { parseExportName, parseJobId, parseMountGrant, parseProviderId } from "@fabric/contract";
+import { parseExportName, parseJobId, parseMountGrant, parseProviderId, parseRdmaLink } from "@fabric/contract";
+import { parseRdmaFilesystemRequest, rdmaFilesystemFrame } from "@fabric/contract/filesystem-rdma";
 import { membershipWire } from "@fabric/contract/membership";
 import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
-import { tlsPeerId } from "@fabric/contract/membership-tls";
-import { createFilesystemServer, filesystemAccessError } from "./filesystem-provider.ts";
+import { readMembershipBody, tlsPeerId } from "@fabric/contract/membership-tls";
+import { sharesRdmaSubnet } from "@fabric/guest/rdma";
+import type { rootRdmaHelper } from "@fabric/guest/rdma";
+import { startRdmaChannel } from "@fabric/guest/rdma-channel";
+import { createFilesystemServer, filesystemAccessError, filesystemFailure } from "./filesystem-provider.ts";
 import type { FilesystemAccess } from "./filesystem-provider.ts";
 import { MembershipError } from "./membership-store.ts";
 
@@ -33,6 +37,7 @@ export interface PublishedExport {
 }
 
 const maxGrantTtlMs = 24 * 60 * 60 * 1000;
+const maxChannels = 64;
 const refusalStatus: Record<FileRefusal, number> = {
   "unknown export": 404,
   "expired grant": 403,
@@ -43,6 +48,11 @@ const refusalStatus: Record<FileRefusal, number> = {
 
 function hash(token: string) {
   return createHash("sha256").update(token).digest("hex");
+}
+
+function grantScope(request: IncomingMessage) {
+  const token = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.authorization ?? "")?.[1];
+  return token === undefined ? undefined : hash(token);
 }
 
 function record(value: unknown, fields: readonly string[]) {
@@ -125,10 +135,14 @@ export function createFileExports(options: {
   readonly exporter: ProviderId;
   origin(): string;
   accepted(): Promise<ReadonlySet<ProviderId>>;
+  rdma?(): { helper: NonNullable<Awaited<ReturnType<typeof rootRdmaHelper>>>; floorMiB: number } | undefined;
+  signal?: AbortSignal;
 }) {
   type LiveExport = FilePublication & {
     readonly url: string;
     handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void>;
+    execute: Awaited<ReturnType<typeof createFilesystemServer>>["execute"];
+    closeChannel: Awaited<ReturnType<typeof createFilesystemServer>>["closeChannel"];
     close(): Promise<void>;
   };
   const published = new Map<ExportName, LiveExport>();
@@ -137,6 +151,8 @@ export function createFileExports(options: {
   const grants = new Map<string, Issued>();
   const holders = new Map<ExportName, ServerResponse>();
   const tlsIdentities = new WeakMap<TLSSocket, ProviderId>();
+  const channels = new Set<Promise<void>>();
+  const channelLifetime = new AbortController();
   let closing = false;
 
   function peer({ socket }: IncomingMessage) {
@@ -153,17 +169,87 @@ export function createFileExports(options: {
     for (const [scope, grant] of grants) if (grant.expiresAt <= now) grants.delete(scope);
   }
 
-  async function authorize(name: ExportName, request: IncomingMessage): Promise<FilesystemAccess> {
-    const token = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.authorization ?? "")?.[1];
-    const scope = token === undefined ? undefined : hash(token);
-    const grant = scope === undefined ? undefined : grants.get(scope);
+  async function authorize(name: ExportName, scope: string | undefined, caller: ProviderId | undefined): Promise<FilesystemAccess> {
+    const grant = scope && grants.get(scope);
     const entry = published.get(name);
     if (!entry) throw filesystemAccessError(404, "unknown export");
     if (!grant || grant.export !== name) throw filesystemAccessError(401, "A valid mount grant and job credential are required");
     if (grant.expiresAt <= Date.now()) throw filesystemAccessError(403, "expired grant");
-    if (peer(request) !== grant.audience) throw filesystemAccessError(403, "wrong recipient");
+    if (caller !== grant.audience) throw filesystemAccessError(403, "wrong recipient");
     if (!(await options.accepted()).has(grant.audience)) throw filesystemAccessError(403, "revoked member");
-    return { scope: scope!, mode: grant.mode, expiresAt: grant.expiresAt };
+    if (published.get(name) !== entry || grants.get(scope) !== grant || grant.expiresAt <= Date.now()) {
+      throw filesystemAccessError(403, "mount grant is no longer current");
+    }
+    return { scope, mode: grant.mode, expiresAt: grant.expiresAt };
+  }
+
+  async function openChannel(name: ExportName, request: IncomingMessage, response: ServerResponse) {
+    if (request.method !== "POST") return json(response, 405, { error: "Expected POST" });
+    const rdma = options.rdma?.();
+    if (!rdma) return json(response, 404, { error: "RoCEv2 unavailable" });
+    const socket = request.socket;
+    const caller = socket instanceof TLSSocket && socket.getProtocol() === "TLSv1.3" ? peer(request) : undefined;
+    try { await authorize(name, grantScope(request), caller); }
+    catch (error) {
+      const failure = filesystemFailure(error);
+      if (!response.destroyed) response.writeHead(failure.status, { "content-type": "application/json" }).end(failure.body);
+      return;
+    }
+    const link = parseRdmaLink((await readMembershipBody(request, 512)).toString());
+    if (!link.ok) return json(response, 400, { error: link.error.message });
+    const { sender, receiver } = link.value;
+    if (!rdma.helper.interfaces.some(local => local.address === receiver && sharesRdmaSubnet(local, sender))) {
+      return json(response, 404, { error: "No shared RoCEv2 link" });
+    }
+    if (channels.size >= maxChannels || closing) return json(response, 503, { error: "RoCEv2 channel capacity reached" });
+
+    const secret = randomBytes(32).toString("hex");
+    const owner = Symbol();
+    const used = new Set<LiveExport>();
+    const lifetime = new AbortController();
+    const signal = AbortSignal.any([channelLifetime.signal, lifetime.signal, ...(options.signal ? [options.signal] : [])]);
+    const channel = startRdmaChannel(rdma.helper.path, ["listen", receiver, sender, "0", String(rdma.floorMiB)], secret, signal);
+    const setup = setTimeout(() => lifetime.abort(), 20_000);
+    setup.unref();
+    const stop = () => lifetime.abort();
+    response.once("close", stop);
+    const serving = (async () => {
+      try {
+        const port = await channel.listening();
+        if (response.destroyed) return;
+        response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
+        response.write(`${JSON.stringify({ status: "connect", ports: [port], secret })}\n`);
+        await channel.ready();
+        clearTimeout(setup);
+        if (!caller) throw new Error("RoCEv2 channel requires an enrolled TLS peer");
+        while (!channel.closed) {
+          const frame = parseRdmaFilesystemRequest(await channel.receive());
+          let reply;
+          try {
+            const permission = await authorize(frame.name, frame.scope, caller);
+            if (channel.closed || signal.aborted) break;
+            const entry = published.get(frame.name);
+            if (!entry) throw filesystemAccessError(404, "unknown export");
+            used.add(entry);
+            reply = await entry.execute(frame.body, frame.binaryRead, frame.writeArgs, { ...permission, channel: owner });
+          } catch (error) {
+            reply = filesystemFailure(error);
+          }
+          await channel.send(rdmaFilesystemFrame({ status: reply.status, binary: reply.binary }, reply.body));
+        }
+      } catch {
+        json(response, 503, { error: "RoCEv2 channel could not open" });
+      } finally {
+        clearTimeout(setup);
+        response.removeListener("close", stop);
+        channel.close();
+        await channel.completion;
+        await Promise.all([...used].map(entry => entry.closeChannel(owner)));
+        if (response.headersSent && !response.destroyed) response.end();
+      }
+    })();
+    channels.add(serving);
+    void serving.then(() => channels.delete(serving));
   }
 
   return {
@@ -187,7 +273,7 @@ export function createFileExports(options: {
           root: publication.directory,
           access: {
             route: `/v1/files/${publication.name}/v1/filesystem`,
-            authorize: request => authorize(publication.name, request),
+            authorize: request => authorize(publication.name, grantScope(request), peer(request)),
           },
         });
         if (closing) {
@@ -195,7 +281,7 @@ export function createFileExports(options: {
           throw new MembershipError(503, "The file exports are shutting down");
         }
         const entry: LiveExport = {
-          ...publication, url,
+          ...publication, url, execute: server.execute, closeChannel: server.closeChannel,
           handleRequest: async (incoming, outgoing) => { await server.handleRequest(incoming, outgoing); },
           close: () => server[Symbol.asyncDispose](),
         };
@@ -228,10 +314,12 @@ export function createFileExports(options: {
 
     async close() {
       closing = true;
+      channelLifetime.abort();
       const names = [...published.keys()];
       for (const name of names) this.unpublish(name);
       await Promise.allSettled(publishing.values());
       await Promise.all(retiring);
+      await Promise.all(channels);
     },
 
     async route(request: IncomingMessage, response: ServerResponse, pathname: string) {
@@ -284,12 +372,16 @@ export function createFileExports(options: {
           json(response, 200, grant.value satisfies MountGrant);
           return true;
         }
-        const mounted = /^\/v1\/files\/([^/]+)\/v1\/filesystem$/.exec(pathname);
+        const mounted = /^\/v1\/files\/([^/]+)\/v1\/(filesystem|rdma)$/.exec(pathname);
         const name = mounted?.[1] === undefined ? undefined : parseExportName(decodeURIComponent(mounted[1]));
         const entry = name?.ok ? published.get(name.value) : undefined;
         if (!mounted) return false;
         if (!entry) {
           json(response, refusalStatus["unknown export"], { error: "unknown export" });
+          return true;
+        }
+        if (mounted[2] === "rdma") {
+          await openChannel(entry.name, request, response);
           return true;
         }
         await entry.handleRequest(request, response);

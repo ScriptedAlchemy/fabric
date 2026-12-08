@@ -24,6 +24,10 @@
     "./membership-tls": {
       "types": "./dist/src/membership-tls.d.ts",
       "import": "./src/membership-tls.ts"
+    },
+    "./filesystem-rdma": {
+      "types": "./dist/src/filesystem-rdma.d.ts",
+      "import": "./src/filesystem-rdma.ts"
     }
   },
   "files": ["dist/src", "src"],

@@ -74,6 +74,8 @@ function linkAt(value: unknown, path: string): ParseResult<RootRdmaLink> {
     : ok({ sender: sender.value, receiver: receiver.value });
 }
 
+export const parseRdmaLink = jsonParser(value => linkAt(value, "$"));
+
 export const parseRootRdmaRequest = jsonParser((value: unknown): ParseResult<RootRdmaRequest> => {
   const record = recordAt(value, "$");
   if (!record.ok) return record;

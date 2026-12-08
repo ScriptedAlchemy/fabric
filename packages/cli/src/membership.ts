@@ -26,12 +26,14 @@ import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provide
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
 import { nativeVmUnsupported, wasmUnsupported } from "@fabric/provider/job-server";
 import { providerMemoryLimits } from "@fabric/provider/memory-budget";
+import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
 import { rootRdmaHelper } from "@fabric/guest/rdma";
 import { nativeOptions, nodeAssetBase, nodeBuildDir } from "./build-dir.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
+import type { MountedRdma } from "./mounted-guest.ts";
 
 export const membershipCommands = ["up", "invite", "join", "ls", "approve", "revoke"] as const;
 
@@ -196,6 +198,7 @@ async function launch({ command, args, home }: Launch) {
   let authority: MemberStore | undefined;
   let localScopes: LocalMemberScopes | undefined;
   let client: ReturnType<typeof membershipClient> | undefined;
+  let rdma: MountedRdma | undefined;
   const files = createFileExports({
     exporter: id,
     origin() {
@@ -207,6 +210,8 @@ async function launch({ command, args, home }: Launch) {
       if (!client) throw new MembershipError(503, "The provider is joining");
       return new Set((await client.providers(false)).map(provider => provider.id));
     },
+    rdma: () => rdma,
+    signal: stop.signal,
   });
   const control = createServer(async (request, response) => {
     try {
@@ -273,20 +278,21 @@ async function launch({ command, args, home }: Launch) {
   try {
     if (command === "up") authority = await MemberStore.open(authorityPath, id, name, values["fabric-name"] === undefined ? undefined : membershipName(values["fabric-name"]));
     else localScopes = await LocalMemberScopes.open(join(home, "local-scopes.json"));
-    const [{ machine, kernel, cpus: maxJobCpus, wasmKernel }, manifest, native] = await Promise.all([
+    const [{ machine, kernel, cpus: maxJobCpus, wasmKernel }, manifest, native, helper] = await Promise.all([
       prepareWasm(),
       readFile(join(nodeBuildDir, "mf-manifest.json")),
       checkNative(),
+      rootRdmaHelper(nodeAssetBase, stop.signal),
     ]);
+    const interfaces = helper?.interfaces.filter(link => host === "0.0.0.0" || link.address === host);
+    if (helper && interfaces?.length) rdma = { helper: { ...helper, interfaces }, floorMiB: memoryFloorMiB ?? defaultMemoryFloorMiB() };
     const artifactManifest = createHash("sha256").update(manifest).digest("hex");
     // A native VM guest may take the whole guest-RAM budget. Without one, every guest is a Wasm guest.
     const maxMemoryMiB = native.available ? memoryLimits.memoryBudgetMiB : Math.min(memoryLimits.memoryBudgetMiB, wasmGuestMaximumMiB);
     const maxSeconds = 3600;
     if (native.available && Math.min(maxJobCpus, cpus) >= guestRootBuilder.cpus && maxMemoryMiB >= guestRootBuilder.memoryMiB) {
-      const helper = await rootRdmaHelper(nodeAssetBase, stop.signal);
-      const interfaces = helper?.interfaces.filter(link => host === "0.0.0.0" || link.address === host);
-      roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { ...(helper && interfaces?.length && {
-        rdma: { helper: { ...helper, interfaces }, nativeDigest: native.imageDigest, memoryDirectory: "/dev/shm",
+      roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { ...(rdma && {
+        rdma: { helper: rdma.helper, nativeDigest: native.imageDigest, memoryDirectory: "/dev/shm",
           log: message => process.stderr.write(`${message}\n`) },
       }) });
     }
@@ -319,7 +325,7 @@ async function launch({ command, args, home }: Launch) {
       }
       const result = job.mounts?.length
         ? await runMountedGuest(machine, kernel, identity, job, context, async () =>
-          authority ? [address, ...authority.providers(true)] : await client?.providers().catch(() => []) ?? [])
+          authority ? [address, ...authority.providers(true)] : await client?.providers().catch(() => []) ?? [], rdma)
         : await machine.run(job.command, job.args, {
           kernel, cpus: job.cpus, memoryMiB: job.memoryMiB, signal: context.signal, onEvent: context.onEvent,
           input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input,

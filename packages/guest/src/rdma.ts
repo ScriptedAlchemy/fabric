@@ -52,17 +52,22 @@ export function selectRootRdmaLinks(interfaces: readonly RdmaInterface[], addres
   return links;
 }
 
-export function startRootRdma(path: string, args: readonly string[], secret: string, signal: AbortSignal) {
+export function spawnRdmaHelper(path: string, args: readonly string[], signal: AbortSignal) {
   signal.throwIfAborted();
   const child = spawn(path, args, { stdio: ["pipe", "pipe", "pipe"], signal, killSignal: "SIGKILL" });
   let reason = "";
   child.stderr.setEncoding("utf8").on("data", chunk => { reason = (reason + chunk).slice(-1024).trim(); });
   child.on("error", error => { reason ||= error.message; });
   child.stdin.on("error", error => { reason ||= error.message; });
-  child.stdin.end(`${secret}\n`);
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const completion = new Promise<{ code: number | null; reason: string }>(resolve => {
     child.once("close", code => resolve({ code, reason }));
   });
-  return { lines, completion, stop: () => child.kill("SIGKILL") };
+  return { child, completion, get reason() { return reason; }, stop: () => child.kill("SIGKILL") };
+}
+
+export function startRootRdma(path: string, args: readonly string[], secret: string, signal: AbortSignal) {
+  const { child, completion, stop } = spawnRdmaHelper(path, args, signal);
+  child.stdin.end(`${secret}\n`);
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  return { lines, completion, stop };
 }
