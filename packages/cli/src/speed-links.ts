@@ -6,9 +6,9 @@ import { parseExportName, parseGuestRoot } from "@fabric/contract";
 import { field, isRecord } from "@fabric/contract/wire";
 import type { enrolledWorkspaces } from "./shell.ts";
 import { pageWork } from "./speed-files.ts";
-import { resourceRefusal } from "./speed-host.ts";
+import { resourceRefusal, unmeasured } from "./speed-host.ts";
 import { guestLimits, guestSpeed, withCeiling } from "./speed-guest.ts";
-import { describeError, parseHostDetails, remoteSpeed } from "./speed-remote.ts";
+import { parseHostDetails, remoteSpeed } from "./speed-remote.ts";
 import type { SpeedPeer } from "./speed-remote.ts";
 
 interface Transfer { bytes: number; ms: number }
@@ -59,7 +59,7 @@ export async function measureLink({ session, pool, rows, kernels, source, destin
   };
   const fail = (path: string, resource: string, doesNotShow: string, error: unknown) => {
     signal.throwIfAborted();
-    rows.push({ ...label(path, resource, doesNotShow), status: "failed", reason: describeError(error) });
+    rows.push({ ...label(path, resource, doesNotShow), ...unmeasured(error) });
   };
   function speed(path: string, resource: string, limits: string, transfer: Transfer, ceiling?: string) {
     const row: SpeedRow = { ...label(path, resource, limits), status: "measured", bytes: transfer.bytes, unit: "MiB/s",

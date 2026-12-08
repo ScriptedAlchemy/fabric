@@ -13,7 +13,7 @@ import { checkoutRoot, resultsDir } from "./build-dir.ts";
 import { localMembership } from "./local-membership.ts";
 import { enrolledPool } from "./membership.ts";
 import { enrolledWorkspaces } from "./shell.ts";
-import { resourceRefusal } from "./speed-host.ts";
+import { resourceRefusal, unmeasured } from "./speed-host.ts";
 import { guestLimits, guestSpeed, withCeiling } from "./speed-guest.ts";
 import { measureLink } from "./speed-links.ts";
 import { benchmarkLinks, describeError, parseHostDetails, remoteSpeed } from "./speed-remote.ts";
@@ -79,7 +79,7 @@ async function speedRecord(home: string | undefined, sizeMiB: number, command: s
       if (!Array.isArray(result) || !result.every(row => isSpeedRow(row) && row.host === id)) throw new Error("Invalid host speed values");
       rows.push(...result);
     } catch (error) {
-      rows.push({ id: `${id}/host`, host: id, resource: "host ceilings", path: name, status: "failed", reason: describeError(error),
+      rows.push({ id: `${id}/host`, host: id, resource: "host ceilings", path: name, ...unmeasured(error),
         doesNotShow: "No usable host ceiling for this run." });
     }
     for (const backend of ["wasm", "native-vm"] as const) {
@@ -116,7 +116,7 @@ async function speedRecord(home: string | undefined, sizeMiB: number, command: s
             rows.push(withCeiling(row, rows, `${id}/${op === "copy" ? "memory-copy" : op === "write" ? "disk-buffered-write" : op === "readback" ? "disk-buffered-read" : op}`));
           }
         } catch (error) {
-          rows.push({ ...label, status: "failed", reason: describeError(error), doesNotShow: guestLimits(op) });
+          rows.push({ ...label, ...unmeasured(error), doesNotShow: guestLimits(op) });
         }
       }
     }
@@ -146,8 +146,8 @@ async function speedRecord(home: string | undefined, sizeMiB: number, command: s
         }
       } catch (error) {
         signal.throwIfAborted();
-        rows.push({ id: key, resource: "read and write", host: id, path: nativePath, status: "failed",
-          reason: describeError(error), doesNotShow: "A fleet export or any cross-host transfer." });
+        rows.push({ id: key, resource: "read and write", host: id, path: nativePath, ...unmeasured(error),
+          doesNotShow: "A fleet export or any cross-host transfer." });
       }
     }
   }
@@ -166,7 +166,7 @@ async function speedRecord(home: string | undefined, sizeMiB: number, command: s
   }
 
   skip("guest-to-guest", "kernel-to-kernel page fetch", "single guest spread across machines",
-    "Fabric guests run on one provider and have no guest-to-guest network. The provider page-fetch rows measure the transport primitive.");
+    "Fabric guests run on one provider and have no guest-to-guest network. The provider page-fetch rows measure the transport between providers.");
   const measurements = rows.map(row => {
     if (row.status !== "measured" || !row.path.startsWith("Wasm mounted export") || !row.link) return row;
     const { from, to, source, destination } = row.link;

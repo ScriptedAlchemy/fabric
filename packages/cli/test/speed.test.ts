@@ -10,7 +10,7 @@ import { validateRecord } from "@fabric/bench";
 import { formatSpeedReport, minimumFreeMiB, minimumMemoryMiB } from "@fabric/bench/speed";
 import type { SpeedRecord, SpeedRow } from "@fabric/bench/speed";
 import { mainModule } from "../src/build-dir.ts";
-import { measureSpeedHost, resourceRefusal } from "../src/speed-host.ts";
+import { measureSpeedHost, resourceRefusal, unmeasured } from "../src/speed-host.ts";
 import { unixSocketUnavailable } from "./support/unix-socket.ts";
 
 const exec = promisify(execFile);
@@ -49,6 +49,10 @@ test("speed preflight refuses unsafe memory and disk, including before scratch c
   assert.match(resourceRefusal({ availableMiB: minimumMemoryMiB - 1, freeMiB: minimumFreeMiB }) ?? "", /20 GiB/);
   assert.match(resourceRefusal({ availableMiB: minimumMemoryMiB, freeMiB: minimumFreeMiB - 1 }) ?? "", /50 GiB/);
   assert.equal(resourceRefusal({ availableMiB: minimumMemoryMiB, freeMiB: minimumFreeMiB }), undefined);
+  // A phase refused at the floor while the run is under way is skipped with that reason. Any other error is a failure.
+  const refusal = resourceRefusal({ availableMiB: minimumMemoryMiB - 1, freeMiB: minimumFreeMiB }) ?? "";
+  assert.deepEqual(unmeasured(new Error(refusal)), { status: "skipped", reason: refusal });
+  assert.deepEqual(unmeasured(new Error("spawn node ENOENT")), { status: "failed", reason: "spawn node ENOENT" });
   const dir = await mkdtemp(join(tmpdir(), "speed-test-"));
   try {
     await assert.rejects(measureSpeedHost(id, 1, AbortSignal.abort(), dir), /AbortError|Needs 20 GiB|Needs 50 GiB/);
@@ -85,7 +89,7 @@ test("tiny speed mode records enrolled Wasm and transport work, and removes its 
     assert.deepEqual(await readdir(scratch), []);
     const measured = actual.measurements.filter(row => row.status === "measured");
     // The mode refuses a phase when this machine has under 20 GiB of memory or 50 GiB of disk free at that moment.
-    // A busy machine can cross that line part-way through, so the rows a refusal removes are required only without one.
+    // A busy machine can cross that line before or part-way through, so the rows a refusal removes are required only without one.
     const refused = actual.measurements.some(row => row.status === "skipped" && /Needs (20|50) GiB/.test(row.reason));
     if (!measured.length) assert.ok(refused);
     if (!refused) {
@@ -93,9 +97,9 @@ test("tiny speed mode records enrolled Wasm and transport work, and removes its 
       assert.ok(measured.some(row => row.path === "host" && row.resource === "sha256"));
       assert.ok(measured.some(row => row.path === "Wasm mounted export (pinned TLS)" && row.ceiling));
       assert.ok(measured.some(row => row.path === "Fabric pinned TLS" && row.link?.kind === "local-socket"));
+      assert.ok(actual.measurements.some(row => row.status === "skipped" && row.reason.startsWith("needs RDMA")));
+      if (process.platform === "darwin") assert.ok(actual.measurements.some(row => row.status === "skipped" && row.reason.startsWith("needs KVM")));
     }
-    assert.ok(actual.measurements.some(row => row.status === "skipped" && row.reason.startsWith("needs RDMA")));
-    if (process.platform === "darwin") assert.ok(actual.measurements.some(row => row.status === "skipped" && row.reason.startsWith("needs KVM")));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

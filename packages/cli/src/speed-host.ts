@@ -45,6 +45,12 @@ export function resourceRefusal({ availableMiB, freeMiB }: Pick<SpeedHost, "avai
   if (freeMiB < minimumFreeMiB) return `Needs 50 GiB free disk (found ${freeMiB} MiB)`;
 }
 
+// A host can cross its floor part-way through a run. The phase it then refuses was skipped for a stated reason; it did not fail.
+export function unmeasured(error: unknown): { status: "skipped" | "failed"; reason: string } {
+  const reason = error instanceof Error ? error.message : String(error);
+  return { status: /^Needs (20|50) GiB /.test(reason) ? "skipped" : "failed", reason };
+}
+
 export async function guardHost(directory = fabricHome()) {
   const refusal = resourceRefusal(await hostResources(directory));
   if (refusal) throw new Error(refusal);
