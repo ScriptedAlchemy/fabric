@@ -6,7 +6,6 @@ import type { ServerOptions as TlsOptions } from "node:https";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { isAbsolute, parse, resolve } from "node:path";
-import { nodeFs } from "@fabric/guest/filesystem";
 import type { Fs, FsAttr, FsFile, FsSetAttr } from "@fabric/guest/filesystem";
 import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader, legacyFilesystemChunkBytes } from "@fabric/contract";
 import { field, isRecord } from "@fabric/contract/wire";
@@ -176,6 +175,7 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
   const identity = await lstat(directory, { bigint: true });
   if (!identity.isDirectory() || directory === parse(directory).root) throw new TypeError("Export a workspace directory");
   // The concrete Node filesystem implements these methods, which the generic Fs interface makes optional.
+  const { nodeFs } = await import(/* webpackIgnore: true */ "@fabric/guest/filesystem");
   const fs = nodeFs(directory) as NodeFilesystem;
   const authorization = access ? undefined : digest(`Bearer ${token}`);
   const route = access?.route ?? "/v1/filesystem";

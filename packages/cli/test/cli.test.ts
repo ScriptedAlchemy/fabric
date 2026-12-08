@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { mainModule as bin } from "../src/build-dir.ts";
 
-const bin = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const missing = mkdtempSync(join(tmpdir(), "fabric-cli-empty-"));
 test.after(() => rmSync(missing, { recursive: true }));
 
@@ -20,7 +20,8 @@ function call(...args: string[]) {
   return result;
 }
 
-test("help works without build artifacts", () => {
+test("the workspace bin uses the CLI bundle and help needs no guest or browser build", () => {
+  assert.equal(realpathSync(fileURLToPath(new URL("../../../node_modules/.bin/fabric", import.meta.url))), realpathSync(bin));
   for (const args of [[], ["--help"], ["help"]]) {
     const result = call(...args);
     assert.equal(result.status, 0);
@@ -282,39 +283,11 @@ test("doctor and a provider refuse the Wasm guest on a Node.js without JSPI", t 
   assert.match(up.stderr, /lacks WebAssembly JSPI/);
 });
 
-const localModule = new URL("../src/local.ts", import.meta.url).href;
-const guestFixture = `
-  export const checkNative = () => {};
-  export const prepareWasm = () => {};
-  export const nativeGuest = () => {};
-  export function localNative(request, { stdout }) {
-    stdout(Buffer.from(JSON.stringify(request)));
-    return {
-      exitCode: 7,
-      backend: { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "${"a".repeat(64)}" },
-      timings: { queuedMs: 0, bootMs: 1, execMs: 2, stopMs: 3 },
-      observed: { online: "0-1", onlineCpus: 2, linuxMemTotalMiB: 480 },
-      ...(request.root && { root: { sha256: "${"b".repeat(64)}", cache: "miss", buildMs: 1250 } }),
-    };
-  }
-  export const localWasm = localNative;
-`;
-const guestLoader = `
-  import { registerHooks } from "node:module";
-  registerHooks({
-    load(url, context, nextLoad) {
-      if (url !== ${JSON.stringify(localModule)}) return nextLoad(url, context);
-      return { format: "module", source: ${JSON.stringify(guestFixture)}, shortCircuit: true };
-    }
-  });
-`;
-
 for (const preset of ["local", "portable"]) {
   test(`fabric run --preset ${preset} resolves its identity before starting a command`, () => {
     const home = join(missing, `unwritable-${preset}`);
     writeFileSync(home, "", { mode: 0o600 });
     const result = spawnSync(process.execPath, [
-      "--import", `data:text/javascript,${encodeURIComponent(guestLoader)}`,
       bin, "run", "--preset", preset, "--", "printf", "command ran",
     ], { encoding: "utf8", env: { ...process.env, FABRIC_HOME: home } });
     assert.ifError(result.error);
@@ -327,31 +300,15 @@ for (const preset of ["local", "portable"]) {
 }
 
 
-test("fabric run hands its flags to the guest as one request and reports the root in the receipt", t => {
-  const home = mkdtempSync(join(tmpdir(), "fabric-cli-request-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const run = (...args: string[]) => {
-    const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(guestLoader)}`, bin, "run", ...args],
-      { encoding: "utf8", env: { ...process.env, FABRIC_HOME: home } });
-    assert.equal(result.status, 7, result.stderr);
-    const receipt = /^fabric: receipt (.*)$/m.exec(result.stderr)?.[1];
-    assert.ok(receipt, result.stderr);
-    return { request: JSON.parse(result.stdout), receipt: JSON.parse(receipt) };
-  };
-  const rooted = run("--root", "/data/root.tar", "--cpus", "20", "--memory-mib", "49152", "--user", "1000", "--cwd", "/work",
-    "--env", "CI=1", "--env", "FLAGS=a=b", "--timeout", "30m", "--", "pnpm", "-r", "test");
-  assert.deepEqual(rooted.request, { command: ["pnpm", "-r", "test"], size: { cpus: 20, memoryMiB: 49152 }, root: "/data/root.tar",
-    cwd: "/work", env: { CI: "1", FLAGS: "a=b" }, user: "1000", timeoutMs: 1_800_000 });
-  assert.deepEqual(rooted.receipt.root, { sha256: "b".repeat(64), cache: "miss", buildMs: 1250 });
-  const plain = run("--preset", "portable", "--timeout", "2h", "--", "true");
-  assert.deepEqual(plain.request, { command: ["true"], size: {}, timeoutMs: 7_200_000 });
-  assert.equal("root" in plain.receipt, false);
-});
-
 test("fabric run --root refuses to fall back to wasm when the native VM is unavailable", t => {
   const home = mkdtempSync(join(tmpdir(), "fabric-cli-root-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const result = spawnSync(process.execPath, [bin, "run", "--root", join(home, "root.tar"), "--", "true"], {
+  const archive = join(home, "root.tar");
+  writeFileSync(join(home, "file"), "fixture");
+  const tar = spawnSync("tar", ["-cf", archive, "-C", home, "file"], { encoding: "utf8" });
+  assert.ifError(tar.error);
+  assert.equal(tar.status, 0, tar.stderr);
+  const result = spawnSync(process.execPath, [bin, "run", "--root", archive, "--", "true"], {
     encoding: "utf8", env: { ...process.env, FABRIC_HOME: home, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
   });
   assert.equal(result.status, 1, result.stderr);

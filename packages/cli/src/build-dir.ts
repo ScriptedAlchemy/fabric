@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, extname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { nativeImageDirectory } from "@fabric/guest/native-image";
 
@@ -12,8 +12,6 @@ while (!existsSync(join(packageRoot, "package.json"))) {
   packageRoot = parent;
 }
 
-/** The CLI entry module: main.ts in a checkout, main.js in an installed tarball. */
-export const mainModule = fileURLToPath(new URL(`./main${extname(import.meta.url)}`, import.meta.url));
 
 const packagedRemote = join(packageRoot, "remote/node");
 
@@ -21,7 +19,10 @@ const packagedRemote = join(packageRoot, "remote/node");
 export const installed = existsSync(join(packagedRemote, "mf-manifest.json"));
 
 /** UNKERNEL_BUILD_DIR and FABRIC_NATIVE_IMAGE_DIR are relative to the checkout, or to the working directory of an installed CLI. */
-const base = installed ? process.cwd() : resolve(packageRoot, "../..");
+export const checkoutRoot = resolve(packageRoot, "../..");
+const base = installed ? process.cwd() : checkoutRoot;
+
+export const mainModule = join(packageRoot, "dist/cli/main.mjs");
 
 export const nativeImageArch = process.arch === "x64" ? "x86_64" : process.arch;
 

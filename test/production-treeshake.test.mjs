@@ -34,8 +34,13 @@ test("shared tree shaking is enabled only for side-effect-free packages that do 
   assert.equal(Object.hasOwn(shared.absent, "treeShaking"), false);
 });
 
+const packageNames = ["contract", "client", "guest", "application"];
+
 function ensureCompiled() {
-  execFileSync(join(root, "node_modules/typescript/bin/tsc"), ["-b", "packages/contract", "packages/client", "packages/guest", "packages/application", "--pretty", "false"], {
+  execFileSync(join(root, "node_modules/typescript/bin/tsc"), ["-b", ...packageNames.map(name => `packages/${name}`), "--pretty", "false"], {
+    cwd: root, stdio: "inherit",
+  });
+  execFileSync(join(root, "node_modules/.bin/rslib"), ["build", ...packageNames.flatMap(name => ["--lib", name])], {
     cwd: root, stdio: "inherit",
   });
 }
@@ -45,7 +50,7 @@ function stagePackages(directory) {
   const modules = join(directory, "node_modules");
   mkdirSync(join(modules, "@fabric"), { recursive: true });
   mkdirSync(join(modules, "@module-federation"), { recursive: true });
-  for (const name of ["contract", "client", "guest", "application"]) {
+  for (const name of packageNames) {
     const source = join(root, "packages", name);
     const stage = join(modules, "@fabric", name);
     copyCompiled(join(source, "src"), join(source, "dist/src"), join(stage, "dist/src"));

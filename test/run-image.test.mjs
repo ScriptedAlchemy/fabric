@@ -1,20 +1,19 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { parseReceipt } from "@fabric/contract";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { busyboxRoot, cpioFile } from "./root-tar.mjs";
+import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 
-const bin = fileURLToPath(new URL("../packages/cli/src/main.ts", import.meta.url));
 const image = "fabric-test/image:current";
 const identity = revision => `sha256:${revision.repeat(64)}`;
 const probe = await checkNative();
@@ -130,6 +129,15 @@ test("a missing Docker daemon names the prepared-archive alternative", async t =
 
 test("a Docker image supplies its defaults and a content-addressed native root", { skip: !probe.available && "needs KVM", timeout: 120_000 }, async t => {
   const { directory, revision, run, commands, clean } = await fixture(t);
+  const probeCommand = probe.hypervisor === "vz" ? "sw_vers" : "setpriv";
+  const executable = execFileSync("which", [probeCommand], { encoding: "utf8" }).trim();
+  const probes = join(directory, "probes");
+  await writeFile(join(directory, probeCommand), `#!/bin/sh
+if [ "$1" = ${probeCommand === "setpriv" ? "--version" : "-productVersion"} ]; then
+  printf 'probe\n' >> ${JSON.stringify(probes)}
+fi
+exec ${JSON.stringify(executable)} "$@"
+`, { mode: 0o700 });
   await archives(directory);
   const args = ["--cpus", "2", "--memory-mib", "512", "--image", image];
   const first = await run(args);
@@ -137,11 +145,14 @@ test("a Docker image supplies its defaults and a content-addressed native root",
   assert.equal(first.stdout, "image /work/default 1000:2002 /image-home default\na\n");
   assert.equal(first.receipt.root.cache, "miss");
   assert.deepEqual(first.receipt.root.image, { reference: image, identity: identity("a") });
+  await writeFile(probes, "");
   const second = await run([...args, "--env", "LABEL=explicit", "--cwd", "/tmp", "--user", "0",
     "--", "/bin/sh", "-c", 'echo "$LABEL $PWD $(id -u)"; cat /generation']);
   assert.equal(second.status, 0, second.stderr);
   assert.equal(second.stdout, "explicit /tmp 0\na\n");
   assert.deepEqual(second.receipt.root, { sha256: first.receipt.root.sha256, image: first.receipt.root.image, cache: "hit" });
+  assert.ok(second.receipt.timings.startupMs >= second.receipt.timings.bootMs, JSON.stringify(second.receipt.timings));
+  assert.equal(await readFile(probes, "utf8"), "probe\n");
   assert.equal((await commands()).filter(([action]) => action === "export").length, 1);
   await writeFile(revision, "b");
   const rebuilt = await run(args);

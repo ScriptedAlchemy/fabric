@@ -168,6 +168,9 @@ test("parseCapabilityDescriptor rejects non-data and duplicate verbs", () => {
 
 test("parseReceipt separates guest and process observations", () => {
   assert.deepEqual(parseReceipt(guestReceipt), { ok: true, value: guestReceipt });
+  const started = { ...guestReceipt, timings: { ...guestReceipt.timings, startupMs: 42.5 } };
+  assert.deepEqual(parseReceipt(started), { ok: true, value: started });
+  errorAt(parseReceipt({ ...started, timings: { ...started.timings, startupMs: -1 } }), "$.timings.startupMs");
   assert.deepEqual(parseReceipt(processReceipt), { ok: true, value: processReceipt });
 
   const processWithGuestFields = { ...processReceipt, placement: guestReceipt.placement };

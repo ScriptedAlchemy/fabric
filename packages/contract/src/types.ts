@@ -150,6 +150,8 @@ export interface PlacedProcessJob extends ProcessJob {
 export type PlacedJob = PlacedGuestJob | PlacedProcessJob;
 
 export interface JobTimings {
+  /** Local CLI process start to guest command dispatch (Wasm) or agent start report (native). */
+  readonly startupMs?: number;
   readonly queuedMs: number;
   readonly bootMs: number;
   readonly execMs: number;

@@ -1,0 +1,189 @@
+{
+  "date": "2026-12-08",
+  "scope": "Local Apple Virtualization on the arm64 Mac, Node.js 26.12.1. These runs do not measure Acer KVM, a Docker image root, a mounted directory, or fleet execution.",
+  "method": [
+    "Compare the base checkout at 5fc8410c against the Rslib CLI bundle. Both commands use the same Node binary, a temporary Fabric identity, the same built native helper, and the same Linux image. Node's compile cache was disabled.",
+    "Time each process from spawn until exit using Python's monotonic clock with both streams captured. Warm up the native guest once per version. For each of ten pairs run --help and run --cpus 1 -- /bin/true, reversing old/new order every pair. Record guest phase times from the receipt.",
+    "The final arm starts the bundle directly. The earlier arm below started the same CLI through a TypeScript launcher that has since been deleted. Each comparison has its own baseline runs.",
+    "The first direct-bundle comparison preceded restoration of the root build progress message. The final comparison is against the restored bundle."
+  ],
+  "kernelSha256": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270",
+  "kernelNote": "SHA-256 of the native image manifest. The kernel file SHA-256 is 9fba9c98099a2164325340a96c32793fc7bd3177e7ff1446a7a0db5489389184.",
+  "bundleBytes": 401219,
+  "bundleSha256": "db05afee28599d4840896137ba01cd4280b2443cf579c6c330953b2263c53abe",
+  "warmups": [
+    {"warmup": "old", "wallMs": 1176.09, "queuedMs": 0, "bootMs": 207.60933299999988, "execMs": 1.576, "stopMs": 1.955583999999817},
+    {"warmup": "new", "wallMs": 473.62, "startupMs": 328.36191599999995, "queuedMs": 0, "bootMs": 215.04375, "execMs": 1.849, "stopMs": 3.4265829999999937}
+  ],
+  "runs": [
+    {"pair": 1, "command": "help", "version": "old", "wallMs": 532.92},
+    {"pair": 1, "command": "help", "version": "new", "wallMs": 154.14},
+    {"pair": 1, "command": "true", "version": "old", "wallMs": 813.15, "queuedMs": 0, "bootMs": 205.260375, "execMs": 2.093, "stopMs": 4.34333300000003},
+    {"pair": 1, "command": "true", "version": "new", "wallMs": 466.16, "startupMs": 327.449459, "queuedMs": 0, "bootMs": 215.11033300000003, "execMs": 2.003, "stopMs": 2.0322080000000255},
+    {"pair": 2, "command": "help", "version": "new", "wallMs": 153.46},
+    {"pair": 2, "command": "help", "version": "old", "wallMs": 527.0},
+    {"pair": 2, "command": "true", "version": "new", "wallMs": 474.38, "startupMs": 340.403666, "queuedMs": 0, "bootMs": 224.05575000000002, "execMs": 1.66, "stopMs": 2.1528749999999945},
+    {"pair": 2, "command": "true", "version": "old", "wallMs": 802.48, "queuedMs": 0, "bootMs": 212.5235, "execMs": 1.725, "stopMs": 2.1940839999999753},
+    {"pair": 3, "command": "help", "version": "old", "wallMs": 520.86},
+    {"pair": 3, "command": "help", "version": "new", "wallMs": 154.09},
+    {"pair": 3, "command": "true", "version": "old", "wallMs": 799.59, "queuedMs": 0, "bootMs": 207.879792, "execMs": 2.244, "stopMs": 2.133041999999932},
+    {"pair": 3, "command": "true", "version": "new", "wallMs": 443.19, "startupMs": 309.97225000000003, "queuedMs": 0, "bootMs": 208.392416, "execMs": 1.65, "stopMs": 2.53125},
+    {"pair": 4, "command": "help", "version": "new", "wallMs": 151.74},
+    {"pair": 4, "command": "help", "version": "old", "wallMs": 519.57},
+    {"pair": 4, "command": "true", "version": "new", "wallMs": 435.41, "startupMs": 308.727083, "queuedMs": 0, "bootMs": 206.45662500000003, "execMs": 1.622, "stopMs": 1.8034999999999854},
+    {"pair": 4, "command": "true", "version": "old", "wallMs": 782.05, "queuedMs": 0, "bootMs": 202.86433300000004, "execMs": 1.728, "stopMs": 1.9989590000000135},
+    {"pair": 5, "command": "help", "version": "old", "wallMs": 528.91},
+    {"pair": 5, "command": "help", "version": "new", "wallMs": 153.92},
+    {"pair": 5, "command": "true", "version": "old", "wallMs": 886.17, "queuedMs": 0, "bootMs": 283.52858399999997, "execMs": 1.944, "stopMs": 2.897042000000056},
+    {"pair": 5, "command": "true", "version": "new", "wallMs": 448.89, "startupMs": 315.456125, "queuedMs": 0, "bootMs": 209.88679199999999, "execMs": 1.821, "stopMs": 2.062250000000006},
+    {"pair": 6, "command": "help", "version": "new", "wallMs": 157.1},
+    {"pair": 6, "command": "help", "version": "old", "wallMs": 560.09},
+    {"pair": 6, "command": "true", "version": "new", "wallMs": 463.44, "startupMs": 328.92937500000005, "queuedMs": 0, "bootMs": 222.30962500000004, "execMs": 1.843, "stopMs": 2.079125000000033},
+    {"pair": 6, "command": "true", "version": "old", "wallMs": 785.74, "queuedMs": 0, "bootMs": 214.04783299999997, "execMs": 1.697, "stopMs": 1.969541999999933},
+    {"pair": 7, "command": "help", "version": "old", "wallMs": 501.54},
+    {"pair": 7, "command": "help", "version": "new", "wallMs": 152.63},
+    {"pair": 7, "command": "true", "version": "old", "wallMs": 784.17, "queuedMs": 0, "bootMs": 208.90029100000004, "execMs": 1.572, "stopMs": 1.8311670000000504},
+    {"pair": 7, "command": "true", "version": "new", "wallMs": 431.93, "startupMs": 302.076542, "queuedMs": 0, "bootMs": 197.583083, "execMs": 1.924, "stopMs": 2.543875000000014},
+    {"pair": 8, "command": "help", "version": "new", "wallMs": 151.94},
+    {"pair": 8, "command": "help", "version": "old", "wallMs": 491.3},
+    {"pair": 8, "command": "true", "version": "new", "wallMs": 438.5, "startupMs": 309.77495799999997, "queuedMs": 0, "bootMs": 204.16512500000002, "execMs": 1.855, "stopMs": 2.17025000000001},
+    {"pair": 8, "command": "true", "version": "old", "wallMs": 786.0, "queuedMs": 0, "bootMs": 213.62558299999995, "execMs": 2.233, "stopMs": 1.8759580000000824},
+    {"pair": 9, "command": "help", "version": "old", "wallMs": 513.79},
+    {"pair": 9, "command": "help", "version": "new", "wallMs": 155.8},
+    {"pair": 9, "command": "true", "version": "old", "wallMs": 813.06, "queuedMs": 0, "bootMs": 220.68441599999994, "execMs": 2.228, "stopMs": 2.1781250000000227},
+    {"pair": 9, "command": "true", "version": "new", "wallMs": 472.05, "startupMs": 338.04629200000005, "queuedMs": 0, "bootMs": 217.442833, "execMs": 1.706, "stopMs": 2.1212919999999826},
+    {"pair": 10, "command": "help", "version": "new", "wallMs": 164.44},
+    {"pair": 10, "command": "help", "version": "old", "wallMs": 553.69},
+    {"pair": 10, "command": "true", "version": "new", "wallMs": 457.65, "startupMs": 325.944291, "queuedMs": 0, "bootMs": 212.99112499999995, "execMs": 2.191, "stopMs": 2.2147919999999885},
+    {"pair": 10, "command": "true", "version": "old", "wallMs": 796.57, "queuedMs": 0, "bootMs": 215.03537500000004, "execMs": 1.591, "stopMs": 2.048791999999935}
+  ],
+  "mediansMs": {
+    "help": {
+      "old": 523.93,
+      "new": 154.0
+    },
+    "true": {
+      "old": 798.08,
+      "new": 453.27
+    }
+  },
+  "earlierDirectBundle": {
+    "bundleBytes": 401131,
+    "bundleSha256": "38025fe778f4cc35612264f51e07d43b8864c21d7ac5a1b981d0b133a7c48149",
+    "warmups": [
+      {"warmup": "old", "wallMs": 957.35, "queuedMs": 0, "bootMs": 222.38104199999998, "execMs": 1.7, "stopMs": 3.45049999999992},
+      {"warmup": "new", "wallMs": 506.56, "startupMs": 366.408208, "queuedMs": 0, "bootMs": 231.369458, "execMs": 1.534, "stopMs": 2.541249999999991}
+    ],
+    "runs": [
+      {"pair": 1, "command": "help", "version": "old", "wallMs": 575.41},
+      {"pair": 1, "command": "help", "version": "new", "wallMs": 163.24},
+      {"pair": 1, "command": "true", "version": "old", "wallMs": 860.8, "queuedMs": 0, "bootMs": 227.58091700000006, "execMs": 1.721, "stopMs": 2.4480419999999867},
+      {"pair": 1, "command": "true", "version": "new", "wallMs": 482.17, "startupMs": 340.7865, "queuedMs": 0, "bootMs": 219.45133399999997, "execMs": 2.065, "stopMs": 2.1571250000000077},
+      {"pair": 2, "command": "help", "version": "new", "wallMs": 163.64},
+      {"pair": 2, "command": "help", "version": "old", "wallMs": 531.55},
+      {"pair": 2, "command": "true", "version": "new", "wallMs": 504.09, "startupMs": 360.565958, "queuedMs": 0, "bootMs": 232.962292, "execMs": 2.069, "stopMs": 2.521542000000011},
+      {"pair": 2, "command": "true", "version": "old", "wallMs": 1039.64, "queuedMs": 0, "bootMs": 232.76237500000002, "execMs": 1.885, "stopMs": 2.0777500000000373},
+      {"pair": 3, "command": "help", "version": "old", "wallMs": 566.26},
+      {"pair": 3, "command": "help", "version": "new", "wallMs": 164.64},
+      {"pair": 3, "command": "true", "version": "old", "wallMs": 1451.77, "queuedMs": 0, "bootMs": 259.3046669999999, "execMs": 1.538, "stopMs": 3.434916999999814},
+      {"pair": 3, "command": "true", "version": "new", "wallMs": 530.26, "startupMs": 363.21112500000004, "queuedMs": 0, "bootMs": 229.71629099999998, "execMs": 2.188, "stopMs": 3.743665999999962},
+      {"pair": 4, "command": "help", "version": "new", "wallMs": 199.33},
+      {"pair": 4, "command": "help", "version": "old", "wallMs": 626.13},
+      {"pair": 4, "command": "true", "version": "new", "wallMs": 678.8, "startupMs": 400.743084, "queuedMs": 0, "bootMs": 250.289584, "execMs": 2.819, "stopMs": 2.537708000000009},
+      {"pair": 4, "command": "true", "version": "old", "wallMs": 985.08, "queuedMs": 0, "bootMs": 255.48375, "execMs": 1.554, "stopMs": 3.780791000000022},
+      {"pair": 5, "command": "help", "version": "old", "wallMs": 598.5},
+      {"pair": 5, "command": "help", "version": "new", "wallMs": 159.62},
+      {"pair": 5, "command": "true", "version": "old", "wallMs": 892.7, "queuedMs": 0, "bootMs": 229.83683299999996, "execMs": 1.835, "stopMs": 2.858959000000027},
+      {"pair": 5, "command": "true", "version": "new", "wallMs": 507.72, "startupMs": 363.182, "queuedMs": 0, "bootMs": 232.36845899999997, "execMs": 1.581, "stopMs": 3.0670000000000073},
+      {"pair": 6, "command": "help", "version": "new", "wallMs": 163.81},
+      {"pair": 6, "command": "help", "version": "old", "wallMs": 536.46},
+      {"pair": 6, "command": "true", "version": "new", "wallMs": 497.87, "startupMs": 357.02716699999996, "queuedMs": 0, "bootMs": 224.40066700000003, "execMs": 1.655, "stopMs": 2.763083999999992},
+      {"pair": 6, "command": "true", "version": "old", "wallMs": 919.98, "queuedMs": 0, "bootMs": 240.26808299999993, "execMs": 2.457, "stopMs": 2.870708000000036},
+      {"pair": 7, "command": "help", "version": "old", "wallMs": 552.42},
+      {"pair": 7, "command": "help", "version": "new", "wallMs": 173.75},
+      {"pair": 7, "command": "true", "version": "old", "wallMs": 866.23, "queuedMs": 0, "bootMs": 237.60412499999995, "execMs": 1.744, "stopMs": 2.0787500000000136},
+      {"pair": 7, "command": "true", "version": "new", "wallMs": 495.91, "startupMs": 355.528792, "queuedMs": 0, "bootMs": 223.025292, "execMs": 1.72, "stopMs": 2.885916000000009},
+      {"pair": 8, "command": "help", "version": "new", "wallMs": 169.03},
+      {"pair": 8, "command": "help", "version": "old", "wallMs": 551.87},
+      {"pair": 8, "command": "true", "version": "new", "wallMs": 490.0, "startupMs": 344.69025, "queuedMs": 0, "bootMs": 215.28691600000002, "execMs": 1.601, "stopMs": 3.5663339999999835},
+      {"pair": 8, "command": "true", "version": "old", "wallMs": 887.17, "queuedMs": 0, "bootMs": 234.69495800000004, "execMs": 2.218, "stopMs": 3.4505000000000337},
+      {"pair": 9, "command": "help", "version": "old", "wallMs": 531.51},
+      {"pair": 9, "command": "help", "version": "new", "wallMs": 153.46},
+      {"pair": 9, "command": "true", "version": "old", "wallMs": 901.77, "queuedMs": 0, "bootMs": 211.45554199999998, "execMs": 2.066, "stopMs": 9.695290999999997},
+      {"pair": 9, "command": "true", "version": "new", "wallMs": 553.04, "startupMs": 351.438083, "queuedMs": 0, "bootMs": 218.853292, "execMs": 2.05, "stopMs": 3.3057090000000358},
+      {"pair": 10, "command": "help", "version": "new", "wallMs": 163.29},
+      {"pair": 10, "command": "help", "version": "old", "wallMs": 591.25},
+      {"pair": 10, "command": "true", "version": "new", "wallMs": 499.69, "startupMs": 354.02975, "queuedMs": 0, "bootMs": 229.76937500000003, "execMs": 2.305, "stopMs": 3.776958000000036},
+      {"pair": 10, "command": "true", "version": "old", "wallMs": 932.84, "queuedMs": 0, "bootMs": 237.18124999999998, "execMs": 1.587, "stopMs": 3.266583999999966}
+    ],
+    "mediansMs": {
+      "help": {
+        "old": 559.34,
+        "new": 163.72
+      },
+      "true": {
+        "old": 910.88,
+        "new": 501.89
+      }
+    }
+  },
+  "earlierLauncher": {
+    "bundleBytes": 401418,
+    "warmups": [
+      {"warmup": "old", "wallMs": 741.51, "queuedMs": 0, "bootMs": 195.03275000000002, "execMs": 1.786, "stopMs": 2.1087079999999787},
+      {"warmup": "new", "wallMs": 438.03, "startupMs": 314.638584, "queuedMs": 0, "bootMs": 200.011667, "execMs": 1.758, "stopMs": 1.6832919999999945}
+    ],
+    "runs": [
+      {"pair": 1, "command": "help", "version": "old", "wallMs": 477.99},
+      {"pair": 1, "command": "help", "version": "new", "wallMs": 168.02},
+      {"pair": 1, "command": "true", "version": "old", "wallMs": 726.69, "queuedMs": 0, "bootMs": 192.89020799999997, "execMs": 1.82, "stopMs": 1.6312090000000126},
+      {"pair": 1, "command": "true", "version": "new", "wallMs": 482.24, "startupMs": 348.05095800000004, "queuedMs": 0, "bootMs": 197.68775, "execMs": 1.636, "stopMs": 1.5889170000000377},
+      {"pair": 2, "command": "help", "version": "new", "wallMs": 165.51},
+      {"pair": 2, "command": "help", "version": "old", "wallMs": 480.41},
+      {"pair": 2, "command": "true", "version": "new", "wallMs": 447.17, "startupMs": 314.537083, "queuedMs": 0, "bootMs": 197.26433300000002, "execMs": 1.468, "stopMs": 1.6997499999999945},
+      {"pair": 2, "command": "true", "version": "old", "wallMs": 734.35, "queuedMs": 0, "bootMs": 198.264, "execMs": 1.927, "stopMs": 1.9605419999999185},
+      {"pair": 3, "command": "help", "version": "old", "wallMs": 456.62},
+      {"pair": 3, "command": "help", "version": "new", "wallMs": 164.9},
+      {"pair": 3, "command": "true", "version": "old", "wallMs": 718.55, "queuedMs": 0, "bootMs": 193.98362500000002, "execMs": 1.67, "stopMs": 1.741624999999999},
+      {"pair": 3, "command": "true", "version": "new", "wallMs": 438.7, "startupMs": 312.54258400000003, "queuedMs": 0, "bootMs": 197.78787499999999, "execMs": 1.485, "stopMs": 1.714416999999969},
+      {"pair": 4, "command": "help", "version": "new", "wallMs": 172.35},
+      {"pair": 4, "command": "help", "version": "old", "wallMs": 463.34},
+      {"pair": 4, "command": "true", "version": "new", "wallMs": 437.58, "startupMs": 312.581958, "queuedMs": 0, "bootMs": 193.32183299999997, "execMs": 2.062, "stopMs": 2.1146659999999997},
+      {"pair": 4, "command": "true", "version": "old", "wallMs": 719.32, "queuedMs": 0, "bootMs": 195.58274999999998, "execMs": 1.722, "stopMs": 1.5482920000000604},
+      {"pair": 5, "command": "help", "version": "old", "wallMs": 462.24},
+      {"pair": 5, "command": "help", "version": "new", "wallMs": 169.42},
+      {"pair": 5, "command": "true", "version": "old", "wallMs": 748.12, "queuedMs": 0, "bootMs": 203.61883299999994, "execMs": 1.498, "stopMs": 1.6801250000000891},
+      {"pair": 5, "command": "true", "version": "new", "wallMs": 459.44, "startupMs": 331.968167, "queuedMs": 0, "bootMs": 207.834209, "execMs": 1.533, "stopMs": 2.3492499999999836},
+      {"pair": 6, "command": "help", "version": "new", "wallMs": 172.93},
+      {"pair": 6, "command": "help", "version": "old", "wallMs": 489.29},
+      {"pair": 6, "command": "true", "version": "new", "wallMs": 446.15, "startupMs": 316.75275000000005, "queuedMs": 0, "bootMs": 197.49075, "execMs": 1.972, "stopMs": 2.223333000000025},
+      {"pair": 6, "command": "true", "version": "old", "wallMs": 744.46, "queuedMs": 0, "bootMs": 197.65474999999998, "execMs": 1.919, "stopMs": 1.768041999999923},
+      {"pair": 7, "command": "help", "version": "old", "wallMs": 461.39},
+      {"pair": 7, "command": "help", "version": "new", "wallMs": 168.61},
+      {"pair": 7, "command": "true", "version": "old", "wallMs": 801.59, "queuedMs": 0, "bootMs": 248.43512500000003, "execMs": 1.638, "stopMs": 1.66537500000004},
+      {"pair": 7, "command": "true", "version": "new", "wallMs": 491.86, "startupMs": 349.375333, "queuedMs": 0, "bootMs": 202.840209, "execMs": 1.97, "stopMs": 2.3220000000000027},
+      {"pair": 8, "command": "help", "version": "new", "wallMs": 170.57},
+      {"pair": 8, "command": "help", "version": "old", "wallMs": 493.29},
+      {"pair": 8, "command": "true", "version": "new", "wallMs": 456.33, "startupMs": 322.513583, "queuedMs": 0, "bootMs": 200.614125, "execMs": 1.531, "stopMs": 1.7393330000000446},
+      {"pair": 8, "command": "true", "version": "old", "wallMs": 738.67, "queuedMs": 0, "bootMs": 198.90770799999996, "execMs": 1.736, "stopMs": 2.2827499999999645},
+      {"pair": 9, "command": "help", "version": "old", "wallMs": 459.49},
+      {"pair": 9, "command": "help", "version": "new", "wallMs": 169.72},
+      {"pair": 9, "command": "true", "version": "old", "wallMs": 747.74, "queuedMs": 0, "bootMs": 203.37604100000004, "execMs": 1.809, "stopMs": 1.8949579999999742},
+      {"pair": 9, "command": "true", "version": "new", "wallMs": 452.43, "startupMs": 325.449167, "queuedMs": 0, "bootMs": 201.933375, "execMs": 1.862, "stopMs": 2.2665420000000154},
+      {"pair": 10, "command": "help", "version": "new", "wallMs": 172.73},
+      {"pair": 10, "command": "help", "version": "old", "wallMs": 475.5},
+      {"pair": 10, "command": "true", "version": "new", "wallMs": 459.87, "startupMs": 331.85566700000004, "queuedMs": 0, "bootMs": 205.503375, "execMs": 1.471, "stopMs": 1.90379200000001},
+      {"pair": 10, "command": "true", "version": "old", "wallMs": 733.59, "queuedMs": 0, "bootMs": 201.80783300000002, "execMs": 1.45, "stopMs": 1.7581669999999576}
+    ],
+    "mediansMs": {
+      "help": {
+        "old": 469.42,
+        "new": 169.57
+      },
+      "true": {
+        "old": 736.51,
+        "new": 454.38
+      }
+    }
+  }
+}

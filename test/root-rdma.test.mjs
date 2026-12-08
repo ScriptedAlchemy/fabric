@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { guestRootHeader, guestRootOfferHeader, parseRootRdmaFrame, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
 import { selectRootRdmaLinks, rootRdmaHelper, startRootRdma } from "@fabric/guest/rdma";
@@ -155,7 +156,7 @@ test("the RoCEv2 helper builds with its own OpenSSL declarations, and doctor rep
     fileURLToPath(new URL("../native/rdma/fabric-rdma.c", import.meta.url)), ...flags, "-l:libcrypto.so.3", "-o", built]);
   assert.equal(await run(built, ["links"]), await run(helper.path, ["links"]));
 
-  const doctor = await run(process.execPath, [fileURLToPath(new URL("../packages/cli/src/main.ts", import.meta.url)), "doctor"]);
+  const doctor = await run(process.execPath, [bin, "doctor"]);
   assert.match(doctor, new RegExp(`^RoCEv2 root transfer ready on ${helper.interfaces.map(link => link.address.replaceAll(".", "\\.")).join(", ")}$`, "m"));
 });
 

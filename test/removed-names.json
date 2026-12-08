@@ -1,5 +1,6 @@
 {
   "entries": [
+    {"name": "packages/cli/src/main.ts", "pattern": "(?<![\\w.-])packages/cli/src/main\\.ts(?![\\w.-])", "kind": "CLI entry", "commit": "bundle-cli", "why": "All CLI launchers use the Rslib command bundle."},
     {"name": "scripts/build-vitest-disk.sh", "pattern": "(?<![\\w.-])scripts/build-vitest-disk\\.sh(?![\\w.-])", "kind": "script", "commit": "guest-suite", "why": "Deleted the retired workload-specific image builder."},
     {"name": "scripts/vitest-guest/", "pattern": "(?<![\\w.-])scripts/vitest-guest/", "kind": "script", "commit": "guest-suite", "why": "Deleted the retired shared guest test runner."},
     {"name": "demos/guest-suite/", "pattern": "(?<![\\w.-])demos/guest-suite/", "kind": "script", "commit": "run-root", "why": "fabric run --root starts a native guest in a root archive, which the library harness did by unpacking the archive on every run."},
@@ -344,7 +345,7 @@
     {"name": "demos/fabric/grant-store.mjs", "pattern": "(?<![\\w.-])(?<!lab/)demos/fabric/grant-store\\.mjs(?![\\w.-])", "kind": "script", "commit": "remove-user-page-grants", "why": "Deleted the opt-in one-CPU kernel flavour that asked a host callback before installing a guest page translation, a leftover of the removed page-ownership model."}
   ],
   "exceptions": [
-    {"path": "packages/cli/package.json", "name": "options.fabric", "reason": "Registers the fabric executable with npm.", "line": "^\\s*\"fabric\": \"\\./src/main\\.ts\"$"},
+    {"path": "packages/cli/package.json", "name": "options.fabric", "reason": "Registers the fabric executable with npm.", "line": "^\\s*\"fabric\": \"\\./dist/cli/main\\.mjs\"$"},
     {"path": "packages/guest/src/machine.ts", "name": "options.fabric", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*if \\(options\\?\\.fabric"},
     {"path": "packages/guest/src/machine.ts", "name": "options.cluster", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*if \\(options\\?\\.fabric"},
     {"path": "packages/guest/src/machine.ts", "name": "guest transport", "reason": "Rejects this retired option before it can silently boot a local guest.", "line": "^\\s*for \\(const name of \\[\"transport\", \"primaryCpus\""},

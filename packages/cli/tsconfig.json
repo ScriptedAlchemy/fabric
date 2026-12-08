@@ -15,5 +15,5 @@
     { "path": "../guest/tsconfig.json" },
     { "path": "../provider/tsconfig.json" }
   ],
-  "include": ["src/**/*.ts", "test/**/*.ts"]
+  "include": ["command.ts", "src/**/*.ts", "test/**/*.ts"]
 }

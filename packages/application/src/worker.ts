@@ -78,7 +78,8 @@ export async function createWorkerApplicationHost(options: WorkerApplicationHost
   const maxPending = positiveLimit(options.maxPending, DEFAULT_MAX_PENDING, "maxPending");
   const bootstrap = { module: module.href, data: options.data ?? null, maxMessageBytes: maxBytes, maxPending };
   messageText(resultResponse("bootstrap", bootstrap), maxBytes);
-  const worker = new Worker(new URL(import.meta.url.endsWith(".ts") ? "./worker-entry.ts" : "./worker-entry.js", import.meta.url), { workerData: bootstrap });
+  const entry = import.meta.filename.endsWith(".ts") ? "worker-entry.ts" : "worker-entry.js";
+  const worker = new Worker(resolve(import.meta.dirname, entry), { workerData: bootstrap });
   const pending = new Map<string, (reply: Effect.Effect<JsonValue, Rejection>) => void>();
   let failure: unknown;
   let exited = false;

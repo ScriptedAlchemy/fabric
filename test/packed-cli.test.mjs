@@ -12,7 +12,7 @@ import { packPackages, root } from "../scripts/pack.mjs";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 
 // Packing needs the compiled packages and the Node remote from npm run build.
-const built = existsSync(join(root, "dist/node/mf-manifest.json")) && existsSync(join(root, "packages/cli/dist/src/main.js"));
+const built = existsSync(join(root, "dist/node/mf-manifest.json")) && existsSync(join(root, "packages/cli/dist/cli/main.mjs"));
 
 test("the packed CLI ships JavaScript, and its bin runs from node_modules", { skip: !built && "needs a built checkout: run npm run build", timeout: 180_000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(), "fabric-packed-"));
@@ -27,7 +27,9 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   }
   const paths = new Set(cli.files.map(file => file.path));
   const bin = cli.manifest.bin.fabric.replace(/^\.\//, "");
-  assert.equal(bin, "dist/src/main.js");
+  assert.equal(bin, "dist/cli/main.mjs");
+  assert.deepEqual([...paths].filter(path => path.startsWith("dist/cli/")), [bin]);
+  assert.ok(!paths.has("dist/src/command.js"), "the command runs only as the bundle");
   assert.ok(paths.has(bin));
   for (const file of ["remote/package.json", "remote/node/mf-manifest.json", "remote/node/remoteEntry.js", "remote/node/unkernel.wasm",
     "remote/node/LICENSE", "remote/node/LICENSE-MIT", "remote/node/THIRD-PARTY.md"]) {
@@ -94,7 +96,7 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.equal(bench.status, 0, bench.stderr + bench.stdout);
   assert.equal(readdirSync(directory).filter(name => /^portable-.*\.json$/.test(name)).length, 1);
 
-  const checkoutMain = join(root, "packages/cli/src/main.ts");
+  const checkoutMain = join(root, "packages/cli", bin);
   for (const [name, cliMain] of [["checkout", checkoutMain], ["installed", main]]) {
     for (const mode of ["browser", "mount"]) {
       await t.test(`${name} bench ${mode} finds its build from an empty directory`, {

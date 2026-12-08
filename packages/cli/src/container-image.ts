@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { decodeJsonText } from "@fabric/contract";
 import type { GuestReceipt } from "@fabric/contract";
 import { isRecord } from "@fabric/contract/wire";
-import { normalizeContainerArchive } from "@fabric/guest/root-image";
 import type { Command } from "./local.ts";
 
 const architecture = process.arch === "x64" ? "amd64" : process.arch;
@@ -98,6 +97,7 @@ export async function exportContainerImage(image: ContainerImage, archive: strin
   await withContainer(image, signal, async name => {
     await docker(["export", "--output", archive, name], signal);
   });
+  const { normalizeContainerArchive } = await import("@fabric/guest/root-image");
   await normalizeContainerArchive(archive, image.cwd, signal);
 }
 

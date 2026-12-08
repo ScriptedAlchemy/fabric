@@ -5,15 +5,14 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { enrolledPool } from "../packages/cli/src/membership.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 
 const built = unixSocketUnavailable || (existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url)) ? false : "needs a built checkout: run npm run build");
 const native = await checkNative();
-const bin = fileURLToPath(new URL("../packages/cli/src/main.ts", import.meta.url));
 
 async function temporary(t, prefix) {
   const path = await mkdtemp(join(tmpdir(), prefix));

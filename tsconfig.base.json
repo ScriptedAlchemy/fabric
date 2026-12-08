@@ -12,6 +12,7 @@
     "erasableSyntaxOnly": true,
     "rewriteRelativeImportExtensions": true,
     "declaration": true,
+    "emitDeclarationOnly": true,
     "declarationMap": true,
     "sourceMap": true,
     "noEmitOnError": true,

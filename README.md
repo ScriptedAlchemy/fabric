@@ -473,7 +473,7 @@ The Node remote selects the memory64 kernel above 4 GiB and banked Wasm memory a
 | `@fabric/bench` | The `fabric bench` modes and their records |
 | `@fabric/cli` | The `fabric` command |
 
-The client and guest do not depend on each other or on the provider. The provider can import the guest. `npm run build` type-checks and emits the packages, bundles the remotes and browser app into `dist/`, then builds native helpers for this platform. `npm run typecheck`, `npm run build:federation` and `npm run build:native` run one step each. The default kernel build produces `build/unkernel.wasm` and `build/unkernel-memory64.wasm`. Set `UNKERNEL_KERNEL_FILE` to bundle another compatible kernel.
+The client and guest do not depend on each other or on the provider. The provider can import the guest. `npm run build` type-checks and emits declarations with TypeScript, emits package JavaScript and bundles the CLI with Rslib, bundles the remotes and browser app into `dist/` with Rsbuild, then builds native helpers for this platform. `npm run typecheck`, `npm run build:packages`, `npm run build:federation` and `npm run build:native` run one step each. A checkout and an installed package run the same CLI bundle. In a checkout, `npm run build:cli` builds and links that command without building guest assets. `npm test` builds the command it exercises and uses package exports directly from source. The default kernel build produces `build/unkernel.wasm` and `build/unkernel-memory64.wasm`. Set `UNKERNEL_KERNEL_FILE` to bundle another compatible kernel.
 
 ## Test
 

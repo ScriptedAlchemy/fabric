@@ -3,7 +3,6 @@ import { access } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { chromium } from "playwright";
 import type { JobOutcome } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
 import { readMembershipBody } from "@fabric/contract/membership-tls";
@@ -142,6 +141,7 @@ export async function openCommand(args: string[]) {
       await new Promise<never>(() => {});
       return;
     }
+    const { chromium } = await import(/* webpackIgnore: true */ "playwright");
     const browser = await chromium.launch({
       headless: false,
       ...(process.env.CHROMIUM_EXECUTABLE && { executablePath: process.env.CHROMIUM_EXECUTABLE }),

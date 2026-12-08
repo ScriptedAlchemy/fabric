@@ -2,17 +2,15 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { exitStatusFor, writeRecord } from "@fabric/bench";
-import { formatAcrossMountReport, runAcrossMountBenchmark } from "@fabric/bench/across";
 import { enrolledPool } from "./membership.ts";
 import { startLoopbackFleet } from "./loopback-fleet.ts";
+import { mainModule, resultsDir } from "./build-dir.ts";
 import { UsageError } from "./usage.ts";
 
-const bin = fileURLToPath(new URL("./main.ts", import.meta.url));
-
 export async function mountAcrossCommand(args: string[], signal: AbortSignal) {
+  const { exitStatusFor, writeRecord } = await import(/* webpackIgnore: true */ "@fabric/bench");
+  const { formatAcrossMountReport, runAcrossMountBenchmark } = await import(/* webpackIgnore: true */ "@fabric/bench/across");
   const { values } = parseArgs({ args, options: {
     across: { type: "boolean" }, rounds: { type: "string", default: "3" }, out: { type: "string" }, json: { type: "boolean" },
     "local-providers": { type: "string" },
@@ -24,13 +22,13 @@ export async function mountAcrossCommand(args: string[], signal: AbortSignal) {
     throw new UsageError("--local-providers must be 2 for the across mount benchmark.");
   }
   const directory = values.out === undefined
-    ? fileURLToPath(new URL("../../../demos/cluster/results/", import.meta.url)) : resolve(values.out);
+    ? resultsDir : resolve(values.out);
   await using fixture = values["local-providers"] === undefined ? undefined : await startLoopbackFleet(signal);
   if (fixture) await fixture.join("fleet-2");
   const home = fixture?.home;
   const root = await mkdtemp(join(tmpdir(), "fabric-mount-across-"));
   const env = { ...process.env, ...(home && { FABRIC_HOME: home }) };
-  const child = spawn(process.execPath, [bin, "share", root, "--as", "mount-bench", "--allow-all-members", "--mode", "rw", "--ttl", "30m"], {
+  const child = spawn(process.execPath, [mainModule, "share", root, "--as", "mount-bench", "--allow-all-members", "--mode", "rw", "--ttl", "30m"], {
     env, stdio: ["ignore", "pipe", "pipe"],
   });
   let published = "", stderr = "";

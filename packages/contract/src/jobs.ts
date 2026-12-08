@@ -392,7 +392,7 @@ function parseReceiptCommon(record: Record<string, unknown>, path: string) {
   const timingsPath = child(path, "timings");
   const timingsRecord = recordAt(timingsField.value, timingsPath);
   if (!timingsRecord.ok) return timingsRecord;
-  const unexpectedTimings = onlyFields(timingsRecord.value, ["queuedMs", "bootMs", "execMs", "stopMs"], timingsPath);
+  const unexpectedTimings = onlyFields(timingsRecord.value, ["queuedMs", "bootMs", "execMs", "stopMs", "startupMs"], timingsPath);
   if (unexpectedTimings) return unexpectedTimings;
   const timingValues: Record<string, number> = {};
   for (const key of ["queuedMs", "bootMs", "execMs", "stopMs"] as const) {
@@ -402,6 +402,11 @@ function parseReceiptCommon(record: Record<string, unknown>, path: string) {
     if (!timing.ok) return timing;
     timingValues[key] = timing.value;
   }
+
+  const startup = Object.hasOwn(timingsRecord.value, "startupMs")
+    ? numberAt(timingsRecord.value.startupMs, child(timingsPath, "startupMs"), { minimum: 0 })
+    : ok(undefined);
+  if (!startup.ok) return startup;
 
   const decidedField = fieldAt(record, "decided", path);
   if (!decidedField.ok) return decidedField;
@@ -431,6 +436,7 @@ function parseReceiptCommon(record: Record<string, unknown>, path: string) {
     job: job.value,
     provider: { id: id.value, name: name.value },
     timings: {
+      ...(startup.value !== undefined && { startupMs: startup.value }),
       queuedMs: timingValues.queuedMs!,
       bootMs: timingValues.bootMs!,
       execMs: timingValues.execMs!,

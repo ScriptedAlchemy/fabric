@@ -10,12 +10,12 @@ import { parseJobOutcome } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
 import { startLoopbackFleet } from "../../packages/cli/src/loopback-fleet.ts";
 import { enrolledPool } from "../../packages/cli/src/membership.ts";
+import { mainModule as bin } from "../../packages/cli/src/build-dir.ts";
 
 if (!existsSync(fileURLToPath(new URL("../../dist/node/mf-manifest.json", import.meta.url)))) {
   throw new Error("needs a built checkout: run npm run build");
 }
 
-const bin = fileURLToPath(new URL("../../packages/cli/src/main.ts", import.meta.url));
 const signal = AbortSignal.timeout(90_000);
 const shared = await mkdtemp(join(tmpdir(), "fabric-share-demo-"));
 const payload = Buffer.from("hello");

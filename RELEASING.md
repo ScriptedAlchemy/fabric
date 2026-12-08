@@ -26,7 +26,7 @@ The sizes are historical measurements from [the build before the retired executi
 
 Reasons:
 
-- **Compiled JavaScript, not source.** Node strips TypeScript types only outside `node_modules`, so an installed package cannot run the `.ts` exports the checkout uses. `scripts/pack.mjs` stages each package from the `dist/src` that `npm run build` emits and rewrites its `exports` and `bin` to that JavaScript. The workspace `package.json` files keep their source exports and `"private": true`, so a fresh clone still tests from source and `npm publish` from a workspace directory refuses to run. `test/packed-cli.test.mjs` checks that no tarball ships `.ts` that Node would strip and that the packed `fabric` passes `doctor` from `node_modules`.
+- **Compiled JavaScript, not source.** Node strips TypeScript types only outside `node_modules`, so an installed package cannot run the `.ts` exports the checkout uses. `scripts/pack.mjs` stages each package from the `dist/src` that Rslib and TypeScript emit during `npm run build` and rewrites its `exports` to that JavaScript. The installed CLI bin runs the Rslib command bundle. The workspace `package.json` files keep their source exports and `"private": true`, so a fresh clone still tests from source and `npm publish` from a workspace directory refuses to run. `test/packed-cli.test.mjs` checks that no tarball ships `.ts` that Node would strip and that the packed `fabric` passes `doctor` from `node_modules`.
 - **`@fabric/bench` is packed separately** because the CLI imports it for `fabric bench`; the CLI needs it at install time.
 - **`@fabric/guest` bundles the unkernel SDK's JavaScript.** The guest and the provider's filesystem server call the SDK (`createKernel`, `nodeFs`, snapshots), but the `unkernel` npm package also carries a stock kernel, a GL renderer and a CLI, 14.1 MiB that Fabric never loads. `scripts/pack.mjs` bundles the package into the guest tarball without those files, and the provider reaches the SDK through `@fabric/guest/filesystem`. One install of this tree on macOS arm64 went from 79.7 MiB to 65.6 MiB of `node_modules` (`du -sk`), and `unkernel` within it from 17.2 MiB to 3.0 MiB.
 - **`@fabric/cli` carries the Node remote.** `fabric run` loads the guest through Module Federation from `remote/node` beside the bin. The remote is CommonJS, so `remote/package.json` marks it as such inside the ES module package. `fabric open` serves the browser page and web remote from `remote/client` and `remote/web`. The web remote's kernels are the Node remote's files byte for byte, so the pack leaves them out of `remote/web` and the loopback server answers `/web/*.wasm` from `remote/node`. Shipping the browser side added 1.2 MiB packed and 4.7 MiB unpacked to the CLI (14,547 to 15,793 KiB packed, 41,221 to 46,047 KiB unpacked, two packs of this tree); with the kernels repeated it would have added about 15 MiB packed.
@@ -83,6 +83,7 @@ The application runtime needs the client and contract packages, with no guest SD
 ```sh
 npm ci --ignore-scripts
 npm run typecheck
+npm run build:packages -- --lib application --lib client --lib contract
 node scripts/pack.mjs release/application --packages application
 ```
 

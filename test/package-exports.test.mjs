@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 
-// A fresh clone runs `npm test` before any build, so no package may resolve at runtime to build output.
+// A fresh clone can run `npm test` without building the libraries or guest assets first, so no package may resolve at runtime to build output.
 test("every package export runs from source, not from build output", async () => {
   const root = new URL("../packages/", import.meta.url);
   const problems = [];

@@ -10,9 +10,13 @@
     "node": ">=24.20"
   },
   "scripts": {
+    "pretest": "npm run build:cli",
     "test": "node --test 'test/**/*.test.*' 'packages/*/test/**/*.test.*'",
-    "build": "npm run typecheck && npm run build:federation && npm run build:native",
+    "build": "npm run typecheck && npm run build:packages && npm run link:cli && npm run build:federation && npm run build:native",
     "typecheck": "tsc -b",
+    "build:packages": "rslib build",
+    "build:cli": "rslib build --lib command && npm run link:cli",
+    "link:cli": "npm rebuild --workspace @fabric/cli --ignore-scripts",
     "build:federation": "rsbuild build",
     "build:native": "node scripts/build-native.mjs",
     "serve:federation": "node scripts/serve-federation.mjs",
@@ -35,6 +39,7 @@
     "@module-federation/enhanced": "2.9.7",
     "@module-federation/rsbuild-plugin": "2.9.7",
     "@rsbuild/core": "2.3.8",
+    "@rslib/core": "1.1.1",
     "@types/node": "24.19.4",
     "github-slugger": "2.0.0",
     "markdown-it": "15.0.3",

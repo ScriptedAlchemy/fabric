@@ -1,20 +1,18 @@
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { exitStatusFor, formatReport, writeRecord } from "@fabric/bench";
-import { runWorkspaceBenchmark } from "@fabric/bench/workspace";
 import { parseWorkspaceName } from "@fabric/contract";
+import { checkoutRoot as root } from "./build-dir.ts";
 import { localMembership } from "./local-membership.ts";
 import { enrolledWorkspaces } from "./shell.ts";
-import { UsageError } from "./usage.ts";
+import { UsageError, workspaceBenchUsage } from "./usage.ts";
 
-const root = fileURLToPath(new URL("../../../", import.meta.url));
+
 const script = "packages/bench/src/workspace-build.ts";
-export const workspaceBenchUsage = "fabric bench workspace (--workspace NAME ... | --local-providers N) [--rounds N] [--out DIR] [--json]";
-
 export async function workspaceBenchmarkCommand(args: string[]) {
+  const { exitStatusFor, formatReport, writeRecord } = await import(/* webpackIgnore: true */ "@fabric/bench");
+  const { runWorkspaceBenchmark } = await import(/* webpackIgnore: true */ "@fabric/bench/workspace");
   const { values } = parseArgs({ args, options: {
     workspace: { type: "string", multiple: true },
     "local-providers": { type: "string" },

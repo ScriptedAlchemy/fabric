@@ -1,13 +1,14 @@
+import type { FleetBackend } from "@fabric/bench/fleet";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { exitStatusFor, writeRecord } from "@fabric/bench";
-import { type FleetBackend, fleetBackends, formatFleetReport, runFleetBenchmark } from "@fabric/bench/fleet";
 import { startLoopbackFleet } from "./loopback-fleet.ts";
 import { enrolledPool } from "./membership.ts";
+import { resultsDir } from "./build-dir.ts";
 import { UsageError } from "./usage.ts";
 
 export async function fleetBenchCommand(args: string[], signal: AbortSignal) {
+  const { exitStatusFor, writeRecord } = await import(/* webpackIgnore: true */ "@fabric/bench");
+  const { fleetBackends, formatFleetReport, runFleetBenchmark } = await import(/* webpackIgnore: true */ "@fabric/bench/fleet");
   const { values } = parseArgs({ args, options: {
     rounds: { type: "string", default: "3" }, out: { type: "string" }, json: { type: "boolean" },
     "local-providers": { type: "string" }, backend: { type: "string", default: "wasm" },
@@ -22,7 +23,7 @@ export async function fleetBenchCommand(args: string[], signal: AbortSignal) {
     throw new UsageError("--local-providers must be an integer from 2 to 24 for the 24-job queue");
   }
   const directory = values.out === undefined
-    ? fileURLToPath(new URL("../../../demos/cluster/results/", import.meta.url)) : resolve(values.out);
+    ? resultsDir : resolve(values.out);
   await using fixture = countText === undefined ? undefined : await startLoopbackFleet(signal);
   if (fixture) {
     for (let index = 2; index <= count; index++) await fixture.join(`fleet-${index}`);

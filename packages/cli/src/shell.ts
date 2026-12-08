@@ -6,10 +6,9 @@ import { discoveredWorkspace } from "@fabric/client/discovered-workspace";
 import type { ProcessReceipt, ProviderId } from "@fabric/contract";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { discoverMembership } from "./membership.ts";
-import { processMountRefusal } from "./share.ts";
-import { UsageError } from "./usage.ts";
+import { processMountRefusal } from "./mount-argument.ts";
+import { shellUsage, UsageError } from "./usage.ts";
 
-export const shellUsage = "  fabric shell [--cwd /workspace/NAME] [--cpus N]";
 const root = "/workspace";
 
 function background(line: string) {

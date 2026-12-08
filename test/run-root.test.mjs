@@ -6,12 +6,11 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { probeNativeJob } from "@fabric/guest/native-job";
 import { busyboxRoot, cpioFile } from "./root-tar.mjs";
+import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 
-const bin = fileURLToPath(new URL("../packages/cli/src/main.ts", import.meta.url));
 const probe = await probeNativeJob();
 
 /** Run the real CLI and return its status with both streams, whatever the status is. */

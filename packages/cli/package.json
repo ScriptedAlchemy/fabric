@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "bin": {
-    "fabric": "./src/main.ts"
+    "fabric": "./dist/cli/main.mjs"
   },
   "exports": {
     ".": "./src/index.ts",

@@ -2,8 +2,8 @@
 //
 // The checkout runs every package from its TypeScript source, and Node strips
 // types only outside node_modules. So each tarball is staged from the compiled
-// dist/src of `npm run build`, with its exports and bin rewritten to that
-// JavaScript. @fabric/cli also carries the Node remote and its Wasm kernels
+// dist/src of `npm run build`, with its exports rewritten to JavaScript.
+// @fabric/cli also carries its command bundle, the Node remote and its Wasm kernels
 // from dist/node in remote/node, and the browser page and web remote in
 // remote/client and remote/web. The workspace package.json files stay
 // private, so `npm publish` from a workspace directory refuses to run.
@@ -59,7 +59,6 @@ export function publishedManifest(manifest, extraFiles = []) {
   const { private: _private, scripts: _scripts, devDependencies: _dev, files: _files, ...rest } = manifest;
   return {
     ...rest,
-    ...(manifest.bin && { bin: Object.fromEntries(Object.entries(manifest.bin).map(([name, file]) => [name, compiled(file)])) }),
     ...(manifest.exports && { exports: Object.fromEntries(Object.entries(manifest.exports).map(([path, target]) => [path, compiled(target)])) }),
     files: ["dist/src", ...extraFiles],
     publishConfig: { access: "public" },
@@ -111,7 +110,9 @@ function requireFile(path, action) {
  */
 export function packPackages(out, { buildDir = join(root, "dist"), packages: requested = published, preview } = {}) {
   const packages = selectedPackages(requested);
+  const cliBundle = "dist/cli/main.mjs";
   if (packages.includes("cli")) {
+    requireFile(join(root, "packages/cli", cliBundle), "Run npm run build first.");
     for (const file of ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html"]) requireFile(join(buildDir, file), "Run npm run build first.");
   }
   mkdirSync(out, { recursive: true });
@@ -124,6 +125,9 @@ export function packPackages(out, { buildDir = join(root, "dist"), packages: req
       copyCompiled(join(directory, "src"), compiledDir, join(stage, "dist/src"));
       const extra = [];
       if (name === "cli") {
+        mkdirSync(join(stage, "dist/cli"), { recursive: true });
+        cpSync(join(directory, cliBundle), join(stage, cliBundle));
+        extra.push(cliBundle);
         // The native helper is built per host and not shipped; see RELEASING.md.
         cpSync(join(buildDir, "node"), join(stage, "remote/node"), {
           recursive: true,

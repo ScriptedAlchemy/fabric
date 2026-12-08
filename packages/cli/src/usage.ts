@@ -1,1 +1,37 @@
 export class UsageError extends Error {}
+
+export const membershipCommands = ["up", "invite", "join", "ls", "approve", "revoke"] as const;
+
+export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--max-jobs N] [--no-announce]
+  fabric invite --out FILE [--workspace-commands]
+  fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--max-jobs N] [--no-announce]
+  fabric ls
+  fabric approve PROVIDER_ID --workspace-commands
+  fabric revoke PROVIDER_ID [--workspace-commands]`;
+
+export const serviceUsage = `  fabric service install up|join [OPTIONS]
+  fabric service status
+  fabric service logs
+  fabric service uninstall`;
+
+export const serviceNotes = `fabric service install records the up or join command and its FABRIC_HOME, and installs a per-user service that runs that command and restarts it on failure.
+The service runs the same Node binary and CLI entry that performed the install. Options are the ones up and join accept, including --name, --listen, --max-jobs, --memory-floor-mib and --fabric-name.
+On Linux the unit is ~/.config/systemd/user/fabric.service, started with systemctl --user enable --now. On macOS the agent is ~/Library/LaunchAgents/fabric.plist, with RunAtLoad and KeepAlive, loaded with launchctl bootstrap gui/$UID.
+A join drops --invite-file after membership is saved and reuses that FABRIC_HOME. When linger is off, install tells you to run loginctl enable-linger so the service survives logout.`;
+
+export const shareUsage = "fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--ttl DURATION]";
+
+export const shellUsage = "  fabric shell [--cwd /workspace/NAME] [--cpus N]";
+export const workspaceBenchUsage = "fabric bench workspace (--workspace NAME ... | --local-providers N) [--rounds N] [--out DIR] [--json]";
+
+const durationUnits = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
+
+/** The milliseconds a duration flag such as --deadline 90s or --timeout 30m names. */
+export function duration(flag: string, value: string) {
+  const match = /^(\d+)(ms|s|m|h)?$/.exec(value);
+  const ms = Number(match?.[1]) * durationUnits[(match?.[2] ?? "s") as keyof typeof durationUnits];
+  if (!Number.isSafeInteger(ms) || ms < 1 || ms > 2_147_483_647) {
+    throw new UsageError(`--${flag} needs a positive duration in ms, s, m, or h. A bare number is seconds.`);
+  }
+  return ms;
+}

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { mainModule as bin } from "../src/build-dir.ts";
 import {
   groupsMissingFrom, groupsThatMatter,
   installService, lastLines, launchdPlist, parseServiceInstall, providerArgs, readServiceRecord, serviceLayout,
@@ -12,7 +12,6 @@ import {
 } from "../src/service.ts";
 import type { CommandResult, CommandRunner, ServiceRecord } from "../src/service.ts";
 
-const bin = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "fabric-service-"));
 test.after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -23,7 +22,7 @@ const record: ServiceRecord = {
   home: "/var/fabric",
   cwd: "/work",
   execPath: "/usr/bin/node",
-  cli: "/opt/fabric/main.js",
+  cli: "/opt/fabric/dist/cli/main.mjs",
   logPath: "/var/log/fabric/service.log",
 };
 
@@ -73,7 +72,7 @@ Description=Fabric provider
 Type=simple
 Environment="FABRIC_HOME=/var/fabric"
 WorkingDirectory=/work
-ExecStart="/usr/bin/node" "/opt/fabric/main.js" "service" "run" "--record" "/var/fabric-service.json"
+ExecStart="/usr/bin/node" "/opt/fabric/dist/cli/main.mjs" "service" "run" "--record" "/var/fabric-service.json"
 Restart=on-failure
 RestartSec=5
 StandardOutput=append:/var/log/fabric/service.log
@@ -106,7 +105,7 @@ test("a launchd agent loads at login and stays running", () => {
   const program = quoted.slice(quoted.indexOf("<key>ProgramArguments</key>"), quoted.indexOf("<key>EnvironmentVariables</key>"));
   const argv = [...program.matchAll(/<string>([^<]*)<\/string>/g)].map(match => match[1]);
   assert.deepEqual(argv, [
-    "/opt/node &amp; co/bin/node", "/opt/fabric/main.js", "service", "run", "--record", "/var/record.json",
+    "/opt/node &amp; co/bin/node", "/opt/fabric/dist/cli/main.mjs", "service", "run", "--record", "/var/record.json",
   ]);
   assert.equal(argv.length, 6);
   assert.match(quoted, /<key>FABRIC_HOME<\/key>\n {4}<string>\/var\/fabric<\/string>/);
@@ -132,7 +131,7 @@ test("install enables a systemd user service without calling the host service ma
   const paths = linux("install");
   const { calls, run } = callsOf();
   const message = await installService(["join", "--invite-file", "lab.invite", "--name", "beta", "--listen", "127.0.0.1:9", "--max-jobs", "2", "--memory-floor-mib", "128"], {
-    run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", cli: "/opt/fabric/main.js", missingGroups: async () => [],
+    run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", missingGroups: async () => [],
   });
   assert.match(message, /systemctl --user enable --now/);
   assert.match(message, /loginctl enable-linger/);
@@ -148,11 +147,13 @@ test("install enables a systemd user service without calling the host service ma
   assert.equal(unit.includes("lab.invite"), false);
   const saved = JSON.parse(readFileSync(paths.recordPath, "utf8"));
   assert.equal(saved.home, "/var/fabric");
+  assert.equal(saved.cli, bin);
+  assert.ok(unit.includes(JSON.stringify(bin)), unit);
   assert.deepEqual(saved.args, ["--invite-file", "lab.invite", "--name", "beta", "--listen", "127.0.0.1:9", "--max-jobs", "2", "--memory-floor-mib", "128"]);
   assert.equal(statSync(paths.recordPath).mode & 0o777, 0o600);
   const again = callsOf("Linger=yes\n");
   const quiet = await installService(["up", "--fabric-name", "lab"], {
-    run: again.run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", cli: "/opt/fabric/main.js", missingGroups: async () => [],
+    run: again.run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", missingGroups: async () => [],
   });
   assert.equal(quiet.includes("loginctl enable-linger"), false);
   assert.deepEqual(again.calls.filter(call => call.file === "systemctl").map(call => call.args[1]), ["daemon-reload", "enable", "restart", "show"]);
@@ -162,7 +163,7 @@ test("install loads a launchd agent without calling the host service manager", a
   const paths = darwin("agent");
   const installed = callsOf("Linger=no\n", 3);
   const message = await installService(["up", "--fabric-name", "lab", "--name", "alpha"], {
-    run: installed.run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", cli: "/opt/fabric/main.js", missingGroups: async () => [],
+    run: installed.run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", missingGroups: async () => [],
   });
   assert.match(message, /launchctl bootstrap gui\/501/);
   assert.equal(message.includes("enable-linger"), false);
@@ -186,7 +187,7 @@ test("install fails when systemd refuses the unit", async () => {
     ? { code: 0, stdout: "bad-setting\n", stderr: "" }
     : { code: 0, stdout: file === "systemctl" && args.includes("status") ? "Loaded: bad-setting\n" : "", stderr: "" };
   await assert.rejects(installService(["up"], {
-    run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", cli: "/opt/fabric/main.js", missingGroups: async () => [],
+    run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", missingGroups: async () => [],
   }), /systemd did not load fabric.service[\s\S]*bad-setting/);
 });
 
@@ -211,7 +212,7 @@ test("install and status say when the service lacks the user's kvm group", async
   const paths = linux("groups");
   const { run } = callsOf("Linger=yes\n");
   const message = await installService(["up"], {
-    run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", cli: "/opt/fabric/main.js",
+    run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node",
     missingGroups: async () => ["kvm"],
   });
   assert.match(message, /lacks your group membership in kvm[\s\S]*native VM[\s\S]*systemctl restart user@1000\.service/);
@@ -223,7 +224,7 @@ test("uninstall stops the systemd user service and removes its files", async () 
   const paths = linux("remove");
   const { calls, run } = callsOf("Linger=yes\n");
   await installService(["up", "--name", "alpha"], {
-    run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", cli: "/opt/fabric/main.js", missingGroups: async () => [],
+    run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", missingGroups: async () => [],
   });
   calls.length = 0;
   assert.equal(await uninstallService({ run, paths }), "Removed the Fabric service.");
@@ -238,7 +239,7 @@ test("status and logs read the installed service without a host manager", async 
   await assert.rejects(serviceStatus({ run, paths }), /No Fabric service is installed/);
   assert.equal(calls.length, 0);
   await installService(["up", "--name", "alpha"], {
-    run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", cli: "/opt/fabric/main.js", missingGroups: async () => [],
+    run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", missingGroups: async () => [],
   });
   await assert.rejects(serviceLogText({ paths }), /has not written a log yet/);
   const recorded = await readServiceRecord(paths.recordPath);

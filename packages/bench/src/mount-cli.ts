@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { isCount } from "./derive.ts";
 import { runLocalMountBenchmark } from "./mount.ts";
@@ -8,7 +8,7 @@ import { formatReport } from "./report.ts";
 
 export async function runMountCommand(args: readonly string[], {
   buildDir = process.env.UNKERNEL_BUILD_DIR ?? "dist",
-  resultsDir = fileURLToPath(new URL("../../../demos/cluster/results/", import.meta.url)),
+  resultsDir = resolve(import.meta.dirname, "../../../demos/cluster/results"),
 } = {}) {
   const { values } = parseArgs({ args, options: {
     dist: { type: "string", default: buildDir },

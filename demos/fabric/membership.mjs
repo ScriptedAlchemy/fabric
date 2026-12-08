@@ -13,8 +13,8 @@ import { browseProviders } from "@fabric/client/discovery-announcement";
 import { membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { providerIdentity } from "@fabric/provider/provider-identity";
+import { mainModule as cli } from "../../packages/cli/src/build-dir.ts";
 
-const cli = new URL("../../packages/cli/src/main.ts", import.meta.url).pathname;
 const run = promisify(execFile);
 const root = await mkdtemp("/tmp/fabric-journey-");
 const children = new Map();
@@ -134,7 +134,7 @@ try {
 
   const restarted = await start("beta", "join");
   assert.equal(restarted.id, beta.id);
-  assert.notEqual(restarted.url, beta.url);
+  assert.equal(restarted.url, beta.url);
   checkList(await call("alpha", "ls"), ["alpha", "beta", "gamma"]);
   const betaBefore = membershipWire.enrollment(await readFile(join(home("beta"), "membership.json")));
   const betaClient = membershipClient(betaBefore, async seed => seed);
@@ -175,9 +175,9 @@ try {
   await stop("alpha");
   const alphaAgain = await start("alpha", "up");
   assert.equal(alphaAgain.id, alpha.id);
-  assert.notEqual(alphaAgain.url, alpha.url);
+  assert.equal(alphaAgain.url, alpha.url);
   checkList(await call("gamma", "ls"), ["alpha", "gamma"]);
-  console.log("restart: seed and member recovered at new ephemeral ports with unchanged TLS identities");
+  console.log("restart: seed and member recovered at their saved ports with unchanged TLS identities");
   await localReceipts(alpha.id);
 } finally {
   try {

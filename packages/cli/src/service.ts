@@ -6,20 +6,10 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { mainModule } from "./build-dir.ts";
-import { membershipCommand, providerFlagOptions } from "./membership.ts";
-import { UsageError } from "./usage.ts";
+import { providerFlagOptions } from "./provider-options.ts";
+import { serviceUsage, UsageError } from "./usage.ts";
 
 const execute = promisify(execFile);
-
-export const serviceUsage = `  fabric service install up|join [OPTIONS]
-  fabric service status
-  fabric service logs
-  fabric service uninstall`;
-
-export const serviceNotes = `fabric service install records the up or join command and its FABRIC_HOME, and installs a per-user service that runs that command and restarts it on failure.
-The service runs the same Node binary and CLI entry that performed the install. Options are the ones up and join accept, including --name, --listen, --max-jobs, --memory-floor-mib and --fabric-name.
-On Linux the unit is ~/.config/systemd/user/fabric.service, started with systemctl --user enable --now. On macOS the agent is ~/Library/LaunchAgents/fabric.plist, with RunAtLoad and KeepAlive, loaded with launchctl bootstrap gui/$UID.
-A join drops --invite-file after membership is saved and reuses that FABRIC_HOME. When linger is off, install tells you to run loginctl enable-linger so the service survives logout.`;
 
 const actions = ["install", "status", "logs", "uninstall", "run"] as const;
 type Action = typeof actions[number];
@@ -63,7 +53,6 @@ export type ServiceDeps = {
   paths?: ServiceLayout;
   fabricHome?: string;
   execPath?: string;
-  cli?: string;
   cwd?: string;
   /** Names of groups this user has that the running service lacks. */
   missingGroups?: () => Promise<string[]>;
@@ -390,7 +379,7 @@ function recordFrom(parsed: { command: "up" | "join"; args: string[] }, deps: Se
     home: resolve(deps.fabricHome ?? fabricHome()),
     cwd: resolve(deps.cwd ?? process.cwd()),
     execPath: deps.execPath ?? process.execPath,
-    cli: deps.cli ?? mainModule,
+    cli: mainModule,
     logPath: layout.logPath,
   };
 }
@@ -476,7 +465,7 @@ export async function runInstalledService(recordPath: string): Promise<number> {
   }
   process.chdir(record.cwd);
   const saved = await membershipSaved(record.home);
-  return membershipCommand(record.command, providerArgs(record, saved));
+  return (await import("./membership.ts")).membershipCommand(record.command, providerArgs(record, saved));
 }
 
 function isAction(value: string): value is Action {

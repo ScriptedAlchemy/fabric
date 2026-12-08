@@ -8,7 +8,6 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { memberFetch } from "@fabric/client/file-grants";
 import { openFilesystem } from "@fabric/client/filesystem-client";
@@ -25,12 +24,12 @@ import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { localMembership } from "../packages/cli/src/local-membership.ts";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 
 const built = existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url));
 
 const execute = promisify(execFile);
 const direct = async address => address;
-const bin = fileURLToPath(new URL("../packages/cli/src/main.ts", import.meta.url));
 
 async function posted(fetch, url, token, key) {
   const response = await fetch(url, {

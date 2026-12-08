@@ -14,8 +14,8 @@ import type { EnrolledProviderPool, ScheduledJob } from "@fabric/client/provider
 import { enrolledPool } from "./membership.ts";
 import type { ContainerImageReceipt } from "./container-image.ts";
 import type { GuestIo, GuestRequest } from "./local.ts";
-import { processMountRefusal } from "./share.ts";
-import { UsageError } from "./usage.ts";
+import { processMountRefusal } from "./mount-argument.ts";
+import { duration, UsageError } from "./usage.ts";
 
 const fleetGuest = (command: string, args: readonly string[]): GuestJob => ({ isolation: "guest", where: { kind: "any" }, command, args });
 
@@ -41,18 +41,6 @@ function jobsFromFile(text: string) {
     if ((job.value.memoryMiB ?? 64) < 64) throw new UsageError(`Batch line ${index + 1} needs at least 64 MiB of RAM.`);
     return [job.value];
   });
-}
-
-const durationUnits = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
-
-/** The milliseconds a duration flag such as --deadline 90s or --timeout 30m names. */
-export function duration(flag: string, value: string) {
-  const match = /^(\d+)(ms|s|m|h)?$/.exec(value);
-  const ms = Number(match?.[1]) * durationUnits[(match?.[2] ?? "s") as keyof typeof durationUnits];
-  if (!Number.isSafeInteger(ms) || ms < 1 || ms > 2_147_483_647) {
-    throw new UsageError(`--${flag} needs a positive duration in ms, s, m, or h. A bare number is seconds.`);
-  }
-  return ms;
 }
 
 export function describe({ outcome }: ScheduledJob): string {

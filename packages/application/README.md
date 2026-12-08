@@ -200,6 +200,7 @@ Persistence lasts within the owning host process. There is no durable restart re
 
 ```sh
 npm run typecheck
+npm run build:packages -- --lib application --lib client --lib contract
 node scripts/pack.mjs release/application --packages application
 ```
 

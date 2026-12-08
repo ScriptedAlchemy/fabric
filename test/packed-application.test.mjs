@@ -90,6 +90,9 @@ test("packed application packages run compiled local, worker and HTTP services w
 
   // A fresh checkout can prove this path without building either guest kernel.
   execFileSync(join(root, "node_modules/.bin/tsc"), ["-b", "packages/application"], { cwd: root, encoding: "utf8", timeout: 30_000 });
+  execFileSync(join(root, "node_modules/.bin/rslib"), ["build", "--lib", "application", "--lib", "client", "--lib", "contract"], {
+    cwd: root, encoding: "utf8", timeout: 30_000,
+  });
   const tarballs = packPackages(join(directory, "tarballs"), { packages: ["application"], buildDir: missingBuild });
   assert.deepEqual(tarballs.map(item => item.name), ["@fabric/contract", "@fabric/client", "@fabric/application"]);
   const modules = join(directory, "node_modules");

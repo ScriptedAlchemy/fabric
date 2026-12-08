@@ -8,10 +8,8 @@ import type { Server } from "node:net";
 import { availableParallelism, hostname, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { ParseArgsOptionsConfig } from "node:util";
 import { guestRootBuilder, parseProviderCapabilities, parseSha256 } from "@fabric/contract";
-import { sampleFleetHost } from "@fabric/bench/fleet";
-import { FabricUnavailableError } from "@fabric/guest";
+import { FabricUnavailableError } from "@fabric/guest/errors";
 import type { GuestExecutionContext, GuestExecutionJob, GuestExecutionResult } from "@fabric/provider/job-server";
 import { maxProviderLinks, membershipBodyLimit, membershipLinksHeader, membershipName, membershipOrigin, membershipProviderId, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { Enrollment, GrantScope, ProviderAddress } from "@fabric/contract/membership";
@@ -34,28 +32,7 @@ import { nativeOptions, nodeAssetBase, nodeBuildDir } from "./build-dir.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 import type { MountedRdma } from "./mounted-guest.ts";
-
-export const membershipCommands = ["up", "invite", "join", "ls", "approve", "revoke"] as const;
-
-/** Flags shared by `fabric up` and `fabric join`. `fabric service install` records the same set. */
-export const providerFlagOptions = {
-  "fabric-name": { type: "string" },
-  name: { type: "string" },
-  listen: { type: "string" },
-  workspace: { type: "string", multiple: true },
-  "no-announce": { type: "boolean" },
-  "invite-file": { type: "string" },
-  "memory-budget-mib": { type: "string" },
-  "memory-floor-mib": { type: "string" },
-  "max-jobs": { type: "string" },
-} satisfies ParseArgsOptionsConfig;
-
-export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--max-jobs N] [--no-announce]
-  fabric invite --out FILE [--workspace-commands]
-  fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--max-jobs N] [--no-announce]
-  fabric ls
-  fabric approve PROVIDER_ID --workspace-commands
-  fabric revoke PROVIDER_ID [--workspace-commands]`;
+import { providerFlagOptions } from "./provider-options.ts";
 
 type Launch = { command: "up" | "join"; args: string[]; home: string };
 
@@ -346,7 +323,7 @@ async function launch({ command, args, home }: Launch) {
     }
     const membership = computeMembership({
       id, authority, ...(localScopes && { localScopes }), verify, address: () => address, capabilities: () => verifiedCapabilities,
-      hostSample: sampleFleetHost,
+      hostSample: async () => (await import(/* webpackIgnore: true */ "@fabric/bench/fleet")).sampleFleetHost(),
       offer: (withRoots, withRdma) => ({ ...(withRoots && roots && { roots: roots.offer(withRdma) }), provider: id, freeCores: server?.freeCores() ?? 0, freeSlots: server?.freeSlots() ?? 0,
         freeMemoryMiB: server?.freeMemoryMiB() ?? 0, freeGuestBudgetMiB: server?.freeGuestBudgetMiB() ?? 0, at: Date.now() }),
     });

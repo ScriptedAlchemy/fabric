@@ -3,9 +3,8 @@ import { access, readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { loadNodeRemote } from "@fabric/client/node";
 import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
-import { FabricUnavailableError, probeNativeJob, runNativeJob } from "@fabric/guest";
+import { probeNativeJob, runNativeJob } from "@fabric/guest/native-job";
 import { guestProbe, kernelCpuLimit, parseGuestProbe } from "@fabric/guest/kernel-info";
 import { prepareContainerRoot, prepareRoot } from "@fabric/guest/root-image";
 import { fabricHome } from "@fabric/provider/provider-identity";
@@ -63,6 +62,7 @@ export async function prepareWasm() {
   const jspi = jspiUnavailable();
   if (jspi) throw new Error(jspi);
   try {
+    const { loadNodeRemote } = await import(/* webpackIgnore: true */ "@fabric/client/node");
     const manifest = manifestUrl();
     await access(manifest);
     const [baseBytes, machine] = await Promise.all([
@@ -94,7 +94,7 @@ export async function localWasm({ command, size, cwd, env, user, timeoutMs }: Gu
   if ((size.cpus ?? 1) > limit) throw new Error(`The wasm guest brings up at most ${limit} CPUs here and this run asked for ${size.cpus}`);
   signal.throwIfAborted();
   const vm = await machine.boot(kernel, { memoryMiB: size.memoryMiB ?? resources.memoryMiB, cpus: size.cpus ?? limit, signal });
-  let result, observed, jit, bootMs, execMs, stopMs;
+  let result, observed, jit, bootMs, execMs, stopMs, startupMs;
   try {
     const probe = await vm.exec(...guestProbe, { signal });
     if (probe.exitCode !== 0) throw new Error(`Could not read Wasm guest CPU and memory: ${probe.stderr}`);
@@ -103,6 +103,7 @@ export async function localWasm({ command, size, cwd, env, user, timeoutMs }: Gu
     jit = stats.enabled && stats.requested;
     const begin = performance.now();
     bootMs = begin - started;
+    startupMs = process.uptime() * 1000;
     result = await vm.exec(shell, ["-c", execCommand, "fabric", ...command], { signal, encoding: "buffer",
       ...(cwd !== undefined && { cwd }), ...(env !== undefined && { env }), ...(user !== undefined && { user }) });
     execMs = performance.now() - begin;
@@ -120,7 +121,7 @@ export async function localWasm({ command, size, cwd, env, user, timeoutMs }: Gu
     exitCode: result.exitCode,
     signalNumber: result.signal,
     backend: { kind: "wasm", cost: "emulated", wasmKernel, jit },
-    timings: { queuedMs: 0, bootMs, execMs, stopMs },
+    timings: { queuedMs: 0, bootMs, execMs, stopMs, startupMs },
     observed,
   };
 }
@@ -150,9 +151,6 @@ export async function localNative({ command, size, root, cwd, env, user, timeout
   { signal, stdout, stderr, report }: GuestIo, mounts?: NativeGuestOptions["mounts"], image?: ContainerImage) {
   let prepared;
   if (root !== undefined || image !== undefined) {
-    // Reading a large archive to build its image is wasted on a host that cannot boot the guest.
-    const probe = await checkNative();
-    if (!probe.available) throw new FabricUnavailableError("native-vm", probe.reason);
     const options = { ...nativeOptions, cacheDir: join(fabricHome(), "roots"), signal,
       onBuild: () => report(`fabric: building a root image from ${image?.reference ?? root}. Later runs reuse it.`) };
     prepared = image
@@ -160,10 +158,13 @@ export async function localNative({ command, size, root, cwd, env, user, timeout
       : await prepareRoot(root!, options);
     if (prepared.cache === "miss") report(`fabric: built the root image in ${(prepared.buildMs / 1000).toFixed(1)} s.`);
   }
-  const result = await nativeGuest(command, { ...resources, ...size, signal, timeoutMs, maxOutputBytes: 0, onStdout: stdout, onStderr: stderr,
+  let startupMs: number | undefined;
+  const guest = await nativeGuest(command, { ...resources, ...size, signal, timeoutMs, maxOutputBytes: 0, onStdout: stdout, onStderr: stderr,
+    onEvent: event => { if (event.type === "started") startupMs = process.uptime() * 1000; },
     ...(mounts?.length && { mounts }),
     ...(cwd !== undefined && { cwd }), ...(env !== undefined && { env }), ...(user !== undefined && { user }),
     ...(prepared && { root: prepared }) });
+  const result = { ...guest, timings: { ...guest.timings, ...(startupMs !== undefined && { startupMs }) } };
   if (!prepared) return result;
   const { sha256, cache } = prepared;
   return { ...result, root: prepared.cache === "miss" ? { sha256, cache, buildMs: prepared.buildMs } : { sha256, cache } };
