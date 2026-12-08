@@ -1,0 +1,339 @@
+{
+  "date": "2026-12-08",
+  "scope": "Hardware on an Acer GN100 seed and two GX10 joined providers, 20 cores each, all Linux ARM64 with 4 KiB pages and KVM. The providers were scratch services. The owner's installed Fabric services and containers continued running.",
+  "method": [
+    "Run the 60-job CPU batch from three-host-capacity-rerun-2026-12-08.json unchanged. The Acer submits it with fabric batch. Each job uses one core and 256 MiB to hash 3 GiB from /dev/zero.",
+    "Trace two batches on 18c582b with temporary client and provider timers. Use process-local monotonic clocks for stages. Provider write to client result uses wall-clock subtraction; the GX10 cross-host estimates include clock skew of several milliseconds. Every traced job finished with exit 0 and the expected output.",
+    "Alternate uninstrumented builds from 32643fb with builds from the same tree plus pinned connection reuse for grant checks and sharing in-progress native probes. The first two changed runs used a candidate with the same successful path. The final four additionally drain refused grant responses so an unrelated valid check can still return on that socket. Restart the scratch providers between runs. Every build uses the same verified guest image.",
+    "For each job subtract receipt bootMs and execMs from client elapsedMs. This interval includes grant acquisition, connection and admission, native preflight, result delivery and VM stop. Report minimum, median and maximum across all 60 jobs. Sample MemAvailable on each host once per second during a run.",
+    "Acceptance requires the four changed runs to have median at most 1000 ms and maximum at most 2000 ms each, with all jobs done, exit 0 and the same expected output."
+  ],
+  "kernelSha256": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270",
+  "kernelNote": "The native image manifest SHA-256 reported in every job receipt.",
+  "traceNote": "All intervals are minimum, median and maximum in milliseconds except connection counts and separately labeled medians. Per-host medians describe different jobs at each boundary and cannot be added. The trace measures these shared hosts. It cannot separate scheduler latency from time in the storage layer or isolate every source of TLS handshake delay.",
+  "diagnostics": {
+    "first": {
+      "extraMs": [684.09, 2349.56, 3505.81],
+      "acer": {
+        "grant": [40.29, 48.27, 69.29],
+        "submitConnect": [47.13, 48.21, 55.61],
+        "firstCheck": [0.02, 0.03, 0.23],
+        "bodyAndParse": [0.06, 0.15, 0.92],
+        "secondCheck": [0.01, 0.02, 0.07],
+        "reserveAndAccept": [0.02, 0.03, 0.59],
+        "receiveToAccept": [0.13, 0.24, 1.74],
+        "clientSubmitToAccept": [57.51, 74.06, 115.27],
+        "acceptToBoot": [540.76, 965.7, 1437.54],
+        "bootedToAgentStartFrame": [1.28, 42.74, 167.2],
+        "bootedToResultFrameMinusExec": [0.98, 1.49, 10.89],
+        "stop": [4.32, 8.82, 21.73],
+        "guestResultToProviderWrite": [0.28, 0.43, 2.4],
+        "providerWriteToClientResult": [0.44, 1.3, 2.8]
+      },
+      "node-beta": {
+        "grant": [41.84, 48.72, 69.81],
+        "submitConnect": [31.77, 47.71, 48.42],
+        "firstCheck": [103.43, 443.86, 1401.49],
+        "bodyAndParse": [0.17, 0.27, 1.71],
+        "secondCheck": [442.41, 1171.01, 1647.44],
+        "reserveAndAccept": [0.08, 0.13, 1.22],
+        "receiveToAccept": [1060.99, 1679.93, 1855.76],
+        "clientSubmitToAccept": [1112.71, 1722.73, 1904.65],
+        "acceptToBoot": [122.84, 1009.27, 1540.57],
+        "bootedToAgentStartFrame": [0.85, 60.08, 335.65],
+        "bootedToResultFrameMinusExec": [0.64, 1.36, 9.46],
+        "stop": [6.0, 9.43, 13.83],
+        "guestResultToProviderWrite": [0.23, 0.51, 1.46],
+        "providerWriteToClientResult": [5.27, 5.93, 6.88]
+      },
+      "node-alpha": {
+        "grant": [41.26, 48.56, 69.61],
+        "submitConnect": [35.52, 47.71, 48.6],
+        "firstCheck": [99.81, 501.56, 1540.99],
+        "bodyAndParse": [0.1, 0.24, 1.54],
+        "secondCheck": [287.28, 797.87, 1477.64],
+        "reserveAndAccept": [0.04, 0.11, 1.08],
+        "receiveToAccept": [1063.7, 1659.34, 1828.64],
+        "clientSubmitToAccept": [1116.66, 1705.58, 1869.33],
+        "acceptToBoot": [87.05, 613.53, 848.29],
+        "bootedToAgentStartFrame": [0.88, 2.76, 127.28],
+        "bootedToResultFrameMinusExec": [0.85, 1.49, 4.45],
+        "stop": [4.49, 7.23, 18.86],
+        "guestResultToProviderWrite": [0.18, 0.37, 2.79],
+        "providerWriteToClientResult": [0.51, 1.14, 2.33]
+      },
+      "checksConnectMs": {
+        "node-beta": [3.79, 385.66, 1565.06],
+        "node-alpha": [4.17, 389.62, 1413.03]
+      }
+    },
+    "detail": {
+      "extraMs": [273.53, 1461.87, 2449.51],
+      "acer": {
+        "grant": [32.16, 65.18, 90.56],
+        "submitConnect": [47.39, 71.32, 379.81],
+        "firstCheck": [0.01, 0.03, 0.33],
+        "bodyAndParse": [0.06, 0.14, 0.9],
+        "secondCheck": [0.01, 0.02, 0.08],
+        "reserveAndAccept": [0.01, 0.04, 0.5],
+        "receiveToAccept": [0.11, 0.22, 1.68],
+        "clientSubmitToAccept": [63.88, 91.52, 448.56],
+        "acceptToBoot": [670.69, 1024.54, 1319.38],
+        "bootedToAgentStartFrame": [1.03, 7.0, 77.68],
+        "bootedToResultFrameMinusExec": [0.85, 1.63, 51.6],
+        "stop": [6.75, 8.46, 15.47],
+        "guestResultToProviderWrite": [0.22, 0.5, 1.13],
+        "providerWriteToClientResult": [0.67, 1.14, 2.84]
+      },
+      "node-beta": {
+        "grant": [32.22, 65.41, 90.74],
+        "submitConnect": [19.96, 41.77, 105.35],
+        "firstCheck": [14.55, 1092.08, 1157.74],
+        "bodyAndParse": [0.1, 0.2, 0.93],
+        "secondCheck": [12.74, 207.58, 837.13],
+        "reserveAndAccept": [0.06, 0.21, 0.7],
+        "receiveToAccept": [34.12, 1289.66, 1396.75],
+        "clientSubmitToAccept": [71.71, 1354.88, 1504.01],
+        "acceptToBoot": [85.9, 488.11, 845.87],
+        "bootedToAgentStartFrame": [0.88, 1.97, 95.53],
+        "bootedToResultFrameMinusExec": [0.87, 1.35, 4.69],
+        "stop": [5.31, 10.36, 15.99],
+        "guestResultToProviderWrite": [0.22, 0.35, 0.92],
+        "providerWriteToClientResult": [5.26, 5.94, 7.76]
+      },
+      "node-alpha": {
+        "grant": [32.24, 57.74, 92.8],
+        "submitConnect": [20.63, 60.94, 147.49],
+        "firstCheck": [15.37, 1036.61, 1159.22],
+        "bodyAndParse": [0.11, 0.19, 0.81],
+        "secondCheck": [9.82, 225.93, 564.42],
+        "reserveAndAccept": [0.04, 0.28, 0.88],
+        "receiveToAccept": [25.45, 1266.23, 1359.06],
+        "clientSubmitToAccept": [55.4, 1349.12, 1504.18],
+        "acceptToBoot": [95.97, 354.5, 679.05],
+        "bootedToAgentStartFrame": [0.81, 2.7, 75.2],
+        "bootedToResultFrameMinusExec": [0.81, 1.43, 5.48],
+        "stop": [4.15, 8.58, 20.68],
+        "guestResultToProviderWrite": [0.19, 0.37, 2.79],
+        "providerWriteToClientResult": [0.4, 1.03, 2.07]
+      },
+      "checksConnectMs": {
+        "node-beta": [8.22, 170.62, 1143.99],
+        "node-alpha": [6.63, 171.32, 1111.42]
+      },
+      "connectionAttempts": {
+        "node-beta": {
+          "sharedLinkTimeouts": 28,
+          "lanSuccesses": 28,
+          "postTcpMedianMs": 199.53,
+          "tlsSetupMedianMs": 0.41
+        },
+        "node-alpha": {
+          "sharedLinkTimeouts": 26,
+          "lanSuccesses": 27,
+          "postTcpMedianMs": 195.29,
+          "tlsSetupMedianMs": 0.49
+        }
+      },
+      "nativePreflightMs": {
+        "note": "Each distribution includes the startup probe and 20 job probes. Image time includes artifact reads, verification and time waiting to run the callback. The synchronous sha256 call is timed separately.",
+        "acer": {
+          "probe": [204.9, 1008.67, 1318.98],
+          "image": [130.35, 720.88, 1006.29],
+          "qemu": [45.66, 79.74, 181.3],
+          "hash": [10.03, 11.07, 13.51]
+        },
+        "node-beta": {
+          "probe": [85.52, 485.07, 845.53],
+          "image": [20.78, 300.52, 678.25],
+          "qemu": [44.54, 62.6, 133.23],
+          "hash": [8.64, 12.86, 18.28]
+        },
+        "node-alpha": {
+          "probe": [95.02, 352.18, 678.7],
+          "image": [22.6, 231.11, 494.51],
+          "qemu": [49.02, 65.68, 107.01],
+          "hash": [9.12, 11.32, 14.87]
+        }
+      }
+    }
+  },
+  "finding": [
+    "The GX10s spent 1.27 to 1.68 seconds median from request arrival to acceptance across the two traces. They opened separate TLS connections for both live grant checks per job. TLS setup itself was under 2 ms per attempt in the detailed trace, while post-TCP intervals had medians near 200 ms. Direct-link attempts timed out and fell back to the LAN during the burst. The seed's own in-process authorization and resource admission took under 2 ms total per job.",
+    "The Acer still took 966 to 1025 ms median from acceptance to boot. Its detailed trace measured 1009 ms median for the native probe, including 721 ms for the image stage and 11 ms for synchronous hashes. Each job separately ran the host probes and verified the same image. That work predates 18c582b, which added the direct-link timeout and fallback.",
+    "The measured interval from boot readiness to the result frame, after subtracting guest execution, had a median below 2 ms on each host. VM teardown had medians between 7 and 11 ms. Provider result serialization took under 3 ms per job; the cross-host estimate for delivery and parsing is only precise to several milliseconds."
+  ],
+  "outputSha256": "305b66a59d15b252092fbda9d09711230c429f351897cbd430e7b55a35fd3b97",
+  "whatTheNumbersDoNotShow": "The comparison covers this one guest workload and fabric under its owner's variable load. Per-job excess measures Fabric startup and observation on those hosts. Whole-batch throughput, guest execution speed and performance outside that load were outside the comparison.",
+  "runs": [
+    {
+      "label": "old-1",
+      "build": "32643fb",
+      "extraMs": [768.01, 1634.89, 3030.15],
+      "done": 60,
+      "exit0": 60,
+      "distinctOutputs": 1,
+      "minHostAvailableMiB": {
+        "acer": 83652,
+        "node-beta": 79812,
+        "node-alpha": 83886
+      },
+      "meetsTiming": false
+    },
+    {
+      "label": "new-1",
+      "build": "candidate",
+      "extraMs": [220.82, 317.4, 583.83],
+      "done": 60,
+      "exit0": 60,
+      "distinctOutputs": 1,
+      "minHostAvailableMiB": {
+        "acer": 84118,
+        "node-beta": 79439,
+        "node-alpha": 83522
+      },
+      "meetsTiming": true
+    },
+    {
+      "label": "old-2",
+      "build": "32643fb",
+      "extraMs": [800.54, 1695.01, 2593.94],
+      "done": 60,
+      "exit0": 60,
+      "distinctOutputs": 1,
+      "minHostAvailableMiB": {
+        "acer": 83814,
+        "node-beta": 79196,
+        "node-alpha": 83299
+      },
+      "meetsTiming": false
+    },
+    {
+      "label": "new-2",
+      "build": "candidate",
+      "extraMs": [210.34, 326.3, 692.67],
+      "done": 60,
+      "exit0": 60,
+      "distinctOutputs": 1,
+      "minHostAvailableMiB": {
+        "acer": 84057,
+        "node-beta": 79215,
+        "node-alpha": 83487
+      },
+      "meetsTiming": true
+    },
+    {
+      "label": "old-3",
+      "build": "32643fb",
+      "extraMs": [793.74, 1682.32, 2578.18],
+      "done": 60,
+      "exit0": 60,
+      "distinctOutputs": 1,
+      "minHostAvailableMiB": {
+        "acer": 83713,
+        "node-beta": 79076,
+        "node-alpha": 83122
+      },
+      "meetsTiming": false
+    },
+    {
+      "label": "new-3",
+      "build": "final",
+      "extraMs": [236.36, 364.68, 805.98],
+      "done": 60,
+      "exit0": 60,
+      "distinctOutputs": 1,
+      "minHostAvailableMiB": {
+        "acer": 84043,
+        "node-beta": 79134,
+        "node-alpha": 83348
+      },
+      "meetsTiming": true
+    },
+    {
+      "label": "old-4",
+      "build": "32643fb",
+      "extraMs": [730.83, 1458.35, 2926.99],
+      "done": 60,
+      "exit0": 60,
+      "distinctOutputs": 1,
+      "minHostAvailableMiB": {
+        "acer": 83624,
+        "node-beta": 79172,
+        "node-alpha": 83409
+      },
+      "meetsTiming": false
+    },
+    {
+      "label": "new-4",
+      "build": "final",
+      "extraMs": [249.11, 363.03, 612.42],
+      "done": 60,
+      "exit0": 60,
+      "distinctOutputs": 1,
+      "minHostAvailableMiB": {
+        "acer": 84029,
+        "node-beta": 79358,
+        "node-alpha": 83321
+      },
+      "meetsTiming": true
+    },
+    {
+      "label": "old-5",
+      "build": "32643fb",
+      "extraMs": [696.53, 1662.76, 2622.78],
+      "done": 60,
+      "exit0": 60,
+      "distinctOutputs": 1,
+      "minHostAvailableMiB": {
+        "acer": 83555,
+        "node-beta": 79359,
+        "node-alpha": 83628
+      },
+      "meetsTiming": false
+    },
+    {
+      "label": "new-5",
+      "build": "final",
+      "extraMs": [223.8, 344.06, 592.83],
+      "done": 60,
+      "exit0": 60,
+      "distinctOutputs": 1,
+      "minHostAvailableMiB": {
+        "acer": 84054,
+        "node-beta": 79740,
+        "node-alpha": 83812
+      },
+      "meetsTiming": true
+    },
+    {
+      "label": "old-6",
+      "build": "32643fb",
+      "extraMs": [758.96, 2273.62, 3268.32],
+      "done": 60,
+      "exit0": 60,
+      "distinctOutputs": 1,
+      "minHostAvailableMiB": {
+        "acer": 83763,
+        "node-beta": 79518,
+        "node-alpha": 83608
+      },
+      "meetsTiming": false
+    },
+    {
+      "label": "new-6",
+      "build": "final",
+      "extraMs": [160.2, 260.52, 501.71],
+      "done": 60,
+      "exit0": 60,
+      "distinctOutputs": 1,
+      "minHostAvailableMiB": {
+        "acer": 84096,
+        "node-beta": 79761,
+        "node-alpha": 83894
+      },
+      "meetsTiming": true
+    }
+  ],
+  "verdict": "MET"
+}

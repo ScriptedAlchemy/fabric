@@ -126,6 +126,33 @@ test("the KVM guest's page size matches its selected image manifest", {
   assert.equal(Number(result.stdout.toString().trim()), probe.pageSize);
 });
 
+test("concurrent native jobs share an in-progress probe and later jobs probe again", {
+  skip: probe.hypervisor === "kvm" ? false : "needs KVM",
+}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-job-probe-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const calls = join(directory, "probes");
+  const setpriv = execFileSync("which", ["setpriv"], { encoding: "utf8" }).trim();
+  const wrapper = join(directory, "setpriv");
+  await writeFile(wrapper, '#!/bin/sh\nif [ "$1" = --version ]; then echo probe >> "$FABRIC_TEST_PROBES"; fi\nexec "$FABRIC_TEST_SETPRIV" "$@"\n',
+    { mode: 0o700 });
+  const path = process.env.PATH;
+  process.env.PATH = `${directory}:${path}`;
+  process.env.FABRIC_TEST_PROBES = calls;
+  process.env.FABRIC_TEST_SETPRIV = setpriv;
+  t.after(() => {
+    process.env.PATH = path;
+    delete process.env.FABRIC_TEST_PROBES;
+    delete process.env.FABRIC_TEST_SETPRIV;
+  });
+
+  const concurrent = await Promise.all([runNativeJob("true"), runNativeJob("true")]);
+  assert.deepEqual(concurrent.map(result => result.exitCode), [0, 0]);
+  assert.equal(await readFile(calls, "utf8"), "probe\n");
+  assert.equal((await runNativeJob("true")).exitCode, 0);
+  assert.equal(await readFile(calls, "utf8"), "probe\nprobe\n");
+});
+
 test("a KVM guest returns memory it has freed to the host", {
   skip: probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`,
   timeout: 180_000,

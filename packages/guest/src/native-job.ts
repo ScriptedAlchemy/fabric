@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { readFile, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
@@ -230,6 +231,26 @@ export async function probeNativeJob({
   }
 }
 
+const pendingJobProbes = new Map<string, Promise<NativeProbe>>();
+
+async function probeForJob({ imageDir, signal, ...options }: ProbeOptions) {
+  signal?.throwIfAborted();
+  const directory = nativeImageDirectory(process.cwd(), imageDir);
+  const key = JSON.stringify([directory, options.assetBase?.toString(), options.checkoutHints ?? true]);
+  let pending = pendingJobProbes.get(key);
+  if (!pending) {
+    pending = probeNativeJob({ ...options, imageDir: directory }).finally(() => {
+      pendingJobProbes.delete(key);
+    });
+    pendingJobProbes.set(key, pending);
+  }
+  if (!signal) return pending;
+
+  const aborted = Promise.withResolvers<never>();
+  using listener = addAbortListener(signal, () => aborted.reject(signal.reason));
+  return await Promise.race([pending, aborted.promise]);
+}
+
 function bytes(value: JobBytes, label: string) {
   if (typeof value !== "string" && !(value instanceof Uint8Array)) throw new TypeError(`${label} must be a string or bytes`);
   const result = Buffer.from(value);
@@ -345,7 +366,7 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   const disks = await validateDisks([
     ...(options.root ? [{ host: options.root.image, serial: rootSerial, readOnly: true }] : []), ...options.disks ?? []]);
   jobPayload(command, args, options);
-  const probe = await probeNativeJob(options);
+  const probe = await probeForJob(options);
   if (!probe.available) throw new FabricUnavailableError("native-vm", probe.reason);
   const { executable, hypervisor, imageDir, kernel, imageDigest } = probe;
   const vz = hypervisor === "vz";
