@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  groupsMissingFrom,
+  groupsMissingFrom, groupsThatMatter,
   installService, lastLines, launchdPlist, parseServiceInstall, providerArgs, readServiceRecord, serviceLayout,
   serviceLogText, serviceStatus, systemdUnit, uninstallService,
 } from "../src/service.ts";
@@ -188,6 +188,21 @@ test("install fails when systemd refuses the unit", async () => {
   await assert.rejects(installService(["up"], {
     run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", cli: "/opt/fabric/main.js", missingGroups: async () => [],
   }), /systemd did not load fabric.service[\s\S]*bad-setting/);
+});
+
+test("a missing kvm group is not reported when the service can open /dev/kvm anyway", async () => {
+  const calls: string[] = [];
+  const reachable = async (file: string, args: readonly string[]) => {
+    calls.push([file, ...args].join(" "));
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  assert.deepEqual(await groupsThatMatter(["kvm", "docker"], reachable), ["docker"]);
+  assert.match(calls[0]!, /^systemd-run --user --wait .*\/dev\/kvm/);
+  assert.deepEqual(await groupsThatMatter(["kvm"], async () => ({ code: 1, stdout: "", stderr: "" })), ["kvm"]);
+  assert.deepEqual(await groupsThatMatter(["kvm"], async () => { throw new Error("no systemd-run"); }), ["kvm"]);
+  calls.length = 0;
+  assert.deepEqual(await groupsThatMatter(["docker"], reachable), ["docker"]);
+  assert.equal(calls.length, 0);
 });
 
 test("install and status say when the service lacks the user's kvm group", async () => {

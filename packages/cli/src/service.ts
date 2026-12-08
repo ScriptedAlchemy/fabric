@@ -79,13 +79,24 @@ export function groupsMissingFrom(procStatus: string, mine: readonly number[], g
   return [...new Set(mine)].filter(gid => !theirs.has(gid)).map(gid => names.get(gid) ?? String(gid));
 }
 
+/**
+ * A missing kvm group does not matter when /dev/kvm grants this user access another way, as an ACL does.
+ * A transient unit has the service's credentials, so it answers for the service.
+ */
+export async function groupsThatMatter(missing: readonly string[], run: CommandRunner): Promise<string[]> {
+  if (!missing.includes("kvm")) return [...missing];
+  const probe = await run("systemd-run", ["--user", "--wait", "--pipe", "--quiet", "--collect", "sh", "-c", "test -r /dev/kvm && test -w /dev/kvm"])
+    .catch(() => ({ code: 1 }));
+  return probe.code === 0 ? missing.filter(group => group !== "kvm") : [...missing];
+}
+
 async function serviceMissingGroups(run: CommandRunner): Promise<string[]> {
   const shown = await run("systemctl", ["--user", "show", "fabric.service", "--property=MainPID", "--value"]);
   const pid = Number(shown.stdout.trim());
   if (shown.code !== 0 || !Number.isInteger(pid) || pid <= 0) return [];
   try {
-    return groupsMissingFrom(await readFile(`/proc/${pid}/status`, "utf8"), process.getgroups?.() ?? [],
-      await readFile("/etc/group", "utf8"));
+    return await groupsThatMatter(groupsMissingFrom(await readFile(`/proc/${pid}/status`, "utf8"), process.getgroups?.() ?? [],
+      await readFile("/etc/group", "utf8")), run);
   } catch {
     return [];
   }
