@@ -1,0 +1,542 @@
+{
+  "scope": "Hardware on an Acer GN100 and node-beta, both Linux ARM64 with 4 KiB pages and Node 24.23.0. Mount tests carry one synthetic 256 MiB file through a one-vCPU 256 MiB Wasm guest on the Acer, from a GX10 export or from the Acer's local directory. Root tests send one synthetic 10 GiB image over both cables for a two-vCPU KVM guest on the GX10. These workloads exclude concurrent guests, WANs, and durable filesystem write throughput.",
+  "sourceCommit": "3fd6dc8",
+  "kernelSha256": "3ab309e00951ab68aaa7d3f4412b93d1e3a3748dbfad772905a6c2ede1a6c324",
+  "nativeImageSha256": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270",
+  "nativeHelperSha256": "f8e2f7876c2335feefe93939632cc9abcfc5b54122f235407f129c5d435eae52",
+  "method": [
+    "Use scratch Fabric homes and providers. The Acer is the guest runner and GX10 is both the exporter and seed. Pin the mount control connection by provider identity and use the same shared link for member HTTPS and RoCEv2 requests. The first cable is 10.203.12.2 to 10.203.12.1 and the second is 10.203.14.2 to 10.203.14.1. The active MTU is 4096.",
+    "Run five rounds in the order local directory, pinned TLS, RoCEv2. Time dd if=/dev/zero of=/work/payload bs=128K count=2048 and sha256sum /work/payload in separate fresh guests. Compare guest exec time and verify length and SHA-256 at the exporting host after every write. Remove the finished payload before the next write. The old-path control uses the current enrolled filesystem fetch adapter with RoCE negotiation disabled in the benchmark runner. The new-path control requires one actual RoCE helper process during guest execution.",
+    "Measure 1,000 sequential getattr requests on the export's root directory over each open transport after 100 warm-up requests. The TLS series uses one pinned keep-alive connection. The RoCE series uses one authenticated request lane with a registered send region and receive region.",
+    "Measure raw SEND, WRITE and READ with perftest and both cables active. Run one process per cable with four queue pairs, 1 MiB messages, a five-second measurement, and RDMA CM on the correct active device and source address. Use 16 outstanding READs per queue and issue READ on the GX10 so the data always travels from the Acer to the GX10. Sum the average rates from each pair.",
+    "Make a ustar archive containing the native image's static BusyBox and 8,000,000,000-byte and 2,300,000,000-byte files from repeated deterministic SHAKE-256 blocks. Pad the archive to produce a 10 GiB image. Build the image once on the Acer with fabric run --preset local and check that every page is resident with mincore before each timed transfer.",
+    "Run fabric run --preset fleet --root with two CPUs and 10240 MiB on the GX10. Reset only the scratch receiver and its image before each new use. The transfer clock runs from the start of payload posting to the final verified stripe acknowledgement. It excludes connection setup, memory registration, sender proof preparation, persistence and boot. Each job checks both payload sizes. Check the persisted image size and its full SHA-256 after each run.",
+    "Instrument the guest filesystem adapter for separate ordinary write, aligned write, no-hash read and SHA-256 runs. Count calls and sum their elapsed time by requested size. The aligned write sends 2,048 blocks of 131048 bytes and a final block of 49152 bytes on the same output file descriptor. The no-hash read copies with dd bs=64K to /dev/null.",
+    "Measure the native framed transport separately over one cable using the same two Node-helper pipes and preallocated reply buffers. Supply a fresh control credential over SSH for this test. Time 1,000 four-byte replies after warming up, then read and hash 256 MiB at each reply size. These controls exclude the guest, filesystem operations, grant checks and HTTP setup.",
+    "The acceptance series used the committed helper binary. The scratch providers used the equivalent helper startup code before its child process launch was consolidated. The post-series controls and ARM64 regression tests used the consolidated code, and a pinned fabric batch job verified a real RoCE mount and SHA-256."
+  ],
+  "mounts": {
+    "bytes": 268435456,
+    "expectedSha256": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484",
+    "relativeTargetPercent": 70,
+    "metTarget": false,
+    "medianMiBPerSecond": {
+      "local": {
+        "write": 254.217,
+        "read": 64.357
+      },
+      "tls": {
+        "write": 50.167,
+        "read": 23.411
+      },
+      "rdma": {
+        "write": 44.522,
+        "read": 20.459
+      }
+    },
+    "rounds": [
+      {
+        "round": 1,
+        "local": {
+          "writeMs": 886.86,
+          "readMs": 3977.809,
+          "writeMiBPerSecond": 288.659,
+          "readMiBPerSecond": 64.357
+        },
+        "tls": {
+          "writeMs": 5103,
+          "readMs": 10539,
+          "writeMiBPerSecond": 50.167,
+          "readMiBPerSecond": 24.291
+        },
+        "rdma": {
+          "writeMs": 5022,
+          "readMs": 12513,
+          "writeMiBPerSecond": 50.976,
+          "readMiBPerSecond": 20.459
+        },
+        "rdmaPercentOfLocal": {
+          "write": 17.66,
+          "read": 31.789
+        },
+        "writeAndReadDigestVerified": true
+      },
+      {
+        "round": 2,
+        "local": {
+          "writeMs": 1266.361,
+          "readMs": 3993.132,
+          "writeMiBPerSecond": 202.154,
+          "readMiBPerSecond": 64.11
+        },
+        "tls": {
+          "writeMs": 4753,
+          "readMs": 10935,
+          "writeMiBPerSecond": 53.861,
+          "readMiBPerSecond": 23.411
+        },
+        "rdma": {
+          "writeMs": 6066,
+          "readMs": 10323,
+          "writeMiBPerSecond": 42.202,
+          "readMiBPerSecond": 24.799
+        },
+        "rdmaPercentOfLocal": {
+          "write": 20.876,
+          "read": 38.682
+        },
+        "writeAndReadDigestVerified": true
+      },
+      {
+        "round": 3,
+        "local": {
+          "writeMs": 899.54,
+          "readMs": 4011.843,
+          "writeMiBPerSecond": 284.59,
+          "readMiBPerSecond": 63.811
+        },
+        "tls": {
+          "writeMs": 5373,
+          "readMs": 11305,
+          "writeMiBPerSecond": 47.646,
+          "readMiBPerSecond": 22.645
+        },
+        "rdma": {
+          "writeMs": 5522,
+          "readMs": 13030,
+          "writeMiBPerSecond": 46.36,
+          "readMiBPerSecond": 19.647
+        },
+        "rdmaPercentOfLocal": {
+          "write": 16.29,
+          "read": 30.789
+        },
+        "writeAndReadDigestVerified": true
+      },
+      {
+        "round": 4,
+        "local": {
+          "writeMs": 1038.624,
+          "readMs": 3857.854,
+          "writeMiBPerSecond": 246.48,
+          "readMiBPerSecond": 66.358
+        },
+        "tls": {
+          "writeMs": 4756,
+          "readMs": 9473,
+          "writeMiBPerSecond": 53.827,
+          "readMiBPerSecond": 27.024
+        },
+        "rdma": {
+          "writeMs": 5996,
+          "readMs": 11745,
+          "writeMiBPerSecond": 42.695,
+          "readMiBPerSecond": 21.797
+        },
+        "rdmaPercentOfLocal": {
+          "write": 17.322,
+          "read": 32.847
+        },
+        "writeAndReadDigestVerified": true
+      },
+      {
+        "round": 5,
+        "local": {
+          "writeMs": 1007.014,
+          "readMs": 3970.529,
+          "writeMiBPerSecond": 254.217,
+          "readMiBPerSecond": 64.475
+        },
+        "tls": {
+          "writeMs": 5707,
+          "readMs": 10982,
+          "writeMiBPerSecond": 44.857,
+          "readMiBPerSecond": 23.311
+        },
+        "rdma": {
+          "writeMs": 5750,
+          "readMs": 13170,
+          "writeMiBPerSecond": 44.522,
+          "readMiBPerSecond": 19.438
+        },
+        "rdmaPercentOfLocal": {
+          "write": 17.513,
+          "read": 30.148
+        },
+        "writeAndReadDigestVerified": true
+      }
+    ],
+    "instrumentedControls": [
+      {
+        "variant": "local",
+        "phase": "write",
+        "execMs": 1029.993972,
+        "MiBPerSecond": 248.54514391274515,
+        "stats": {
+          "write": {
+            "24": {
+              "count": 2048,
+              "elapsedMs": 87.336240999996
+            },
+            "131048": {
+              "count": 2048,
+              "elapsedMs": 180.75295900000128
+            }
+          }
+        },
+        "digest": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+      },
+      {
+        "variant": "local",
+        "phase": "aligned",
+        "execMs": 734.2616130000001,
+        "MiBPerSecond": 348.6495759379974,
+        "stats": {
+          "write": {
+            "49152": {
+              "count": 1,
+              "elapsedMs": 0.19665500000019165
+            },
+            "131048": {
+              "count": 2048,
+              "elapsedMs": 237.00075800000081
+            }
+          }
+        },
+        "digest": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+      },
+      {
+        "variant": "local",
+        "phase": "nohash",
+        "execMs": 602.4767870000001,
+        "MiBPerSecond": 424.9126365095955,
+        "stats": {
+          "read": {
+            "8192": {
+              "count": 1,
+              "elapsedMs": 0.07742399999983718
+            },
+            "126976": {
+              "count": 2114,
+              "elapsedMs": 150.9923400000016
+            }
+          }
+        }
+      },
+      {
+        "variant": "local",
+        "phase": "read",
+        "execMs": 3919.5101060000006,
+        "MiBPerSecond": 65.31428496844906,
+        "stats": {
+          "read": {
+            "8192": {
+              "count": 1,
+              "elapsedMs": 0.05484799999976531
+            },
+            "126976": {
+              "count": 2114,
+              "elapsedMs": 242.01157500000886
+            }
+          }
+        },
+        "digest": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+      },
+      {
+        "variant": "rdma",
+        "phase": "write",
+        "execMs": 6308,
+        "MiBPerSecond": 40.58338617628409,
+        "stats": {
+          "write": {
+            "24": {
+              "count": 2048,
+              "elapsedMs": 2395.2938059999897
+            },
+            "131048": {
+              "count": 2048,
+              "elapsedMs": 2984.4909859999943
+            }
+          }
+        },
+        "digest": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+      },
+      {
+        "variant": "rdma",
+        "phase": "aligned",
+        "execMs": 3547,
+        "MiBPerSecond": 72.17366788835636,
+        "stats": {
+          "write": {
+            "49152": {
+              "count": 1,
+              "elapsedMs": 1.0992299999998068
+            },
+            "131048": {
+              "count": 2048,
+              "elapsedMs": 3016.868806000006
+            }
+          }
+        },
+        "digest": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+      },
+      {
+        "variant": "rdma",
+        "phase": "nohash",
+        "execMs": 5839,
+        "MiBPerSecond": 43.84312382257236,
+        "stats": {
+          "read": {
+            "65536": {
+              "count": 4097,
+              "elapsedMs": 4800.643565000024
+            }
+          }
+        }
+      },
+      {
+        "variant": "rdma",
+        "phase": "read",
+        "execMs": 12007,
+        "MiBPerSecond": 21.32089614391605,
+        "stats": {
+          "read": {
+            "65536": {
+              "count": 4097,
+              "elapsedMs": 6281.795458000027
+            }
+          }
+        },
+        "digest": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+      }
+    ],
+    "limits": [
+      "The regular write did 2,048 writes of 131048 bytes and 2,048 additional writes of 24 bytes. The additional writes occupied 2.395 s inside the adapter. Aligning the write eliminated the tiny requests and raised mounted RoCE from 40.58 to 72.17 MiB/s in this control. The local aligned workload reached 348.65 MiB/s.",
+      "The hashed RoCE run issued 4,097 reads of 64 KiB, spent 6.282 s in filesystem reads and took 12.007 s in total. Copying without the guest hash made the same count of reads and took 5.839 s. The local hashed control requested mostly 124 KiB at a time and completed in 3.920 s. These control runs measure guest and exporter operations together. They do not isolate the emulator, host filesystem, grant handling and guest hashing costs within the residual.",
+      "Unkernel's kw9p guest helper requests msize=131072 and its JavaScript 9p server caps messages at the same size. Fabric currently bounds exported file operations to 128 KiB. Larger negotiated requests would need changes to both sides of 9p and a rebuilt guest bundle, plus corresponding Fabric frame handling. The Wasm kernel was not rebuilt.",
+      "At the timed write control's remaining 0.529 s and unchanged cost per aligned call, halving the count projects 126 MiB/s and quartering it projects about 200 MiB/s. For the hashed read control, treating 5.725 s outside the read calls as fixed projects about 29 MiB/s for half as many calls and 35 MiB/s for one quarter as many. These estimates assume the larger payloads do not increase the cost per call. They are projections only."
+    ]
+  },
+  "latency": {
+    "scope": "A full getattr round trip over the established mount transport, including exporter work. The maximum is the worst observed sample, with no tail latency guarantee.",
+    "runs": [
+      {
+        "variant": "tls",
+        "phase": "latency",
+        "counts": 1000,
+        "medianUs": 964.791,
+        "worstUs": 3877.771
+      },
+      {
+        "variant": "rdma",
+        "phase": "latency",
+        "counts": 1000,
+        "medianUs": 438.752,
+        "worstUs": 5020.747
+      }
+    ],
+    "framedTransportControls": [
+      {
+        "kind": "rawPipeSmallReply",
+        "samples": 1000,
+        "medianUs": 89.59200000003875,
+        "worstUs": 2773.194999999987
+      },
+      {
+        "kind": "rawPipeRead",
+        "frameBytes": 65536,
+        "exchanges": 4096,
+        "ms": 2118.192892,
+        "MiBPerSecond": 120.85773725653688,
+        "digest": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+      },
+      {
+        "kind": "rawPipeRead",
+        "frameBytes": 131072,
+        "exchanges": 2048,
+        "ms": 1423.4213449999997,
+        "MiBPerSecond": 179.8483638728911,
+        "digest": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+      },
+      {
+        "kind": "rawPipeRead",
+        "frameBytes": 262144,
+        "exchanges": 1024,
+        "ms": 744.3366610000003,
+        "MiBPerSecond": 343.9303925404796,
+        "digest": "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484"
+      }
+    ],
+    "pollingPilot": {
+      "scope": "Preliminary separate runs on the same hosts. Default RoCE waits for completion events. The experiment polls for up to 75 microseconds before waiting. Measurements at each setting were variable, so the final helper uses completion events and keeps idle CPU available.",
+      "default": [
+        {
+          "transport": "rdma",
+          "medianUs": 646.256,
+          "worstUs": 4191.179
+        },
+        {
+          "transport": "tls",
+          "medianUs": 593.927,
+          "worstUs": 3127.228
+        },
+        {
+          "transport": "rdma",
+          "medianUs": 609.064,
+          "worstUs": 4470.907
+        }
+      ],
+      "spin": [
+        {
+          "transport": "rdma",
+          "medianUs": 839.255,
+          "worstUs": 3207.244
+        },
+        {
+          "transport": "tls",
+          "medianUs": 619.96,
+          "worstUs": 3859.356
+        },
+        {
+          "transport": "rdma",
+          "medianUs": 499.072,
+          "worstUs": 3326.556
+        }
+      ]
+    }
+  },
+  "roots": {
+    "raw": [
+      {
+        "operation": "send",
+        "gbpsByCable": {
+          "12": 97.88,
+          "14": 97.88
+        },
+        "totalGbps": 195.76
+      },
+      {
+        "operation": "write",
+        "gbpsByCable": {
+          "12": 97.87,
+          "14": 97.87
+        },
+        "totalGbps": 195.74
+      },
+      {
+        "operation": "read",
+        "gbpsByCable": {
+          "12": 97.89,
+          "14": 97.89
+        },
+        "totalGbps": 195.78
+      }
+    ],
+    "rawCeilingGbps": 195.78,
+    "targetPercent": 80,
+    "targetGbps": 156.624,
+    "metTarget": true,
+    "archiveBytes": 10307866624,
+    "archiveSha256": "9ae71554ceddcc740e802ee6f15545996a3162923ca606dfc84a071802c1227b",
+    "imageBytes": 10737418240,
+    "sourceImageSha256": "80fd887945e89810b430a107ff8d543ecd76e1d966a5419decd8e3c332b6b9ad",
+    "runs": [
+      {
+        "round": 1,
+        "transferGbps": 194.618,
+        "transferMs": 441.373,
+        "percentOfRaw": 99.407,
+        "wallMsFromMac": 3378.28,
+        "residentPagesAtSender": 2621440,
+        "persistedImageSha256": "80fd887945e89810b430a107ff8d543ecd76e1d966a5419decd8e3c332b6b9ad",
+        "job": "bdfd2341-3ac4-48c3-8660-a7b4d19dafd1",
+        "guestTimingsMs": {
+          "queuedMs": 0,
+          "bootMs": 169.37,
+          "execMs": 4.053,
+          "stopMs": 18.45
+        }
+      },
+      {
+        "round": 2,
+        "transferGbps": 195.218,
+        "transferMs": 440.017,
+        "percentOfRaw": 99.713,
+        "wallMsFromMac": 3246.458,
+        "residentPagesAtSender": 2621440,
+        "persistedImageSha256": "80fd887945e89810b430a107ff8d543ecd76e1d966a5419decd8e3c332b6b9ad",
+        "job": "67e523ba-2b29-4314-b19e-29870abc473c",
+        "guestTimingsMs": {
+          "queuedMs": 0,
+          "bootMs": 138.664,
+          "execMs": 5.945,
+          "stopMs": 16.302
+        }
+      },
+      {
+        "round": 3,
+        "transferGbps": 194.535,
+        "transferMs": 441.563,
+        "percentOfRaw": 99.364,
+        "wallMsFromMac": 3320.858,
+        "residentPagesAtSender": 2621440,
+        "persistedImageSha256": "80fd887945e89810b430a107ff8d543ecd76e1d966a5419decd8e3c332b6b9ad",
+        "job": "86d1352c-c838-40da-b3bf-2a9e268d8bb9",
+        "guestTimingsMs": {
+          "queuedMs": 0,
+          "bootMs": 158.518,
+          "execMs": 7.002,
+          "stopMs": 29.356
+        }
+      },
+      {
+        "round": 4,
+        "transferGbps": 195.101,
+        "transferMs": 440.282,
+        "percentOfRaw": 99.653,
+        "wallMsFromMac": 3340.201,
+        "residentPagesAtSender": 2621440,
+        "persistedImageSha256": "80fd887945e89810b430a107ff8d543ecd76e1d966a5419decd8e3c332b6b9ad",
+        "job": "81441e49-7f0b-4a5d-90f5-c2f22fb94521",
+        "guestTimingsMs": {
+          "queuedMs": 0,
+          "bootMs": 173.477,
+          "execMs": 9.621,
+          "stopMs": 15.817
+        }
+      },
+      {
+        "round": 5,
+        "transferGbps": 194.667,
+        "transferMs": 441.264,
+        "percentOfRaw": 99.431,
+        "wallMsFromMac": 3350.32,
+        "residentPagesAtSender": 2621440,
+        "persistedImageSha256": "80fd887945e89810b430a107ff8d543ecd76e1d966a5419decd8e3c332b6b9ad",
+        "job": "78e20ce6-7db0-4f93-961f-04f9829dfdd3",
+        "guestTimingsMs": {
+          "queuedMs": 0,
+          "bootMs": 182.184,
+          "execMs": 9.623,
+          "stopMs": 20.675
+        }
+      }
+    ],
+    "limitations": "Perftest excludes tags, local IPC, image setup, guest startup and persistence. The transferred-image result measures bulk data and its verified acknowledgement on two specific links. It is not a measure of root builder or disk speed."
+  },
+  "resourceMinimumsFromBeforeAndAfterSamples": {
+    "compute-primary": {
+      "memAvailableKiB": 94245304,
+      "diskAvailableBytes": 375625814016
+    },
+    "operator@192.168.231.63": {
+      "memAvailableKiB": 118141908,
+      "diskAvailableBytes": 425521917952
+    }
+  },
+  "cleanup": {
+    "node-gamma": "Scratch processes, roots, checkout, home, payloads and the matching /dev/shm directory removed. Installed fabric.service active.",
+    "node-beta": "Scratch processes, roots, checkout, home, payloads and the matching /dev/shm directory removed. Installed fabric.service active.",
+    "node-alpha": "No workload or scratch setup. The SSH service check via the Acer timed out at 10.203.13.1:22. The installed service state is unverified."
+  }
+}

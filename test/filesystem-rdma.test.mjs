@@ -8,8 +8,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { openSharedFilesystem } from "@fabric/client/filesystem-client";
 import { requestFileGrant } from "@fabric/client/file-grants";
+import { readLines } from "@fabric/contract";
 import { pinnedRequest } from "@fabric/contract/membership-tls";
-import { parseRdmaFilesystemRequest, rdmaFilesystemFrame } from "@fabric/contract/filesystem-rdma";
+import { parseRdmaFilesystemRequest, parseRdmaFilesystemResponse, rdmaFilesystemFrame } from "@fabric/contract/filesystem-rdma";
 import { rootRdmaHelper } from "@fabric/guest/rdma";
 import { startRdmaChannel } from "@fabric/guest/rdma-channel";
 import { createFileExports } from "@fabric/provider/file-exports";
@@ -106,6 +107,28 @@ if (mode === 'listen') {
     assert.equal(tlsConnections, count + 1);
     assert.deepEqual(await readFile(join(root, "payload")), Buffer.from(bytes));
   } finally { await channel.close(); }
+
+  const authorization = `Bearer ${firstGrant.token}`;
+  const control = await pinnedRequest(target, new URL("v1/rdma", firstGrant.url).pathname, {
+    method: "POST", headers: { authorization }, body: '{"sender":"10.80.0.2","receiver":"10.80.0.1"}', signal: t.signal,
+  }, runner);
+  assert.equal(control.statusCode, 200);
+  const lines = readLines(control)[Symbol.asyncIterator]();
+  const connect = JSON.parse((await lines.next()).value);
+  const raw = startRdmaChannel(helperPath, ["connect", "10.80.0.2", "10.80.0.1", String(connect.ports[0]), "0"], connect.secret, t.signal);
+  let lost;
+  try {
+    await raw.ready();
+    const scope = createHash("sha256").update(firstGrant.token).digest("hex");
+    await raw.send(rdmaFilesystemFrame({ export: "first", scope, binaryRead: false },
+      Buffer.from(JSON.stringify({ op: "open", args: ["/payload", writeFlags] }))));
+    lost = JSON.parse(parseRdmaFilesystemResponse(await raw.receive()).body).result.handle;
+  } finally { raw.close(); await raw.completion; }
+  assert.equal((await lines.next()).done, true);
+  const afterDrop = await pinnedRequest(target, new URL("v1/filesystem", firstGrant.url).pathname, {
+    method: "POST", headers: { authorization }, body: JSON.stringify({ op: "read", args: [lost, 0, 1] }), signal: t.signal,
+  }, runner);
+  assert.equal(JSON.parse(await new Response(afterDrop).text()).error.code, "EBADF");
 });
 
 test("cancelling an active exchange closes the channel without replaying it or dispatching queued work", async t => {
