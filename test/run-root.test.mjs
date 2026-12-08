@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -83,4 +84,19 @@ test("fabric run --root runs a command in a root built from a tar and caches the
   const withoutRoot = await fabric(home, "--", "sh", "-c", 'echo "$PATH"; ls /init');
   assert.equal(withoutRoot.stdout, "/bin\n/init\n", withoutRoot.stderr);
   assert.equal("root" in withoutRoot.receipt, false);
+});
+
+test("--cwd, --env, --user and --timeout reach a wasm guest", {
+  skip: existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url)) ? false : "the checkout is not built", timeout: 120_000,
+}, async t => {
+  const home = await mkdtemp(join(tmpdir(), "run-portable-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const ran = await fabric(home, "--preset", "portable", "--cwd", "/tmp", "--env", "GREETING=hello", "--env", "FLAGS=a=b", "--user", "0",
+    "--timeout", "1m", "--", "sh", "-c", 'echo "$GREETING $FLAGS $PWD $(id -u)"');
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(ran.stdout, "hello a=b /tmp 0\n");
+  assert.equal(ran.receipt.backend.kind, "wasm");
+  const slow = await fabric(home, "--preset", "portable", "--timeout", "1s", "--", "sleep", "30");
+  assert.equal(slow.status, 1);
+  assert.match(slow.stderr, /^fabric: The command exceeded its 1s timeout\. Pass --timeout to allow longer\.$/m);
 });

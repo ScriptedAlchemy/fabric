@@ -171,6 +171,10 @@ test("a fleet job runs in the provider's native VM, and jobs native-vm cannot ru
   assert.equal(ran.fallback, undefined);
   assert.equal(ran.placement.cpuList, "0");
 
+  const flagged = await fabric.run(["run", "--preset", "fleet", "--cwd", "/tmp", "--env", "GREETING=hello", "--user", "65534", "--timeout", "1m", "--",
+    "/bin/sh", "-c", 'echo "$GREETING $PWD $(id -u)"']);
+  assert.equal(flagged.stdout, "hello /tmp 65534\n");
+
   // Input, environment, working directory, user and exit status reach the native guest.
   const jobs = join(fabric.directory, "jobs.jsonl");
   await writeFile(jobs, [
