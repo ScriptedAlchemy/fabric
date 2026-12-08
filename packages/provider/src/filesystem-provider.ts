@@ -85,7 +85,7 @@ async function readBody(request: IncomingMessage, limit: number) {
     if (bytes > limit) throw tooLarge();
     chunks.push(chunk);
   }
-  return Buffer.concat(chunks);
+  return chunks[0] && chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, bytes);
 }
 
 function parseJson(text: string): unknown {

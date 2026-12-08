@@ -5,6 +5,8 @@ import type { ProviderAddress } from "@fabric/contract/membership";
 import { openPinnedConnection, pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 import { untilAbort } from "./abort.ts";
+import { bufferedFilesystemResponse } from "./filesystem-client.ts";
+import type { FilesystemFetch } from "./filesystem-client.ts";
 
 function headerRecord(headers: HeadersInit | undefined) {
   if (headers === undefined) return {};
@@ -69,7 +71,7 @@ export function memberFetch(target: ProviderAddress, key: IdentityKey, onConnect
     connection?.close();
     connection = undefined;
   };
-  const fetch: typeof globalThis.fetch = async (input, init) => {
+  const fetch: FilesystemFetch = async (input, init) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     if (url.origin !== target.url) throw new Error("Unexpected mount grant origin");
     const body = init?.body;
@@ -92,12 +94,12 @@ export function memberFetch(target: ProviderAddress, key: IdentityKey, onConnect
           });
           const bytes = await readMembershipBody(response, filesystemChunkBytes);
           if (response.headers.connection === "close") disconnect();
-          const headers = new Headers();
+          const headers: Record<string, string> = {};
           for (const name of ["content-type", "content-length"]) {
             const value = response.headers[name];
-            if (typeof value === "string") headers.set(name, value);
+            if (typeof value === "string") headers[name] = value;
           }
-          return new Response(bytes, { status: response.statusCode ?? 500, headers });
+          return bufferedFilesystemResponse(bytes, response.statusCode ?? 500, headers);
         } catch (error) {
           disconnect();
           throw error;

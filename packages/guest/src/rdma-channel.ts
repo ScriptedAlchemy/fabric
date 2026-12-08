@@ -75,20 +75,23 @@ export function startRdmaChannel(path: string, args: readonly string[], secret: 
       awaitingReceive = false;
       return frame;
     },
-    send(bytes: Buffer) {
-      if (closed || awaitingReceive || bytes.length > rdmaFrameBytes) return Promise.reject(new Error("Cannot send the RoCEv2 frame"));
+    send(bytes: Buffer, payload?: Uint8Array) {
+      const length = bytes.length + (payload?.length ?? 0);
+      if (closed || awaitingReceive || length > rdmaFrameBytes) return Promise.reject(new Error("Cannot send the RoCEv2 frame"));
       const size = Buffer.allocUnsafe(4);
-      size.writeUInt32BE(bytes.length);
+      size.writeUInt32BE(length);
       return new Promise<void>((resolve, reject) => {
         if (mapping) {
           awaitingReceive = true;
           mapping.set(bytes, slotSize + tagBytes);
+          if (payload) mapping.set(payload, slotSize + tagBytes + bytes.length);
           stdin.write(size, error => error ? reject(error) : resolve());
           return;
         }
         stdin.cork();
         stdin.write(size);
-        stdin.write(bytes, error => error ? reject(error) : resolve());
+        if (payload) stdin.write(bytes);
+        stdin.write(payload ?? bytes, error => error ? reject(error) : resolve());
         stdin.uncork();
       });
     },

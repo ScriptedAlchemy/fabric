@@ -1,12 +1,33 @@
-import { filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader, legacyFilesystemChunkBytes, parseMountGrant } from "@fabric/contract";
+import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader, legacyFilesystemChunkBytes, parseMountGrant } from "@fabric/contract";
 import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import type { Fs, FsAttr, FsDirEntry, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
 import { field, isRecord } from "@fabric/contract/wire";
 
 export interface FilesystemClientOptions {
   token: string;
-  fetch?: typeof globalThis.fetch;
+  fetch?: FilesystemFetch;
   signal?: AbortSignal;
+}
+
+type BufferedFilesystemResponse = Pick<Response, "status" | "ok" | "headers" | "body" | "json"> & {
+  readonly data: Uint8Array<ArrayBuffer>;
+};
+
+export type FilesystemFetch = (...args: Parameters<typeof globalThis.fetch>) => Promise<Response | BufferedFilesystemResponse>;
+
+const utf8 = new TextDecoder();
+
+/** A pinned transport has already received the whole body into owned bytes. */
+export function bufferedFilesystemResponse(bytes: Uint8Array, status: number, headers: HeadersInit): BufferedFilesystemResponse {
+  const data = bytes.buffer instanceof ArrayBuffer
+    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    : Uint8Array.from(bytes);
+  return { status, ok: status >= 200 && status < 300, headers: new Headers(headers), body: null, data,
+    async json() {
+      const decoded = decodeJsonText(utf8.decode(data));
+      if (!decoded.ok) throw new SyntaxError(decoded.error.message);
+      return decoded.value;
+    } };
 }
 
 function filesystemError(code: string, message: string, cause?: unknown) {
@@ -128,12 +149,13 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
         await response.body?.cancel().catch(() => {});
         throw filesystemError("EPROTO", "Invalid filesystem byte response headers");
       }
-      const bytes = await response.arrayBuffer().catch(() => undefined);
+      const bytes = "data" in response ? response.data
+        : await response.arrayBuffer().then(buffer => new Uint8Array(buffer), () => undefined);
       if (cancelled()) throw filesystemError("ECANCELED", "Filesystem operation was cancelled", lifetime?.reason);
       if (!bytes || declared !== String(bytes.byteLength)) {
         throw filesystemError(signal.aborted ? "ETIMEDOUT" : "EPROTO", "Invalid filesystem byte response length");
       }
-      return new Uint8Array(bytes);
+      return bytes;
     }
     const body: unknown = await response.json().catch(() => undefined);
     if (cancelled() && (op !== "open" && op !== "create" || !isRecord(body))) {
@@ -168,7 +190,7 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
       const transferLimit = Math.min(chunkBytes, filesystemChunkBytes);
       let closing: Promise<void> | undefined;
       let released = false;
-      const fileRequest = async (method: string, fileArgs: unknown[], transfer?: "read" | Uint8Array<ArrayBuffer>) => {
+      const fileRequest = (method: string, fileArgs: unknown[], transfer?: "read" | Uint8Array<ArrayBuffer>) => {
         if (released) throw filesystemError("EBADF", "File is closed");
         checkOpen();
         return request(method, [handle, ...fileArgs], transfer);
@@ -245,7 +267,7 @@ export interface SharedFilesystemOptions {
   readonly job: JobId;
   readonly exporter: ProviderId;
   readonly url: string;
-  readonly fetch: typeof globalThis.fetch;
+  readonly fetch: FilesystemFetch;
   readonly signal?: AbortSignal;
 }
 

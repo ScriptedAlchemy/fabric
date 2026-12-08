@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { TLSSocket } from "node:tls";
 import { parseExportName, parseJobId, parseMountGrant, parseProviderId, parseRdmaLink } from "@fabric/contract";
-import { parseRdmaFilesystemRequest, rdmaFilesystemFrame } from "@fabric/contract/filesystem-rdma";
+import { parseRdmaFilesystemRequest, rdmaFilesystemHeader } from "@fabric/contract/filesystem-rdma";
 import { membershipWire } from "@fabric/contract/membership";
 import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import { readMembershipBody, tlsPeerId } from "@fabric/contract/membership-tls";
@@ -236,7 +236,7 @@ export function createFileExports(options: {
           } catch (error) {
             reply = filesystemFailure(error);
           }
-          await channel.send(rdmaFilesystemFrame({ status: reply.status, binary: reply.binary }, reply.body));
+          await channel.send(rdmaFilesystemHeader({ status: reply.status, binary: reply.binary }, reply.body.length), reply.body);
         }
       } catch {
         json(response, 503, { error: "RoCEv2 channel could not open" });

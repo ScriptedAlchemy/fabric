@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { filesystemBytesType, filesystemWriteHeader, parseRootRdmaFrame, readLines } from "@fabric/contract";
 import type { MountGrant } from "@fabric/contract";
-import { parseRdmaFilesystemResponse, rdmaFilesystemFrame } from "@fabric/contract/filesystem-rdma";
+import { parseRdmaFilesystemResponse, rdmaFilesystemHeader } from "@fabric/contract/filesystem-rdma";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { certificateIdentity, pinnedRequest } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 import { untilAbort } from "@fabric/client/abort";
+import { bufferedFilesystemResponse } from "@fabric/client/filesystem-client";
+import type { FilesystemFetch } from "@fabric/client/filesystem-client";
 import { selectRootRdmaLinks } from "@fabric/guest/rdma";
 import type { rootRdmaHelper } from "@fabric/guest/rdma";
 import { startRdmaChannel } from "@fabric/guest/rdma-channel";
@@ -57,7 +59,7 @@ export function mountChannel(channel: Pick<ReturnType<typeof startRdmaChannel>, 
   let tail: Promise<unknown> = Promise.resolve();
   let failure: unknown;
   return {
-    bind(grant: Pick<MountGrant, "url" | "export" | "token">, lifetime: AbortSignal): typeof globalThis.fetch {
+    bind(grant: Pick<MountGrant, "url" | "export" | "token">, lifetime: AbortSignal): FilesystemFetch {
       const scope = createHash("sha256").update(grant.token).digest("hex");
       const route = new URL("v1/filesystem", grant.url).href;
       return async (input, init) => {
@@ -75,20 +77,17 @@ export function mountChannel(channel: Pick<ReturnType<typeof startRdmaChannel>, 
         const request = tail.then(async () => {
           signal.throwIfAborted();
           if (failure !== undefined) throw failure;
-          const frame = rdmaFilesystemFrame({ export: grant.export, scope, binaryRead, writeArgs },
-            typeof body === "string" ? Buffer.from(body) : body);
+          const payload = typeof body === "string" ? Buffer.from(body) : body;
+          const header = rdmaFilesystemHeader({ export: grant.export, scope, binaryRead, writeArgs }, payload.length);
           const stop = () => channel.close();
           signal.addEventListener("abort", stop, { once: true });
           try {
-            await channel.send(frame);
+            await channel.send(header, payload);
             const reply = parseRdmaFilesystemResponse(await channel.receive());
-            const bytes = reply.body.buffer instanceof ArrayBuffer
-              ? new Uint8Array(reply.body.buffer, reply.body.byteOffset, reply.body.byteLength)
-              : Uint8Array.from(reply.body);
-            return new Response(bytes, { status: reply.status, headers: {
+            return bufferedFilesystemResponse(reply.body, reply.status, {
               "content-type": reply.binary ? filesystemBytesType : "application/json",
               "content-length": String(reply.body.length),
-            } });
+            });
           } catch (error) {
             failure = error;
             channel.close();

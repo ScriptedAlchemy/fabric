@@ -6,7 +6,7 @@ import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { openSharedFilesystem } from "@fabric/client/filesystem-client";
+import { openFilesystem, openSharedFilesystem } from "@fabric/client/filesystem-client";
 import { requestFileGrant } from "@fabric/client/file-grants";
 import { filesystemChunkBytes, readLines } from "@fabric/contract";
 import { pinnedRequest } from "@fabric/contract/membership-tls";
@@ -139,7 +139,7 @@ test("cancelling an active exchange closes the channel without replaying it or d
   const sent = [];
   const channel = mountChannel({
     closed: false,
-    async send(frame) { sent.push(parseRdmaFilesystemRequest(frame)); active.resolve(); },
+    async send(header, payload) { sent.push(parseRdmaFilesystemRequest(Buffer.concat([header, payload]))); active.resolve(); },
     receive() { return pending.promise; },
     close() { pending.reject(new Error("channel closed")); },
   });
@@ -158,6 +158,29 @@ test("cancelling an active exchange closes the channel without replaying it or d
   assert.deepEqual(await (await post("closeFile")).json(), { result: null });
   assert.equal(sent.length, 1);
   assert.throws(() => parseRdmaFilesystemRequest(rdmaFilesystemFrame({ export: "first", scope: secret }, Buffer.alloc(0))));
+});
+
+test("binary mount replies use the received frame's owned buffer", async t => {
+  const data = Buffer.alloc(64 * 1024, 0x2c);
+  const frame = rdmaFilesystemFrame({ status: 200, binary: true }, data);
+  const handle = rdmaFilesystemFrame({ status: 200, binary: false },
+    Buffer.from(JSON.stringify({ result: { handle: "payload", writable: false, binary: true } })));
+  const ok = rdmaFilesystemFrame({ status: 200, binary: false }, Buffer.from('{"result":null}'));
+  const frames = [handle, frame, ok];
+  const channel = mountChannel({
+    closed: false,
+    async send() {},
+    async receive() { return frames.shift(); },
+    close() {},
+  });
+  const grant = { url: "https://127.0.0.1:47861/v1/files/first/", export: "first", token: secret };
+  const fs = openFilesystem(grant.url, { token: grant.token, fetch: channel.bind(grant, t.signal) });
+  const file = await fs.open("/payload", { read: true, write: false, append: false, truncate: false });
+  const bytes = await file.read(0, data.length);
+  assert.equal(bytes.buffer, frame.buffer);
+  assert.equal(bytes.byteOffset, frame.byteOffset + frame.length - data.length);
+  assert.deepEqual(Buffer.from(bytes), data);
+  await fs.close();
 });
 
 const helper = await rootRdmaHelper(new URL("../dist/node/", import.meta.url));
@@ -180,7 +203,8 @@ for (const mode of ["socket", "mapped"]) {
       await Promise.all([receiver.ready(), sender.ready()]);
       for (const size of [1, 32, 131_048, 4, 256 * 1024, rdmaFrameBytes]) {
         const message = Buffer.alloc(size, size % 251);
-        await sender.send(message);
+        const head = Math.min(4, size);
+        await sender.send(message.subarray(0, head), message.subarray(head));
         if (allocate) await assert.rejects(sender.send(Buffer.of(0)), /Cannot send the RoCEv2 frame/);
         assert.deepEqual(await receiver.receive(), message);
         const reply = Buffer.from(message).reverse();

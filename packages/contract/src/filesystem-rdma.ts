@@ -6,15 +6,17 @@ import { isRecord } from "./wire.ts";
 
 export const rdmaFrameBytes = filesystemChunkBytes + 4096;
 
-export function rdmaFilesystemFrame(metadata: unknown, body: Uint8Array) {
+export function rdmaFilesystemHeader(metadata: unknown, bodyBytes: number) {
   const header = Buffer.from(JSON.stringify(metadata));
-  const length = 4 + header.length + body.length;
-  if (length > rdmaFrameBytes) throw new RangeError("Filesystem frame exceeds the RoCEv2 size limit");
-  const frame = Buffer.allocUnsafe(length);
+  if (4 + header.length + bodyBytes > rdmaFrameBytes) throw new RangeError("Filesystem frame exceeds the RoCEv2 size limit");
+  const frame = Buffer.allocUnsafe(4 + header.length);
   frame.writeUInt32BE(header.length);
   frame.set(header, 4);
-  frame.set(body, 4 + header.length);
   return frame;
+}
+
+export function rdmaFilesystemFrame(metadata: unknown, body: Uint8Array) {
+  return Buffer.concat([rdmaFilesystemHeader(metadata, body.length), body]);
 }
 
 function parse(frame: Buffer) {

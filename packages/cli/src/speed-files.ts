@@ -5,6 +5,7 @@ import { bytesPerMiB, minimumMemoryMiB } from "@fabric/bench/speed";
 import { parseExportName, parseJobId } from "@fabric/contract";
 import { memberFetch, requestFileGrant } from "@fabric/client/file-grants";
 import { openSharedFilesystem } from "@fabric/client/filesystem-client";
+import type { FilesystemFetch } from "@fabric/client/filesystem-client";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { rootRdmaHelper } from "@fabric/guest/rdma";
 import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity";
@@ -50,7 +51,7 @@ export async function useSpeedFiles(target: ProviderAddress, name: string, sizeM
     const channel = helper && await openMountChannel(target, key, grant, helper, minimumMemoryMiB, signal);
     if (rdma && !channel) throw new Error("needs RDMA: could not open the selected Fabric RoCEv2 channel");
     const fetch = memberFetch(target, key);
-    const data: typeof globalThis.fetch = channel?.bind(grant, signal) ?? ((url, init) => {
+    const data: FilesystemFetch = channel?.bind(grant, signal) ?? ((url, init) => {
       const path = new URL(String(url)).pathname;
       return fetch(new URL(path, target.url), init);
     });

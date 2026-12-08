@@ -151,7 +151,7 @@ export async function readMembershipBody(message: IncomingMessage, maxBytes: num
     if (size > maxBytes) throw new TypeError("Membership document exceeds the size limit");
     chunks.push(chunk);
   }
-  return Buffer.concat(chunks);
+  return chunks[0] && chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size);
 }
 
 export async function membershipReply<T>(response: IncomingMessage, decode: (data: Uint8Array) => T, maxBytes: number) {
