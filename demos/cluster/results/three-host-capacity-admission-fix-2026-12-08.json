@@ -1,0 +1,239 @@
+{
+  "date": "2026-12-08",
+  "scope": "Hardware: one fabric of three physical ARM64 hosts, an Acer GN100 (seed) and two GX10s, 20 cores and 121 GiB each, 4 KiB-page host kernels, every guest a native VM under KVM. It repeats three-host-capacity-rerun-2026-12-08.json on commit 7dd149b, which removes the wait that record found between a job's grant and its provider's acceptance. Same batches, same rule, same session and hosts, shared with their owner's containers (load 2 to 4 before the first run). Two runs per arm.",
+  "method": [
+    "Providers were the installed user services at 7dd149b (`fabric service`, 82000 MiB guest budget each), `fabric ls` three ready. Batches were submitted from the Acer with `fabric batch FILE --deadline 900s --json`, using the batch files of the earlier run unchanged.",
+    "CPU batch: 60 lines {command:/bin/sh,args:[-c,'head -c 3221225472 /dev/zero | sha256sum'],memoryMiB:256,backend:native-vm}. Memory batch: 12 lines with memoryMiB 20480 whose script mounts a tmpfs, writes 12 GiB of zeros and prints the file size. The one-host arm adds where:{kind:provider,id:<acer>}.",
+    "Order for each batch: three, one, one, three. Rule, unchanged from the run that missed and restated before this one started: one-host median over three-host median of 2.5 or more for both batches, every job done with exit 0 and one output.",
+    "overheadSeconds is, per job, the client's elapsed time minus the guest's boot and run time from its receipt: minimum, median, maximum. slowestGuestByHost is the longest guest run on each host.",
+    "MemAvailable and the QEMU process count were sampled once a second on all three hosts."
+  ],
+  "kernelSha256": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270",
+  "kernelNote": "SHA-256 of the native image manifest every job receipt reports, on all three hosts.",
+  "cpuBatch": {
+    "oneHostMedianSeconds": 70.4,
+    "threeHostMedianSeconds": 27.73,
+    "ratio": 2.54,
+    "threshold": 2.5,
+    "verdict": "MET",
+    "note": "The margin is small. The per-job wait fell from 0.7 to 5.5 s to 0.2 to 0.8 s. What remains between 2.54 and the 3.0 that three equal hosts would give is the slowest guest: 26.2 s on one GX10 against 23.0 to 25.2 s on the Acer.",
+    "runs": [
+      {
+        "label": "cpu-1-three",
+        "wallSeconds": 27.887,
+        "done": 60,
+        "failed": 0,
+        "placement": {
+          "acer": 20,
+          "node-alpha": 20,
+          "node-beta": 20
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          18.5,
+          26.2
+        ],
+        "overheadSeconds": [
+          0.2,
+          0.4,
+          0.8
+        ],
+        "slowestGuestByHost": {
+          "acer": 23.0,
+          "node-beta": 24.2,
+          "node-alpha": 26.2
+        }
+      },
+      {
+        "label": "cpu-2-one",
+        "wallSeconds": 69.993,
+        "done": 60,
+        "failed": 0,
+        "placement": {
+          "acer": 60
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          18.0,
+          24.7
+        ],
+        "overheadSeconds": [
+          0.1,
+          0.2,
+          0.5
+        ],
+        "slowestGuestByHost": {
+          "acer": 24.7
+        }
+      },
+      {
+        "label": "cpu-3-one",
+        "wallSeconds": 70.806,
+        "done": 60,
+        "failed": 0,
+        "placement": {
+          "acer": 60
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          18.8,
+          25.2
+        ],
+        "overheadSeconds": [
+          0.1,
+          0.2,
+          0.5
+        ],
+        "slowestGuestByHost": {
+          "acer": 25.2
+        }
+      },
+      {
+        "label": "cpu-4-three",
+        "wallSeconds": 27.57,
+        "done": 60,
+        "failed": 0,
+        "placement": {
+          "acer": 20,
+          "node-alpha": 20,
+          "node-beta": 20
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          18.5,
+          26.2
+        ],
+        "overheadSeconds": [
+          0.2,
+          0.4,
+          0.6
+        ],
+        "slowestGuestByHost": {
+          "acer": 23.9,
+          "node-beta": 23.9,
+          "node-alpha": 26.2
+        }
+      }
+    ]
+  },
+  "memoryBatch": {
+    "oneHostMedianSeconds": 308.44,
+    "threeHostMedianSeconds": 94.61,
+    "ratio": 3.26,
+    "threshold": 2.5,
+    "verdict": "MET",
+    "note": "The Acer sets the three-host time: its guests took 83 to 107 s to fill 12 GiB while the GX10s' took 6 to 16 s. Why the Acer fills memory this slowly is not measured; the first record attributed it to page cache its kernel had to reclaim.",
+    "runs": [
+      {
+        "label": "mem-1-three",
+        "wallSeconds": 85.805,
+        "done": 12,
+        "failed": 0,
+        "placement": {
+          "acer": 4,
+          "node-alpha": 4,
+          "node-beta": 4
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          6.5,
+          82.7
+        ],
+        "overheadSeconds": [
+          0.2,
+          0.4,
+          2.3
+        ],
+        "slowestGuestByHost": {
+          "acer": 82.7,
+          "node-beta": 12.0,
+          "node-alpha": 6.7
+        }
+      },
+      {
+        "label": "mem-2-one",
+        "wallSeconds": 304.749,
+        "done": 12,
+        "failed": 0,
+        "placement": {
+          "acer": 12
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          97.7,
+          102.1
+        ],
+        "overheadSeconds": [
+          1.1,
+          1.7,
+          2.1
+        ],
+        "slowestGuestByHost": {
+          "acer": 102.1
+        }
+      },
+      {
+        "label": "mem-3-one",
+        "wallSeconds": 312.138,
+        "done": 12,
+        "failed": 0,
+        "placement": {
+          "acer": 12
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          97.4,
+          106.7
+        ],
+        "overheadSeconds": [
+          1.4,
+          1.7,
+          1.8
+        ],
+        "slowestGuestByHost": {
+          "acer": 106.7
+        }
+      },
+      {
+        "label": "mem-4-three",
+        "wallSeconds": 103.422,
+        "done": 12,
+        "failed": 0,
+        "placement": {
+          "acer": 4,
+          "node-alpha": 4,
+          "node-beta": 4
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          5.7,
+          100.9
+        ],
+        "overheadSeconds": [
+          0.2,
+          0.4,
+          1.6
+        ],
+        "slowestGuestByHost": {
+          "acer": 100.9,
+          "node-beta": 15.8,
+          "node-alpha": 6.1
+        }
+      }
+    ],
+    "hostMemAvailableMinimumMiB": {
+      "acer": 38558,
+      "node-beta": 31207,
+      "node-alpha": 37540
+    }
+  },
+  "whatTheNumbersDoNotShow": "An idle fabric, or a margin: 2.54 against 2.5 from two runs per arm on shared hosts could fall either side on another day. Why the Acer fills guest memory several times more slowly than the GX10s. Any workload other than these two batches."
+}
