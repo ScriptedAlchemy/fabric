@@ -1,3 +1,4 @@
+import { guestRootAt } from "./guest-root.ts";
 import { absolutePathAt, exportNameAt, jobIdAt, providerIdAt, sha256At, workspaceNameAt, workspacePathAt } from "./identifiers.ts";
 import {
   arrayAt,
@@ -48,6 +49,7 @@ const guestJobFields = [
   "cwd",
   "user",
   "mounts",
+  "root",
 ] as const;
 const processJobFields = [...commonJobFields, "isolation", "where"] as const;
 
@@ -316,6 +318,15 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
       parsed.push(result.value);
     }
     job.mounts = parsed;
+  }
+  if (Object.hasOwn(record, "root")) {
+    const rootPath = child(path, "root");
+    if (where.kind === "here" || job.backend === "wasm" || job.mounts?.length) {
+      return fail(rootPath, "invalid-value", "A fleet root needs native-vm fleet placement without mounts.");
+    }
+    const root = guestRootAt(record.root, rootPath);
+    if (!root.ok) return root;
+    job.root = root.value;
   }
   return ok(job);
 }

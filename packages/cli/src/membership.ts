@@ -9,7 +9,7 @@ import { availableParallelism, hostname, networkInterfaces, userInfo } from "nod
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { ParseArgsOptionsConfig } from "node:util";
-import { parseProviderCapabilities, parseSha256 } from "@fabric/contract";
+import { guestRootBuilder, parseProviderCapabilities, parseSha256 } from "@fabric/contract";
 import { sampleFleetHost } from "@fabric/bench/fleet";
 import { FabricUnavailableError } from "@fabric/guest";
 import type { GuestExecutionContext, GuestExecutionJob, GuestExecutionResult } from "@fabric/provider/job-server";
@@ -27,7 +27,8 @@ import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric
 import { nativeVmUnsupported, wasmUnsupported } from "@fabric/provider/job-server";
 import { providerMemoryLimits } from "@fabric/provider/memory-budget";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
-import { nodeBuildDir } from "./build-dir.ts";
+import { openGuestRoots } from "@fabric/provider/guest-roots";
+import { nativeOptions, nodeBuildDir } from "./build-dir.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 
@@ -137,6 +138,7 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent }: GuestExecu
     cpus: job.cpus, memoryMiB: job.memoryMiB, signal, timeoutMs: maxSeconds * 1000,
     onEvent: event => { void onEvent(event.type === "booted" ? { ...event, backend: "native-vm" } : event); },
     ...(job.input !== undefined && { input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input }),
+    ...(job.root && { root: job.root }),
     ...(env !== undefined && { env }), ...(job.cwd !== undefined && { cwd: job.cwd }), ...(job.user !== undefined && { user: job.user }),
   });
   const image = parseSha256(result.backend.nativeLinuxImage);
@@ -274,6 +276,8 @@ async function launch({ command, args, home }: Launch) {
     // A native VM guest may take the whole guest-RAM budget. Without one, every guest is a Wasm guest.
     const maxMemoryMiB = native.available ? memoryLimits.memoryBudgetMiB : Math.min(memoryLimits.memoryBudgetMiB, wasmGuestMaximumMiB);
     const maxSeconds = 3600;
+    const roots = native.available && Math.min(maxJobCpus, cpus) >= guestRootBuilder.cpus && maxMemoryMiB >= guestRootBuilder.memoryMiB
+      ? await openGuestRoots(join(home, "fleet-roots"), nativeOptions) : undefined;
     const capabilities = parseProviderCapabilities({
       schema: 1, id, name, platform: process.platform,
       release: { name: `fabric_${artifactManifest}`, publisher: id, version: "0.0.0", artifactManifest },
@@ -325,11 +329,11 @@ async function launch({ command, args, home }: Launch) {
     const membership = computeMembership({
       id, authority, ...(localScopes && { localScopes }), verify, address: () => address, capabilities: () => verifiedCapabilities,
       hostSample: sampleFleetHost,
-      offer: () => ({ provider: id, freeCores: server?.freeCores() ?? 0, freeSlots: server?.freeSlots() ?? 0,
+      offer: withRoots => ({ ...(withRoots && roots && { roots: roots.offer() }), provider: id, freeCores: server?.freeCores() ?? 0, freeSlots: server?.freeSlots() ?? 0,
         freeMemoryMiB: server?.freeMemoryMiB() ?? 0, freeGuestBudgetMiB: server?.freeGuestBudgetMiB() ?? 0, at: Date.now() }),
     });
     server = await createWorkspaceServer({
-      membership, providerId: id, name, cpus, maxJobCpus, concurrency, workspaces, ...memoryLimits, maxMemoryMiB, maxSeconds, guestBackends, files, startGuest,
+      membership, providerId: id, name, cpus, maxJobCpus, concurrency, workspaces, ...memoryLimits, maxMemoryMiB, maxSeconds, guestBackends, files, startGuest, ...(roots && { roots }),
       ...(memoryFloorMiB !== undefined && { memoryFloorMiB }),
       tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
     });

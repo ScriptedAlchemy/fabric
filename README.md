@@ -104,16 +104,20 @@ fabric: receipt {"job":"caea9fbc-…","provider":{"id":"SHA256:600d…","name":"
 
 Native VMs have 60 seconds by default to reach agent readiness. The `runNativeJob` API accepts `bootTimeoutMs` to set that deadline explicitly. A readiness timeout stops the VM and includes any available console output.
 
-A large guest is useful with a real project inside. `--root` starts a local native VM in the root filesystem of an uncompressed tar, such as `docker export` writes, holding the checkout, its dependencies and its toolchain:
+A large guest is useful with a real project inside. `--root` starts a native VM in the root filesystem of an uncompressed tar, such as `docker export` writes, holding the checkout, its dependencies and its toolchain:
 
 ```text
 docker export "$(docker create my-project:deps)" -o project.tar
 fabric run --root project.tar --cpus 20 --memory-mib 49152 --user 1000 --cwd /work --env CI=1 --timeout 30m -- pnpm -r test
 ```
 
-The first run of an archive builds a read-only disk image from it under `FABRIC_HOME/roots` and says so. Later runs find the image by the archive's path, size and modification time and unpack nothing. The guest's root is that image under an overlay held in guest RAM, so what a run writes is gone when it stops and counts against `--memory-mib`. The receipt gains `"root":{"sha256":…,"cache":"hit"}`, where the digest is the archive's, and a `"miss"` adds `buildMs`. `--user` is looked up in the root's `/etc/passwd` and `HOME` comes from that entry, `--cwd` is a path in the root, and `--env` may repeat. `--timeout` takes `ms`, `s`, `m` or `h`. Without it a local native VM run is stopped after one hour.
+The first local run of an archive builds a read-only disk image from it under `FABRIC_HOME/roots` and says so. Later runs find the image by the archive's path, size and modification time and unpack nothing. The guest's root is that image under an overlay held in guest RAM, so what a run writes is gone when it stops and counts against `--memory-mib`. The receipt gains `"root":{"sha256":…,"cache":"hit"}`, where the digest is the archive's, and a `"miss"` adds `buildMs`. `--user` is looked up in the root's `/etc/passwd` and `HOME` comes from that entry, `--cwd` is a path in the root, and `--env` may repeat. `--timeout` takes `ms`, `s`, `m` or `h`. Without it a local native VM run is stopped after one hour.
 
-`--root` needs the `local` preset and a native VM, on Linux KVM or Apple Virtualization. It never falls back to Wasm, and the `portable` and `fleet` presets and `--mount` refuse it. Replacing the archive builds a new image and removes the old one. To drop every cached image, delete `FABRIC_HOME/roots`. [How the image is built and what it does not keep](#native-linux-images-and-jobs)
+`--root` needs a native VM on Linux KVM or Apple Virtualization. The `portable` preset and `--mount` refuse it. Locally, replacing an archive builds a new image and removes the old one. To drop local cached images, delete `FABRIC_HOME/roots`. [How the root image is built](#native-linux-images-and-jobs)
+
+Add `--preset fleet` to run on an enrolled native provider. Placement prefers an eligible provider that has the archive's SHA-256. On first use, the client streams the archive over pinned TLS and selects the fastest shared link. The provider verifies the archive and builds the image inside a VM. Later runs of the same content on that provider send zero archive bytes, even from another path. The client reads the archive to identify its content on every invocation. For a large first upload or build, allow more time with `--deadline 5m`. The command's `--timeout` begins at guest admission.
+
+Each provider counts stored images and staging against a 64 GiB cap and leaves 10 GiB free on the cache filesystem at admission. Completed images stay available across provider restarts. When space runs out, stop the provider before removing unused digest files from `FABRIC_HOME/fleet-roots`. The provider discards an interrupted upload or unfinished build.
 
 Every result names its backend. Its receipt names the provider that ran the job, the backend, the image digest and the timings. The backend is `native-vm`, emulated `wasm`, or a native process.
 

@@ -1,3 +1,5 @@
+import type { GuestRoot, GuestRootOffer } from "./guest-root.ts";
+
 export declare const brand: unique symbol;
 
 export type Brand<T, B extends string> = T & { readonly [brand]: B };
@@ -100,12 +102,14 @@ export interface GuestJob extends JobCommon {
   readonly cwd?: string;
   readonly user?: string | number;
   readonly mounts?: readonly Mount[];
+  readonly root?: GuestRoot;
 }
 
 export interface ProcessJob extends JobCommon {
   readonly isolation: "process";
   readonly where: SingleMachineFields & { readonly kind: "workspace"; readonly cwd: WorkspacePath };
   readonly mounts?: never;
+  readonly root?: never;
   readonly backend?: never;
   readonly memoryMiB?: never;
   readonly user?: never;
@@ -303,6 +307,7 @@ export interface Offer {
   /** Remaining declared guest RAM budget, never below `freeMemoryMiB`. */
   readonly freeGuestBudgetMiB: number;
   readonly at: number;
+  readonly roots?: GuestRootOffer;
 }
 
 export type JsonValue =

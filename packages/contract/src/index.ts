@@ -1,3 +1,5 @@
+export { guestRootBuilder, guestRootHeader, guestRootOfferHeader, parseGuestRoot, parseGuestRootJson } from "./guest-root.ts";
+export type { GuestRoot, GuestRootOffer } from "./guest-root.ts";
 export {
   parseExportName,
   parseExportNameJson,

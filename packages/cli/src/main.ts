@@ -70,9 +70,10 @@ when it can, otherwise in Wasm, and the receipt says why it fell back.
 --cpus and --memory-mib size the guest. A native VM guest may be as large as its host allows, and a
 wasm guest takes at most 2048 MiB. Without them a guest gets 2048 MiB.
 --root starts the guest in the root filesystem of an uncompressed tar, such as docker export writes.
-The first run of an archive builds a read-only image from it under FABRIC_HOME/roots, and later runs
+The first local run of an archive builds a read-only image from it under FABRIC_HOME/roots, and later runs
 reuse the image, so a run unpacks nothing. What the guest writes stays in its RAM and is gone when it stops.
---root needs the local preset and a native VM: such a run never falls back to wasm.
+--root needs a native VM in the local or fleet preset. Fleet runs stream the archive to the
+selected provider on first use and reuse its image by SHA-256.
 --cwd, --env and --user set the command's working directory, environment and user. Repeat --env to set
 several variables. With --root, the user is looked up in the root's /etc/passwd and HOME comes from that entry.
 --timeout stops the command after a duration in ms, s, m or h. Without it a local native VM run is
@@ -146,10 +147,9 @@ function parseRunArgs(args: string[]) {
   const { root, cwd, user } = flags;
   if (root !== undefined) {
     if (mounts.length) {
-      throw new UsageError("--root and --mount cannot be combined. A root runs only in a local native-vm guest, which mounts no Fabric export. Put the files in the root archive.");
+      throw new UsageError("--root and --mount cannot be combined. A root runs in a native-vm guest, which mounts no Fabric export. Put the files in the root archive.");
     }
-    if (preset === "portable") throw new UsageError("The portable preset runs a wasm guest, which cannot start from a root archive. Use the local preset.");
-    if (preset === "fleet") throw new UsageError("The fleet preset cannot start a guest from a root archive yet. Use the local preset on the machine that holds the archive.");
+    if (preset === "portable") throw new UsageError("The portable preset runs a wasm guest, which cannot start from a root archive. Use the local or fleet preset.");
   }
   if (mounts.length && preset !== "fleet") throw new UsageError(processMountRefusal);
   if (flags.deadline !== undefined && preset !== "fleet") throw new UsageError("--deadline applies only to --preset fleet.");

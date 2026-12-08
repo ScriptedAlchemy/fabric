@@ -3,6 +3,7 @@ import { TLSSocket } from "node:tls";
 import { locationWithLinks, membershipBodyLimit, membershipLinksHeader, membershipWire } from "@fabric/contract/membership";
 import type { GrantScope, ProviderAddress } from "@fabric/contract/membership";
 import { tlsPeerId, readMembershipBody } from "@fabric/contract/membership-tls";
+import { guestRootOfferHeader } from "@fabric/contract";
 import type { Offer, ProviderCapabilities, ProviderId } from "@fabric/contract";
 import type { JobMembership } from "./job-server.ts";
 import { LocalMemberScopes, MemberStore, MembershipError } from "./membership-store.ts";
@@ -36,7 +37,7 @@ interface MembershipOptions {
   readonly id: ProviderId;
   readonly address: () => ProviderAddress;
   readonly capabilities: () => ProviderCapabilities;
-  readonly offer: () => Offer;
+  readonly offer: (withRoots: boolean) => Offer;
   readonly hostSample?: () => Promise<ReturnType<typeof membershipWire.hostSample>>;
   readonly authority: MemberStore | undefined;
   readonly localScopes?: LocalMemberScopes;
@@ -70,7 +71,7 @@ export function computeMembership({ id, address, capabilities, offer, hostSample
       let result: unknown;
       if (method === "GET" && path === "/v1/membership/view") {
         await verify(bearer(request), "discovery");
-        result = { capabilities: capabilities(), offer: offer() };
+        result = { capabilities: capabilities(), offer: offer(request.headers[guestRootOfferHeader] === "1") };
       } else if (method === "GET" && path === "/v1/membership/host" && hostSample) {
         await verify(bearer(request), "discovery");
         result = await hostSample();

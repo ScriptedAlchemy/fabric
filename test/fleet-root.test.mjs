@@ -1,0 +1,170 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { readFile, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { gunzipSync } from "node:zlib";
+
+import { guestRootHeader } from "@fabric/contract";
+import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
+import { placeFleetJob } from "@fabric/client/provider-pool";
+import { inspectRootArchive } from "@fabric/guest/root-image";
+import { checkNative } from "../packages/cli/src/local.ts";
+import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
+import { discoverMembership, enrolledPool } from "../packages/cli/src/membership.ts";
+import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { busyboxRoot, cpioFile, tar } from "./root-tar.mjs";
+
+const needsBuild = unixSocketUnavailable || (!existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url)) && "needs a built checkout");
+const native = await checkNative();
+const rootPath = (cluster, name) => join(cluster.directory, name, "fleet-roots");
+
+const guest = (root, where = { kind: "any" }) =>
+  ({ command: "tool", isolation: "guest", where, root, cpus: 1, memoryMiB: 512 });
+
+async function waitForReleasedSlot(registry, id, signal) {
+  while (true) {
+    signal.throwIfAborted();
+    await registry.refresh();
+    const view = registry.list().find(view => view.capabilities?.id === id);
+    if (view.offer.freeSlots === view.capabilities.limits.capacitySlots) return;
+    await sleep(50, undefined, { signal });
+  }
+}
+
+test("fleet root uploads once, prefers the holder and runs from the read-only root", {
+  skip: needsBuild || (native.available ? false : native.reason), timeout: 180_000,
+}, async t => {
+  await using cluster = await startLoopbackFleet(t.signal);
+  await cluster.join("fleet-2");
+  const archive = join(cluster.directory, "first.tar"), second = join(cluster.directory, "second.tar");
+  const initramfs = gunzipSync(await readFile(join(native.imageDir, "initramfs.cpio.gz")));
+  const bytes = busyboxRoot(cpioFile(initramfs, "bin/busybox"));
+  await writeFile(archive, bytes);
+  await writeFile(second, bytes);
+  const root = await inspectRootArchive(archive, t.signal);
+
+  const first = await cluster.run(["run", "--preset", "fleet", "--root", archive, "--cpus", "2", "--memory-mib", "512",
+    "--cwd", "/work", "--env", "CI=yes", "--user", "dev", "--timeout", "20s", "--",
+    "sh", "-c", 'echo "$CI $(id -u) $HOME $PWD"; nproc; touch /work/overlay-write']);
+  assert.equal(first.stdout, "yes 1000 /home/dev /work\n2\n");
+  const readReceipt = ({ stderr }) => JSON.parse(/^fabric: receipt (.*)$/m.exec(stderr)[1]);
+  const cold = readReceipt(first);
+  assert.equal(cold.backend.kind, "native-vm");
+  assert.equal(cold.root.sha256, root.sha256);
+  assert.equal(cold.root.cache, "miss");
+  assert.ok(cold.root.buildMs > 0);
+  assert.match(first.stderr, new RegExp(`received ${bytes.length} root archive bytes`));
+
+  const pool = await enrolledPool(cluster.home);
+  await pool.registry.refresh();
+  const offers = pool.registry.list();
+  assert.equal(offers.length, 2);
+  assert.ok(offers.every(view => view.state === "ready"));
+  const holder = offers.find(view => view.capabilities.id === cold.provider.id);
+  const other = offers.find(view => view !== holder);
+  assert.deepEqual(holder.offer.roots.cached, [root.sha256]);
+  assert.deepEqual(other.offer.roots.cached, []);
+  const ranked = [{ ...holder, offer: { ...holder.offer, freeSlots: 1 } }, other];
+  assert.equal(placeFleetJob(guest(root), ranked)?.view.capabilities.id, cold.provider.id);
+  const tooLarge = { ...root, archiveBytes: 64 * 2 ** 30, imageBytes: 64 * 2 ** 30 };
+  assert.equal(placeFleetJob(guest(tooLarge, { kind: "provider", id: other.capabilities.id }), ranked), undefined);
+
+  const warm = await cluster.run(["run", "--preset", "fleet", "--root", second, "--", "sh", "-c",
+    "test ! -e /work/overlay-write && tool"]);
+  assert.equal(warm.stdout, "tool ran\n");
+  assert.doesNotMatch(warm.stderr, /received .*root archive bytes/);
+  assert.equal(readReceipt(warm).provider.id, cold.provider.id);
+  assert.deepEqual(readReceipt(warm).root, { sha256: root.sha256, cache: "hit" });
+  assert.deepEqual(await readdir(rootPath(cluster, cold.provider.name)), [root.sha256]);
+  assert.deepEqual(await readdir(rootPath(cluster, other.capabilities.name)), []);
+
+  // A caller with a different build-space estimate still identifies the existing image by digest.
+  const [verified] = await pool.schedule([guest({ ...root, imageBytes: root.imageBytes + 4096 })], {
+    signal: t.signal, rootArchive() { assert.fail("a warm provider must not request the body"); },
+  });
+  assert.equal(verified.outcome.status, "done", JSON.stringify(verified));
+  assert.equal(verified.outcome.receipt.root.cache, "hit");
+
+  const abort = new AbortController();
+  const stopped = new Error("caller cancelled the root guest");
+  const cancelled = pool.schedule([{ ...guest(root), command: "sleep", args: ["30"] }], {
+    signal: AbortSignal.any([t.signal, abort.signal]),
+    rootArchive() { assert.fail("a warm provider must not request the body"); },
+    onEvent(_index, event) { if (event.type === "booted") abort.abort(stopped); },
+  });
+  await assert.rejects(cancelled, error => error === stopped);
+  await waitForReleasedSlot(pool.registry, cold.provider.id, t.signal);
+});
+
+test("pinned root upload refuses wrong length and digest and removes an interrupted upload", {
+  skip: needsBuild || (native.available ? false : native.reason), timeout: 60_000,
+}, async t => {
+  await using cluster = await startLoopbackFleet(t.signal);
+  const { registry, client } = await discoverMembership(cluster.home);
+  await registry.refresh();
+  const [view] = registry.list();
+  const id = view.capabilities.id;
+  const target = registry.target(id);
+  const grant = await client.grant(id, "guest-jobs");
+  const archive = join(cluster.directory, "root.tar");
+  const bytes = tar([{ path: "contents", data: "root\n" }]);
+  await writeFile(archive, bytes);
+  const root = await inspectRootArchive(archive, t.signal);
+  const stage = (descriptor, body, signal = t.signal, length = root.archiveBytes) =>
+    pinnedRequest(target, `/v1/guest-roots/${id}/${randomUUID()}`, { method: "PUT", signal,
+      headers: { authorization: `Bearer ${grant}`, expect: "100-continue", "content-type": "application/octet-stream",
+        [guestRootHeader]: JSON.stringify(descriptor), "content-length": length },
+      body,
+    });
+  const wrongLength = await stage(root, () => assert.fail("a wrong length must be refused before sending"), t.signal, root.archiveBytes - 1);
+  assert.equal(wrongLength.statusCode, 400);
+  assert.match((await readMembershipBody(wrongLength, 4096)).toString(), /exact binary Content-Length/);
+
+  const tight = { ...root, imageBytes: 64 * 2 ** 30 };
+  const tooLarge = await stage(tight, () => assert.fail("insufficient disk must be refused before sending"));
+  assert.equal(tooLarge.statusCode, 429);
+  assert.match((await readMembershipBody(tooLarge, 4096)).toString(), /needs .* bytes of disk space/);
+  const wrongDigest = await stage({ ...root, sha256: "0".repeat(64) }, () => Readable.from([bytes]));
+  assert.equal(wrongDigest.statusCode, 400);
+  assert.match((await readMembershipBody(wrongDigest, 4096)).toString(), /SHA-256 does not match/);
+  assert.deepEqual(await readdir(rootPath(cluster, "fleet-1")), []);
+
+  const interrupt = new AbortController();
+  const uploading = Promise.withResolvers();
+  const signal = AbortSignal.any([t.signal, interrupt.signal]);
+  const interrupted = stage(root, () => Readable.from((async function* () {
+    yield bytes.subarray(0, 1024);
+    uploading.resolve();
+    await sleep(30_000, undefined, { signal });
+  })()), signal);
+  const rejected = assert.rejects(interrupted);
+  await uploading.promise;
+  interrupt.abort();
+  await rejected;
+  await waitForReleasedSlot(registry, id, t.signal);
+  assert.deepEqual(await readdir(rootPath(cluster, "fleet-1")), []);
+});
+
+test("fabric run --preset fleet --root refuses a Wasm-only provider", {
+  skip: needsBuild, timeout: 60_000,
+}, async t => {
+  const previous = process.env.FABRIC_NATIVE_IMAGE_DIR;
+  let cluster;
+  try {
+    process.env.FABRIC_NATIVE_IMAGE_DIR = join(import.meta.dirname, "missing-native-image");
+    cluster = await startLoopbackFleet(t.signal);
+  } finally {
+    if (previous === undefined) delete process.env.FABRIC_NATIVE_IMAGE_DIR;
+    else process.env.FABRIC_NATIVE_IMAGE_DIR = previous;
+  }
+  await using fleet = cluster;
+  const archive = join(fleet.directory, "root.tar");
+  await writeFile(archive, tar([{ path: "contents", data: "root\n" }]));
+  await assert.rejects(fleet.run(["run", "--preset", "fleet", "--deadline", "1s", "--root", archive, "--", "true"]),
+    error => error.code === 1 && error.stdout === "" && /No native-vm backend/.test(error.stderr));
+  assert.equal(existsSync(rootPath(fleet, "fleet-1")), false);
+});

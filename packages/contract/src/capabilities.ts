@@ -8,6 +8,7 @@ import {
   sha256At,
   workspaceNameAt,
 } from "./identifiers.ts";
+import { guestRootOfferAt } from "./guest-root.ts";
 import { parseBackendAt } from "./jobs.ts";
 import {
   arrayAt,
@@ -277,7 +278,7 @@ export function parseOffer(value: unknown): ParseResult<Offer> {
   if (!data.ok) return data;
   const record = recordAt(data.value, path);
   if (!record.ok) return record;
-  const unexpected = onlyFields(record.value, ["provider", "freeCores", "freeSlots", "freeMemoryMiB", "freeGuestBudgetMiB", "at"], path);
+  const unexpected = onlyFields(record.value, ["provider", "freeCores", "freeSlots", "freeMemoryMiB", "freeGuestBudgetMiB", "at", "roots"], path);
   if (unexpected) return unexpected;
   const providerField = fieldAt(record.value, "provider", path);
   if (!providerField.ok) return providerField;
@@ -299,7 +300,10 @@ export function parseOffer(value: unknown): ParseResult<Offer> {
   if (!budgetField.ok) return budgetField;
   const budget = numberAt(budgetField.value, child(path, "freeGuestBudgetMiB"), { integer: true, minimum: values.freeMemoryMiB! });
   if (!budget.ok) return budget;
+  const roots = Object.hasOwn(record.value, "roots") ? guestRootOfferAt(record.value.roots, child(path, "roots")) : ok(undefined);
+  if (!roots.ok) return roots;
   return ok({
+    ...(roots.value && { roots: roots.value }),
     provider: provider.value,
     freeCores: values.freeCores!,
     freeSlots: values.freeSlots!,

@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
-import { join, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { loadNodeRemote } from "@fabric/client/node";
 import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
@@ -10,13 +9,11 @@ import { FabricUnavailableError, probeNativeJob, runNativeJob } from "@fabric/gu
 import { guestProbe, kernelCpuLimit, parseGuestProbe } from "@fabric/guest/kernel-info";
 import { prepareRoot } from "@fabric/guest/root-image";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { installed, manifestUrl, nativeImageDir as imageDir, nodeBuildDir } from "./build-dir.ts";
+import { installed, manifestUrl, nativeOptions, nodeAssetBase as assetBase } from "./build-dir.ts";
 
-const assetBase = pathToFileURL(nodeBuildDir + sep);
 const resources = { cpus: availableParallelism(), memoryMiB: 2048 };
 /** The guest size a caller asked for. Without one a guest gets every host CPU its backend offers and 2048 MiB. */
 export interface GuestSize { cpus?: number; memoryMiB?: number }
-const nativeOptions = { assetBase, imageDir, checkoutHints: !installed };
 const [shell] = guestProbe;
 const execCommand = 'exec -- "$@"';
 
@@ -27,7 +24,7 @@ type WriteOutput = (bytes: Uint8Array) => void;
 export interface GuestRequest {
   command: Command;
   size: GuestSize;
-  /** An uncompressed root filesystem tar. Only a local native VM starts from one. */
+  /** An uncompressed root filesystem tar. Only a native VM starts from one. */
   root?: string;
   cwd?: string;
   env?: Record<string, string>;

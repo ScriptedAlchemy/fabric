@@ -8,10 +8,13 @@ import { TLSSocket } from "node:tls";
 import type { JobScope } from "@fabric/contract/membership";
 import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
-import { captureOutput, parseJobId, parseJobJson, parseMountGrant, parseProviderId, parseReceipt } from "@fabric/contract";
+import { captureOutput, guestRootBuilder, guestRootHeader, parseGuestRootJson, parseJobId, parseJobJson, parseMountGrant,
+  parseProviderId, parseReceipt } from "@fabric/contract";
 import type { GuestJob, Mount, MountGrant } from "@fabric/contract";
 import { guestWorkingSetMiB, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
+import { RootArchiveError } from "@fabric/guest/root-image";
+import type { GuestRootImage, GuestRoots } from "./guest-roots.ts";
 import { defaultMemoryFloorMiB, hostMemorySampler } from "./host-memory.ts";
 import { field } from "@fabric/contract/wire";
 
@@ -26,6 +29,7 @@ export interface GuestExecutionJob {
   cwd?: GuestJob["cwd"];
   user?: GuestJob["user"];
   backend?: GuestJob["backend"];
+  root?: { image: string };
   mounts?: readonly { at: string; mode: "ro" | "rw"; grant: MountGrant }[];
 }
 
@@ -105,6 +109,7 @@ export interface JobServerOptions {
   workspaceStream?: WorkspaceStream;
   /** Available local guest backends. With no adapter, this server serves only workspace jobs. */
   guestBackends?: readonly GuestReceipt["backend"][];
+  roots?: GuestRoots;
   files?: { route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean> };
 }
 
@@ -206,7 +211,7 @@ export function wasmUnsupported(job: { readonly memoryMiB?: number | undefined }
 
 /** Serve only the current contract endpoints, authenticated by enrolled membership over TLS. */
 export function createJobServer({ membership, providerId, startGuest, limits, allowOrigins = [], tls, log = () => {},
-  host = {}, workspaceStream, guestBackends, files, readAvailableMemoryMiB }: JobServerOptions) {
+  host = {}, workspaceStream, guestBackends, files, roots, readAvailableMemoryMiB }: JobServerOptions) {
   if (!membership || !tls) throw new TypeError("A provider needs enrolled membership and TLS");
   const identity = parseProviderId(providerId);
   if (!identity.ok) throw new TypeError(`Invalid provider identity: ${identity.error.message}`);
@@ -266,12 +271,90 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     response.end(JSON.stringify(body));
   }
 
+  function admit(request: IncomingMessage, response: ServerResponse, id: JobId, scope: JobScope, member: ProviderId,
+    requestedCpus: number | undefined, memoryMiB: number, requestedTimeout?: number) {
+    if (busy()) {
+      response.setHeader("retry-after", "5");
+      throw failure(429, "Busy", `This provider runs ${config.concurrency} job(s) at a time`);
+    }
+
+    const available = freeCores();
+    const cpus = requestedCpus ?? Math.min(available, maxJobCpus);
+    if (cpus < 1 || cpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
+    const memory = freeGuestBudgetMiB();
+    if (memoryMiB > memory) {
+      response.setHeader("retry-after", "5");
+      throw failure(429, "Busy", `This provider has ${memory} MiB of unreserved guest memory in its ${config.memoryBudgetMiB} MiB budget; the guest requires ${memoryMiB} MiB`);
+    }
+    if (scope === "guest-jobs") {
+      const { availableMiB, startingMiB, headroomMiB } = liveMemory();
+      const workingSetMiB = guestWorkingSetMiB(memoryMiB);
+      if (headroomMiB < workingSetMiB) {
+        response.setHeader("retry-after", "5");
+        const hostAvailable = availableMiB === undefined ? "Unknown available host memory" : `${availableMiB} MiB available host memory`;
+        throw failure(429, "Busy", `${hostAvailable}, ${memoryFloorMiB} MiB floor, ${startingMiB} MiB reserved for starting guests; this guest needs ${workingSetMiB} MiB of live headroom`);
+      }
+    }
+    if (active.has(id)) throw failure(409, "JobActive", "This job is already active");
+    const controller = new AbortController();
+    const timeoutMs = Math.min(config.maxSeconds * 1000, requestedTimeout ?? Infinity);
+    const timer = setTimeout(() => controller.abort(new DOMException(`Job exceeded ${timeoutMs / 1000} s`, "TimeoutError")), timeoutMs);
+    // No await separates the resource checks from this reservation. A second
+    // admission sees RAM held until execute finishes, including cancellation.
+    active.set(id, { cpus, memoryMiB, controller, scope, member, cancelProof: cancellationProof(request, scope) });
+    return { cpus, controller, release: () => { clearTimeout(timer); active.delete(id); } };
+  }
+
+  function cancelOnDisconnect(response: ServerResponse, controller: AbortController) {
+    const disconnect = () => {
+      if (!response.writableFinished) controller.abort(new DOMException("The client disconnected", "AbortError"));
+    };
+    response.once("close", disconnect);
+    if (response.destroyed) disconnect();
+  }
+
+  async function stageRoot(request: IncomingMessage, response: ServerResponse, id: JobId) {
+    if (!roots || !guestBackends?.some(backend => backend.kind === "native-vm")) {
+      throw failure(404, "NotFound", "This provider has no native-vm root storage");
+    }
+    const member = await membership.authorize(request, "guest-jobs");
+    const parsed = parseGuestRootJson(requestHeader(request.headers[guestRootHeader]) ?? "");
+    if (!parsed.ok) throw bad(`${parsed.error.path}: ${parsed.error.message}`);
+    const root = parsed.value;
+    if (request.headers.expect !== "100-continue" || request.headers["content-type"] !== "application/octet-stream" ||
+        request.headers["content-length"] !== String(root.archiveBytes)) {
+      throw bad("An archive upload needs Expect: 100-continue and its exact binary Content-Length");
+    }
+    if (roots.acquire(root.sha256, id, member)) {
+      response.writeHead(204).end();
+      return;
+    }
+    if (maxJobCpus < guestRootBuilder.cpus || config.maxMemoryMiB < guestRootBuilder.memoryMiB) {
+      throw failure(409, "RootBuilderUnavailable", "A root image builder needs two vCPUs and 2048 MiB");
+    }
+    const { controller, release } = admit(request, response, id, "guest-jobs", member, guestRootBuilder.cpus, guestRootBuilder.memoryMiB);
+    cancelOnDisconnect(response, controller);
+    try {
+      const prepared = await roots.stage(request, root, id, member, controller.signal, () => response.writeContinue());
+      if (typeof prepared === "string") throw failure(429, "RootStorageBusy", prepared);
+      response.writeHead(204, { "server-timing": `root-transfer;dur=${prepared.transferMs}, root-build;dur=${prepared.buildMs}` }).end();
+    } catch (error) {
+      if (error instanceof RootArchiveError) throw bad(error.message);
+      throw error;
+    } finally {
+      release();
+    }
+  }
+
   async function handle(request: IncomingMessage, response: ServerResponse) {
     cors(request, response);
     if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
     const { pathname } = new URL(String(request.url), "http://provider");
     if (files && await files.route(request, response, pathname)) return;
     if (await membership.route(request, response, pathname)) return;
+    const upload = /^\/v1\/guest-roots\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
+    const uploadId = upload && upload[1] === self ? parseJobId(upload[2]) : undefined;
+    if (request.method === "PUT" && uploadId?.ok) return stageRoot(request, response, uploadId.value);
     const typedPath = /^\/v1\/(jobs|guest-jobs)\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
     const typedId = typedPath && parseJobId(typedPath[3]);
     const target = typedId && typedId.ok && typedPath?.[2] === self
@@ -300,7 +383,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       throw failure(404, "NotFound", `${request.method} ${pathname} is not an endpoint`);
     }
 
-    await membership.authorize(request, scope);
+    let member = await membership.authorize(request, scope);
     const body = await readBody(request);
     let run: { id: JobId; cpus: number | undefined; memoryMiB: number; timeoutMs?: number;
       execute(cpus: number, context: Omit<GuestExecutionContext, "onEvent">, send: SendJobEvent): Promise<ContractOutcome> };
@@ -333,11 +416,17 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       if (job.where.kind === "here" || (job.where.kind === "provider" && job.where.id !== guest.provider)) {
         throw bad("Guest placement does not match the receiving provider");
       }
-      if (job.backend && !guest.backends.some(backend => backend.kind === job.backend)) {
-        throw bad(`This provider has no ${job.backend} backend`);
+      const backend = job.root ? "native-vm" : job.backend;
+      if (backend && !guest.backends.some(candidate => candidate.kind === backend)) {
+        throw bad(`This provider has no ${backend} backend`);
       }
-      const nativeLimit = job.backend === "native-vm" ? nativeVmUnsupported(job) : undefined;
-      if (nativeLimit) throw bad(`${nativeLimit}. Use the wasm backend`);
+      const nativeLimit = backend === "native-vm" ? nativeVmUnsupported(job) : undefined;
+      if (nativeLimit) throw bad(job.root ? nativeLimit : `${nativeLimit}. Use the wasm backend`);
+      let root: GuestRootImage | undefined;
+      if (job.root) {
+        root = roots?.acquire(job.root.sha256, guest.id, member);
+        if (!root) throw failure(409, "RootMissing", "The requested root is not prepared on this provider");
+      }
       const wasmLimit = wasmUnsupported(job);
       if (wasmLimit) {
         if (job.backend === "wasm") throw bad(`${wasmLimit}. Use the native-vm backend`);
@@ -353,7 +442,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       const mounts = job.mounts?.length ? grantedMounts(requestHeader(grants), job.mounts, guest.id) : undefined;
       return async (cpus, context, send) => {
         send({ type: "accepted", job: guest.id, provider: guest.provider });
-        const result = await startGuest!({ ...requestJob, cpus, ...(job.backend && { backend: job.backend }), ...(mounts && { mounts }) },
+        const result = await startGuest!({ ...requestJob, cpus, ...(backend && { backend }), ...(mounts && { mounts }),
+          ...(root && { root: { image: root.image } }) },
           { ...context, onEvent: event => {
             if (event.type !== "booted") return;
             const slot = active.get(guest.id);
@@ -365,7 +455,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
           backend: result.backend ?? guest.backend, ...(result.fallback && { fallback: result.fallback }), placement: { onlineCpus: observed?.onlineCpus, cpuList: observed?.online,
             memoryMiB: observed?.linuxMemTotalMiB }, timings: { queuedMs: 0, bootMs: result.timing?.bootMs,
             execMs: result.timing?.execMs, stopMs: result.timing?.stopMs },
-          decided: { provider: job.where.kind === "provider" ? "pinned" : "first-fit", backend: job.backend ? "pinned" : "provider-rule" } });
+          ...(root && { root: root.receipt }),
+          decided: { provider: job.where.kind === "provider" ? "pinned" : "first-fit", backend: backend ? "pinned" : "provider-rule" } });
         if (!receipt.ok) throw Error(`Invalid guest receipt at ${receipt.error.path}. ${receipt.error.message}`);
         const output = captureOutput();
         output.append("stdout", result.stdout ?? "");
@@ -378,45 +469,13 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
         return { status: "done", exitCode: result.exitCode, receipt: receipt.value, ...output.finish() };
       };
     }
-    const member = await membership.authorize(request, scope);
-    if (busy()) {
-      response.setHeader("retry-after", "5");
-      throw failure(429, "Busy", `This provider runs ${config.concurrency} job(s) at a time`);
-    }
-
-    const available = freeCores();
-    const cpus = run.cpus ?? Math.min(available, maxJobCpus);
-    if (cpus < 1 || cpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
-    const memory = freeGuestBudgetMiB();
-    if (run.memoryMiB > memory) {
-      response.setHeader("retry-after", "5");
-      throw failure(429, "Busy", `This provider has ${memory} MiB of unreserved guest memory in its ${config.memoryBudgetMiB} MiB budget; the guest requires ${run.memoryMiB} MiB`);
-    }
-    if (guest) {
-      const { availableMiB, startingMiB, headroomMiB } = liveMemory();
-      const workingSetMiB = guestWorkingSetMiB(run.memoryMiB);
-      if (headroomMiB < workingSetMiB) {
-        response.setHeader("retry-after", "5");
-        const hostAvailable = availableMiB === undefined ? "Unknown available host memory" : `${availableMiB} MiB available host memory`;
-        throw failure(429, "Busy", `${hostAvailable}, ${memoryFloorMiB} MiB floor, ${startingMiB} MiB reserved for starting guests; this guest needs ${workingSetMiB} MiB of live headroom`);
-      }
-    }
+    member = await membership.authorize(request, scope);
     const id = run.id;
-    if (active.has(id)) throw failure(409, "JobActive", "This job is already active");
-    const controller = new AbortController();
+    const { cpus, controller, release } = admit(request, response, id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs);
     const { signal } = controller;
-    const timeoutMs = Math.min(config.maxSeconds * 1000, run.timeoutMs ?? Infinity);
-    const timer = setTimeout(() => controller.abort(new DOMException(`Job exceeded ${timeoutMs / 1000} s`, "TimeoutError")), timeoutMs);
-    // No await separates the resource checks from this reservation. A second
-    // admission sees RAM held until execute finishes, including cancellation.
-    active.set(id, { cpus, memoryMiB: run.memoryMiB, controller, scope, member, cancelProof: cancellationProof(request, scope) });
     let heartbeat, outcome;
 
-    const disconnect = () => {
-      if (!response.writableFinished) controller.abort(new DOMException("The client disconnected", "AbortError"));
-    };
-    response.once("close", disconnect);
-    if (response.destroyed) disconnect();
+    cancelOnDisconnect(response, controller);
     const started = Date.now();
     let streamIncomplete = false;
     let draining: Promise<void> | undefined;
@@ -440,9 +499,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       outcome = { status: "lost", provider: guest!.provider, reason: serialize(error).message || "The guest run failed" };
       log(`job ${id} failed after ${Date.now() - started} ms: ${field(error, "name")}: ${field(error, "message")}`);
     } finally {
-      clearTimeout(timer);
       clearInterval(heartbeat);
-      active.delete(id);
+      release();
     }
     if (streamIncomplete) response.destroy();
     else if (!response.destroyed) response.end(`${JSON.stringify(outcome)}\n`);
@@ -452,13 +510,17 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     if (response.destroyed) return;
     if (response.headersSent) { response.end(); return; }
     const rejection = error instanceof RequestError || error instanceof MembershipError;
-    if (rejection && request.url?.startsWith("/v1/guest-jobs/")) {
+    if (rejection && (request.url?.startsWith("/v1/guest-jobs/") || request.url?.startsWith("/v1/guest-roots/"))) {
       reply(response, error.status, { status: "refused", reason: { kind: "no-fit", providers: [
         { name: hostName, state: "ready", why: error.message },
       ] } });
     } else reply(response, rejection ? error.status : 500, { error: error instanceof RequestError ? error.error : serialize(error) });
   });
   const server = createHttpsServer(tls, listener);
+  server.on("checkContinue", (request, response) => {
+    if (request.url?.startsWith("/v1/guest-roots/")) listener(request, response);
+    else { response.writeContinue(); listener(request, response); }
+  });
   const cancelJobs = () => {
     closing = true;
     for (const { controller } of active.values()) {

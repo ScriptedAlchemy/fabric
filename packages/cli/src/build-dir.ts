@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { nativeImageDirectory } from "@fabric/guest/native-image";
 
@@ -31,6 +31,7 @@ export const buildDir = process.env.UNKERNEL_BUILD_DIR
   : installed ? dirname(packagedRemote) : resolve(base, "dist");
 
 export const nodeBuildDir = join(buildDir, "node");
+export const nodeAssetBase = pathToFileURL(nodeBuildDir + sep);
 
 /** The Node Federation manifest for the checkout or installed CLI. */
 export function manifestUrl(): URL {
@@ -41,6 +42,7 @@ export function manifestUrl(): URL {
 export const resultsDir = installed ? process.cwd() : resolve(base, "demos/cluster/results");
 
 export const nativeImageDir = nativeImageDirectory(base);
+export const nativeOptions = { assetBase: nodeAssetBase, imageDir: nativeImageDir, checkoutHints: !installed };
 
 /** What `fabric bench local|portable` runs and where it writes, for a checkout or an installed CLI. */
 export const benchLocations = { nodeDir: pathToFileURL(`${nodeBuildDir}/`), nativeImageDir, resultsDir };

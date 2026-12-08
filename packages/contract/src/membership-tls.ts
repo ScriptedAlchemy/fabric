@@ -3,6 +3,8 @@ import { once } from "node:events";
 import { Agent, request } from "node:http";
 import type { IncomingMessage, RequestOptions } from "node:http";
 import { isIP } from "node:net";
+import type { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { connect } from "node:tls";
 import type { TLSSocket } from "node:tls";
 import { sharedProviderLinks } from "./membership-links.ts";
@@ -33,7 +35,8 @@ export class MembershipHttpError extends Error {
   }
 }
 
-type RequestInput = Pick<RequestOptions, "method" | "headers" | "signal"> & { body?: string | Uint8Array; idleMs?: number };
+type RequestBody = string | Uint8Array | (() => Readable);
+type RequestInput = Pick<RequestOptions, "method" | "headers" | "signal"> & { body?: RequestBody; idleMs?: number };
 
 async function pinnedSocket(origin: string, id: ProviderAddress["id"], signal: AbortSignal, key?: IdentityKey) {
   signal.throwIfAborted();
@@ -118,11 +121,21 @@ export async function openPinnedConnection(target: ProviderAddress, signal: Abor
   };
 }
 
-export function httpRequest({ body, ...options }: RequestOptions & { body?: string | Uint8Array }): Promise<IncomingMessage> {
+export function httpRequest({ body, ...options }: RequestOptions & { body?: RequestBody }): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
     const outgoing = request(options, resolve);
     outgoing.once("error", reject);
-    outgoing.end(body);
+    if (typeof body !== "function") {
+      outgoing.end(body);
+      return;
+    }
+    // A streaming request supplies Expect: 100-continue. Until the server admits it,
+    // it can return a cache hit or a refusal without opening the source file.
+    outgoing.once("continue", () => {
+      try { void pipeline(body(), outgoing).catch(reject); }
+      catch (error) { outgoing.destroy(); reject(error); }
+    });
+    outgoing.flushHeaders();
   });
 }
 

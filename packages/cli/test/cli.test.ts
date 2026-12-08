@@ -55,7 +55,7 @@ test("a batch line beginning with a brace explains the JSON interpretation", () 
 test("each subcommand's help prints only its own usage and notes", () => {
   for (const [args, notes] of [
     [["run", "--help"], [/^local prefers a native VM/m, /^Run reports go to stderr/m, /^--root starts the guest in the root filesystem/m,
-      /--root needs the local preset and a native VM: such a run never falls back to wasm/, /a local native VM run is\nstopped after one hour/]],
+      /--root needs a native VM in the local or fleet preset/, /a local native VM run is\nstopped after one hour/]],
     [["run", "--preset", "fleet", "-h"], [/^fleet picks a ready enrolled provider/m]],
     [["batch", "--help"], [/^Batch files accept/m, /--json emits job records/]],
     [["doctor", "-h"], []],
@@ -159,11 +159,9 @@ test("unsupported invocations fail before running a workload", () => {
     [["run", "--preset", "portable", "--memory-mib", "4096", "--", "uname"], /wasm guest, which takes at most 2048 MiB/],
     [["run", "--preset", "fleet", "--deadline", "soon", "--", "uname"], /positive duration/],
     [["run", "--preset", "portable", "--root", "root.tar", "--", "true"],
-      /The portable preset runs a wasm guest, which cannot start from a root archive\. Use the local preset\./],
-    [["run", "--preset", "fleet", "--root", "root.tar", "--", "true"],
-      /The fleet preset cannot start a guest from a root archive yet\. Use the local preset on the machine that holds the archive\./],
+      /The portable preset runs a wasm guest, which cannot start from a root archive\. Use the local or fleet preset\./],
     [["run", "--preset", "fleet", "--root", "root.tar", "--mount", "fixtures:/work", "--", "true"],
-      /--root and --mount cannot be combined\. A root runs only in a local native-vm guest, which mounts no Fabric export\. Put the files in the root archive\./],
+      /--root and --mount cannot be combined\. A root runs in a native-vm guest, which mounts no Fabric export\. Put the files in the root archive\./],
     [["run", "--root", "root.tar", "--mount", "fixtures:/work", "--", "true"], /--root and --mount cannot be combined/],
     [["run", "--cwd", "work", "--", "true"], /--cwd needs an absolute path in the guest\./],
     [["run", "--env", "CI", "--", "true"], /--env needs KEY=VALUE\./],

@@ -47,7 +47,9 @@ export async function runEnrolledGuest(target: ProviderAddress, grant: string, j
       if (outcome.status === "lost" && outcome.provider === provider) return outcome;
       if ((outcome.status !== "done" && outcome.status !== "killed") || outcome.receipt.job !== id ||
           outcome.receipt.kind !== "guest" || outcome.receipt.provider.id !== provider ||
-          (job.backend && outcome.receipt.backend.kind !== job.backend)) throw new Error("Guest receipt does not match the submission");
+          ((job.root || job.backend === "native-vm") && outcome.receipt.backend.kind !== "native-vm") ||
+          (job.backend === "wasm" && outcome.receipt.backend.kind !== "wasm") ||
+          outcome.receipt.root?.sha256 !== job.root?.sha256) throw new Error("Guest receipt does not match the submission");
       return outcome;
     }
     throw new Error("Provider closed the stream without a result");

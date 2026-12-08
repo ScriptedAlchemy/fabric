@@ -1,3 +1,4 @@
+import type { Readable } from "node:stream";
 import { randomUUID } from "node:crypto";
 import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
@@ -7,14 +8,15 @@ import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
-import { parseJob, parseJobId } from "@fabric/contract";
-import type { ExportName, GuestJob, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
+import { guestRootBuilder, parseJob, parseJobId } from "@fabric/contract";
+import type { ExportName, GuestJob, GuestRoot, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
 import { guestWorkingSetMiB, membershipBodyLimit, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 import type { membershipClient } from "./discovery-enrollment.ts";
 import type { ProviderRegistry } from "./discovery-registry.ts";
+import { stageGuestRoot } from "./guest-root-upload.ts";
 import { runEnrolledGuest } from "./enrolled-guest.ts";
 import { listFileExports, requestFileGrant } from "./file-grants.ts";
 
@@ -45,6 +47,8 @@ interface ScheduleOptions {
   deadlineMs?: number;
   signal?: AbortSignal;
   providers?: ReadonlySet<ProviderId>;
+  rootArchive?: (root: GuestRoot) => Readable;
+  onRootTransfer?: (transfer: { provider: string; bytes: number; transferMs: number; buildMs: number }) => void;
   onEvent?: (index: number, event: JobEvent) => void;
 }
 
@@ -77,13 +81,32 @@ async function settle<A>(effect: Effect.Effect<A, Unavailable>, signal: AbortSig
 const identity = ({ capabilities: { id, name } }: ReadyProviderView) => ({ id, name });
 const defaultMemory = (maximum: number) => Math.min(2048, maximum);
 
+function holdsRoot(job: GuestJob, offer: Offer) {
+  return job.root !== undefined && offer.roots?.cached.includes(job.root.sha256) === true;
+}
+
 function fit(job: GuestJob, view: ReadyProviderView, offer: Offer) {
   const { capabilities } = view;
   const cpus = job.cpus ?? 1;
   const memoryMiB = job.memoryMiB ?? defaultMemory(capabilities.limits.maxGuestMemoryMiB);
   const backends = capabilities.backends.filter(backend => backend.kind !== "process");
-  if (!backends.some(backend => job.backend === undefined || job.backend === backend.kind)) {
-    return { why: `No ${job.backend ?? "guest"} backend` };
+  const requiredBackend = job.root ? "native-vm" : job.backend;
+  if (!backends.some(backend => requiredBackend === undefined || requiredBackend === backend.kind)) {
+    return { why: `No ${requiredBackend ?? "guest"} backend` };
+  }
+  if (job.root) {
+    if (memoryMiB < 128) return { why: "A root guest needs at least 128 MiB" };
+    if (!offer.roots) return { why: "No enrolled root storage" };
+    if (!holdsRoot(job, offer)) {
+      const bytes = job.root.archiveBytes + job.root.imageBytes;
+      if (bytes > offer.roots.stagingBytes) {
+        return { why: `Root staging needs ${bytes} bytes of disk space, with ${offer.roots.stagingBytes} available for staging` };
+      }
+      if (offer.freeCores < guestRootBuilder.cpus || offer.freeGuestBudgetMiB < guestRootBuilder.memoryMiB ||
+          offer.freeMemoryMiB < guestWorkingSetMiB(guestRootBuilder.memoryMiB)) {
+        return { why: "The root image builder needs two free vCPUs and 2048 MiB of guest RAM" };
+      }
+    }
   }
   if (memoryMiB > capabilities.limits.maxGuestMemoryMiB) return { why: `Admits up to ${capabilities.limits.maxGuestMemoryMiB} MiB per guest` };
   if (memoryMiB > wasmGuestMaximumMiB && (job.backend === "wasm" || job.mounts?.length || !backends.some(backend => backend.kind === "native-vm"))) {
@@ -118,7 +141,8 @@ export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderVi
     }, view.offer);
     const resources = fit(job, view, offer);
     return resources.why === undefined ? [{ view, offer, ...resources }] : [];
-  }).sort((a, b) => b.offer.freeSlots - a.offer.freeSlots || b.offer.freeCores - a.offer.freeCores ||
+  }).sort((a, b) => Number(holdsRoot(job, b.offer)) - Number(holdsRoot(job, a.offer)) ||
+    b.offer.freeSlots - a.offer.freeSlots || b.offer.freeCores - a.offer.freeCores ||
     b.offer.freeMemoryMiB - a.offer.freeMemoryMiB || a.view.capabilities.id.localeCompare(b.view.capabilities.id))[0];
 }
 
@@ -210,7 +234,7 @@ export class EnrolledProviderPool {
     });
   }
 
-  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, onEvent }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
+  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, onEvent, rootArchive, onRootTransfer }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 2_147_483_647) throw new RangeError("Invalid fleet queue deadline");
     const pending = new Map(jobs.map((job, index) => {
       const parsed = parseJob(job);
@@ -219,6 +243,7 @@ export class EnrolledProviderPool {
       if (value.isolation !== "guest" || value.where.kind === "here" || (value.memoryMiB ?? 64) < 64) {
         throw new TypeError(`Job ${index + 1} needs fleet guest placement and at least 64 MiB of RAM`);
       }
+      if (value.root && !rootArchive) throw new TypeError(`Job ${index + 1} needs an archive source for its fleet root`);
       return [index, { index, job: value, refusals: new Map<string, FleetDiagnostic>(), retryAt: new Map<ProviderId, number>(),
         mountable: undefined as ReadonlySet<ProviderId> | undefined }];
     }));
@@ -235,6 +260,7 @@ export class EnrolledProviderPool {
       return left > 0 ? Effect.timeoutOption(work, left) : Effect.succeedNone;
     });
     const reserved = new Set<Reservation>();
+    const rootJobIds = new Map<number, JobId>();
     let probeFailure: string | undefined;
 
     /** One admission attempt. Its reservation lasts until pre-dispatch is abandoned or the guest settles. */
@@ -253,8 +279,10 @@ export class EnrolledProviderPool {
       if (Option.isNone(grant.success) || remaining() <= 0) return park();
       const token = grant.success.value;
       if (self.registry.target(provider.id)?.url !== target.url) return retry("pre-dispatch", "Provider address changed before dispatch");
-      const id = parseJobId(randomUUID());
+      const id = parseJobId(rootJobIds.get(work.index) ?? randomUUID());
       if (!id.ok) return yield* Effect.die(new Error(id.error.message));
+      // A confirmed guest refusal can be retried. Keep the build associated with this run.
+      if (work.job.root) rootJobIds.set(work.index, id.value);
       let grants: readonly MountGrant[] = [];
       const requested = work.job.mounts;
       if (requested?.length) {
@@ -269,6 +297,22 @@ export class EnrolledProviderPool {
         }
         if (Option.isNone(granted.success)) return park();
         grants = granted.success.value;
+      }
+      const root = work.job.root;
+      if (root && rootArchive) {
+        const staged = yield* Effect.result(beforeDeadline(request(stop => stageGuestRoot(target, token, id.value, root, () => rootArchive(root), stop))));
+        const prepared = Result.isSuccess(staged) && Option.isSome(staged.success) ? staged.success.value : undefined;
+        if (prepared?.status === "busy") return retry("root staging", prepared.reason);
+        if (prepared?.status !== "ready") {
+          const why = Result.isFailure(staged) ? message(staged.failure.cause) : prepared?.reason ?? "Queue deadline elapsed during root preparation";
+          results[work.index] = { index: work.index, provider, refusals: [...work.refusals.values()], elapsedMs: performance.now() - started,
+            outcome: { status: "refused", reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready", why }] } } };
+          return;
+        }
+        if (prepared.transferMs !== undefined && prepared.buildMs !== undefined) {
+          try { onRootTransfer?.({ provider: provider.name, bytes: root.archiveBytes, transferMs: prepared.transferMs, buildMs: prepared.buildMs }); }
+          catch { /* Observers do not control admission. */ }
+        }
       }
       if (remaining() <= 0) return park();
       // The queue deadline ends here. Only the caller's abort, which interrupts this fiber, stops a submitted guest.

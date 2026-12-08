@@ -1,9 +1,11 @@
+import { createReadStream } from "node:fs";
+import { inspectRootArchive } from "@fabric/guest/root-image";
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { parseFleetJobJson } from "@fabric/contract";
 import type { GuestJob, Mount } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
-import type { ScheduledJob } from "@fabric/client/provider-pool";
+import type { EnrolledProviderPool, ScheduledJob } from "@fabric/client/provider-pool";
 import { enrolledPool } from "./membership.ts";
 import type { GuestIo, GuestRequest } from "./local.ts";
 import { processMountRefusal } from "./share.ts";
@@ -29,6 +31,7 @@ function jobsFromFile(text: string) {
       const hint = document === undefined ? ' Lines starting with "{" are parsed as JSON jobs.' : "";
       throw new UsageError(`Batch line ${index + 1} ${job.error.path}. ${job.error.message}${hint}`);
     }
+    if (job.value.root) throw new UsageError(`Batch line ${index + 1}: use fabric run --preset fleet --root to supply the archive.`);
     if ((job.value.memoryMiB ?? 64) < 64) throw new UsageError(`Batch line ${index + 1} needs at least 64 MiB of RAM.`);
     return [job.value];
   });
@@ -55,7 +58,9 @@ export function describe({ outcome }: ScheduledJob): string {
     case "unknown": return `${outcome.status} · ${outcome.reason}`;
     case "refused": return outcome.reason.kind === "mount-denied"
       ? `refused · mount-denied · ${outcome.reason.why}`
-      : `refused · ${outcome.reason.kind}`;
+      : outcome.reason.kind === "no-fit"
+        ? `refused · ${outcome.reason.providers.map(item => `${item.name}: ${item.why}`).join(" · ")}`
+        : `refused · ${outcome.reason.kind}`;
   }
 }
 
@@ -106,19 +111,28 @@ export async function batchCommand(args: string[], signal: AbortSignal) {
 }
 
 /** Schedules one guest job with this machine's enrollment, as fabric run --preset fleet does. */
-export async function scheduleFleetGuest({ command, size, cwd, env, user, timeoutMs }: Omit<GuestRequest, "root">,
-  { signal, mounts, home, deadlineMs = 60_000 }: { signal: AbortSignal; mounts?: readonly Mount[]; home?: string; deadlineMs?: number }) {
+type FleetRootTransfer = NonNullable<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>["onRootTransfer"]>;
+
+export async function scheduleFleetGuest({ command, size, cwd, env, user, timeoutMs, root: archive }: GuestRequest,
+  { signal, mounts, home, deadlineMs = 60_000, onRootTransfer }: { signal: AbortSignal; mounts?: readonly Mount[]; home?: string;
+    deadlineMs?: number; onRootTransfer?: FleetRootTransfer }) {
   const pool = await enrolledPool(home);
-  const guest = { ...fleetGuest(command[0], command.slice(1)), ...size, ...(cwd !== undefined && { cwd }),
+  const root = archive === undefined ? undefined : await inspectRootArchive(archive, signal);
+  const guest = { ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(cwd !== undefined && { cwd }),
     ...(env !== undefined && { env }), ...(user !== undefined && { user }), ...(timeoutMs !== undefined && { timeoutMs }) };
-  const [job] = await pool.schedule([mounts?.length ? { ...guest, mounts } : guest], { signal, deadlineMs });
+  const [job] = await pool.schedule([mounts?.length ? { ...guest, mounts } : guest], { signal, deadlineMs,
+    ...(archive !== undefined && { rootArchive: () => createReadStream(archive, { highWaterMark: 1024 * 1024, signal }) }),
+    ...(onRootTransfer && { onRootTransfer }),
+  });
   if (!job) throw new Error("The scheduler returned no outcome.");
   return job;
 }
 
-export async function runFleet(request: Omit<GuestRequest, "root">, { signal, stdout, stderr, report }: GuestIo,
+export async function runFleet(request: GuestRequest, { signal, stdout, stderr, report }: GuestIo,
   { mounts, deadlineMs }: { mounts: readonly Mount[]; deadlineMs: number }) {
-  const job = await scheduleFleetGuest(request, { signal, mounts, deadlineMs });
+  const job = await scheduleFleetGuest(request, { signal, mounts, deadlineMs, onRootTransfer: ({ provider, bytes, transferMs, buildMs }) => {
+    report(`fabric: ${provider} received ${bytes} root archive bytes in ${transferMs} ms and built the root image in ${buildMs} ms.`);
+  } });
   const { outcome } = job;
   if (outcome.status === "done" || outcome.status === "killed") {
     stdout(Buffer.from(outcome.stdout));

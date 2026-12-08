@@ -3,6 +3,8 @@ import { createReadStream } from "node:fs";
 import { link, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { decodeJsonText, guestRootBuilder, parseGuestRoot } from "@fabric/contract";
+import type { GuestRoot } from "@fabric/contract";
 import { field, isRecord } from "@fabric/contract/wire";
 import { runNativeJob } from "./native-job.ts";
 import type { NativeJobOptions } from "./native-job.ts";
@@ -216,6 +218,54 @@ sync
 umount /image
 `;
 
+async function buildImage(source: string, archive: string, image: string, bytesPerInode: number, scan: ArchiveScan,
+  native: Omit<PrepareRootOptions, "cacheDir" | "onBuild">) {
+  const build = await runNativeJob("sh", ["-c", buildScript, "fabric-root", String(bytesPerInode)], {
+    ...native, ...guestRootBuilder, timeoutMs: 3_600_000, input: symlinkOwners(scan.symlinks),
+    disks: [{ host: image, serial: "fabric-image", readOnly: false }, { host: source, serial: "fabric-archive", readOnly: true }],
+  });
+  if (build.exitCode !== 0) {
+    throw new Error(`Could not build a root image from ${archive}: the builder exited with ${build.exitCode ?? build.signal}.\n` +
+      build.stderr.toString().trim());
+  }
+  return build;
+}
+
+/** Inspect the archive before placement so a provider can reserve the exact staging footprint. */
+export async function inspectRootArchive(path: string, signal?: AbortSignal) {
+  const info = await stat(path, { bigint: true }).catch(error => {
+    throw new RootArchiveError(`Cannot read the root archive ${path}: ${String(field(error, "code") ?? error)}`);
+  });
+  if (!info.isFile()) throw new RootArchiveError(`${path} is not a regular file. A root is an uncompressed tar archive.`);
+  const scan = await scanArchive(path, signal);
+  const current = await stat(path, { bigint: true });
+  if (current.ino !== info.ino || current.dev !== info.dev || current.size !== info.size || current.mtimeNs !== info.mtimeNs) {
+    throw new RootArchiveError(`${path} changed while inspecting its root archive.`);
+  }
+  const archiveBytes = Number(info.size);
+  const root = parseGuestRoot({ sha256: scan.sha256, archiveBytes, imageBytes: imageSize(archiveBytes, scan.entries).bytes });
+  if (!root.ok) throw new RootArchiveError(`${path}: ${root.error.message}`);
+  return root.value;
+}
+
+/** Build a staged fleet root. The upload owns these paths and publishes the image after this returns. */
+export async function buildFleetRoot(archive: string, image: string, root: GuestRoot, native: Omit<PrepareRootOptions, "cacheDir" | "onBuild">) {
+  const started = performance.now();
+  const scan = await scanArchive(archive, native.signal);
+  if (scan.sha256 !== root.sha256) throw new RootArchiveError("The uploaded root archive SHA-256 does not match the request.");
+  const size = imageSize(root.archiveBytes, scan.entries);
+  if (size.bytes !== root.imageBytes) throw new RootArchiveError("The uploaded root archive does not match the declared image size.");
+  const file = await open(image, "wx", 0o600);
+  try {
+    await file.truncate(size.bytes);
+    await buildImage(archive, "the uploaded archive", image, size.bytesPerInode, scan, native);
+    await file.sync();
+    return Math.round(performance.now() - started);
+  } finally {
+    await file.close();
+  }
+}
+
 function manifestAt(value: unknown): RootManifest | undefined {
   if (!isRecord(value) || value.format !== 1 || value.filesystem !== "ext2" || typeof value.architecture !== "string" ||
       typeof value.builtWith !== "string" || typeof value.buildMs !== "number" || typeof value.builtAt !== "string") return undefined;
@@ -230,10 +280,11 @@ function manifestAt(value: unknown): RootManifest | undefined {
 /** The manifest of a complete cache entry, or undefined when the directory holds none. */
 async function cached(directory: string) {
   try {
-    const manifest = manifestAt(JSON.parse(await readFile(join(directory, "root.json"), "utf8")));
+    const decoded = decodeJsonText(await readFile(join(directory, "root.json"), "utf8"));
+    const manifest = decoded.ok ? manifestAt(decoded.value) : undefined;
     return manifest && (await stat(join(directory, "root.img"))).size === manifest.image.bytes ? manifest : undefined;
   } catch (error) {
-    if (field(error, "code") === "ENOENT" || error instanceof SyntaxError) return undefined;
+    if (field(error, "code") === "ENOENT") return undefined;
     throw error;
   }
 }
@@ -318,14 +369,7 @@ export async function prepareRoot(archive: string, { cacheDir, onBuild, signal, 
     const file = await open(image, "wx", 0o600);
     try {
       await file.truncate(size.bytes);
-      const build = await runNativeJob("sh", ["-c", buildScript, "fabric-root", String(size.bytesPerInode)], {
-        ...native, ...(signal && { signal }), cpus: 2, memoryMiB: 2048, timeoutMs: 3_600_000, input: symlinkOwners(scan.symlinks),
-        disks: [{ host: image, serial: "fabric-image", readOnly: false }, { host: source, serial: "fabric-archive", readOnly: true }],
-      });
-      if (build.exitCode !== 0) {
-        throw new Error(`Could not build a root image from ${archive}: the builder exited with ${build.exitCode ?? build.signal}.\n` +
-          build.stderr.toString().trim());
-      }
+      const build = await buildImage(source, archive, image, size.bytesPerInode, scan, { ...native, ...(signal && { signal }) });
       const now = await facts();
       if (now.size !== info.size || now.mtimeNs !== info.mtimeNs) throw new RootArchiveError(`${archive} changed while its root image was being built.`);
       await file.sync();
