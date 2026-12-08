@@ -48,8 +48,9 @@ export {
 export { assertPlacedFor, placeJob, workspaceOwners } from "./placement.ts";
 export type { PlacementResult, WorkspaceOwners, WorkspaceOwnership } from "./placement.ts";
 export { readLines } from "./streaming.ts";
-export { MAX_JSON_BYTES } from "./validation.ts";
+export { decodeJsonText, MAX_JSON_BYTES } from "./validation.ts";
 export { negotiateContract } from "./negotiate.ts";
+export { filesystemChunkBytes, filesystemBytesType, filesystemWriteHeader } from "./filesystem.ts";
 export type {
   ArtifactCapability,
   ArtifactFile,

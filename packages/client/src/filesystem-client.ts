@@ -1,4 +1,4 @@
-import { parseMountGrant } from "@fabric/contract";
+import { filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader, parseMountGrant } from "@fabric/contract";
 import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import type { Fs, FsAttr, FsDirEntry, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
 import { field, isRecord } from "@fabric/contract/wire";
@@ -8,8 +8,6 @@ export interface FilesystemClientOptions {
   fetch?: typeof globalThis.fetch;
   signal?: AbortSignal;
 }
-
-const maxTransfer = 128 * 1024;
 
 function filesystemError(code: string, message: string, cause?: unknown) {
   return Object.assign(new Error(message, { cause }), { code });
@@ -74,8 +72,9 @@ function isStatFs(value: unknown): value is FsStatFs {
   return isRecord(value) && hasNumberFields(value, ["bsize", "blocks", "bfree", "bavail", "files", "ffree", "namelen"]);
 }
 
-function isHandle(value: unknown): value is { handle: string; writable: boolean } {
-  return isRecord(value) && typeof value.handle === "string" && typeof value.writable === "boolean";
+function isHandle(value: unknown): value is { handle: string; writable: boolean; binary?: boolean } {
+  return isRecord(value) && typeof value.handle === "string" && typeof value.writable === "boolean" &&
+    (value.binary === undefined || typeof value.binary === "boolean");
 }
 
 function isNumber(value: unknown): value is number { return typeof value === "number"; }
@@ -98,24 +97,43 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
   const opening = new Set<Promise<unknown>>();
   let closed = false;
 
-  async function request(op: string, args: readonly unknown[]): Promise<unknown> {
+  async function request(op: string, args: readonly unknown[], transfer?: "read" | Uint8Array<ArrayBuffer>): Promise<unknown> {
     // A cancelled job must stop pending I/O, while cleanup can still release
     // handles that were opened before cancellation.
     const timeout = AbortSignal.timeout(30_000);
     const signal = lifetime && op !== "closeFile" ? AbortSignal.any([lifetime, timeout]) : timeout;
+    const binaryWrite = transfer instanceof Uint8Array;
+    const cancelled = () => lifetime?.aborted && op !== "closeFile";
     let response;
     try {
       response = await fetcher(url, {
-        method: "POST", headers, credentials: "omit", redirect: "error", signal,
-        body: JSON.stringify({ op, args }),
+        method: "POST", credentials: "omit", redirect: "error", signal,
+        headers: binaryWrite ? { ...headers, "content-type": filesystemBytesType, [filesystemWriteHeader]: JSON.stringify(args) }
+          : transfer === "read" ? { ...headers, accept: filesystemBytesType } : headers,
+        body: binaryWrite ? transfer : JSON.stringify({ op, args }),
       });
     } catch (cause) {
-      if (lifetime?.aborted && op !== "closeFile") throw filesystemError("ECANCELED", "Filesystem operation was cancelled", lifetime.reason);
+      if (cancelled()) throw filesystemError("ECANCELED", "Filesystem operation was cancelled", lifetime?.reason);
       throw filesystemError(signal.aborted ? "ETIMEDOUT" : "ENOTCONN", `Filesystem provider ${url.origin} is unreachable`, cause);
     }
+    if (transfer === "read" && response.ok) {
+      const declared = response.headers.get("content-length");
+      const length = args[2];
+      if (response.headers.get("content-type") !== filesystemBytesType || declared === null ||
+          !/^\d+$/.test(declared) || typeof length !== "number" || Number(declared) > length) {
+        await response.body?.cancel().catch(() => {});
+        throw filesystemError("EPROTO", "Invalid filesystem byte response headers");
+      }
+      const bytes = await response.arrayBuffer().catch(() => undefined);
+      if (cancelled()) throw filesystemError("ECANCELED", "Filesystem operation was cancelled", lifetime?.reason);
+      if (!bytes || declared !== String(bytes.byteLength)) {
+        throw filesystemError(signal.aborted ? "ETIMEDOUT" : "EPROTO", "Invalid filesystem byte response length");
+      }
+      return new Uint8Array(bytes);
+    }
     const body: unknown = await response.json().catch(() => undefined);
-    if (lifetime?.aborted && op !== "closeFile" && (op !== "open" && op !== "create" || !isRecord(body))) {
-      throw filesystemError("ECANCELED", "Filesystem operation was cancelled", lifetime.reason);
+    if (cancelled() && (op !== "open" && op !== "create" || !isRecord(body))) {
+      throw filesystemError("ECANCELED", "Filesystem operation was cancelled", lifetime?.reason);
     }
     if (!response.ok) {
       const error = field(body, "error");
@@ -130,21 +148,27 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
     return body.result;
   }
 
-  async function call(op: string, ...args: unknown[]) {
+  function checkOpen() {
     if (closed) throw filesystemError("EBADF", "Filesystem is closed");
     if (lifetime?.aborted) throw filesystemError("ECANCELED", "Filesystem operation was cancelled", lifetime.reason);
+  }
+
+  async function call(op: string, ...args: unknown[]) {
+    checkOpen();
     return request(op, args);
   }
 
   async function openFile(op: "open" | "create", ...args: [string, FsOpenFlags | number]) {
     const pending = call(op, ...args).then(value => {
-      const { handle, writable } = result(value, isHandle);
+      const { handle, writable, binary } = result(value, isHandle);
       let closing: Promise<void> | undefined;
       let released = false;
-      const fileCall = async (method: string, ...fileArgs: unknown[]) => {
+      const fileRequest = async (method: string, fileArgs: unknown[], transfer?: "read" | Uint8Array<ArrayBuffer>) => {
         if (released) throw filesystemError("EBADF", "File is closed");
-        return call(method, handle, ...fileArgs);
+        checkOpen();
+        return request(method, [handle, ...fileArgs], transfer);
       };
+      const fileCall = (method: string, ...fileArgs: unknown[]) => fileRequest(method, fileArgs);
       const close = () => {
         released = true;
         return closing ??= request("closeFile", [handle]).then(() => {
@@ -156,8 +180,17 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
       };
       handles.add(close);
       return {
-        read: async (offset: number, length: number) => decodeBytes(await fileCall("read", offset, Math.min(length, maxTransfer))),
-        ...(writable && { write: async (offset: number, bytes: Uint8Array) => result(await fileCall("write", offset, encodeBytes(bytes.subarray(0, maxTransfer))), isNumber) }),
+        read: async (offset: number, length: number) => {
+          const args = [offset, Math.min(length, filesystemChunkBytes)];
+          return binary
+            ? result(await fileRequest("read", args, "read"), (data): data is Uint8Array<ArrayBuffer> => data instanceof Uint8Array)
+            : decodeBytes(await fileRequest("read", args));
+        },
+        ...(writable && { write: async (offset: number, bytes: Uint8Array) => {
+          const chunk = bytes.subarray(0, filesystemChunkBytes);
+          return result(await (binary ? fileRequest("write", [offset], chunk.slice())
+            : fileCall("write", offset, encodeBytes(chunk))), isNumber);
+        } }),
         getattr: async () => attr(await fileCall("fileGetattr")),
         setattr: async (attrs: FsSetAttr) => acknowledge(await fileCall("fileSetattr", attrs)),
         fsync: async () => acknowledge(await fileCall("fsync")),

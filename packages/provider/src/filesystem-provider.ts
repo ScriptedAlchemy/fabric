@@ -8,6 +8,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { isAbsolute, parse, resolve } from "node:path";
 import { nodeFs } from "@fabric/guest/filesystem";
 import type { Fs, FsAttr, FsFile, FsSetAttr } from "@fabric/guest/filesystem";
+import { decodeJsonText, filesystemBytesType, filesystemChunkBytes as chunkBytes, filesystemWriteHeader } from "@fabric/contract";
 import { field, isRecord } from "@fabric/contract/wire";
 
 interface ScopedAccess {
@@ -42,7 +43,6 @@ interface OpenHandle {
 }
 
 const readOnlyOperations = new Set(["getattr", "readdir", "open", "readlink", "statfs", "read", "fileGetattr", "closeFile"]);
-const chunkBytes = 128 * 1024;
 const maxBodyBytes = 192 * 1024;
 const handleTtlMs = 30 * 60 * 1000;
 const maxHandles = 1024;
@@ -63,22 +63,34 @@ function json(response: ServerResponse, status: number, body: unknown) {
   response.end(JSON.stringify(body, (_, value: unknown) => typeof value === "bigint" ? value.toString() : value));
 }
 
-async function readRequest(request: IncomingMessage): Promise<unknown> {
+async function readBody(request: IncomingMessage, limit: number) {
   const tooLarge = () => new RequestError("E2BIG", "Filesystem request exceeds the size limit", 413);
-  if (Number(request.headers["content-length"]) > maxBodyBytes) throw tooLarge();
+  if (Number(request.headers["content-length"]) > limit) throw tooLarge();
   const chunks: Buffer[] = [];
   let bytes = 0;
   // The incoming request uses Node's default binary encoding.
   for await (const chunk of request.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
     bytes += chunk.length;
-    if (bytes > maxBodyBytes) throw tooLarge();
+    if (bytes > limit) throw tooLarge();
     chunks.push(chunk);
   }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString());
-  } catch {
-    throw new RequestError("EINVAL", "Expected a JSON request");
+  return Buffer.concat(chunks);
+}
+
+function parseJson(text: string): unknown {
+  const decoded = decodeJsonText(text);
+  if (!decoded.ok) throw new RequestError("EINVAL", "Expected a JSON request");
+  return decoded.value;
+}
+
+async function readRequest(request: IncomingMessage): Promise<unknown> {
+  if (request.headers["content-type"] === filesystemBytesType) {
+    const header = request.headers[filesystemWriteHeader];
+    const args = typeof header === "string" ? parseJson(header) : undefined;
+    if (!Array.isArray(args) || args.length !== 2) throw new RequestError("EINVAL", "Expected a binary write handle and offset");
+    return { op: "write", args: [...args, await readBody(request, chunkBytes)] };
   }
+  return parseJson((await readBody(request, maxBodyBytes)).toString());
 }
 
 function integer(value: unknown, limit = Number.MAX_SAFE_INTEGER) {
@@ -125,6 +137,7 @@ function openFlags(value: unknown) {
 }
 
 function bytes(value: unknown) {
+  if (Buffer.isBuffer(value)) return value;
   if (typeof value !== "string" || value.length > 4 * Math.ceil(chunkBytes / 3)) throw new RequestError("EINVAL", "Invalid write data");
   const decoded = Buffer.from(value, "base64");
   if (decoded.length > chunkBytes || decoded.toString("base64") !== value) throw new RequestError("EINVAL", "Invalid write data");
@@ -153,7 +166,7 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
   const fs = nodeFs(directory) as NodeFilesystem;
   const authorization = access ? undefined : digest(`Bearer ${token}`);
   const route = access?.route ?? "/v1/filesystem";
-  const allowedHeaders = ["authorization", "content-type", ...(access?.credentialHeaders ?? [])].join(", ");
+  const allowedHeaders = ["authorization", "content-type", filesystemWriteHeader, ...(access?.credentialHeaders ?? [])].join(", ");
   const origins = new Set(allowOrigins);
   const handles = new Map<string, OpenHandle>();
   let stopping = false;
@@ -208,7 +221,7 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
       const file = await open() as NodeFile;
       const handle = randomUUID();
       handles.set(handle, { file, lastUsed: Date.now(), tail: Promise.resolve(), access: permission });
-      return { handle, writable: !!file.write };
+      return { handle, writable: !!file.write, binary: true };
     } finally {
       opening--;
     }
@@ -269,7 +282,7 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
     async read(file, offset, length) {
       const count = integer(length, chunkBytes);
       const data = await file.read(integer(offset, Number.MAX_SAFE_INTEGER - count), count);
-      return Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("base64");
+      return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
     },
     write(file, offset, data) {
       if (!file.write) throw new RequestError("EBADF", "Handle is read-only");
@@ -349,7 +362,12 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
         throw new RequestError("EACCES", access ? "A valid mount grant and job credential are required" : "A valid filesystem bearer token is required", 401);
       }
       const result = await dispatch(await readRequest(request), permission);
-      json(response, 200, { result: result ?? null });
+      if (Buffer.isBuffer(result) && request.headers.accept === filesystemBytesType) {
+        response.writeHead(200, { "content-type": filesystemBytesType, "content-length": result.length, "cache-control": "no-store" });
+        response.end(result);
+      } else {
+        json(response, 200, { result: Buffer.isBuffer(result) ? result.toString("base64") : result ?? null });
+      }
     } catch (error) {
       const errno = field(error, "code");
       const code = typeof errno === "string" && /^E[A-Z0-9]+$/.test(errno) ? errno : "EIO";

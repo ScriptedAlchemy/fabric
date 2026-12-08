@@ -33,7 +33,7 @@ export class MembershipHttpError extends Error {
   }
 }
 
-type RequestInput = Pick<RequestOptions, "method" | "headers" | "signal"> & { body?: string; idleMs?: number };
+type RequestInput = Pick<RequestOptions, "method" | "headers" | "signal"> & { body?: string | Uint8Array; idleMs?: number };
 
 async function pinnedSocket(origin: string, id: ProviderAddress["id"], signal: AbortSignal, key?: IdentityKey) {
   signal.throwIfAborted();
@@ -92,7 +92,7 @@ export async function pinnedRequest(target: ProviderAddress, path: string, { idl
   }
 }
 
-export function httpRequest({ body, ...options }: RequestOptions & { body?: string }): Promise<IncomingMessage> {
+export function httpRequest({ body, ...options }: RequestOptions & { body?: string | Uint8Array }): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
     const outgoing = request(options, resolve);
     outgoing.once("error", reject);

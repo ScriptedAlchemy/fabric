@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { openFilesystem } from "@fabric/client/filesystem-client";
+import { createFilesystemServer } from "@fabric/provider/filesystem-provider";
+import { filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
 
 test("job cancellation stops pending filesystem I/O and still releases opened handles", { timeout: 2000 }, async () => {
   const controller = new AbortController();
@@ -120,6 +126,84 @@ test("closing a filesystem also releases handles still opening", async () => {
   created.resolve(Response.json({ result: { handle: "late", writable: true } }));
   await Promise.all([open, close]);
   assert.deepEqual(closed, ["late"]);
+});
+
+test("a byte-capable filesystem transfers bounded raw data and still serves legacy JSON reads and writes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "fabric-filesystem-bytes-"));
+  const token = "test-filesystem-token";
+  try {
+    await using server = await createFilesystemServer({ root, token });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const payload = new Uint8Array(filesystemChunkBytes + 1);
+    payload.set([0, 255, 128], 1);
+    const transfers = [];
+    const fs = openFilesystem(origin, {
+      token,
+      async fetch(url, init) {
+        const response = await fetch(url, init);
+        if (init.headers["content-type"] === filesystemBytesType) {
+          assert.equal(init.body.byteLength, filesystemChunkBytes);
+          assert.equal(JSON.parse(init.headers[filesystemWriteHeader])[1], 0);
+          transfers.push("write");
+        }
+        if (init.headers.accept === filesystemBytesType) {
+          assert.equal(response.headers.get("content-type"), filesystemBytesType);
+          transfers.push("read");
+        }
+        return response;
+      },
+    });
+    const file = await fs.create("/bytes", 0o600);
+    assert.equal(await file.write(0, payload), filesystemChunkBytes);
+    assert.deepEqual(await file.read(1, 3), Uint8Array.of(0, 255, 128));
+    assert.deepEqual(await file.read(filesystemChunkBytes, 8), new Uint8Array());
+    assert.deepEqual(transfers, ["write", "read", "read"]);
+    await fs.close();
+
+    const post = async (op, ...args) => {
+      const response = await fetch(`${origin}/v1/filesystem`, {
+        method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ op, args }),
+      });
+      assert.equal(response.status, 200);
+      return (await response.json()).result;
+    };
+    const { handle } = await post("open", "/bytes", { read: true, write: true, append: false, truncate: false });
+    assert.equal(await post("read", handle, 1, 3), "AP+A");
+    assert.equal(await post("write", handle, 1, "AQ=="), 1);
+    assert.deepEqual((await readFile(join(root, "bytes"))).subarray(0, 4), Buffer.of(0, 1, 255, 128));
+    await post("closeFile", handle);
+    const response = await fetch(`${origin}/v1/filesystem`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`, "content-type": filesystemBytesType,
+        [filesystemWriteHeader]: JSON.stringify([handle, 0]),
+      },
+      body: payload,
+    });
+    assert.equal(response.status, 413);
+    await response.body.cancel();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a truncated byte response is an error instead of a successful short read", async () => {
+  const fs = openFilesystem("https://example.test", {
+    token: "test-token",
+    async fetch(_url, init) {
+      const { op } = JSON.parse(init.body);
+      if (op === "open") return Response.json({ result: { handle: "file", writable: false, binary: true } });
+      if (op === "closeFile") return Response.json({ result: null });
+      assert.equal(op, "read");
+      return new Response(Uint8Array.of(1, 2), { headers: { "content-type": filesystemBytesType, "content-length": "4" } });
+    },
+  });
+  const file = await fs.open("/file", { read: true, write: false, truncate: false, append: false });
+  await assert.rejects(file.read(0, 4), { code: "EPROTO" });
+  await fs.close();
 });
 
 test("filesystem mutations map empty wire results to the Unkernel void API", async () => {

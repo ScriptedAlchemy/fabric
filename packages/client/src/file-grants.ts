@@ -67,14 +67,20 @@ export function memberFetch(target: ProviderAddress, key: IdentityKey): typeof f
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     if (url.origin !== target.url) throw new Error("Unexpected mount grant origin");
     const body = init?.body;
-    if (body !== undefined && typeof body !== "string") throw new TypeError("A mount grant fetch sends a JSON string");
+    if (body !== undefined && typeof body !== "string" && !(body instanceof Uint8Array)) {
+      throw new TypeError("A mount grant fetch sends JSON or a byte array");
+    }
     const response = await pinnedRequest(target, `${url.pathname}${url.search}`, {
       method: init?.method, headers: headerRecord(init?.headers), ...(body !== undefined && { body }),
       signal: init?.signal ?? undefined, idleMs: 45_000,
     }, key);
     const bytes = await readMembershipBody(response, filesystemBody);
-    const type = response.headers["content-type"];
-    return new Response(bytes, { status: response.statusCode ?? 500, ...(typeof type === "string" && { headers: { "content-type": type } }) });
+    const headers = new Headers();
+    for (const name of ["content-type", "content-length"]) {
+      const value = response.headers[name];
+      if (typeof value === "string") headers.set(name, value);
+    }
+    return new Response(bytes, { status: response.statusCode ?? 500, headers });
   };
 }
 
