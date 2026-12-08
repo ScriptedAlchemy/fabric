@@ -1,0 +1,350 @@
+{
+  "date": "2026-12-08",
+  "scope": "Hardware: one fabric of three enrolled ARM64 hosts over HTTPS on the LAN, of which one, a GX10, was powered off or halted and unreachable for the whole session. The other two, an Acer GN100 (seed) and a GX10, 20 cores and 121 GiB each, ran every guest as a native VM under KVM beside the Acer's owner containers. It measures batches on two hosts against the Acer alone, and the cost of the unreachable member to the scheduler before and after a fix. It is not a three-host result and does not replace three-host-capacity-2026-12-08.json, which was measured before the scheduler was rewritten.",
+  "method": [
+    "Providers were the installed user services at commit 68534f7 (`fabric service`, 82000 MiB guest budget each). `fabric ls` showed two ready providers and the third unreachable. Batches were submitted from the Acer with `fabric batch FILE --deadline 900s --json`.",
+    "CPU batch: 60 identical lines {command:/bin/sh,args:[-c,'head -c 3221225472 /dev/zero | sha256sum'],memoryMiB:256,backend:native-vm}. Memory batch: 12 lines with memoryMiB 20480 whose script mounts a tmpfs, writes 12 GiB of zeros and prints the file size. The one-host arm adds where:{kind:provider,id:<acer>}. The earlier three-host record filled 16 GiB per guest; this one fills 12 because the Acer had 77 GiB available and had to keep 20.",
+    "First check, scheduler at 68534f7: CPU batch in the order two, one, one, two, 3 s apart, then the memory batch in the same order, 5 s apart. Rule fixed before the run: one-host median over two-host median of 1.7 or more for the CPU batch and 1.3 or more for the memory batch, every job done with exit 0 and one output.",
+    "Trace: one more one-host CPU batch from a scratch copy of the checkout whose scheduler printed the duration of each registry refresh and the jobs placed after it.",
+    "Comparison: the CPU batch from the unchanged checkout (old) and from a copy with the two changed files of this commit (new), in the order old, new, new, old on one host and new, old, old, new on two. Only the submitting client differs; the providers are the same services. Rule fixed before the run: the fix is confirmed if the new scheduler is faster in both pairs of each arm.",
+    "MemAvailable and the QEMU process count were sampled once a second on both hosts during the first check."
+  ],
+  "kernelSha256": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270",
+  "kernelNote": "SHA-256 of the native image manifest every job receipt reports, on both hosts.",
+  "firstCheck": {
+    "cpuBatch": {
+      "oneHostMedianSeconds": 80.0,
+      "twoHostMedianSeconds": 48.87,
+      "ratio": 1.64,
+      "threshold": 1.7,
+      "verdict": "NOT MET",
+      "thresholdError": "The threshold was wrong. Sixty one-core jobs on 20-core hosts take three rounds on one host and two on two, so the best possible ratio is 1.5. The 1.7 was set without that arithmetic.",
+      "runs": [
+        {
+          "label": "cpu-1-two",
+          "wallSeconds": 48.182,
+          "done": 60,
+          "failed": 0,
+          "placement": {
+            "node-beta": 31,
+            "acer": 29
+          },
+          "distinctOutputs": 1,
+          "refusals": 0,
+          "guestExecSeconds": [
+            16.6,
+            22.0
+          ]
+        },
+        {
+          "label": "cpu-2-one",
+          "wallSeconds": 79.037,
+          "done": 60,
+          "failed": 0,
+          "placement": {
+            "acer": 60
+          },
+          "distinctOutputs": 1,
+          "refusals": 0,
+          "guestExecSeconds": [
+            16.8,
+            21.9
+          ]
+        },
+        {
+          "label": "cpu-3-one",
+          "wallSeconds": 80.958,
+          "done": 60,
+          "failed": 0,
+          "placement": {
+            "acer": 60
+          },
+          "distinctOutputs": 1,
+          "refusals": 0,
+          "guestExecSeconds": [
+            16.7,
+            21.8
+          ]
+        },
+        {
+          "label": "cpu-4-two",
+          "wallSeconds": 49.564,
+          "done": 60,
+          "failed": 0,
+          "placement": {
+            "node-beta": 31,
+            "acer": 29
+          },
+          "distinctOutputs": 1,
+          "refusals": 0,
+          "guestExecSeconds": [
+            16.6,
+            21.6
+          ]
+        }
+      ]
+    },
+    "memoryBatch": {
+      "oneHostMedianSeconds": 178.46,
+      "twoHostMedianSeconds": 57.2,
+      "ratio": 3.12,
+      "threshold": 1.3,
+      "verdict": "MET",
+      "note": "The ratio is far above the 1.5 that round counting predicts because the two hosts are not alike here: the GX10 took 8 of the 12 guests and filled them faster, and live headroom let the Acer start fewer guests at a time than its budget allows.",
+      "runs": [
+        {
+          "label": "mem-1-two",
+          "wallSeconds": 54.208,
+          "done": 12,
+          "failed": 0,
+          "placement": {
+            "node-beta": 8,
+            "acer": 4
+          },
+          "distinctOutputs": 1,
+          "refusals": 0,
+          "guestExecSeconds": [
+            2.8,
+            50.2
+          ]
+        },
+        {
+          "label": "mem-2-one",
+          "wallSeconds": 187.518,
+          "done": 12,
+          "failed": 0,
+          "placement": {
+            "acer": 12
+          },
+          "distinctOutputs": 1,
+          "refusals": 0,
+          "guestExecSeconds": [
+            56.2,
+            58.2
+          ]
+        },
+        {
+          "label": "mem-3-one",
+          "wallSeconds": 169.4,
+          "done": 12,
+          "failed": 0,
+          "placement": {
+            "acer": 12
+          },
+          "distinctOutputs": 1,
+          "refusals": 0,
+          "guestExecSeconds": [
+            38.7,
+            58.9
+          ]
+        },
+        {
+          "label": "mem-4-two",
+          "wallSeconds": 60.182,
+          "done": 12,
+          "failed": 0,
+          "placement": {
+            "node-beta": 8,
+            "acer": 4
+          },
+          "distinctOutputs": 1,
+          "refusals": 0,
+          "guestExecSeconds": [
+            2.6,
+            55.8
+          ]
+        }
+      ],
+      "hostMemAvailableMinimumMiB": {
+        "acer": 29665,
+        "node-beta": 71314
+      }
+    }
+  },
+  "cause": {
+    "observation": "In a one-host CPU batch the count of running guests fell from 20 to 3 when the first 20 jobs ended and took about 10 s to return to 20.",
+    "trace": {
+      "rounds": 17,
+      "refreshMs": [
+        31,
+        3520,
+        2823,
+        3076,
+        2820,
+        3077,
+        2823,
+        3093,
+        2820,
+        3455,
+        2821,
+        2949,
+        2822,
+        3076,
+        2885,
+        3330,
+        2818
+      ]
+    },
+    "finding": "After a first round of 31 ms, every scheduling round waited 2.8 to 3.5 s in the registry refresh before placing anything. The refresh waited for the probe of every enrolled provider, and a connection to the powered-off host takes seconds to fail.",
+    "fix": "The scheduler's refresh no longer waits for a member already marked unreachable. It still probes that member, one probe at a time, and uses it again when it answers."
+  },
+  "comparison": {
+    "oneHost": {
+      "oldSeconds": [
+        76.769,
+        76.89
+      ],
+      "newSeconds": [
+        66.519,
+        66.886
+      ]
+    },
+    "twoHosts": {
+      "oldSeconds": [
+        50.371,
+        48.599
+      ],
+      "newSeconds": [
+        42.628,
+        45.565
+      ]
+    },
+    "newOneOverTwo": 1.51,
+    "verdict": "CONFIRMED: the new scheduler was faster in both pairs of each arm, by about 10 s on one host and 3 to 8 s on two. With it the one-host time matches the 67.6 and 67.9 s that three-host-capacity-2026-12-08.json measured with every member answering.",
+    "runs": [
+      {
+        "label": "one-1-old",
+        "wallSeconds": 76.769,
+        "done": 60,
+        "failed": 0,
+        "placement": {
+          "acer": 60
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          16.8,
+          21.6
+        ],
+        "scheduler": "old"
+      },
+      {
+        "label": "one-2-new",
+        "wallSeconds": 66.519,
+        "done": 60,
+        "failed": 0,
+        "placement": {
+          "acer": 60
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          16.8,
+          22.8
+        ],
+        "scheduler": "new"
+      },
+      {
+        "label": "one-3-new",
+        "wallSeconds": 66.886,
+        "done": 60,
+        "failed": 0,
+        "placement": {
+          "acer": 60
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          16.7,
+          23.2
+        ],
+        "scheduler": "new"
+      },
+      {
+        "label": "one-4-old",
+        "wallSeconds": 76.89,
+        "done": 60,
+        "failed": 0,
+        "placement": {
+          "acer": 60
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          16.7,
+          21.6
+        ],
+        "scheduler": "old"
+      },
+      {
+        "label": "two-1-new",
+        "wallSeconds": 42.628,
+        "done": 60,
+        "failed": 0,
+        "placement": {
+          "node-beta": 29,
+          "acer": 31
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          16.9,
+          23.3
+        ],
+        "scheduler": "new"
+      },
+      {
+        "label": "two-2-old",
+        "wallSeconds": 50.371,
+        "done": 60,
+        "failed": 0,
+        "placement": {
+          "node-beta": 29,
+          "acer": 31
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          16.6,
+          21.9
+        ],
+        "scheduler": "old"
+      },
+      {
+        "label": "two-3-old",
+        "wallSeconds": 48.599,
+        "done": 60,
+        "failed": 0,
+        "placement": {
+          "node-beta": 29,
+          "acer": 31
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          16.6,
+          21.5
+        ],
+        "scheduler": "old"
+      },
+      {
+        "label": "two-4-new",
+        "wallSeconds": 45.565,
+        "done": 60,
+        "failed": 0,
+        "placement": {
+          "node-beta": 28,
+          "acer": 32
+        },
+        "distinctOutputs": 1,
+        "refusals": 0,
+        "guestExecSeconds": [
+          16.7,
+          22.1
+        ],
+        "scheduler": "new"
+      }
+    ]
+  },
+  "whatTheNumbersDoNotShow": "Three hosts: the third was down, so the claim that work larger than one machine finishes 2.5 times sooner on three hosts is not re-measured on this scheduler. A member that drops packets silently instead of failing a connection, which could hold the one probe that marks it unreachable for longer. Two runs per arm, one session, hosts shared with their owner's containers at load 1 to 17."
+}

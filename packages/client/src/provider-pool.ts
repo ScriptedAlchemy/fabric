@@ -305,7 +305,7 @@ export class EnrolledProviderPool {
       while (pending.size || reserved.size) {
         if (pending.size) {
           const observed = new Set([...reserved].filter(job => job.accepted));
-          const probe = yield* beforeDeadline(Effect.match(request(() => self.registry.refresh()), {
+          const probe = yield* beforeDeadline(Effect.match(request(() => self.registry.refresh({ waitForUnreachable: false })), {
             onSuccess: () => undefined, onFailure: error => message(error.cause) }));
           if (Option.isSome(probe)) probeFailure = probe.value;
           if (Option.isSome(probe) && probe.value === undefined) {

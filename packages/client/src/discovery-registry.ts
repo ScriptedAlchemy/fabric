@@ -18,7 +18,8 @@ export class ProviderRegistry {
   readonly #addresses = new Map<ProviderId, ProviderAddress>();
   readonly #lastSeen = new Map<ProviderId, number>();
   readonly #events = new EventEmitter();
-  #refreshing: Promise<void> | undefined;
+  readonly #refreshing = new Map<"all" | "reachable", Promise<void>>();
+  readonly #probing = new Map<ProviderId, Promise<void>>();
   #timer: ReturnType<typeof setInterval> | undefined;
 
   constructor({ client, selfId }: RegistryOptions) {
@@ -62,12 +63,22 @@ export class ProviderRegistry {
     }
   }
 
-  refresh(): Promise<void> {
-    this.#refreshing ??= this.#refresh().finally(() => { this.#refreshing = undefined; });
-    return this.#refreshing;
+  /**
+   * Probes every enrolled provider. With `waitForUnreachable: false` it returns once the members that answered
+   * last time have answered again: a member already marked unreachable is still probed, and its view changes
+   * when that probe lands, but a host that takes seconds to fail does not hold up the others' offers.
+   */
+  refresh({ waitForUnreachable = true }: { waitForUnreachable?: boolean } = {}): Promise<void> {
+    const mode = waitForUnreachable ? "all" : "reachable";
+    let refreshing = this.#refreshing.get(mode);
+    if (!refreshing) {
+      refreshing = this.#refresh(waitForUnreachable).finally(() => { this.#refreshing.delete(mode); });
+      this.#refreshing.set(mode, refreshing);
+    }
+    return refreshing;
   }
 
-  async #refresh() {
+  async #refresh(waitForUnreachable: boolean) {
     let providers: readonly ProviderAddress[];
     try { providers = await this.#client.providers(); }
     catch (error) {
@@ -79,24 +90,41 @@ export class ProviderRegistry {
     for (const id of this.#views.keys()) {
       if (!active.has(id)) this.#unreachable(id, "Provider is no longer enrolled");
     }
-    await Promise.all(providers.map(async address => {
-      const { id } = address;
-      try {
-        const token = await this.#client.grant(id, "discovery");
-        const response = await pinnedRequest(address, "/v1/membership/view", {
-          headers: { authorization: `Bearer ${token}` },
-        });
-        const { capabilities, offer } = await membershipReply(response, membershipWire.view, membershipBodyLimit);
-        if (capabilities.id !== id) throw new Error("Provider capability identity mismatch");
-        this.#addresses.set(id, address);
-        this.#lastSeen.set(id, Date.now());
-        this.#update(id, {
-          state: "ready", capabilities, offer, seenVia: id === this.#selfId ? "self" : "seed",
-        });
-      } catch (error) {
-        this.#unreachable(id, error instanceof Error ? error.message : "Provider unavailable");
-      }
+    await Promise.all(providers.flatMap(address => {
+      const waited = waitForUnreachable || this.#views.get(address.id)?.state !== "unreachable";
+      const probe = this.#probe(address);
+      return waited ? [probe] : [];
     }));
+  }
+
+  /** One probe per provider at a time, so an unanswered one is joined, not repeated, by the next refresh. */
+  #probe(address: ProviderAddress) {
+    const { id } = address;
+    let probing = this.#probing.get(id);
+    if (!probing) {
+      probing = this.#view(address).finally(() => { this.#probing.delete(id); });
+      this.#probing.set(id, probing);
+    }
+    return probing;
+  }
+
+  async #view(address: ProviderAddress) {
+    const { id } = address;
+    try {
+      const token = await this.#client.grant(id, "discovery");
+      const response = await pinnedRequest(address, "/v1/membership/view", {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      const { capabilities, offer } = await membershipReply(response, membershipWire.view, membershipBodyLimit);
+      if (capabilities.id !== id) throw new Error("Provider capability identity mismatch");
+      this.#addresses.set(id, address);
+      this.#lastSeen.set(id, Date.now());
+      this.#update(id, {
+        state: "ready", capabilities, offer, seenVia: id === this.#selfId ? "self" : "seed",
+      });
+    } catch (error) {
+      this.#unreachable(id, error instanceof Error ? error.message : "Provider unavailable");
+    }
   }
 
   #unreachable(id: ProviderId, why: string) {
