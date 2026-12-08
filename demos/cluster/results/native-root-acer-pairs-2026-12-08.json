@@ -1,0 +1,434 @@
+{
+  "date": "2026-12-08",
+  "scope": "Hardware, one Acer GN100 (aarch64, 20 cores, 121 GiB, 4 KiB pages, transparent huge pages on madvise) with KVM, at 1-minute load 2.2 to 5.4 beside ten of its owner's containers. A private TypeScript monorepo's 699-test subset run through the shipped command, `fabric run --root`, in a 20-vCPU, 49152 MiB guest, against `docker run` of the same archive with 20 CPUs and 48 GiB, in seven alternating pairs. Run by the coordinating agent. One host, one subset, one session. It is not a result for the full pass, for a 64 KiB-page host, or for a host under heavy load.",
+  "method": [
+    "Checkout of 68534f7 built on the Acer, Node v24.23.0, Linux 7.0.0-1027-nvidia, QEMU 8.2.2, Docker 29.6.2. The root archive is the one the earlier records used; its SHA-256 is 28826af4…110959 and every guest receipt names it.",
+    "Guest arm: fabric run --root ROOT.tar --cpus 20 --memory-mib 49152 --user 1000 --cwd /work --env CI=1 --env LANG=C.UTF-8 --timeout 30m -- /usr/local/bin/tini -s -g -- /bin/sh -c SCRIPT. The root image came from the cache in every run.",
+    "Docker arm: docker run --rm --network none --cpuset-cpus 0-19 --memory 48g --shm-size 1g -u 1000:1000 -w /work IMAGE /usr/bin/env -i HOME=/home/node CI=1 LANG=C.UTF-8 PATH=… /usr/local/bin/tini -s -g -- /bin/sh -c SCRIPT, where IMAGE is `docker import` of the same archive and SCRIPT is the same file.",
+    "Order: one uncounted warm-up of each arm, then seven pairs back to back, guest first in odd pairs and Docker first in even pairs. Wall time is taken outside the command with date +%s%N, so the guest's includes the cache check, boot and shutdown.",
+    "Rule, written to the decision trail at 14:49 UTC before the first run started at 14:50: the ratio of the guest's median wall time to Docker's over the seven pairs is met at 1.10 or less, and every run must report identical counts. No run was discarded.",
+    "Before and after each run the script sampled the load average, the QEMU process count, the running container count and the boot ID. No other guest ran, the container count stayed at ten and the host did not reboot."
+  ],
+  "kernelSha256": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270",
+  "kernelNote": "SHA-256 of the native image manifest, as every guest receipt reports it. This is the default 4 KiB-page ARM64 image.",
+  "decision": {
+    "estimator": "median guest wall seconds / median Docker wall seconds over seven alternating pairs",
+    "threshold": 1.1,
+    "guestMedianSeconds": 154.93,
+    "dockerMedianSeconds": 159.432,
+    "ratio": 0.9718,
+    "guestRangeSeconds": [
+      154.253,
+      156.47
+    ],
+    "dockerRangeSeconds": [
+      156.579,
+      160.302
+    ],
+    "perPairRatios": [
+      0.9895,
+      0.9626,
+      0.9888,
+      0.9665,
+      0.9897,
+      0.9745,
+      0.9693
+    ],
+    "counts": "699 passed, 0 failed, 1 skipped in all 16 runs, with the same registered-test digests and environment digest in both arms",
+    "verdict": "MET"
+  },
+  "runs": [
+    {
+      "label": "warm-guest",
+      "arm": "guest",
+      "counted": false,
+      "exit": 0,
+      "wallSeconds": 156.566,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        93.41,
+        3.85,
+        4.7,
+        3.04,
+        50.41
+      ],
+      "load1BeforeAfter": [
+        1.64,
+        4.74
+      ],
+      "receipt": {
+        "bootMs": 337,
+        "execSeconds": 155.7,
+        "stopMs": 41,
+        "rootCache": "hit"
+      }
+    },
+    {
+      "label": "warm-docker",
+      "arm": "docker",
+      "counted": false,
+      "exit": 0,
+      "wallSeconds": 156.832,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        97.67,
+        3.88,
+        5.12,
+        3.03,
+        46.62
+      ],
+      "load1BeforeAfter": [
+        4.74,
+        4.18
+      ]
+    },
+    {
+      "label": "p1-guest",
+      "arm": "guest",
+      "counted": true,
+      "exit": 0,
+      "wallSeconds": 154.93,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        94.71,
+        4.0,
+        4.7,
+        2.97,
+        47.51
+      ],
+      "load1BeforeAfter": [
+        4.18,
+        3.59
+      ],
+      "receipt": {
+        "bootMs": 338,
+        "execSeconds": 154.1,
+        "stopMs": 37,
+        "rootCache": "hit"
+      }
+    },
+    {
+      "label": "p1-docker",
+      "arm": "docker",
+      "counted": true,
+      "exit": 0,
+      "wallSeconds": 156.579,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        97.3,
+        4.02,
+        5.17,
+        3.0,
+        46.62
+      ],
+      "load1BeforeAfter": [
+        3.59,
+        2.59
+      ]
+    },
+    {
+      "label": "p2-docker",
+      "arm": "docker",
+      "counted": true,
+      "exit": 0,
+      "wallSeconds": 160.302,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        100.85,
+        3.97,
+        5.19,
+        3.0,
+        46.78
+      ],
+      "load1BeforeAfter": [
+        2.59,
+        2.16
+      ]
+    },
+    {
+      "label": "p2-guest",
+      "arm": "guest",
+      "counted": true,
+      "exit": 0,
+      "wallSeconds": 154.303,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        93.39,
+        4.1,
+        4.89,
+        2.89,
+        47.98
+      ],
+      "load1BeforeAfter": [
+        2.16,
+        4.43
+      ],
+      "receipt": {
+        "bootMs": 354,
+        "execSeconds": 153.5,
+        "stopMs": 45,
+        "rootCache": "hit"
+      }
+    },
+    {
+      "label": "p3-guest",
+      "arm": "guest",
+      "counted": true,
+      "exit": 0,
+      "wallSeconds": 156.47,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        95.9,
+        4.03,
+        4.86,
+        3.07,
+        47.56
+      ],
+      "load1BeforeAfter": [
+        4.43,
+        3.77
+      ],
+      "receipt": {
+        "bootMs": 339,
+        "execSeconds": 155.6,
+        "stopMs": 40,
+        "rootCache": "hit"
+      }
+    },
+    {
+      "label": "p3-docker",
+      "arm": "docker",
+      "counted": true,
+      "exit": 0,
+      "wallSeconds": 158.235,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        97.78,
+        3.98,
+        5.3,
+        3.09,
+        47.62
+      ],
+      "load1BeforeAfter": [
+        3.77,
+        3.32
+      ]
+    },
+    {
+      "label": "p4-docker",
+      "arm": "docker",
+      "counted": true,
+      "exit": 0,
+      "wallSeconds": 159.6,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        100.5,
+        3.91,
+        5.13,
+        3.06,
+        46.5
+      ],
+      "load1BeforeAfter": [
+        3.32,
+        5.37
+      ]
+    },
+    {
+      "label": "p4-guest",
+      "arm": "guest",
+      "counted": true,
+      "exit": 0,
+      "wallSeconds": 154.253,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        93.51,
+        3.98,
+        4.84,
+        3.08,
+        47.8
+      ],
+      "load1BeforeAfter": [
+        5.37,
+        2.88
+      ],
+      "receipt": {
+        "bootMs": 336,
+        "execSeconds": 153.4,
+        "stopMs": 44,
+        "rootCache": "hit"
+      }
+    },
+    {
+      "label": "p5-guest",
+      "arm": "guest",
+      "counted": true,
+      "exit": 0,
+      "wallSeconds": 155.854,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        94.72,
+        3.91,
+        4.84,
+        2.96,
+        48.4
+      ],
+      "load1BeforeAfter": [
+        2.88,
+        3.92
+      ],
+      "receipt": {
+        "bootMs": 321,
+        "execSeconds": 155.0,
+        "stopMs": 46,
+        "rootCache": "hit"
+      }
+    },
+    {
+      "label": "p5-docker",
+      "arm": "docker",
+      "counted": true,
+      "exit": 0,
+      "wallSeconds": 157.47,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        98.3,
+        4.03,
+        5.21,
+        3.08,
+        46.36
+      ],
+      "load1BeforeAfter": [
+        3.92,
+        4.53
+      ]
+    },
+    {
+      "label": "p6-docker",
+      "arm": "docker",
+      "counted": true,
+      "exit": 0,
+      "wallSeconds": 159.684,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        100.37,
+        3.96,
+        5.13,
+        3.1,
+        46.63
+      ],
+      "load1BeforeAfter": [
+        4.53,
+        3.67
+      ]
+    },
+    {
+      "label": "p6-guest",
+      "arm": "guest",
+      "counted": true,
+      "exit": 0,
+      "wallSeconds": 155.616,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        93.71,
+        4.15,
+        4.77,
+        2.97,
+        48.98
+      ],
+      "load1BeforeAfter": [
+        3.67,
+        4.03
+      ],
+      "receipt": {
+        "bootMs": 360,
+        "execSeconds": 154.8,
+        "stopMs": 39,
+        "rootCache": "hit"
+      }
+    },
+    {
+      "label": "p7-guest",
+      "arm": "guest",
+      "counted": true,
+      "exit": 0,
+      "wallSeconds": 154.542,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        92.86,
+        4.1,
+        4.73,
+        3.06,
+        48.76
+      ],
+      "load1BeforeAfter": [
+        4.03,
+        4.14
+      ],
+      "receipt": {
+        "bootMs": 324,
+        "execSeconds": 153.7,
+        "stopMs": 35,
+        "rootCache": "hit"
+      }
+    },
+    {
+      "label": "p7-docker",
+      "arm": "docker",
+      "counted": true,
+      "exit": 0,
+      "wallSeconds": 159.432,
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1,
+      "suiteSeconds": [
+        100.47,
+        3.96,
+        5.16,
+        3.11,
+        46.26
+      ],
+      "load1BeforeAfter": [
+        4.14,
+        3.47
+      ]
+    }
+  ],
+  "armDifferences": [
+    "The guest's writes go to an overlay in guest RAM over a read-only image. Docker's go to overlay2 on the host's disk. This favours the guest and is how the command works.",
+    "The guest runs its own Linux 6.12 kernel under KVM. The Docker arm runs on the host's 7.0 kernel.",
+    "The Docker arm had no network namespace devices beyond loopback (--network none). The guest has loopback only.",
+    "The guest's MemTotal was 48107 MiB. Docker's limit was 48 GiB of the host's memory."
+  ],
+  "earlierResultOnThisHost": "large-guest-disk-root-2026-12-08.json measured 1.155 on this host at load 7 to 24, through the harness that preceded the command. This record replaces that verdict for a lightly loaded Acer and does not show what happens under that load.",
+  "whatTheNumbersDoNotShow": "Why the guest was faster in every pair: the RAM overlay is the likely reason and it was not isolated. First-use cost: building the root image took 36.7 s in native-root-real-suite-2026-12-08.json. Anything about the full pass, whose counts differ from Docker's by one host-dependent test and browser assertions that vary on both sides."
+}
