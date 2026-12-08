@@ -29,6 +29,10 @@
       "types": "./dist/src/mount-across.d.ts",
       "import": "./src/mount-across.ts"
     },
+    "./speed": {
+      "types": "./dist/src/speed-record.d.ts",
+      "import": "./src/speed-record.ts"
+    },
     "./workspace": {
       "types": "./dist/src/workspace.d.ts",
       "import": "./src/workspace.ts"

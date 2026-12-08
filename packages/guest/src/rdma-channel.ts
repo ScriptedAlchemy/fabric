@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { closeSync } from "node:fs";
-import { legacyRdmaFrameBytes } from "@fabric/contract/filesystem-rdma";
+import { rdmaFrameBytes } from "@fabric/contract/filesystem-rdma";
 import { spawnRdmaHelper } from "./rdma.ts";
 import type { ChannelMemory } from "./rdma.ts";
 
@@ -9,15 +9,14 @@ const tagBytes = 16;
 
 /** The helper gives stdout exclusively to the local protocol. Diagnostics go to stderr. */
 export function startRdmaChannel(path: string, args: readonly string[], secret: string, signal: AbortSignal,
-  frameBytes = legacyRdmaFrameBytes, allocate?: ChannelMemory) {
-  const slotSize = frameBytes + framePadding;
+  allocate?: ChannelMemory) {
+  const slotSize = rdmaFrameBytes + framePadding;
   let memory;
   try { memory = allocate?.(2 * slotSize); }
   catch {}
   let helper: ReturnType<typeof spawnRdmaHelper>;
   try {
-    const helperArgs = memory ? [...args, String(frameBytes), "shared"]
-      : frameBytes === legacyRdmaFrameBytes ? args : [...args, String(frameBytes)];
+    const helperArgs = memory ? [...args, "shared"] : args;
     helper = spawnRdmaHelper(path, helperArgs, signal, memory?.fd);
   } finally {
     if (memory) closeSync(memory.fd);
@@ -70,14 +69,14 @@ export function startRdmaChannel(path: string, args: readonly string[], secret: 
     },
     async receive() {
       const size = (await take(4)).readUInt32BE();
-      if (size > frameBytes) throw new Error("RoCEv2 helper frame exceeds the size limit");
+      if (size > rdmaFrameBytes) throw new Error("RoCEv2 helper frame exceeds the size limit");
       if (!mapping) return take(size);
       const frame = Buffer.from(mapping.subarray(tagBytes, tagBytes + size));
       awaitingReceive = false;
       return frame;
     },
     send(bytes: Buffer) {
-      if (closed || awaitingReceive || bytes.length > frameBytes) return Promise.reject(new Error("Cannot send the RoCEv2 frame"));
+      if (closed || awaitingReceive || bytes.length > rdmaFrameBytes) return Promise.reject(new Error("Cannot send the RoCEv2 frame"));
       const size = Buffer.allocUnsafe(4);
       size.writeUInt32BE(bytes.length);
       return new Promise<void>((resolve, reject) => {

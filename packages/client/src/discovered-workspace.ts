@@ -75,8 +75,9 @@ export function discoveredWorkspace({ registry, client, identity }: {
     onEvent?: (event: JobEvent) => void;
     cpus?: number;
     timeoutMs?: number;
+    input?: ProcessJob["input"];
   } = {}) {
-    const { signal, onEvent, cpus, timeoutMs } = options;
+    const { signal, onEvent, cpus, timeoutMs, input } = options;
     signal?.throwIfAborted();
     const selected = owner(cwd);
     const { target } = selected;
@@ -89,7 +90,7 @@ export function discoveredWorkspace({ registry, client, identity }: {
     }
     const job: ProcessJob = {
       isolation: "process", where: { kind: "workspace", cwd: selected.cwd }, command, args,
-      ...(cpus !== undefined && { cpus }), ...(timeoutMs !== undefined && { timeoutMs }),
+      ...(input !== undefined && { input }), ...(cpus !== undefined && { cpus }), ...(timeoutMs !== undefined && { timeoutMs }),
     };
     const peer = createWorkspaceClient(target.url, { token, providerId: target.id, fetch: workspaceFetch(target, identity) });
     try {

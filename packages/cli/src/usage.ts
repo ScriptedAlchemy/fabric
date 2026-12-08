@@ -23,6 +23,7 @@ export const shareUsage = "fabric share DIR [--as NAME] [--allow PROVIDER_ID] [-
 
 export const shellUsage = "  fabric shell [--cwd /workspace/NAME] [--cpus N]";
 export const workspaceBenchUsage = "fabric bench workspace (--workspace NAME ... | --local-providers N) [--rounds N] [--out DIR] [--json]";
+export const speedBenchUsage = "fabric bench speed [--size-mib N] [--local-providers 2] [--out DIR] [--json]";
 
 const durationUnits = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
 

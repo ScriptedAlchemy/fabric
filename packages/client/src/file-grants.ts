@@ -61,7 +61,7 @@ export async function requestFileGrant(target: ProviderAddress, key: IdentityKey
 }
 
 /** Fetch over a mount-owned HTTP connection that presents this provider's TLS key. */
-export function memberFetch(target: ProviderAddress, key: IdentityKey) {
+export function memberFetch(target: ProviderAddress, key: IdentityKey, onConnect?: (local: string, peer: string) => void) {
   const lifetime = new AbortController();
   let connection: Awaited<ReturnType<typeof openPinnedConnection>> | undefined;
   let tail: Promise<unknown> = Promise.resolve();
@@ -82,7 +82,11 @@ export function memberFetch(target: ProviderAddress, key: IdentityKey) {
       const next = tail.then(async () => {
         signal.throwIfAborted();
         try {
-          if (!connection || connection.closed) connection = await openPinnedConnection(target, signal, key);
+          if (!connection || connection.closed) {
+            connection = await openPinnedConnection(target, signal, key);
+            const { local, peer } = connection.addresses;
+            if (local && peer) onConnect?.(local, peer);
+          }
           const response = await connection.request(`${url.pathname}${url.search}`, {
             method: init?.method, headers: headerRecord(init?.headers), ...(body !== undefined && { body }), signal,
           });

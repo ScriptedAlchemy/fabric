@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import test from "node:test";
+import { validateRecord } from "@fabric/bench";
+import { formatSpeedReport, minimumFreeMiB, minimumMemoryMiB } from "@fabric/bench/speed";
+import type { SpeedRecord, SpeedRow } from "@fabric/bench/speed";
+import { mainModule } from "../src/build-dir.ts";
+import { measureSpeedHost, resourceRefusal } from "../src/speed-host.ts";
+import { unixSocketUnavailable } from "./support/unix-socket.ts";
+
+const exec = promisify(execFile);
+const built = existsSync(new URL("../../../dist/node/mf-manifest.json", import.meta.url));
+const id = "1".repeat(64);
+const provider = { identity: { id, platform: "linux", architecture: "arm64", hardwareModel: "fixture", cores: 2 },
+  name: "member", load: { loadAverage: [0, 0, 0] as const }, backends: ["wasm"] };
+const host = { id, kernel: "1.2.3", pageSize: 4096, swapUsedMiB: 0, availableMiB: 20480, freeMiB: 51200 };
+const row: SpeedRow = { id: "copy", status: "measured", host: id, resource: "copy", path: "host", bytes: 1024,
+  unit: "MiB/s", value: 100, doesNotShow: "Concurrent requesters." };
+const record: SpeedRecord = {
+  schema: 2, mode: "speed", startedAt: new Date().toISOString(), scope: "fixture", method: ["fixture"],
+  doesNotShow: ["hardware rates"], network: "local-socket", providers: [provider, { ...provider, name: "peer" }],
+  kernels: [], sizeMiB: 1, hosts: [host], measurements: [row],
+};
+
+test("speed schema labels physical hosts, checks ceilings and refuses numeric skips", () => {
+  assert.deepEqual(validateRecord(record), []);
+  assert.match(formatSpeedReport(record), /local-socket/);
+  assert.match(validateRecord({ ...record, network: "hardware" }).join(), /provider identities/);
+  assert.match(validateRecord({ ...record, hosts: [{ ...host, pageSize: 0 }] }).join(), /page size/);
+  assert.match(validateRecord({ ...record, hosts: [host, host] }).join(), /unique physical/);
+  const validate = (change: unknown) => validateRecord({ ...record, measurements: [row, change] }).join();
+  const derived = { ...row, id: "guest", value: 60, ceiling: { id: "copy", percent: 60 } };
+  assert.equal(validate(derived), "");
+  assert.match(validate({ ...derived, ceiling: { id: "copy", percent: 61 } }), /incorrect ceiling/);
+  assert.equal(validate({ ...row, id: "check", independent: { tool: "perf bench", value: 50, differencePercent: 100,
+    reason: "Memory copy implementation differs." } }), "");
+  assert.match(validate({ ...row, id: "check", independent: { tool: "perf bench", value: 50, differencePercent: 100 } }), /reason/);
+  assert.match(validate({ ...derived, host: "2".repeat(64) }), /unknown physical host/);
+  assert.match(validate({ ...derived, status: "skipped", reason: "unavailable" }), /positive value or a reason/);
+  assert.match(validate({ id: "missing", status: "skipped", resource: "network", path: "rdma", doesNotShow: "latency" }), /reason/);
+});
+
+test("speed preflight refuses unsafe memory and disk, including before scratch creation", async () => {
+  assert.match(resourceRefusal({ availableMiB: minimumMemoryMiB - 1, freeMiB: minimumFreeMiB }) ?? "", /20 GiB/);
+  assert.match(resourceRefusal({ availableMiB: minimumMemoryMiB, freeMiB: minimumFreeMiB - 1 }) ?? "", /50 GiB/);
+  assert.equal(resourceRefusal({ availableMiB: minimumMemoryMiB, freeMiB: minimumFreeMiB }), undefined);
+  const dir = await mkdtemp(join(tmpdir(), "speed-test-"));
+  try {
+    await assert.rejects(measureSpeedHost(id, 1, AbortSignal.abort(), dir), /AbortError|Needs 20 GiB|Needs 50 GiB/);
+    assert.deepEqual(await readdir(dir), []);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("tiny speed mode records enrolled Wasm and transport work, and removes its loopback providers", {
+  skip: unixSocketUnavailable || (!built && "needs a built checkout"), timeout: 180_000,
+}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "speed-loopback-"));
+  const scratch = join(dir, "scratch");
+  const out = join(dir, "results");
+  try {
+    await mkdir(scratch);
+    const result = await exec(process.execPath, [mainModule, "bench", "speed", "--size-mib", "1", "--local-providers", "2", "--out", out, "--json"],
+      { env: { ...process.env, TMPDIR: scratch }, timeout: 170_000, signal: t.signal, maxBuffer: 1024 * 1024 })
+      .catch(error => {
+        if (error.code === 3 && typeof error.stdout === "string") return { stdout: error.stdout };
+        throw error;
+      });
+    const actual = JSON.parse(result.stdout) as SpeedRecord;
+    assert.deepEqual(validateRecord(actual), []);
+    assert.equal(actual.network, "local-socket");
+    assert.equal(actual.hosts.length, 1);
+    assert.equal(actual.providers.length, 2);
+    assert.equal(actual.sizeMiB, 1);
+    assert.equal((await readdir(out)).length, 1);
+    assert.deepEqual(await readdir(scratch), []);
+    const measured = actual.measurements.filter(row => row.status === "measured");
+    if (!measured.length) {
+      assert.ok(actual.measurements.some(row => row.status === "skipped" && /Needs (20|50) GiB/.test(row.reason)));
+      return;
+    }
+    assert.ok(actual.kernels.length);
+    assert.ok(measured.some(row => row.path === "host" && row.resource === "sha256"));
+    assert.ok(measured.some(row => row.path === "Wasm mounted export (pinned TLS)" && row.ceiling));
+    assert.ok(measured.some(row => row.path === "Fabric pinned TLS" && row.link?.kind === "local-socket"));
+    assert.ok(actual.measurements.some(row => row.status === "skipped" && row.reason.startsWith("needs RDMA")));
+    if (process.platform === "darwin") assert.ok(actual.measurements.some(row => row.status === "skipped" && row.reason.startsWith("needs KVM")));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

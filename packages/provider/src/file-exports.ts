@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { TLSSocket } from "node:tls";
-import { filesystemChunkBytes, legacyFilesystemChunkBytes, parseExportName, parseJobId, parseMountGrant, parseProviderId, parseRdmaLink } from "@fabric/contract";
-import { legacyRdmaFrameBytes, parseRdmaFilesystemRequest, rdmaFilesystemFrame, rdmaFrameBytes, rdmaFrameHeader } from "@fabric/contract/filesystem-rdma";
+import { parseExportName, parseJobId, parseMountGrant, parseProviderId, parseRdmaLink } from "@fabric/contract";
+import { parseRdmaFilesystemRequest, rdmaFilesystemFrame } from "@fabric/contract/filesystem-rdma";
 import { membershipWire } from "@fabric/contract/membership";
 import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import { readMembershipBody, tlsPeerId } from "@fabric/contract/membership-tls";
@@ -208,10 +208,8 @@ export function createFileExports(options: {
     const used = new Set<LiveExport>();
     const lifetime = new AbortController();
     const signal = AbortSignal.any([channelLifetime.signal, lifetime.signal, ...(options.signal ? [options.signal] : [])]);
-    const largeFrames = request.headers[rdmaFrameHeader] === String(rdmaFrameBytes);
     const channel = startRdmaChannel(rdma.helper.path, ["listen", receiver, sender, "0", String(rdma.floorMiB)], secret, signal,
-      largeFrames ? rdmaFrameBytes : legacyRdmaFrameBytes, rdma.helper.allocate);
-    const chunkBytes = largeFrames ? filesystemChunkBytes : legacyFilesystemChunkBytes;
+      rdma.helper.allocate);
     const setup = setTimeout(() => lifetime.abort(), 20_000);
     setup.unref();
     const stop = () => lifetime.abort();
@@ -220,8 +218,7 @@ export function createFileExports(options: {
       try {
         const port = await channel.listening();
         if (response.destroyed) return;
-        response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store",
-          ...(largeFrames && { [rdmaFrameHeader]: String(rdmaFrameBytes) }) });
+        response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
         response.write(`${JSON.stringify({ status: "connect", ports: [port], secret })}\n`);
         await channel.ready();
         clearTimeout(setup);
@@ -235,7 +232,7 @@ export function createFileExports(options: {
             const entry = published.get(frame.name);
             if (!entry) throw filesystemAccessError(404, "unknown export");
             used.add(entry);
-            reply = await entry.execute(frame.body, frame.binaryRead, frame.writeArgs, { ...permission, channel: owner }, chunkBytes);
+            reply = await entry.execute(frame.body, frame.binaryRead, frame.writeArgs, { ...permission, channel: owner });
           } catch (error) {
             reply = filesystemFailure(error);
           }

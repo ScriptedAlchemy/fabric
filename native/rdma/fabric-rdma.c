@@ -35,6 +35,7 @@ void OPENSSL_cleanse(void *ptr, size_t len);
 #include <poll.h>
 #include <pthread.h>
 #include <rdma/rdma_cma.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -51,7 +52,7 @@ void OPENSSL_cleanse(void *ptr, size_t len);
 enum {
     digest_bytes = 32, tag_bytes = 16, max_links = 2, queues_per_link = 4, max_lanes = max_links * queues_per_link,
     message_bytes = 1 << 20, chunk_bytes = 8 << 20,
-    legacy_frame_bytes = 256 << 10, large_frame_bytes = (1 << 20) + 4096,
+    frame_bytes = (1 << 20) + 4096, frame_slot = frame_bytes + 4096,
     depth = 32, setup_ms = 15000, io_ms = 15000,
     unavailable = 75
 };
@@ -64,8 +65,7 @@ struct link {
 struct session {
     bool receiver, framed, shared_frames;
     size_t bytes;
-    unsigned frame_bytes, frame_slot;
-    unsigned links, lanes;
+    unsigned links, lanes, raw_bytes, raw_reads;
     uint8_t *mapping;
     uint8_t secret[digest_bytes], archive[digest_bytes], data_key[digest_bytes];
     struct link link[max_links];
@@ -246,11 +246,11 @@ static bool setup_queue(struct lane *lane)
     (void)madvise(lane->base, lane->bytes, MADV_HUGEPAGE);
     if (madvise(lane->base, lane->bytes, lane->session->receiver ? MADV_POPULATE_WRITE : MADV_POPULATE_READ) &&
         errno != EINVAL) { perror("madvise populate"); return false; }
-    int access = lane->session->framed ? IBV_ACCESS_LOCAL_WRITE
+    int access = lane->session->framed || lane->session->raw_bytes ? IBV_ACCESS_LOCAL_WRITE
         : lane->session->receiver ? IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_RELAXED_ORDERING : 0;
     lane->data = ibv_reg_mr(id->pd, lane->base, lane->bytes, access);
     if (!lane->data) { perror("ibv_reg_mr data"); return false; }
-    if (lane->session->framed) return true;
+    if (lane->session->framed || lane->session->raw_bytes) return true;
     lane->control = ibv_reg_mr(id->pd, lane->proof, sizeof(lane->proof) + sizeof(lane->ack), IBV_ACCESS_LOCAL_WRITE);
     if (!lane->control) perror("ibv_reg_mr control");
     return lane->control != NULL;
@@ -607,7 +607,7 @@ static bool read_secret(struct session *s, const uint8_t *context, size_t length
 
 static bool post_frame_receive(struct lane *lane)
 {
-    return receive(lane, lane->base, lane->session->frame_bytes + tag_bytes, lane->data->lkey, 0);
+    return receive(lane, lane->base, frame_bytes + tag_bytes, lane->data->lkey, 0);
 }
 
 /* A lane has one receive buffer and one send buffer. Only the initiating peer
@@ -627,7 +627,7 @@ static int frame_receive(struct lane *lane, EVP_CIPHER_CTX *cipher, uint64_t seq
         if (n < 0) return -1;
         if (n) {
             if (wc.status != IBV_WC_SUCCESS || wc.opcode != IBV_WC_RECV ||
-                wc.byte_len < tag_bytes || wc.byte_len > lane->session->frame_bytes + tag_bytes) return -1;
+                wc.byte_len < tag_bytes || wc.byte_len > frame_bytes + tag_bytes) return -1;
             unsigned length = wc.byte_len - tag_bytes;
             uint8_t expected[tag_bytes];
             if (!chunk_tag(cipher, lane->session->data_key, !lane->session->receiver, seq,
@@ -651,7 +651,7 @@ static int frame_receive(struct lane *lane, EVP_CIPHER_CTX *cipher, uint64_t seq
 
 static bool frame_send(struct lane *lane, EVP_CIPHER_CTX *cipher, uint64_t seq, unsigned length)
 {
-    uint8_t *buffer = lane->base + lane->session->frame_slot;
+    uint8_t *buffer = lane->base + frame_slot;
     return chunk_tag(cipher, lane->session->data_key, lane->session->receiver, seq, buffer + tag_bytes, length, buffer) &&
         post_send(lane, buffer, length + tag_bytes, lane->data->lkey, 0, true) && sent(lane, 0);
 }
@@ -676,8 +676,8 @@ static int frame_from_node(struct lane *lane)
     uint32_t size;
     if (ready <= 0 || fds[1].revents || !pipe_transfer(STDIN_FILENO, (uint8_t *)&size, sizeof(size))) return -1;
     size = ntohl(size);
-    if (size > lane->session->frame_bytes || (!lane->session->shared_frames &&
-        !pipe_transfer(STDIN_FILENO, lane->base + lane->session->frame_slot + tag_bytes, size))) return -1;
+    if (size > frame_bytes || (!lane->session->shared_frames &&
+        !pipe_transfer(STDIN_FILENO, lane->base + frame_slot + tag_bytes, size))) return -1;
     return size;
 }
 
@@ -779,15 +779,107 @@ static int run_channel(struct session *s, struct lane *lanes, void *(*request)(v
     return 0;
 }
 
+static bool post_raw_receive(struct lane *lane)
+{
+    unsigned bytes = lane->session->receiver ? 1 : lane->session->raw_bytes;
+    return receive(lane, lane->base, bytes, lane->data->lkey, 1);
+}
+
+static bool raw_completion(struct lane *lane, unsigned expected, bool receive_only)
+{
+    bool got_send = receive_only, got_receive = false;
+    while (!got_send || !got_receive) {
+        struct ibv_wc wc;
+        if (completions(lane, &wc, 1) != 1 || wc.status != IBV_WC_SUCCESS) return false;
+        if (wc.opcode == IBV_WC_RECV && wc.wr_id == 1 && !got_receive && wc.byte_len == expected) got_receive = true;
+        else if (wc.opcode == IBV_WC_SEND && wc.wr_id == 0 && !got_send) got_send = true;
+        else return false;
+    }
+    return true;
+}
+
+static void *serve_raw_pages(void *opaque)
+{
+    struct lane *lane = opaque;
+    struct session *s = lane->session;
+    struct rdma_conn_param params = { .retry_count = 7, .rnr_retry_count = 7 };
+    uint8_t *payload = lane->base + s->raw_bytes;
+    memset(payload, 0x53, s->raw_bytes);
+    if (!setup_queue(lane) || !post_raw_receive(lane) || rdma_accept(lane->id, &params) ||
+        !expect_cm(lane, RDMA_CM_EVENT_ESTABLISHED) || !uses_rocev2(lane) || !raw_completion(lane, 1, true)) {
+        fail(s, "could not establish raw RoCEv2 page responder");
+        return NULL;
+    }
+    for (unsigned i = 0; i < s->raw_reads; i++) {
+        bool last = i + 1 == s->raw_reads;
+        if (lane->base[0] != 1 || (!last && !post_raw_receive(lane)) ||
+            !post_send(lane, payload, s->raw_bytes, lane->data->lkey, 0, true) ||
+            !(last ? sent(lane, 0) : raw_completion(lane, 1, false))) {
+            fail(s, "raw RoCEv2 page responder failed");
+            break;
+        }
+    }
+    return NULL;
+}
+
+static void *request_raw_pages(void *opaque)
+{
+    struct lane *lane = opaque;
+    struct session *s = lane->session;
+    if (!connect_lane(lane, post_raw_receive)) {
+        fail(s, "could not establish raw RoCEv2 page requester");
+        return NULL;
+    }
+    if (atomic_fetch_add(&s->ready, 1) + 1 == s->lanes) atomic_store(&s->start, now());
+    uint64_t until = deadline(setup_ms);
+    while (!atomic_load(&s->start) && !atomic_load(&s->failed) && now() < until) sched_yield();
+    if (!atomic_load(&s->start)) { fail(s, "raw RoCEv2 page requesters did not become ready"); return NULL; }
+    atomic_store(&s->progress, true);
+    uint8_t *request = lane->base + s->raw_bytes;
+    *request = 1;
+    for (unsigned i = 0; i < s->raw_reads && !atomic_load(&s->failed); i++) {
+        if (!post_send(lane, request, 1, lane->data->lkey, 0, true) ||
+            !raw_completion(lane, s->raw_bytes, false) || lane->base[0] != 0x53 ||
+            lane->base[s->raw_bytes - 1] != 0x53 ||
+            (i + 1 < s->raw_reads && !post_raw_receive(lane))) {
+            fail(s, "raw RoCEv2 page request failed");
+            break;
+        }
+    }
+    return NULL;
+}
+
+static int raw_pages(int argc, char **argv)
+{
+    const uint8_t context[] = "fabric raw page benchmark v1";
+    struct session s = { .receiver = !strcmp(argv[1], "raw-listen"), .links = 1 };
+    if (argc != 9) return 2;
+    unsigned long long floor = decimal(argv[5]), bytes = decimal(argv[6]), reads = decimal(argv[7]), lanes = decimal(argv[8]);
+    if (floor < 20 * 1024 || floor > UINT32_MAX || (bytes != 4096 && bytes != 2 * message_bytes) ||
+        reads < 4 || reads > 256 || (lanes != 1 && lanes != 4) ||
+        !read_link(&s.link[0], argv[2], argv[3], argv[4], s.receiver) ||
+        !read_secret(&s, context, sizeof(context) - 1)) return 2;
+    s.raw_bytes = bytes;
+    s.raw_reads = reads;
+    s.lanes = lanes;
+    size_t slot = 2 * s.raw_bytes;
+    s.bytes = slot * s.lanes;
+    if (!memory_available(s.bytes, floor)) return unavailable;
+    s.mapping = mmap(NULL, s.bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (s.mapping == MAP_FAILED) return unavailable;
+    struct lane requests[queues_per_link] = { 0 };
+    for (unsigned i = 0; i < s.lanes; i++) requests[i] = (struct lane) {
+        .session = &s, .index = i, .base = s.mapping + slot * i, .bytes = slot
+    };
+    return run_channel(&s, requests, request_raw_pages, serve_raw_pages);
+}
+
 static int frame_channel(int argc, char **argv)
 {
     const uint8_t context[] = "fabric channel v1";
-    if (argc < 6 || argc > 8 || (argc == 8 && strcmp(argv[7], "shared"))) return 2;
-    unsigned long long frame_bytes = argc >= 7 ? decimal(argv[6]) : legacy_frame_bytes;
-    if (frame_bytes != legacy_frame_bytes && frame_bytes != large_frame_bytes) return 2;
+    if (argc != 6 && (argc != 7 || strcmp(argv[6], "shared"))) return 2;
     struct session s = { .receiver = !strcmp(argv[1], "listen"), .framed = true, .links = 1, .lanes = 1,
-        .frame_bytes = frame_bytes, .frame_slot = frame_bytes + 4096, .shared_frames = argc == 8 };
-    s.bytes = 2 * s.frame_slot;
+        .bytes = 2 * frame_slot, .shared_frames = argc == 7 };
     unsigned long long floor = decimal(argv[5]);
     if ((!floor && strcmp(argv[5], "0")) || floor > UINT32_MAX ||
         !read_link(&s.link[0], argv[2], argv[3], argv[4], s.receiver)) return 2;
@@ -813,6 +905,7 @@ int main(int argc, char **argv)
     pid_t parent = getppid();
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent || parent == 1) return 1;
     if (argc >= 2 && (!strcmp(argv[1], "listen") || !strcmp(argv[1], "connect"))) return frame_channel(argc, argv);
+    if (argc >= 2 && (!strcmp(argv[1], "raw-listen") || !strcmp(argv[1], "raw-connect"))) return raw_pages(argc, argv);
     struct session s = { 0 };
     if (argc < 9 || (argc - 6) % 3 || (argc - 6) / 3 > max_links ||
         (strcmp(argv[1], "receive") && strcmp(argv[1], "send"))) return 2;

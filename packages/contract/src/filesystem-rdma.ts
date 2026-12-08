@@ -4,9 +4,7 @@ import { parseExportName } from "./identifiers.ts";
 import { decodeJsonText } from "./validation.ts";
 import { isRecord } from "./wire.ts";
 
-export const legacyRdmaFrameBytes = 256 * 1024;
 export const rdmaFrameBytes = filesystemChunkBytes + 4096;
-export const rdmaFrameHeader = "fabric-rdma-frame-bytes";
 
 export function rdmaFilesystemFrame(metadata: unknown, body: Uint8Array) {
   const header = Buffer.from(JSON.stringify(metadata));

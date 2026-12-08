@@ -109,6 +109,9 @@ export async function openPinnedConnection(target: ProviderAddress, signal: Abor
     return socket;
   };
   return {
+    get addresses() {
+      return { local: socket.localAddress, peer: socket.remoteAddress };
+    },
     get closed() { return socket.destroyed || socket.readableEnded || socket.writableEnded; },
     request(path: string, options: Omit<RequestInput, "idleMs">) {
       options.signal?.throwIfAborted();

@@ -1,5 +1,5 @@
 import { membershipCommands, membershipUsage, serviceNotes, serviceUsage, shareUsage, shellUsage,
-  UsageError, workspaceBenchUsage } from "./src/usage.ts";
+  speedBenchUsage, UsageError, workspaceBenchUsage } from "./src/usage.ts";
 
 const benchFlags = "[--rounds N] [--out DIR] [--json]";
 const benchUsage = `  fabric bench local|portable ${benchFlags}
@@ -7,12 +7,14 @@ const benchUsage = `  fabric bench local|portable ${benchFlags}
   fabric bench mount [--dist DIR] ${benchFlags}
   fabric bench mount --across [--local-providers N] ${benchFlags}
   fabric bench fleet [--local-providers N] [--backend wasm|native-vm] ${benchFlags}
-  ${workspaceBenchUsage}`;
+  ${workspaceBenchUsage}
+  ${speedBenchUsage}`;
 const benchHelp = `fabric bench local runs the native and Wasm arms on this host.
 fabric bench portable runs the Wasm arm only.
 fabric bench browser and fabric bench mount write a schema-2 record.
 fabric bench mount --across compares guest-here with guest-elsewhere.
 --local-providers 2 runs that comparison on two providers on this machine and labels the record local-socket.
+fabric bench speed records hardware ceilings and Fabric and guest paths on enrolled providers.
 fabric bench fleet compares one provider with all enrolled providers on 24 digest-checked jobs.
 Its jobs request Wasm guests; --backend native-vm requests native VMs and needs every provider to offer one.
 An installed CLI runs portable, fleet, and the Wasm arm of local. The local native arm needs
@@ -23,7 +25,8 @@ Use the checkout CLI for mount --across. Workspace --local-providers needs check
 Workspace --workspace works from an installed CLI when each provider serves a checkout
 with the benchmark fixtures and dependencies.
 fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage error,
-and 3 when an arm was skipped. The report says why an arm was skipped.`;
+and 3 when an arm was skipped. Speed exits 3 when it could make no measurement.
+The report gives the reason for a skip.`;
 
 const synopsis = `Usage
   fabric run [--preset local|portable|fleet] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]
@@ -186,6 +189,17 @@ async function bench(args: string[]) {
     if (mode === "fleet") {
       const { fleetBenchCommand } = await import("./src/bench-fleet.ts");
       return await withJobSignals(signal => fleetBenchCommand(rest, signal));
+    }
+    if (mode === "speed") {
+      const { speedBenchCommand } = await import("./src/bench-speed.ts");
+      return await withJobSignals(signal => speedBenchCommand(rest, signal));
+    }
+    if (mode === "speed-worker" && rest.length === 0) {
+      const { runSpeedWorker } = await import("./src/speed-worker.ts");
+      return await withJobSignals(async signal => {
+        await runSpeedWorker(signal);
+        return 0;
+      });
     }
     if (mode === "workspace") return await (await import("./src/workspace-bench.ts")).workspaceBenchmarkCommand(rest);
   } catch (error) {

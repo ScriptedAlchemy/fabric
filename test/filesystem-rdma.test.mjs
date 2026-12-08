@@ -8,9 +8,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { openSharedFilesystem } from "@fabric/client/filesystem-client";
 import { requestFileGrant } from "@fabric/client/file-grants";
-import { filesystemChunkBytes, legacyFilesystemChunkBytes, readLines } from "@fabric/contract";
+import { filesystemChunkBytes, readLines } from "@fabric/contract";
 import { pinnedRequest } from "@fabric/contract/membership-tls";
-import { parseRdmaFilesystemRequest, parseRdmaFilesystemResponse, rdmaFilesystemFrame, rdmaFrameBytes, rdmaFrameHeader } from "@fabric/contract/filesystem-rdma";
+import { parseRdmaFilesystemRequest, parseRdmaFilesystemResponse, rdmaFilesystemFrame, rdmaFrameBytes } from "@fabric/contract/filesystem-rdma";
 import { rootRdmaHelper } from "@fabric/guest/rdma";
 import { startRdmaChannel } from "@fabric/guest/rdma-channel";
 import { createFileExports } from "@fabric/provider/file-exports";
@@ -113,7 +113,6 @@ if (mode === 'listen') {
     method: "POST", headers: { authorization }, body: '{"sender":"10.80.0.2","receiver":"10.80.0.1"}', signal: t.signal,
   }, runner);
   assert.equal(control.statusCode, 200);
-  assert.equal(control.headers[rdmaFrameHeader], undefined);
   const lines = readLines(control)[Symbol.asyncIterator]();
   const connect = JSON.parse((await lines.next()).value);
   const raw = startRdmaChannel(helperPath, ["connect", "10.80.0.2", "10.80.0.1", String(connect.ports[0]), "0"], connect.secret, t.signal);
@@ -124,7 +123,7 @@ if (mode === 'listen') {
     await raw.send(rdmaFilesystemFrame({ export: "first", scope, binaryRead: false },
       Buffer.from(JSON.stringify({ op: "open", args: ["/payload", writeFlags] }))));
     const opened = JSON.parse(parseRdmaFilesystemResponse(await raw.receive()).body).result;
-    assert.equal(opened.chunkBytes, legacyFilesystemChunkBytes);
+    assert.equal(opened.chunkBytes, filesystemChunkBytes);
     lost = opened.handle;
   } finally { raw.close(); await raw.completion; }
   assert.equal((await lines.next()).done, true);
@@ -169,7 +168,7 @@ for (const mode of ["socket", "mapped"]) {
   }, async t => {
     const { address } = helper.interfaces[0];
     const allocate = mode === "mapped" ? helper.allocate : undefined;
-    const receiver = startRdmaChannel(helper.path, ["listen", address, address, "0", "1024"], secret, t.signal, rdmaFrameBytes, allocate);
+    const receiver = startRdmaChannel(helper.path, ["listen", address, address, "0", "1024"], secret, t.signal, allocate);
     let sender;
     try {
       const port = await receiver.listening();
@@ -177,7 +176,7 @@ for (const mode of ["socket", "mapped"]) {
       const wrong = startRdmaChannel(helper.path, args, "b".repeat(64), t.signal);
       await assert.rejects(wrong.ready());
       await wrong.completion;
-      sender = startRdmaChannel(helper.path, args, secret, t.signal, rdmaFrameBytes, allocate);
+      sender = startRdmaChannel(helper.path, args, secret, t.signal, allocate);
       await Promise.all([receiver.ready(), sender.ready()]);
       for (const size of [1, 32, 131_048, 4, 256 * 1024, rdmaFrameBytes]) {
         const message = Buffer.alloc(size, size % 251);

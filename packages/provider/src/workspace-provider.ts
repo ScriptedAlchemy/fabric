@@ -109,7 +109,7 @@ export async function createWorkspaceServer({ membership, startGuest, providerId
     if (!(await stat(root)).isDirectory()) throw new TypeError(`Workspace ${workspace} must be a directory`);
     return [workspace, root];
   })));
-  const env = Object.fromEntries(["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR"]
+  const env = Object.fromEntries(["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "FABRIC_HOME"]
     .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
 
   async function workspaceCwd(path: string | undefined) {

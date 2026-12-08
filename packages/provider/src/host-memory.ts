@@ -27,7 +27,7 @@ export function parseVmStat(text: string) {
   return Math.floor(pages * Number(pageSize) / bytesPerMiB);
 }
 
-function readHostAvailableMemoryMiB() {
+export function readHostAvailableMemoryMiB() {
   try {
     if (process.platform === "linux") {
       const host = parseMeminfo(readFileSync("/proc/meminfo", "utf8"));

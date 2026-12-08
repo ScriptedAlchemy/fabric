@@ -463,6 +463,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       return async (cpus, context, send) => {
         send({ type: "accepted", job: guest.id, provider: guest.provider });
         await using root = digest ? roots?.acquire(digest, guest.id, member) : undefined;
+        if (digest && !root) throw failure(409, "RootMissing", "The requested root is no longer prepared on this provider");
         const result = await startGuest!({ ...requestJob, cpus, ...(backend && { backend }), ...(mounts && { mounts }),
           ...(root && { root: { image: root.image } }) },
           { ...context, onEvent: event => {

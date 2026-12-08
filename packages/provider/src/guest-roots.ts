@@ -34,6 +34,7 @@ type ReceiveRoot = (path: string) => Promise<Exclude<Staged, Received> | undefin
 interface RootEntry {
   path: string;
   bytes: number;
+  users: number;
   built?: { job: JobId; member: ProviderId; ms: number };
   memory?: { users: number };
 }
@@ -67,7 +68,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     const digest = parseSha256(name);
     if (!digest.ok) continue;
     const info = await stat(path);
-    if (info.isFile()) images.set(digest.value, { path, bytes: info.size });
+    if (info.isFile()) images.set(digest.value, { path, bytes: info.size, users: 0 });
   }
   let stored = [...images.values()].reduce((sum, image) => sum + image.bytes, 0);
   let pendingDiskBytes = 0;
@@ -142,7 +143,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       }
       signal.throwIfAborted();
       const entry: RootEntry = {
-        path: imageOnly ? image : join(directory, root.sha256), bytes: root.imageBytes, built: { job, member, ms: buildMs },
+        path: imageOnly ? image : join(directory, root.sha256), bytes: root.imageBytes, users: 0, built: { job, member, ms: buildMs },
       };
       if (imageOnly) {
         entry.memory = { users: 0 };
@@ -171,6 +172,22 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       if (memory) await rm(memory, { recursive: true, force: true });
     },
     has: (sha256: Sha256) => images.has(sha256),
+    async discard(sha256: Sha256, job: JobId, member: ProviderId) {
+      await preparing;
+      const found = images.get(sha256);
+      if (!found) return false;
+      if (found.built?.job !== job || found.built.member !== member) throw new Error("Root is owned by another job");
+      if (found.users || found.memory) throw new Error("Root is still in use or being persisted");
+      images.delete(sha256);
+      try {
+        await rm(found.path);
+        stored -= found.bytes;
+        return true;
+      } catch (error) {
+        images.set(sha256, found);
+        throw error;
+      }
+    },
     acquire(sha256: Sha256, job: JobId, member: ProviderId): GuestRootImage | undefined {
       const found = images.get(sha256);
       if (!found) return;
@@ -180,8 +197,10 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
         : { sha256, cache: "hit" };
       const image = found.path;
       const resident = found.memory;
+      found.users++;
       if (resident) resident.users++;
       return { image, receipt, async [Symbol.asyncDispose]() {
+        found.users--;
         if (resident && --resident.users === 0 && found.path !== image) {
           await rm(image, { force: true }).catch(error => rdma?.log?.(`fabric: Could not clean up ${image}: ${String(error)}`));
         }

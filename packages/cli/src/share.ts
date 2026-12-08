@@ -157,7 +157,8 @@ function parseShareCommand(args: readonly string[]) {
   return { root, name: name.value, mode: values.mode, ttlMs: grantTtl(values.ttl), recipients, everyone: values["allow-all-members"] === true };
 }
 
-export async function shareCommand(args: readonly string[], log = console.log) {
+export async function shareCommand(args: readonly string[], log = console.log, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const { root, name, mode, ttlMs, recipients, everyone } = parseShareCommand(args);
   const info = await stat(root).catch(error => {
     const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
@@ -179,14 +180,17 @@ export async function shareCommand(args: readonly string[], log = console.log) {
   await new Promise<void>(resolve => {
     if (response.destroyed) { resolve(); return; }
     const stop = () => { response.destroy(); };
+    signal?.addEventListener("abort", stop, { once: true });
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
     response.once("close", () => {
+      signal?.removeEventListener("abort", stop);
       process.removeListener("SIGINT", stop);
       process.removeListener("SIGTERM", stop);
       resolve();
     });
-    response.resume();
+    if (signal?.aborted) stop();
+    else response.resume();
   });
   return 0;
 }

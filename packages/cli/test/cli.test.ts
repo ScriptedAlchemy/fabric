@@ -98,6 +98,10 @@ test("bench help and invalid-mode usage cover all benchmark modes and flags", ()
     assert.ok(help.stdout.includes(line), line);
     assert.ok(usage.stderr.includes(line), line);
   }
+  const speed = "fabric bench speed [--size-mib N] [--local-providers 2] [--out DIR] [--json]";
+  assert.ok(help.stdout.includes(speed));
+  assert.ok(usage.stderr.includes(speed));
+  assert.equal(call("bench", "speed", "--size-mib", "0").status, 2);
   assert.match(help.stdout, /fabric bench browser and fabric bench mount write a schema-2 record/);
   assert.match(help.stdout, /An installed CLI runs portable, fleet, and the Wasm arm of local/);
   assert.match(help.stdout, /The local native arm needs\s+a Linux image and, on macOS, a separately built helper/);

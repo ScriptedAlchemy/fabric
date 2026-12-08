@@ -94,9 +94,9 @@ function parseJson(text: string): unknown {
   return decoded.value;
 }
 
-function parseRequest(body: Buffer, writeArgs: string | undefined, chunkBytes: number): unknown {
+function parseRequest(body: Buffer, writeArgs: string | undefined): unknown {
   if (writeArgs !== undefined) {
-    if (body.length > chunkBytes) throw new RequestError("E2BIG", "Filesystem request exceeds the size limit", 413);
+    if (body.length > filesystemChunkBytes) throw new RequestError("E2BIG", "Filesystem request exceeds the size limit", 413);
     const args = parseJson(writeArgs);
     if (!Array.isArray(args) || args.length !== 2) throw new RequestError("EINVAL", "Expected a binary write handle and offset");
     return { op: "write", args: [...args, body] };
@@ -226,7 +226,7 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
     return run;
   }
 
-  async function openHandle(open: () => FsFile | Promise<FsFile>, permission: FilesystemAccess | undefined, chunkBytes: number) {
+  async function openHandle(open: () => FsFile | Promise<FsFile>, permission: FilesystemAccess | undefined) {
     if (handles.size + opening >= maxHandles) throw new RequestError("EMFILE", "Too many open filesystem handles", 503);
     opening++;
     try {
@@ -234,7 +234,7 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
       const file = await open() as NodeFile;
       const handle = randomUUID();
       handles.set(handle, { file, lastUsed: Date.now(), tail: Promise.resolve(), access: permission });
-      return { handle, writable: !!file.write, binary: true, chunkBytes };
+      return { handle, writable: !!file.write, binary: true, chunkBytes: filesystemChunkBytes };
     } finally {
       opening--;
     }
@@ -314,7 +314,7 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
     if (permission.mode === "ro" && !readOnlyOperations.has(op)) throw new RequestError("EROFS", "Mount grant is read-only", 403);
   }
 
-  async function dispatch(body: unknown, permission: FilesystemAccess | undefined, binaryRead: boolean, chunkBytes: number) {
+  async function dispatch(body: unknown, permission: FilesystemAccess | undefined, binaryRead: boolean) {
     const { op, args } = object(body);
     if (typeof op !== "string" || !Array.isArray(args)) throw new RequestError("EINVAL", "Expected a filesystem operation and arguments");
     checkAccess(permission, op);
@@ -323,12 +323,12 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
         await checkRoot();
         const path = await checkPath(args[0], { child: true });
         checkAccess(permission, op);
-        if (op === "create") return openHandle(() => fs.create(path, mode(args[1])), permission, chunkBytes);
+        if (op === "create") return openHandle(() => fs.create(path, mode(args[1])), permission);
         const flags = openFlags(args[1]);
         if (permission?.mode === "ro" && (flags.write || flags.truncate || flags.append)) {
           throw new RequestError("EROFS", "Mount grant is read-only", 403);
         }
-        return openHandle(() => fs.open(path, flags), permission, chunkBytes);
+        return openHandle(() => fs.open(path, flags), permission);
       }, false);
     }
     const pathOp = Object.hasOwn(pathOps, op) ? pathOps[op] : undefined;
@@ -346,7 +346,7 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
     const fileOp = Object.hasOwn(fileOps, op) ? fileOps[op] : undefined;
     if (fileOp && args.length === fileOp.length) {
       if (!entry || entry.closing) throw new RequestError("EBADF", "Unknown or expired file handle");
-      if (op === "read") integer(rest[1], binaryRead ? chunkBytes : legacyFilesystemChunkBytes);
+      if (op === "read") integer(rest[1], binaryRead ? filesystemChunkBytes : legacyFilesystemChunkBytes);
       entry.lastUsed = Date.now();
       const run = entry.tail.then(() => {
         checkAccess(permission, op);
@@ -358,9 +358,8 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
     throw new RequestError("EINVAL", "Invalid filesystem operation or arguments");
   }
 
-  async function execute(body: Buffer, binaryRead: boolean, writeArgs: string | undefined, permission: FilesystemAccess | undefined,
-    chunkBytes = filesystemChunkBytes) {
-    const result = await dispatch(parseRequest(body, writeArgs, chunkBytes), permission, binaryRead, chunkBytes);
+  async function execute(body: Buffer, binaryRead: boolean, writeArgs: string | undefined, permission: FilesystemAccess | undefined) {
+    const result = await dispatch(parseRequest(body, writeArgs), permission, binaryRead);
     if (Buffer.isBuffer(result) && binaryRead) return { status: 200, binary: true, body: result };
     return json(200, { result: Buffer.isBuffer(result) ? result.toString("base64") : result ?? null });
   }
