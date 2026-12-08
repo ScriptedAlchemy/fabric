@@ -102,6 +102,8 @@ fabric: receipt {"job":"caea9fbc-…","provider":{"id":"SHA256:600d…","name":"
 
 `fabric run --cpus N --memory-mib N` sizes a guest, and a batch job sets `cpus` and `memoryMiB`. A native VM guest may be as large as its provider's guest-RAM budget, which defaults to 90% of the host's RAM. A Wasm guest takes at most 2048 MiB, so a larger job goes only to a provider with a native VM. Without a size, a guest gets 2048 MiB.
 
+Native VMs have 60 seconds by default to reach agent readiness. The `runNativeJob` API accepts `bootTimeoutMs` to set that deadline explicitly. A readiness timeout stops the VM and includes any available console output.
+
 A large guest is useful with a real project inside. `--root` starts a local native VM in the root filesystem of an uncompressed tar, such as `docker export` writes, holding the checkout, its dependencies and its toolchain:
 
 ```text

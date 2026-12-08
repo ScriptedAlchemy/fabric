@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -280,6 +281,34 @@ vm("native VM bounds command and readiness waits", async () => {
   await assert.rejects(runNativeJob("sleep", ["60"], { timeoutMs: 200 }), /command timed out/);
   await assert.rejects(runNativeJob("true", [], { bootTimeoutMs: 1 }), error =>
     /timed out waiting for readiness/.test(error.message) && typeof error.consoleTail === "string");
+});
+
+test("a KVM job survives the former readiness cutoff under CPU load", {
+  skip: probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`,
+}, async t => {
+  const workers = Array.from({ length: 4 }, () => spawn(process.execPath, ["-e", `
+    process.stdout.write("ready\\n");
+    const end = performance.now() + 3000;
+    while (performance.now() < end) {}
+  `], { stdio: ["ignore", "pipe", "inherit"] }));
+  const exited = workers.map(child => once(child, "close"));
+  try {
+    await Promise.all(workers.map((child, index) => Promise.race([
+      once(child.stdout, "data"),
+      exited[index].then(() => assert.fail("CPU load worker exited before startup")),
+    ])));
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const boot = elapsed => runNativeJob("true", [], { cpus: 1, memoryMiB: 512, onEvent({ type }) {
+      // Advance the boot timer just after spawn without adding a wall-clock delay to the suite.
+      if (type === "boot") queueMicrotask(() => t.mock.timers.tick(elapsed));
+    } });
+    assert.equal((await boot(15_000)).exitCode, 0);
+    await assert.rejects(boot(60_000), error =>
+      /timed out waiting for readiness/.test(error.message) && typeof error.consoleTail === "string");
+  } finally {
+    for (const child of workers) child.kill();
+    await Promise.all(exited);
+  }
 });
 
 vm("native VM reports a guest kernel panic with its console tail", async () => {

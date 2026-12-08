@@ -97,6 +97,7 @@ export interface NativeJobOptions extends ProbeOptions, PayloadOptions {
   cpus?: number;
   memoryMiB?: number;
   timeoutMs?: number;
+  /** Time from VM launch to the agent's readiness frame. Defaults to 60 seconds. */
   bootTimeoutMs?: number;
   maxOutputBytes?: number;
   mounts?: readonly Mount[];
@@ -333,7 +334,7 @@ async function sendJob(stream: Writable, payload: Buffer, input?: JobBytes) {
  * collection keeps at most maxOutputBytes per stream (8 MiB by default).
  */
 export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] = [], options: NativeJobOptions = {}): Promise<NativeJobOutcome> {
-  const { cpus = 1, memoryMiB = 768, signal, timeoutMs = 60000, bootTimeoutMs = 15000,
+  const { cpus = 1, memoryMiB = 768, signal, timeoutMs = 60000, bootTimeoutMs = 60_000,
     maxOutputBytes = defaultOutputLimit, input, onStdout, onStderr, onConsole, onEvent } = options;
   if ("hosts" in options) throw new TypeError("A native job runs on one host and takes no hosts option");
   if (![cpus, memoryMiB, timeoutMs, bootTimeoutMs].every(n => Number.isSafeInteger(n) && n > 0) ||
