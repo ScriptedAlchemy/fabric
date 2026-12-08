@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, open, readFile, rm } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -190,6 +190,39 @@ test("a byte-capable filesystem transfers bounded raw data and still serves lega
     await response.body.cancel();
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("read-ahead versions change on same-size rewrites with preserved mtime", async t => {
+  const root = await mkdtemp(join(tmpdir(), "fabric-filesystem-versions-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "payload");
+  const mtime = 1_700_000_000;
+  await writeFile(path, "first");
+  await utimes(path, mtime, mtime);
+  const token = "test-filesystem-token";
+  await using server = await createFilesystemServer({ root, token });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const fs = openFilesystem(`http://127.0.0.1:${server.address().port}`, { token });
+  try {
+    const file = await fs.open("/payload", { read: true, write: false, append: false, truncate: false });
+    const before = await file.getattr();
+    assert.equal(before.version, 0, "clients without read revalidation keep direct reads");
+    assert.ok(Number.isInteger(before.readaheadVersion) && before.readaheadVersion > 0);
+    assert.equal((await fs.getattr("/payload")).readaheadVersion, before.readaheadVersion);
+    await file.read(0, 5);
+    assert.equal((await file.getattr()).readaheadVersion, before.readaheadVersion, "reading does not change the data version");
+    await writeFile(path, "after");
+    await utimes(path, mtime, mtime);
+    const after = await file.getattr();
+    assert.equal(after.ino, before.ino);
+    assert.equal(after.size, before.size);
+    assert.equal(after.mtimeMs, before.mtimeMs);
+    assert.notEqual(after.readaheadVersion, before.readaheadVersion);
+    assert.equal((await fs.getattr("/payload")).readaheadVersion, after.readaheadVersion);
+  } finally {
+    await fs.close();
   }
 });
 

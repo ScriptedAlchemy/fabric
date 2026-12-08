@@ -52,7 +52,9 @@ function hasNumberFields(object: Record<string, unknown>, keys: readonly string[
 
 function isAttr(value: unknown): value is Record<string, unknown> & FsAttr {
   return isEntry(value) && [value.ino, value.dev].every(id => typeof id !== "string") &&
-    hasNumberFields(value, ["mode", "size", "uid", "gid", "nlink", "atimeMs", "mtimeMs", "ctimeMs", "version"]);
+    hasNumberFields(value, ["mode", "size", "uid", "gid", "nlink", "atimeMs", "mtimeMs", "ctimeMs", "version"]) &&
+    (value.readaheadVersion === undefined || (typeof value.readaheadVersion === "number" &&
+      Number.isInteger(value.readaheadVersion) && value.readaheadVersion > 0 && value.readaheadVersion <= 0xffffffff));
 }
 
 function isDirEntry(value: unknown): value is Record<string, unknown> & FsDirEntry {

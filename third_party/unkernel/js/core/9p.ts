@@ -67,6 +67,7 @@ const MSIZE = 1024 * 1024; // Linux trans=fd caps the whole message, including i
 /** How long a handler may take before the guest gets ETIMEDOUT, in ms (MountOptions.requestTimeout). */
 const DEFAULT_TIMEOUT = 30000;
 const P9_VERSION = "9P2000.L";
+const P9_READ_REVALIDATION = `${P9_VERSION}.unkernel-read-revalidate`;
 const HDR = 7;
 /** Requests running at once per connection. */
 const WINDOW = 16;
@@ -129,6 +130,7 @@ export interface P9ExportSnapshot {
 	/** The guest connection (vsock ports and credit counters). */
 	conn: VsockConnSnapshot;
 	msize: number;
+	readRevalidation?: boolean;
 	fids: P9FidSnapshot[];
 }
 
@@ -446,7 +448,7 @@ class Server implements P9Server {
 		this.#users.set(fs, (this.#users.get(fs) ?? 0) + 1);
 		const n = /^fs(\d+)$/.exec(saved.name);
 		if (n) this.next = Math.max(this.next, Number(n[1]) + 1);
-		const session = new Session(e, Math.max(4096, Math.min(saved.msize, MSIZE)));
+		const session = new Session(e, Math.max(4096, Math.min(saved.msize, MSIZE)), saved.readRevalidation);
 		await session.restore(saved.fids);
 		const c = new Connection(this, conn, session);
 		this.#conns.add(c);
@@ -487,6 +489,7 @@ class Connection {
 	#writer: WritableStreamDefaultWriter<Uint8Array | string>;
 	#asm: P9FrameAssembler;
 	#msize: number;
+	#readRevalidation = false;
 	#session: Session | undefined;
 	#queue: Array<{ frame: Uint8Array; tag: number }> = [];
 	#inFlight = 0;
@@ -518,7 +521,8 @@ class Connection {
 	save(): Omit<P9ExportSnapshot, "name"> {
 		const conn = saveVsockConnection(this.#conn);
 		if (typeof conn === "string" || !this.#session) throw new Error(`9p: cannot save the connection (${conn})`);
-		return { conn, msize: this.#session.msize, fids: this.#session.save() };
+		const { msize, readRevalidation } = this.#session;
+		return { conn, msize, ...(readRevalidation && { readRevalidation }), fids: this.#session.save() };
 	}
 
 	reset(): void {
@@ -584,6 +588,7 @@ class Connection {
 				const r = new Reader(frame);
 				this.#msize = Math.max(4096, Math.min(r.u32(), MSIZE));
 				const version = r.str();
+				this.#readRevalidation = version === P9_READ_REVALIDATION;
 				this.#send(new Writer(32).u32(this.#msize).str(version.startsWith(P9_VERSION) ? P9_VERSION : "unknown").finish(Tversion + 1, tag));
 			} catch {
 				this.#send(errorReply(tag, ERRNO.EPROTO!));
@@ -608,7 +613,7 @@ class Connection {
 				this.#send(errorReply(tag, ERRNO.EBUSY!));
 				return;
 			}
-			this.#session = new Session(exp, this.#msize);
+			this.#session = new Session(exp, this.#msize, this.#readRevalidation);
 			exp.opened(this, true);
 			exp.stats.requests++;
 		} else if (!session) {
@@ -750,6 +755,7 @@ class PathGate {
 
 class Session {
 	readonly exp: Export;
+	readRevalidation: boolean;
 	#fs: Fs;
 	#fids = new Map<number, Fid>();
 	#msize: number;
@@ -757,10 +763,17 @@ class Session {
 	#gate = new PathGate();
 	#destroyed = false;
 
-	constructor(exp: Export, msize: number) {
+	constructor(exp: Export, msize: number, readRevalidation = false) {
 		this.exp = exp;
 		this.#fs = exp.fs;
 		this.#msize = msize;
+		this.readRevalidation = readRevalidation;
+	}
+
+	#qid(path: string, attr: FsAttr): Qid {
+		const qid = qidOf(path, attr);
+		if (this.readRevalidation && attr.readaheadVersion !== undefined) qid.version = attr.readaheadVersion;
+		return qid;
 	}
 
 	get msize(): number {
@@ -1049,6 +1062,7 @@ class Session {
 			// A second Tversion: a new session on this connection.
 			const msize = r.u32();
 			const version = r.str();
+			this.readRevalidation = version === P9_READ_REVALIDATION;
 			this.#msize = Math.max(4096, Math.min(msize, this.#msize));
 			for (const f of this.#fids.values()) this.#closeFile(f);
 			this.#fids.clear();
@@ -1064,7 +1078,7 @@ class Session {
 			const a = await fs.getattr("/");
 			if (a.type !== "dir") throw new FsError("ENOTDIR", "the file system's root is not a directory");
 			if (!state.dead) this.#fids.set(fid, { path: "/", type: "dir", chain: Promise.resolve(), ids: [dirId(a)] });
-			return new Writer(HDR + 13).qid(qidOf("/", a));
+			return new Writer(HDR + 13).qid(this.#qid("/", a));
 		}
 		case Twalk: {
 			const fid = r.u32(), newfid = r.u32(), n = r.u16();
@@ -1087,7 +1101,7 @@ class Session {
 					if (i === 0) throw e;
 					break;
 				}
-				qids.push(qidOf(path, a));
+				qids.push(this.#qid(path, a));
 				ftype = a.type;
 			}
 			if (qids.length === n && !state.dead) {
@@ -1140,7 +1154,7 @@ class Session {
 				if (!state.dead && f.file === file) f.open = { read, write, append, ino: inode(f.path, a.ino, a.dev) };
 			}
 			f.dir = undefined;
-			return new Writer(HDR + 17).qid(qidOf(f.path, a)).u32(0);
+			return new Writer(HDR + 17).qid(this.#qid(f.path, a)).u32(0);
 		}
 		case Tlcreate: {
 			const f = this.#dir(r.u32());
@@ -1167,7 +1181,7 @@ class Session {
 				f.type = "file";
 				if (f.file === file) f.open = { ...how, ino: inode(path, a.ino, a.dev) };
 			}
-			return new Writer(HDR + 17).qid(qidOf(path, a)).u32(0);
+			return new Writer(HDR + 17).qid(this.#qid(path, a)).u32(0);
 		}
 		case Tmkdir:
 		case Tsymlink: {
@@ -1177,7 +1191,7 @@ class Session {
 			const path = join(f.path, name);
 			if (type === Tmkdir) await this.#need("mkdir")(path, r.u32() & 0o7777);
 			else await this.#need("symlink", "EOPNOTSUPP")(path, r.name());
-			return new Writer(HDR + 13).qid(qidOf(path, await fs.getattr(path)));
+			return new Writer(HDR + 13).qid(this.#qid(path, await fs.getattr(path)));
 		}
 		case Tlink: {
 			// Tlink dfid fid name: a new name in the directory dfid for the file fid.
@@ -1249,7 +1263,7 @@ class Session {
 			const size = a.size ?? 0;
 			const perm = a.mode ?? (a.type === "dir" ? 0o755 : a.type === "symlink" ? 0o777 : 0o644);
 			const fmt = a.type === "dir" ? S_IFDIR : a.type === "symlink" ? S_IFLNK : S_IFREG;
-			const w = new Writer(HDR + 153).u64(P9_STATS_BASIC).qid(qidOf(f.path, a)).u32(fmt | (perm & 0o7777))
+			const w = new Writer(HDR + 153).u64(P9_STATS_BASIC).qid(this.#qid(f.path, a)).u32(fmt | (perm & 0o7777))
 				.u32(a.uid ?? FS_DEFAULT_OWNER).u32(a.gid ?? FS_DEFAULT_OWNER).u64(a.nlink ?? (a.type === "dir" ? 2 : 1)).u64(0).u64(size).u64(4096)
 				.u64(Math.ceil(size / 512));
 			const m = a.mtimeMs ?? Date.now();

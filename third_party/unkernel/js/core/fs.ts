@@ -56,6 +56,8 @@ export interface FsAttr {
 	 * whose size may change).
 	 */
 	version?: number;
+	/** Version to use only if the guest revalidates its cache before reading an open file. */
+	readaheadVersion?: number;
 }
 
 /**

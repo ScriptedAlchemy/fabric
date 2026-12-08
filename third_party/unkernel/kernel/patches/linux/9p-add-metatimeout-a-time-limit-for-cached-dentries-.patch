@@ -7,11 +7,15 @@ Subject: [PATCH] 9p: add metatimeout, a time limit for cached dentries and
 With metatimeout=MS the session caches dentries and attributes
 (CACHE_META) but trusts them only for MS milliseconds, as NFS does with
 its attribute cache: after that, the next lookup revalidation or stat
-asks the server again with one getattr. A changed qid.version, size or
+asks the server again with one getattr. Buffered reads (including splice)
+also check the expiry and use the open fid to refresh the inode. A changed qid.version, size or
 mtime then drops the file's cached pages (a symlink's target too), a
 name that now holds another file (another qid.path) or none drops the
 dentry, and negative dentries expire after the same time unless
 negtimeout says otherwise.
+
+kw9p mounts announce open-fid revalidation as a suffix on Tversion.
+Hosts may use it to opt files into readahead while replying 9P2000.L.
 
 This bounds how stale the cache can get without a way for the server
 to invalidate it: a server whose files also change behind the client
@@ -30,15 +34,17 @@ is never set, so lookups always revalidate, but a stat of an inode
 that is already cached does not refresh it. Without the option nothing
 changes.
 ---
- fs/9p/v9fs.c            | 21 ++++++++++++++++++++-
+ fs/9p/v9fs.c            | 21 +++++++++++++++++++-
  fs/9p/v9fs.h            |  4 ++++
  fs/9p/v9fs_vfs.h        |  9 +++++++++
  fs/9p/vfs_dentry.c      |  2 ++
+ fs/9p/vfs_file.c        | 26 +++++++++++++++++++++++++
  fs/9p/vfs_inode.c       |  1 +
- fs/9p/vfs_inode_dotl.c  | 34 ++++++++++++++++++++++++++++++++--
+ fs/9p/vfs_inode_dotl.c  | 52 ++++++++++++++++++++++++++++++++++++++++++++++---
  fs/9p/vfs_super.c       | 10 ++++++++++
  include/net/9p/client.h |  2 ++
- 8 files changed, 80 insertions(+), 3 deletions(-)
+ net/9p/client.c         | 12 +++++++++---
+ 10 files changed, 132 insertions(+), 7 deletions(-)
 
 diff --git a/fs/9p/v9fs.c b/fs/9p/v9fs.c
 --- a/fs/9p/v9fs.c
@@ -158,6 +164,69 @@ diff --git a/fs/9p/vfs_dentry.c b/fs/9p/vfs_dentry.c
  	if (v9inode->cache_validity & V9FS_INO_INVALID_ATTR) {
  		int retval;
  		struct v9fs_session_info *v9ses;
+diff --git a/fs/9p/vfs_file.c b/fs/9p/vfs_file.c
+--- a/fs/9p/vfs_file.c
++++ b/fs/9p/vfs_file.c
+@@ -348,6 +348,24 @@ out_err:
+ 	return ret;
+ }
+ 
++/*
++ * Lookup and stat can revalidate a cached inode, but neither runs when an
++ * application keeps its descriptor open. Refresh using that descriptor's
++ * fid so a rename cannot switch an open file to a different host inode.
++ */
++static int v9fs_revalidate_read(struct file *file)
++{
++	struct inode *inode = file_inode(file);
++	int err;
++
++	if (!v9fs_attr_expired(inode) || !v9fs_proto_dotl(v9fs_inode2v9ses(inode)))
++		return 0;
++	err = v9fs_refresh_inode_dotl(file->private_data, inode);
++	if (err)
++		return err;
++	return v9fs_attr_expired(inode) ? -ESTALE : 0;
++}
++
+ /**
+  * v9fs_file_read_iter - read from a file
+  * @iocb: The operation parameters
+@@ -358,6 +376,7 @@ static ssize_t
+ v9fs_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
+ {
+ 	struct p9_fid *fid = iocb->ki_filp->private_data;
++	int err;
+ 
+ 	p9_debug(P9_DEBUG_VFS, "fid %d count %zu offset %lld\n",
+ 		 fid->fid, iov_iter_count(to), iocb->ki_pos);
+@@ -365,6 +384,9 @@ v9fs_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
+ 	if (fid->mode & P9L_DIRECT)
+ 		return netfs_unbuffered_read_iter(iocb, to);
+ 
++	err = v9fs_revalidate_read(iocb->ki_filp);
++	if (err)
++		return err;
+ 	p9_debug(P9_DEBUG_VFS, "(cached)\n");
+ 	return netfs_file_read_iter(iocb, to);
+ }
+@@ -382,12 +404,16 @@ static ssize_t v9fs_file_splice_read(struct file *in, loff_t *ppos,
+ 				     size_t len, unsigned int flags)
+ {
+ 	struct p9_fid *fid = in->private_data;
++	int err;
+ 
+ 	p9_debug(P9_DEBUG_VFS, "fid %d count %zu offset %lld\n",
+ 		 fid->fid, len, *ppos);
+ 
+ 	if (fid->mode & P9L_DIRECT)
+ 		return copy_splice_read(in, ppos, pipe, len, flags);
++	err = v9fs_revalidate_read(in);
++	if (err)
++		return err;
+ 	return filemap_splice_read(in, ppos, pipe, len, flags);
+ }
+ 
 diff --git a/fs/9p/vfs_inode.c b/fs/9p/vfs_inode.c
 --- a/fs/9p/vfs_inode.c
 +++ b/fs/9p/vfs_inode.c
@@ -199,17 +268,21 @@ diff --git a/fs/9p/vfs_inode_dotl.c b/fs/9p/vfs_inode_dotl.c
  }
  
  static int
-@@ -932,20 +945,33 @@ v9fs_vfs_get_link_dotl(struct dentry *dentry,
+@@ -932,20 +945,53 @@ v9fs_vfs_get_link_dotl(struct dentry *dentry,
  
  int v9fs_refresh_inode_dotl(struct p9_fid *fid, struct inode *inode)
  {
 +	struct v9fs_inode *v9inode = V9FS_I(inode);
-+	struct timespec64 mtime = inode_get_mtime(inode);
++	struct timespec64 mtime, ctime;
  	struct p9_stat_dotl *st;
  	struct v9fs_session_info *v9ses;
  	unsigned int flags;
 +	bool changed;
++	int ret = 0;
  
++	guard(mutex)(&v9inode->v_mutex);
++	mtime = inode_get_mtime(inode);
++	ctime = inode_get_ctime(inode);
  	v9ses = v9fs_inode2v9ses(inode);
  	st = p9_client_getattr_dotl(fid, P9_STATS_ALL);
  	if (IS_ERR(st))
@@ -230,22 +303,36 @@ diff --git a/fs/9p/vfs_inode_dotl.c b/fs/9p/vfs_inode_dotl.c
 +		  (st->qid.version != v9inode->qid.version ||
 +		   st->st_size != i_size_read(inode) ||
 +		   st->st_mtime_sec != mtime.tv_sec ||
-+		   st->st_mtime_nsec != mtime.tv_nsec);
++		   st->st_mtime_nsec != mtime.tv_nsec ||
++		   st->st_ctime_sec != ctime.tv_sec ||
++		   st->st_ctime_nsec != ctime.tv_nsec);
++
++	/*
++	 * Wait for earlier readahead to finish, then invalidate all cached
++	 * pages before publishing the new version and expiry. If a page
++	 * cannot be invalidated, leave the expiry unchanged and fail the
++	 * operation so a cached read cannot use a partially refreshed file.
++	 */
++	if (changed) {
++		netfs_wait_for_outstanding_io(inode);
++		ret = invalidate_inode_pages2(inode->i_mapping);
++		if (ret)
++			goto out;
++		v9inode->qid.version = st->qid.version;
++	}
 +
  	/*
  	 * We don't want to refresh inode->i_size,
  	 * because we may have cached data
-@@ -953,6 +979,10 @@ int v9fs_refresh_inode_dotl(struct p9_fid *fid, struct inode *inode)
- 	flags = (v9ses->cache & CACHE_LOOSE) ?
- 		V9FS_STAT2INODE_KEEP_ISIZE : 0;
+@@ -955,7 +1001,7 @@ int v9fs_refresh_inode_dotl(struct p9_fid *fid, struct inode *inode)
  	v9fs_stat2inode_dotl(st, inode, flags);
-+	if (changed) {
-+		v9inode->qid.version = st->qid.version;
-+		invalidate_inode_pages2(inode->i_mapping);
-+	}
  out:
  	kfree(st);
- 	return 0;
+-	return 0;
++	return ret;
+ }
+ 
+ const struct inode_operations v9fs_dir_inode_operations_dotl = {
 diff --git a/fs/9p/vfs_super.c b/fs/9p/vfs_super.c
 --- a/fs/9p/vfs_super.c
 +++ b/fs/9p/vfs_super.c
@@ -290,3 +377,39 @@ diff --git a/include/net/9p/client.h b/include/net/9p/client.h
  #ifdef CONFIG_9P_FSCACHE
  	char *cachetag;
  #endif
+diff --git a/net/9p/client.c b/net/9p/client.c
+--- a/net/9p/client.c
++++ b/net/9p/client.c
+@@ -786,7 +786,7 @@ void do_trace_9p_fid_put(struct p9_fid *fid)
+ }
+ EXPORT_SYMBOL(do_trace_9p_fid_put);
+ 
+-static int p9_client_version(struct p9_client *c)
++static int p9_client_version(struct p9_client *c, bool read_revalidation)
+ {
+ 	int err;
+ 	struct p9_req_t *req;
+@@ -799,7 +799,8 @@ static int p9_client_version(struct p9_client *c)
+ 	switch (c->proto_version) {
+ 	case p9_proto_2000L:
+ 		req = p9_client_rpc(c, P9_TVERSION, "ds",
+-				    c->msize, "9P2000.L");
++				    c->msize, read_revalidation ?
++				    "9P2000.L.unkernel-read-revalidate" : "9P2000.L");
+ 		break;
+ 	case p9_proto_2000u:
+ 		req = p9_client_rpc(c, P9_TVERSION, "ds",
+@@ -912,7 +913,12 @@ struct p9_client *p9_client_create(struct fs_context *fc)
+ 		goto close_trans;
+ 	}
+ 
+-	err = p9_client_version(clnt);
++	/*
++	 * kw9p's server accepts the 9P2000.L prefix even on older hosts.
++	 * Leave the version negotiation of unrelated 9p mounts alone.
++	 */
++	err = p9_client_version(clnt, fc->source &&
++				str_has_prefix(fc->source, "kw9p:"));
+ 	if (err)
+ 		goto close_trans;
+ 

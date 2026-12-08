@@ -157,7 +157,12 @@ function bytes(value: unknown) {
 }
 
 function cacheAttributes(attr: FsAttr) {
-  return attr.type === "file" ? { ...attr, version: 0 } : attr;
+  if (attr.type !== "file") return attr;
+  const { dev, ino, size, mtimeMs, ctimeMs } = attr;
+  // Keep the sub-millisecond precision of nodeFs's bigint stat conversion.
+  // Atime changes on reads, so including it would invalidate useful pages.
+  const readaheadVersion = digest(`${dev}:${ino}:${size}:${mtimeMs}:${ctimeMs}`).readUInt32LE(0) || 1;
+  return { ...attr, version: 0, readaheadVersion };
 }
 
 function digest(value: string) {

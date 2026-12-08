@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
@@ -40,20 +41,43 @@ async function checkedExec(exec, command) {
   return result.stdout;
 }
 
-async function checkOpenFileObservesWrite(guest, root) {
+async function checkOpenFileObservesWrite(guest, root, readSizes) {
   const path = join(root, "live");
-  await writeFile(path, "old\nold\n");
-  const command = 'exec 3</work/live; read -r a <&3; echo "$a"; read -r go; read -r b <&3; echo "$b"';
+  const fileBytes = 4 * 1024 * 1024;
+  const blockBytes = 1024 * 1024;
+  const previous = Buffer.alloc(fileBytes, 0x11);
+  const updated = Buffer.alloc(fileBytes, 0x22);
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+  const timestamp = 1_700_000_000;
+  await writeFile(path, previous);
+  await utimes(path, timestamp, timestamp);
+  const { mtimeNs } = await stat(path, { bigint: true });
+  const command = `exec 3</work/live
+sha256sum /work/live
+read -r go
+dd bs=${blockBytes} count=1 <&3 2>/dev/null | sha256sum
+dd if=/work/live bs=${blockBytes} count=1 2>/dev/null | sha256sum`;
+  readSizes.length = 0;
   await using process = await guest.spawn("sh", ["-ec", command], { pty: false, signal: AbortSignal.timeout(15_000) });
   const output = createInterface({ input: Readable.fromWeb(process.stdout) })[Symbol.asyncIterator]();
   const stderr = new Response(process.stderr).text();
-  assert.equal((await output.next()).value, "old");
-  await using file = await open(path, "r+");
-  assert.equal((await file.write("new", 4)).bytesWritten, 3);
+  assert.equal((await output.next()).value?.split(" ")[0], digest(previous));
+  const readahead = readSizes.splice(0);
+  assert.ok(readahead.some(bytes => bytes >= 512 * 1024), `64 KiB application reads should use the 9p readahead window: ${readahead}`);
+  assert.ok(readahead.length < fileBytes / 65536, "readahead must reduce the number of export requests");
+  await writeFile(path, updated);
+  await utimes(path, timestamp, timestamp);
+  const changed = performance.now();
+  assert.equal((await stat(path, { bigint: true })).mtimeNs, mtimeNs);
+  await delay(1_100);
   const input = process.stdin.getWriter();
   await input.write("go\n");
   await input.close();
-  assert.equal((await output.next()).value, "new");
+  const expected = digest(updated.subarray(0, blockBytes));
+  assert.equal((await output.next()).value?.split(" ")[0], expected, "the open descriptor must return only new pages");
+  assert.ok(performance.now() - changed <= 1_500, "the open descriptor must observe the write within 1.5 seconds");
+  assert.equal((await output.next()).value?.split(" ")[0], expected, "the new descriptor must return only new pages");
+  assert.ok(performance.now() - changed <= 1_500, "the new descriptor must observe the write within 1.5 seconds");
   assert.equal((await output.next()).done, true);
   await process.ended;
   assert.equal(process.exitCode, 0, await stderr);
@@ -92,14 +116,14 @@ export async function checkSharedFilesystem(dist, { nodeOnly = false } = {}) {
     }), command);
 
     assert.equal((await nodeExec("sha256sum /work/payload")).split(" ")[0], checksum);
-    const writeBlock = "dd if=/work/payload of=/work/block bs=512K count=1 2>/dev/null";
+    const writeBlock = "dd if=/work/payload of=/work/block bs=512K count=1 iflag=direct 2>/dev/null";
     readSizes.length = 0;
     await nodeExec(writeBlock);
     assert.deepEqual(readSizes.splice(0), [blockBytes]);
     assert.deepEqual(writeSizes.splice(0), [blockBytes]);
     const block = join(root, "block");
     assert.deepEqual(await readFile(block), payload.subarray(0, blockBytes));
-    await checkOpenFileObservesWrite(node, root);
+    await checkOpenFileObservesWrite(node, root, readSizes);
     await nodeExec("echo node-guest > /work/from-node");
     assert.equal((await runNative("cat", [join(root, "from-node")])).stdout, "node-guest\n");
 
@@ -131,6 +155,7 @@ export async function checkSharedFilesystem(dist, { nodeOnly = false } = {}) {
     assert.equal(await nodeExec("cat /work/shared"), previous);
     const updated = "host-hello\npeer-guest\n";
     await runNative("sh", ["-ec", 'printf "%s" "$1" > "$2"', "sh", updated, shared]);
+    await delay(1_100);
     assert.equal(await nodeExec("cat /work/shared"), updated);
     if (browserExec) assert.equal(await browserExec("cat /work/shared"), updated);
 
