@@ -1,0 +1,85 @@
+{
+  "date": "2026-12-08",
+  "scope": "Hardware: an Acer GN100 and a GX10, ARM64, 20 cores and 121 GiB each, joined by two 200 Gb/s direct cables and a 10 Gb/s LAN, shared with their owner's containers. A private TypeScript monorepo's 699-test subset run through the shipped command `fabric run --preset fleet --root`, submitted on the Acer and placed on the GX10 in a 20-vCPU, 49152 MiB native VM under KVM. Two builds, two runs each: first use on that host, then from its stored image. Run by the coordinating agent. Single runs, one session; it is not a comparison of test time between the builds.",
+  "method": [
+    "Providers were the installed user services on all three enrolled hosts. To place the guest on the GX10, a one-core guest pinned to each of the other two providers held a core there for the duration, so only the GX10 offered 20 free cores.",
+    "Command, from the Acer: fabric run --preset fleet --root ROOT.tar --cpus 20 --memory-mib 49152 --user 1000 --cwd /work --env CI=1 --env LANG=C.UTF-8 --timeout 30m --deadline 120s -- /usr/local/bin/tini -s -g -- /bin/sh -c SCRIPT, twice in a row. ROOT.tar is the 7,231,803,392-byte archive the earlier records used, SHA-256 28826af4…110959; every receipt names it.",
+    "TLS build: services at e9e702e. The GX10 held no image for this archive before the first run.",
+    "RoCEv2 build: services at d77430e, with the transfer helper on the Acer copied from the GX10's build of the same source because the Acer could not compile it at that commit. The GX10's stored image was removed first. The Acer held the built image in its own root cache, made by one local `fabric run --root` of a trivial command just before.",
+    "Wall time is taken outside the command with date +%s%N. Transfer and build times are the command's own report line; guest boot and run times are from the receipt. During the first RoCEv2 run, `ss` on the Acer showed its connections to the GX10 on 10.203.12.1, a cable address."
+  ],
+  "kernelSha256": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270",
+  "kernelNote": "SHA-256 of the native image manifest in every receipt.",
+  "runs": [
+    {
+      "build": "TLS, e9e702e",
+      "use": "first",
+      "exit": 0,
+      "wallSeconds": 288.041,
+      "transfer": {
+        "kind": "archive",
+        "bytes": 7231803392,
+        "ms": 12759,
+        "protocol": "pinned TLS"
+      },
+      "providerBuildMs": 25547,
+      "guestBootMs": 582,
+      "guestRunSeconds": 241.5,
+      "rootCache": "miss",
+      "counts": "not captured: the command printed a copy of the output cut at 1,048,576 characters, and the suite summaries are past the cut"
+    },
+    {
+      "build": "TLS, e9e702e",
+      "use": "stored image",
+      "exit": 0,
+      "wallSeconds": 257.075,
+      "transfer": null,
+      "guestBootMs": 590,
+      "guestRunSeconds": 250.2,
+      "rootCache": "hit",
+      "counts": "not captured, as above"
+    },
+    {
+      "build": "RoCEv2, d77430e",
+      "use": "first",
+      "exit": 0,
+      "wallSeconds": 196.412,
+      "transfer": {
+        "kind": "image",
+        "bytes": 10246094848,
+        "ms": 480.078,
+        "protocol": "RoCEv2",
+        "gigabitsPerSecond": 170.7
+      },
+      "providerBuildMs": 0,
+      "guestBootMs": 571,
+      "guestRunSeconds": 191.6,
+      "rootCache": "miss",
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1
+    },
+    {
+      "build": "RoCEv2, d77430e",
+      "use": "stored image",
+      "exit": 0,
+      "wallSeconds": 178.613,
+      "transfer": null,
+      "guestBootMs": 340,
+      "guestRunSeconds": 177.6,
+      "rootCache": "hit",
+      "passed": 699,
+      "failed": 0,
+      "skipped": 1
+    }
+  ],
+  "beforeTheGuestRuns": {
+    "definition": "wall time minus the guest's run time: everything the command spends before and after the tests.",
+    "tlsFirstUseSeconds": 46.5,
+    "tlsStoredSeconds": 6.9,
+    "roceFirstUseSeconds": 4.8,
+    "roceStoredSeconds": 1.0
+  },
+  "outputDefect": "The two TLS runs exposed that a fleet run printed nothing until the guest ended and then a capped copy. db7a2ce, which the RoCEv2 runs include, writes a native guest's output as it arrives and in full; both RoCEv2 logs are 1.08 MB and complete.",
+  "whatTheNumbersDoNotShow": "A cold sender: the Acer had just read the archive and built the image, so both were in its page cache. Repeatability: one run of each. Why the guest's run time differs between the builds (241.5 and 250.2 s against 191.6 and 177.6 s); the host carried other load in both sessions and nothing here isolates it. The image as sent is trusted on the sender's word for which archive it came from; the archive route checks the SHA-256 on the receiver."
+}
