@@ -1,0 +1,680 @@
+{
+  "scope": "Hardware, Acer GN100 to node-beta on two point-to-point 200 Gb/s RoCEv2 links. Both are ARM64 Linux with 4 KiB host pages. The timed workload uses one synthetic root, one native KVM guest and one transfer at a time. The other enrolled hardware is outside the transfer benchmark.",
+  "kernelSha256": "9fba9c98099a2164325340a96c32793fc7bd3177e7ff1446a7a0db5489389184",
+  "nativeImageManifestSha256": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270",
+  "sourceCommit": "4920d4d6f2b5660b0949db0151439a71c60bcf55",
+  "rdmaHelperSha256": "87516db6db806f4d4fbcbb23b76ebbb54fecd74afd4582bdbdffb26467fa69c0",
+  "method": [
+    "Use 10.203.12.2 to 10.203.12.1 and 10.203.14.2 to 10.203.14.1. Perftest uses 1 MiB messages, rdma_cm, 4096-byte active MTU and five-second duration runs. For two-cable controls, start one simultaneous process per cable and sum its average rates. GX10 requests READ from Acer with 16 outstanding reads per QP so payload direction matches SEND and WRITE.",
+    "Pack the native image BusyBox and two incompressible synthetic files of 8,000,000,000 and 2,300,000,000 bytes in ustar. Pad the archive to produce an exact 10 GiB local ext2 image. Build it on Acer with fabric run --preset local. Before each timed invocation, warm the appropriate source and use mincore to confirm that every sender page is resident.",
+    "Run fabric run --preset fleet --root with 2 CPUs, 10240 MiB, and a 120-second queue deadline from a scratch seed whose guest budget is 8192 MiB. The GX10 runner has a 49152 MiB guest budget. Admission keeps a 22528 MiB host memory floor on both. Before each first-use run, stop the scratch runner, remove that root from its scratch store, and restart it with the same enrollment.",
+    "Alternate a RoCE first use and cache hit with a pinned-TLS first use and cache hit, for three rounds. Then run two more fresh RoCE transfers for five throughput observations. The TLS control disables the sender helper and local cache lookup through a benchmark preload to exercise the old archive hash, upload and build path over the same Fabric fleet. The command checks both payload sizes before printing its success marker.",
+    "The sender clock starts at the queue barrier immediately before payload posting and stops after it receives verified acknowledgments on every queue. This conservatively brackets the first SEND and verified receipt. It excludes setup and sender digest preparation. The same scratch preload records the elapsed Node process time when the client receives the KVM agent command-start event. It includes scheduling, helper setup, sender digest preparation and boot plus event transport.",
+    "Run separate direct-helper controls with and without explicit population after the CLI runs. Each variant still registers the stripes concurrently and verifies the full 10 GiB resident payload. Receiver and sender record per-lane population and registration timings. These controls exclude Fabric admission and persistence."
+  ],
+  "root": {
+    "archiveBytes": 10307842048,
+    "archiveSha256": "6f2ea8c514e513e253661a6f9da890a3d393e7ff40dc819118e9df0083addb24",
+    "imageBytes": 10737418240,
+    "sourceAndPersistedImageSha256": "196143986f06811fc46434412ced57ca2102e4272a859d26d3c1fcec97029a2d",
+    "sourceBuildMs": 10809
+  },
+  "rawCeiling": {
+    "scope": "Unencrypted perftest on registered reusable buffers. The average rate over both links is an empirical ceiling for this topology and session. It excludes file mappings, digests, persistence and guest startup.",
+    "runs": [
+      {
+        "operation": "WRITE",
+        "cables": [
+          12
+        ],
+        "queuesPerCable": 1,
+        "gbpsByCable": [
+          105.23
+        ],
+        "aggregateGbps": 105.23
+      },
+      {
+        "operation": "WRITE",
+        "cables": [
+          12
+        ],
+        "queuesPerCable": 4,
+        "gbpsByCable": [
+          109.03
+        ],
+        "aggregateGbps": 109.03
+      },
+      {
+        "operation": "WRITE",
+        "cables": [
+          14
+        ],
+        "queuesPerCable": 1,
+        "gbpsByCable": [
+          104.82
+        ],
+        "aggregateGbps": 104.82
+      },
+      {
+        "operation": "WRITE",
+        "cables": [
+          14
+        ],
+        "queuesPerCable": 4,
+        "gbpsByCable": [
+          109.07
+        ],
+        "aggregateGbps": 109.07
+      },
+      {
+        "operation": "WRITE",
+        "cables": [
+          12,
+          14
+        ],
+        "queuesPerCable": 1,
+        "gbpsByCable": [
+          95.06,
+          95.07
+        ],
+        "aggregateGbps": 190.13
+      },
+      {
+        "operation": "WRITE",
+        "cables": [
+          12,
+          14
+        ],
+        "queuesPerCable": 4,
+        "gbpsByCable": [
+          97.14,
+          97.17
+        ],
+        "aggregateGbps": 194.31
+      },
+      {
+        "operation": "SEND",
+        "cables": [
+          12
+        ],
+        "queuesPerCable": 4,
+        "gbpsByCable": [
+          108.7
+        ],
+        "aggregateGbps": 108.7
+      },
+      {
+        "operation": "SEND",
+        "cables": [
+          12,
+          14
+        ],
+        "queuesPerCable": 4,
+        "gbpsByCable": [
+          97.15,
+          97.18
+        ],
+        "aggregateGbps": 194.33
+      },
+      {
+        "operation": "READ",
+        "cables": [
+          12
+        ],
+        "queuesPerCable": 1,
+        "gbpsByCable": [
+          104.67
+        ],
+        "aggregateGbps": 104.67
+      },
+      {
+        "operation": "READ",
+        "cables": [
+          12,
+          14
+        ],
+        "queuesPerCable": 4,
+        "gbpsByCable": [
+          97.47,
+          97.49
+        ],
+        "aggregateGbps": 194.96
+      }
+    ],
+    "bestSendOrWriteGbps": 194.33,
+    "bestIncludingReadGbps": 194.96
+  },
+  "finalRuns": [
+    {
+      "protocol": "rdma",
+      "cache": "miss",
+      "round": 1,
+      "residentPagesAtSender": 2621440,
+      "guestStartedMs": 3424.542,
+      "cliElapsedSeconds": 3.52,
+      "bytes": 10737418240,
+      "kind": "image",
+      "transferMs": 446.729,
+      "gbps": 192.285,
+      "buildMs": 0,
+      "job": "bc21380a-320a-4b42-a66b-11e6f8c74e45"
+    },
+    {
+      "protocol": "rdma",
+      "cache": "hit",
+      "round": 1,
+      "residentPagesAtSender": 2621440,
+      "guestStartedMs": 949.29,
+      "cliElapsedSeconds": 1.02,
+      "job": "3e599bed-4519-4f30-b8e0-f29aae4c3982"
+    },
+    {
+      "protocol": "tls",
+      "cache": "miss",
+      "round": 1,
+      "residentPagesAtSender": 2516563,
+      "guestStartedMs": 44206.623,
+      "cliElapsedSeconds": 44.28,
+      "bytes": 10307842048,
+      "kind": "archive",
+      "transferMs": 17207.0,
+      "gbps": 4.792,
+      "buildMs": 18836,
+      "job": "d0eb6fb0-a0f3-49dd-804b-e5c3a1c3ccc2"
+    },
+    {
+      "protocol": "tls",
+      "cache": "hit",
+      "round": 1,
+      "residentPagesAtSender": 2516563,
+      "guestStartedMs": 7561.486,
+      "cliElapsedSeconds": 7.65,
+      "job": "cfdce9f1-5b3c-47ec-b630-ebac5a28994a"
+    },
+    {
+      "protocol": "rdma",
+      "cache": "miss",
+      "round": 2,
+      "residentPagesAtSender": 2621440,
+      "guestStartedMs": 3956.155,
+      "cliElapsedSeconds": 4.05,
+      "bytes": 10737418240,
+      "kind": "image",
+      "transferMs": 465.595,
+      "gbps": 184.494,
+      "buildMs": 0,
+      "job": "4eeeef13-e1af-4763-a352-8b8ebab3ab44"
+    },
+    {
+      "protocol": "rdma",
+      "cache": "hit",
+      "round": 2,
+      "residentPagesAtSender": 2621440,
+      "guestStartedMs": 901.539,
+      "cliElapsedSeconds": 0.98,
+      "job": "5c68d4d5-1524-403d-9d55-eee7ba162e63"
+    },
+    {
+      "protocol": "tls",
+      "cache": "miss",
+      "round": 2,
+      "residentPagesAtSender": 2516563,
+      "guestStartedMs": 42738.569,
+      "cliElapsedSeconds": 42.81,
+      "bytes": 10307842048,
+      "kind": "archive",
+      "transferMs": 16785.0,
+      "gbps": 4.913,
+      "buildMs": 17757,
+      "job": "bc791408-16ab-4303-b083-7c79fc43c553"
+    },
+    {
+      "protocol": "tls",
+      "cache": "hit",
+      "round": 2,
+      "residentPagesAtSender": 2516563,
+      "guestStartedMs": 7363.848,
+      "cliElapsedSeconds": 7.44,
+      "job": "9b9198b4-6171-40ab-b6b4-913eb0e05f7c"
+    },
+    {
+      "protocol": "rdma",
+      "cache": "miss",
+      "round": 3,
+      "residentPagesAtSender": 2621440,
+      "guestStartedMs": 4088.385,
+      "cliElapsedSeconds": 4.15,
+      "bytes": 10737418240,
+      "kind": "image",
+      "transferMs": 505.011,
+      "gbps": 170.094,
+      "buildMs": 0,
+      "job": "0280c95a-df90-4a8b-8526-d62fbb9a7df1"
+    },
+    {
+      "protocol": "rdma",
+      "cache": "hit",
+      "round": 3,
+      "residentPagesAtSender": 2621440,
+      "guestStartedMs": 857.487,
+      "cliElapsedSeconds": 0.93,
+      "job": "55c1a7fc-1c4b-475f-9661-938790c4c984"
+    },
+    {
+      "protocol": "tls",
+      "cache": "miss",
+      "round": 3,
+      "residentPagesAtSender": 2516563,
+      "guestStartedMs": 56224.408,
+      "cliElapsedSeconds": 56.31,
+      "bytes": 10307842048,
+      "kind": "archive",
+      "transferMs": 17194.0,
+      "gbps": 4.796,
+      "buildMs": 31870,
+      "job": "78b7581e-cf4c-460c-a9ea-5388bb169710"
+    },
+    {
+      "protocol": "tls",
+      "cache": "hit",
+      "round": 3,
+      "residentPagesAtSender": 2516563,
+      "guestStartedMs": 7393.164,
+      "cliElapsedSeconds": 7.48,
+      "job": "150562a2-75b1-4146-a4b1-c4b8d832ee04"
+    },
+    {
+      "protocol": "rdma",
+      "cache": "miss",
+      "round": 4,
+      "residentPagesAtSender": 2621440,
+      "guestStartedMs": 4021.682,
+      "cliElapsedSeconds": 4.1,
+      "bytes": 10737418240,
+      "kind": "image",
+      "transferMs": 507.904,
+      "gbps": 169.125,
+      "buildMs": 0,
+      "job": "caf12022-eb9c-4d29-82a6-8e8a1881b1e7"
+    },
+    {
+      "protocol": "rdma",
+      "cache": "miss",
+      "round": 5,
+      "residentPagesAtSender": 2621440,
+      "guestStartedMs": 3859.622,
+      "cliElapsedSeconds": 3.92,
+      "bytes": 10737418240,
+      "kind": "image",
+      "transferMs": 513.592,
+      "gbps": 167.252,
+      "buildMs": 0,
+      "job": "a3a019fa-8cb7-43fe-bd91-70b0a6c17472"
+    }
+  ],
+  "acceptance": {
+    "targetVerifiedGbps": 155.968,
+    "verifiedGbpsInOrder": [
+      192.285,
+      184.494,
+      170.094,
+      169.125,
+      167.252
+    ],
+    "percentOfBestRawInOrder": [
+      98.628,
+      94.632,
+      87.246,
+      86.749,
+      85.788
+    ],
+    "everyTransferPasses": true,
+    "maximumFirstUsePenaltyMs": 5000,
+    "firstUsePenaltyMsInOrder": [
+      2475.252,
+      3054.615,
+      3230.898
+    ],
+    "everyPairPasses": true
+  },
+  "tuning": {
+    "initialTrials": [
+      {
+        "setup": "Ext4 writable mmap, two cables, 64 MiB plus 49 bytes",
+        "observed": "Receiver ibv_reg_mr returned EFAULT with unlimited memlock."
+      },
+      {
+        "setup": "tmpfs writable mmap, same payload and peers",
+        "observed": "Registration and verified transfer succeeded. An independent SHA-256 matched."
+      },
+      {
+        "setup": "SHA-256 per chunk, four QPs per cable, sender and receiver digest threads",
+        "verifiedMs": 639.518,
+        "guestStartedMs": 2613.418
+      },
+      {
+        "setup": "SHA-256 per chunk, five QPs per cable, sender prepares digests before posting",
+        "verifiedMs": 915.985,
+        "guestStartedMs": 4690.121
+      },
+      {
+        "setup": "GMAC chunks, four QPs per cable, sender prepares digests and receiver uses separate digest threads",
+        "verifiedMs": 482.086,
+        "guestStartedMs": 3929.447
+      }
+    ],
+    "threadedGmacSeriesScope": "All runs below used a separate digest thread per receive queue. The first transfer missed the throughput rule. The exact cause of the slow run was not isolated.",
+    "threadedGmacRuns": [
+      {
+        "protocol": "rdma",
+        "cache": "miss",
+        "round": 1,
+        "residentPagesAtSender": 2621440,
+        "guestStartedMs": 4703.838,
+        "cliElapsedSeconds": 4.76,
+        "bytes": 10737418240,
+        "kind": "image",
+        "transferMs": 1384.943,
+        "gbps": 62.024,
+        "buildMs": 0,
+        "job": "cc96db90-4e1d-49f0-832a-4bd60c23d781"
+      },
+      {
+        "protocol": "rdma",
+        "cache": "hit",
+        "round": 1,
+        "residentPagesAtSender": 2621440,
+        "guestStartedMs": 892.276,
+        "cliElapsedSeconds": 0.96,
+        "job": "e81c89db-efff-46a2-98ee-4766e0beab99"
+      },
+      {
+        "protocol": "tls",
+        "cache": "miss",
+        "round": 1,
+        "residentPagesAtSender": 2516563,
+        "guestStartedMs": 44703.859,
+        "cliElapsedSeconds": 44.77,
+        "bytes": 10307842048,
+        "kind": "archive",
+        "transferMs": 16756.0,
+        "gbps": 4.921,
+        "buildMs": 19484,
+        "job": "b1b158a3-36ab-437b-9e23-fc2075a2b5bb"
+      },
+      {
+        "protocol": "tls",
+        "cache": "hit",
+        "round": 1,
+        "residentPagesAtSender": 2516563,
+        "guestStartedMs": 7274.183,
+        "cliElapsedSeconds": 7.37,
+        "job": "ed37c1e5-6bd9-45f7-8146-22e44fb9a7be"
+      },
+      {
+        "protocol": "rdma",
+        "cache": "miss",
+        "round": 2,
+        "residentPagesAtSender": 2621440,
+        "guestStartedMs": 3561.248,
+        "cliElapsedSeconds": 3.65,
+        "bytes": 10737418240,
+        "kind": "image",
+        "transferMs": 499.676,
+        "gbps": 171.91,
+        "buildMs": 0,
+        "job": "977a2068-eef2-44e3-bf3f-0e17646b0b6d"
+      },
+      {
+        "protocol": "rdma",
+        "cache": "hit",
+        "round": 2,
+        "residentPagesAtSender": 2621440,
+        "guestStartedMs": 944.487,
+        "cliElapsedSeconds": 1.02,
+        "job": "5ba04d77-0213-420b-b730-a52c626784b6"
+      },
+      {
+        "protocol": "tls",
+        "cache": "miss",
+        "round": 2,
+        "residentPagesAtSender": 2516563,
+        "guestStartedMs": 43131.92,
+        "cliElapsedSeconds": 43.2,
+        "bytes": 10307842048,
+        "kind": "archive",
+        "transferMs": 15896.0,
+        "gbps": 5.188,
+        "buildMs": 19134,
+        "job": "0a7ad9c2-8cbb-4d60-ad4d-67b504669bae"
+      },
+      {
+        "protocol": "tls",
+        "cache": "hit",
+        "round": 2,
+        "residentPagesAtSender": 2516563,
+        "guestStartedMs": 6836.534,
+        "cliElapsedSeconds": 6.88,
+        "job": "bb99102e-e2e8-4b04-8225-be5834d4c605"
+      },
+      {
+        "protocol": "rdma",
+        "cache": "miss",
+        "round": 3,
+        "residentPagesAtSender": 2621440,
+        "guestStartedMs": 3969.398,
+        "cliElapsedSeconds": 4.05,
+        "bytes": 10737418240,
+        "kind": "image",
+        "transferMs": 520.752,
+        "gbps": 164.953,
+        "buildMs": 0,
+        "job": "4087b616-0add-4eb5-8321-d945461ee23b"
+      },
+      {
+        "protocol": "rdma",
+        "cache": "hit",
+        "round": 3,
+        "residentPagesAtSender": 2621440,
+        "guestStartedMs": 782.704,
+        "cliElapsedSeconds": 0.87,
+        "job": "7fd3f491-29d3-4794-baac-c2e4a110809e"
+      },
+      {
+        "protocol": "tls",
+        "cache": "miss",
+        "round": 3,
+        "residentPagesAtSender": 2516563,
+        "guestStartedMs": 40057.982,
+        "cliElapsedSeconds": 40.13,
+        "bytes": 10307842048,
+        "kind": "archive",
+        "transferMs": 14174.0,
+        "gbps": 5.818,
+        "buildMs": 17952,
+        "job": "e2a68519-4620-476d-8e4f-152fbb214f15"
+      },
+      {
+        "protocol": "tls",
+        "cache": "hit",
+        "round": 3,
+        "residentPagesAtSender": 2516563,
+        "guestStartedMs": 6855.908,
+        "cliElapsedSeconds": 6.98,
+        "job": "51ced2f2-f497-4e61-9bc7-5886ab7a34c5"
+      },
+      {
+        "protocol": "rdma",
+        "cache": "miss",
+        "round": 4,
+        "residentPagesAtSender": 2621440,
+        "guestStartedMs": 3935.881,
+        "cliElapsedSeconds": 4.02,
+        "bytes": 10737418240,
+        "kind": "image",
+        "transferMs": 511.6,
+        "gbps": 167.903,
+        "buildMs": 0,
+        "job": "620db540-5300-4efd-81bf-8e08b3fe2c7a"
+      },
+      {
+        "protocol": "rdma",
+        "cache": "miss",
+        "round": 5,
+        "residentPagesAtSender": 2621440,
+        "guestStartedMs": 3728.367,
+        "cliElapsedSeconds": 3.81,
+        "bytes": 10737418240,
+        "kind": "image",
+        "transferMs": 505.002,
+        "gbps": 170.097,
+        "buildMs": 0,
+        "job": "00c5e490-25f4-4660-a15c-1232f78f6ca7"
+      }
+    ],
+    "threadedGmacResources": {
+      "acer": {
+        "samples": 2388,
+        "minMemAvailableKiB": 92773696,
+        "minFreeDiskBytes": 349270888448
+      },
+      "gx": {
+        "samples": 2386,
+        "minMemAvailableKiB": 72209472,
+        "minFreeDiskBytes": 407421607936
+      }
+    },
+    "directHelperPopulationRuns": [
+      {
+        "control": "pinning",
+        "round": 1,
+        "populate": true,
+        "senderSetupMs": 1930.729,
+        "verifiedMs": 500.807295,
+        "sender": {
+          "maxPopulateMs": 57.047,
+          "maxRegisterMs": 70.841,
+          "slowestLanePopulateAndRegisterMs": 85.914
+        },
+        "receiver": {
+          "maxPopulateMs": 1514.679,
+          "maxRegisterMs": 44.265,
+          "slowestLanePopulateAndRegisterMs": 1548.807
+        }
+      },
+      {
+        "control": "pinning",
+        "round": 1,
+        "populate": false,
+        "senderSetupMs": 1801.33,
+        "verifiedMs": 534.768132,
+        "sender": {
+          "maxPopulateMs": 0.001,
+          "maxRegisterMs": 29.765,
+          "slowestLanePopulateAndRegisterMs": 29.766000000000002
+        },
+        "receiver": {
+          "maxPopulateMs": 0.001,
+          "maxRegisterMs": 1463.009,
+          "slowestLanePopulateAndRegisterMs": 1463.01
+        }
+      },
+      {
+        "control": "pinning",
+        "round": 2,
+        "populate": false,
+        "senderSetupMs": 1831.146,
+        "verifiedMs": 534.686773,
+        "sender": {
+          "maxPopulateMs": 0.001,
+          "maxRegisterMs": 27.88,
+          "slowestLanePopulateAndRegisterMs": 27.88
+        },
+        "receiver": {
+          "maxPopulateMs": 0.001,
+          "maxRegisterMs": 1535.852,
+          "slowestLanePopulateAndRegisterMs": 1535.852
+        }
+      },
+      {
+        "control": "pinning",
+        "round": 2,
+        "populate": true,
+        "senderSetupMs": 1917.774,
+        "verifiedMs": 524.510374,
+        "sender": {
+          "maxPopulateMs": 55.231,
+          "maxRegisterMs": 88.088,
+          "slowestLanePopulateAndRegisterMs": 98.09899999999999
+        },
+        "receiver": {
+          "maxPopulateMs": 1497.789,
+          "maxRegisterMs": 45.712,
+          "slowestLanePopulateAndRegisterMs": 1538.546
+        }
+      }
+    ],
+    "decisions": [
+      "Use SEND with four RC queues per cable. Two-cable raw SEND reached 194.33 Gb/s, beside 194.31 WRITE and 194.96 READ. A SEND consumes a bounded receive buffer and does not grant the peer a writable memory key.",
+      "Map the sender image read-only from the page cache. Prefault separate tmpfs ranges before registering them on the receiver. In the two population pairs, receiver registration alone fell from about 1.46\u20131.54 seconds to 44\u201346 ms. Page population still cost about 1.50\u20131.51 seconds on the slowest lane, and sender-visible setup grew by 87\u2013129 ms. The verified interval fell by 10\u201334 ms. This compares two pairs with default THP set to madvise and shmem THP set to never. The controls do not show a huge-page gain.",
+      "Use 8 MiB AES-256-GMAC chunk tags without encryption. The key is derived from the TLS secret and archive SHA-256. The nonce includes stripe and chunk indices. An HMAC covers ordered tags for each stripe. Prepare the sender tags before transfer and let each receiver queue worker verify complete chunks after replenishing its receive queue.",
+      "Boot from the verified tmpfs image while it copies to disk. Publish the disk name after syncing the complete copy. An imported image requires the same builder recipe identifier and the native manifest digest that covers the kernel and initramfs. The provider proves bytes match the admitted sender and the stated archive identity. It trusts that sender to have built the image from that archive. The archive path computes and checks the full archive SHA-256 before building."
+    ]
+  },
+  "verification": {
+    "mac": {
+      "suitePassed": 519,
+      "suiteSkipped": 5,
+      "suiteFailed": 0,
+      "rdmaSkipReason": "needs RDMA",
+      "preCommitPassed": true
+    },
+    "nativeHelper": "Three focused tests passed on each host, including on-host RoCEv2 QP tests for a wrong token and wrong archive binding. Those local QP tests do not measure cross-host throughput.",
+    "archiveWithoutImage": {
+      "bytes": 1986560,
+      "transferMs": 1.354,
+      "buildMs": 321,
+      "job": "d2be604a-2708-4e3c-afcc-6037ac52c5d6",
+      "archiveSha256": "0e30e8a8bca205e20a6f28763d03dd5c135d934bed2bee098458615c52bf8a6b"
+    },
+    "notes": "The Acer used matching Ubuntu OpenSSL development headers extracted into its scratch checkout. The running system libraries and NIC configuration were unchanged."
+  },
+  "finalSeriesResources": {
+    "acer": {
+      "samples": 2657,
+      "minMemAvailableKiB": 90883904,
+      "minFreeDiskBytes": 348565110784
+    },
+    "gx": {
+      "samples": 2658,
+      "minMemAvailableKiB": 72067740,
+      "minFreeDiskBytes": 407463059456
+    }
+  },
+  "limitations": [
+    "Verified transfer throughput is a warm memory measurement. End-to-end starts include preparation but exclude completion of receiver writeback and the guest workload after its start.",
+    "The TLS rows time the previous archive route. They include an archive transfer and rebuild, so the end-to-end improvement measures the combined protocol and image-reuse change.",
+    "The data describe this cable pair and concurrent host load. They do not establish performance for cold source disks, other NICs, slower links or other host configurations."
+  ],
+  "cleanup": {
+    "scratchRemoved": [
+      "Acer",
+      "node-beta"
+    ],
+    "activeInstalledServices": [
+      {
+        "host": "node-gamma",
+        "mainPid": 2458366
+      },
+      {
+        "host": "node-beta",
+        "mainPid": 1595761
+      },
+      {
+        "host": "node-alpha",
+        "mainPid": 2728034
+      }
+    ],
+    "details": "Stopped the scratch providers and removed their checkouts, roots, credentials, compilation inputs, diagnostic programs and tmpfs staging. Installed fabric.service on all three hosts remained active."
+  }
+}
