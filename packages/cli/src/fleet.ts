@@ -3,7 +3,7 @@ import { inspectRootArchive } from "@fabric/guest/root-image";
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { parseFleetJobJson } from "@fabric/contract";
-import type { GuestJob, Mount } from "@fabric/contract";
+import type { GuestJob, JobEvent, Mount } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
 import type { EnrolledProviderPool, ScheduledJob } from "@fabric/client/provider-pool";
 import { enrolledPool } from "./membership.ts";
@@ -114,8 +114,8 @@ export async function batchCommand(args: string[], signal: AbortSignal) {
 type FleetRootTransfer = NonNullable<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>["onRootTransfer"]>;
 
 export async function scheduleFleetGuest({ command, size, cwd, env, user, timeoutMs, root: archive }: GuestRequest,
-  { signal, mounts, home, deadlineMs = 60_000, onRootTransfer }: { signal: AbortSignal; mounts?: readonly Mount[]; home?: string;
-    deadlineMs?: number; onRootTransfer?: FleetRootTransfer }) {
+  { signal, mounts, home, deadlineMs = 60_000, onRootTransfer, onEvent }: { signal: AbortSignal; mounts?: readonly Mount[]; home?: string;
+    deadlineMs?: number; onRootTransfer?: FleetRootTransfer; onEvent?: (event: JobEvent) => void }) {
   const pool = await enrolledPool(home);
   const root = archive === undefined ? undefined : await inspectRootArchive(archive, signal);
   const guest = { ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(cwd !== undefined && { cwd }),
@@ -123,6 +123,7 @@ export async function scheduleFleetGuest({ command, size, cwd, env, user, timeou
   const [job] = await pool.schedule([mounts?.length ? { ...guest, mounts } : guest], { signal, deadlineMs,
     ...(archive !== undefined && { rootArchive: () => createReadStream(archive, { highWaterMark: 1024 * 1024, signal }) }),
     ...(onRootTransfer && { onRootTransfer }),
+    ...(onEvent && { onEvent: (_index: number, event: JobEvent) => onEvent(event) }),
   });
   if (!job) throw new Error("The scheduler returned no outcome.");
   return job;
@@ -130,15 +131,23 @@ export async function scheduleFleetGuest({ command, size, cwd, env, user, timeou
 
 export async function runFleet(request: GuestRequest, { signal, stdout, stderr, report }: GuestIo,
   { mounts, deadlineMs }: { mounts: readonly Mount[]; deadlineMs: number }) {
+  // Output is written as it arrives and in full. The outcome's own copy is capped, so it is printed only when nothing was streamed.
+  let streamed = false;
   const job = await scheduleFleetGuest(request, { signal, mounts, deadlineMs, onRootTransfer: ({ provider, bytes, transferMs, buildMs }) => {
     report(`fabric: ${provider} received ${bytes} root archive bytes in ${transferMs} ms and built the root image in ${buildMs} ms.`);
+  }, onEvent: event => {
+    if (event.type !== "output") return;
+    streamed = true;
+    (event.stream === "stdout" ? stdout : stderr)(Buffer.from(event.chunk.base64, "base64"));
   } });
   const { outcome } = job;
   if (outcome.status === "done" || outcome.status === "killed") {
-    stdout(Buffer.from(outcome.stdout));
-    stderr(Buffer.from(outcome.stderr));
+    if (!streamed) {
+      stdout(Buffer.from(outcome.stdout));
+      stderr(Buffer.from(outcome.stderr));
+    }
     report(`fabric: receipt ${JSON.stringify(outcome.receipt)}`);
-    if (outcome.truncated.stdout || outcome.truncated.stderr) report("fabric: The provider truncated the captured output.");
+    if (!streamed && (outcome.truncated.stdout || outcome.truncated.stderr)) report("fabric: The provider truncated the captured output.");
   }
   if (outcome.status !== "done") report(`fabric: ${describe(job)}`);
   if (outcome.status === "queued") report(`fabric: No provider admitted the job within the ${deadlineMs / 1000} s queue deadline. Pass --deadline to wait longer.`);

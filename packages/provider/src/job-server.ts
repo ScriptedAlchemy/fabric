@@ -445,6 +445,14 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
         const result = await startGuest!({ ...requestJob, cpus, ...(backend && { backend }), ...(mounts && { mounts }),
           ...(root && { root: { image: root.image } }) },
           { ...context, onEvent: event => {
+            if (event.type === "output" && (event.stream === "stdout" || event.stream === "stderr") && event.data instanceof Uint8Array) {
+              const data = Buffer.from(event.data.buffer, event.data.byteOffset, event.data.byteLength);
+              const chunkBytes = 48 * 1024;
+              for (let offset = 0; offset < data.length; offset += chunkBytes) {
+                void send({ type: "output", stream: event.stream, chunk: { base64: data.subarray(offset, offset + chunkBytes).toString("base64") } });
+              }
+              return;
+            }
             if (event.type !== "booted") return;
             const slot = active.get(guest.id);
             if (slot) slot.bootedAt ??= performance.now();

@@ -157,6 +157,28 @@ test("a fleet job runs in Wasm and the receipt says why when the provider's nati
   assert.match(fallback.why, /manifest\.json/);
 });
 
+test("a fleet run writes a native guest's output as it arrives and in full", {
+  skip: built || (native.available ? false : native.reason), timeout: 120_000,
+}, async t => {
+  const { fabric } = await fleet(t);
+  // The outcome's captured copy stops at 1,048,576 characters. The command must not depend on it.
+  const script = "echo first; sleep 4; head -c 1200000 /dev/zero | tr '\\0' x; echo; echo last";
+  const client = spawn(process.execPath, [bin, "run", "--preset", "fleet", "--", "/bin/sh", "-c", script], {
+    env: { ...process.env, FABRIC_HOME: fabric.home }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "", stderr = "", firstAt;
+  client.stdout.setEncoding("utf8").on("data", text => { firstAt ??= performance.now(); stdout += text; });
+  client.stderr.setEncoding("utf8").on("data", text => { stderr += text; });
+  const code = await new Promise(resolve => client.once("close", resolve));
+  const closedAt = performance.now();
+  assert.equal(code, 0, stderr);
+  assert.ok(stdout.startsWith("first\n"));
+  assert.ok(closedAt - firstAt > 2_000, `the first output came ${Math.round(closedAt - firstAt)} ms before the command ended`);
+  assert.equal(stdout.length, "first\n".length + 1_200_000 + "\nlast\n".length);
+  assert.ok(stdout.endsWith("x\nlast\n"));
+  assert.doesNotMatch(stderr, /truncated/);
+});
+
 test("a fleet job runs in the provider's native VM, and jobs native-vm cannot run fall back to Wasm", {
   skip: built || (native.available ? false : native.reason), timeout: 120_000,
 }, async t => {

@@ -137,6 +137,9 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent }: GuestExecu
   const result = await nativeGuest([job.command, ...job.args], {
     cpus: job.cpus, memoryMiB: job.memoryMiB, signal, timeoutMs: maxSeconds * 1000,
     onEvent: event => { void onEvent(event.type === "booted" ? { ...event, backend: "native-vm" } : event); },
+    // The outcome carries a capped copy of the output. These events carry all of it while the guest runs.
+    onStdout: data => { void onEvent({ type: "output", stream: "stdout", data }); },
+    onStderr: data => { void onEvent({ type: "output", stream: "stderr", data }); },
     ...(job.input !== undefined && { input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input }),
     ...(job.root && { root: job.root }),
     ...(env !== undefined && { env }), ...(job.cwd !== undefined && { cwd: job.cwd }), ...(job.user !== undefined && { user: job.user }),
