@@ -1,0 +1,347 @@
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { link, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { field, isRecord } from "@fabric/contract/wire";
+import { runNativeJob } from "./native-job.ts";
+import type { NativeJobOptions } from "./native-job.ts";
+
+/** The archive cannot become a root: it is missing, not a file, compressed, not a tar, or holds an entry the builder cannot unpack. */
+export class RootArchiveError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RootArchiveError";
+  }
+}
+
+/** FABRIC_HOME/roots/<key>/root.json, beside root.img. */
+export interface RootManifest {
+  format: 1;
+  architecture: string;
+  filesystem: "ext2";
+  source: { path: string; bytes: number; mtimeNs: string; sha256: string; entries: number };
+  image: { bytes: number };
+  /** The digest of the native image whose BusyBox built this root. */
+  builtWith: string;
+  buildMs: number;
+  builtAt: string;
+}
+
+/** A root image ready to attach, and whether this call built it. `sha256` is the archive's. */
+export type PreparedRoot = { image: string; sha256: string } & ({ cache: "hit" } | { cache: "miss"; buildMs: number });
+
+export interface PrepareRootOptions extends Pick<NativeJobOptions, "imageDir" | "assetBase" | "checkoutHints" | "signal"> {
+  /** Where images are kept. The CLI passes FABRIC_HOME/roots. */
+  cacheDir: string;
+  /** Called once when this call starts building, which can take minutes for a large archive. */
+  onBuild?: () => void;
+}
+
+interface ArchiveScan {
+  sha256: string;
+  entries: number;
+  /** Each symbolic link's path, as bytes in a latin1 string, with the owner the archive gives it. */
+  symlinks: Map<string, string>;
+}
+
+const block = 512;
+const imageBlock = 4096;
+const inodeBytes = 256;
+const compressed: [magic: number[], name: string][] = [[[0x1f, 0x8b], "gzip"], [[0x42, 0x5a, 0x68], "bzip2"],
+  [[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00], "xz"], [[0x28, 0xb5, 0x2f, 0xfd], "zstd"]];
+
+function text(header: Buffer, start: number, length: number) {
+  const end = header.indexOf(0, start);
+  return header.toString("latin1", start, end === -1 || end > start + length ? start + length : end);
+}
+
+/** A tar number is octal text, or base-256 when the first byte has its high bit set. */
+function number(header: Buffer, start: number, length: number) {
+  if (header[start]! & 0x80) {
+    let value = header[start]! & 0x7f;
+    for (let index = start + 1; index < start + length; index++) value = value * 256 + header[index]!;
+    return value;
+  }
+  const value = Number.parseInt(text(header, start, length).trim() || "0", 8);
+  return Number.isNaN(value) ? -1 : value;
+}
+
+function checksumMatches(header: Buffer) {
+  let sum = 8 * 32;
+  for (let index = 0; index < block; index++) if (index < 148 || index >= 156) sum += header[index]!;
+  return sum === number(header, 148, 8);
+}
+
+/** The records of a pax extended header: `LENGTH KEY=VALUE\n`, where LENGTH counts the whole record. */
+function paxRecords(data: Buffer) {
+  const records = new Map<string, string>();
+  for (let offset = 0; offset < data.length;) {
+    const space = data.indexOf(0x20, offset);
+    const length = space === -1 ? NaN : Number(data.toString("latin1", offset, space));
+    if (!Number.isSafeInteger(length) || length <= space - offset + 1 || offset + length > data.length) break;
+    const record = data.toString("latin1", space + 1, offset + length - 1);
+    const equals = record.indexOf("=");
+    if (equals > 0) records.set(record.slice(0, equals), record.slice(equals + 1));
+    offset += length;
+  }
+  return records;
+}
+
+/**
+ * One pass over an uncompressed tar: its SHA-256, its entry count, and the owner of every symbolic
+ * link. BusyBox tar, which unpacks the archive, creates each link as root and never changes it.
+ */
+async function scanArchive(archive: string, signal?: AbortSignal): Promise<ArchiveScan> {
+  const hash = createHash("sha256");
+  const symlinks = new Map<string, string>();
+  const refuse = (why: string) => new RootArchiveError(`${archive} ${why}`);
+  let entries = 0, offset = 0, ended = false, zeroBlocks = 0;
+  let skip = 0, pending: Buffer = Buffer.alloc(0);
+  let meta: { type: string; data: Buffer[]; left: number } | undefined;
+  let longName: string | undefined, pax = new Map<string, string>();
+  const notTar = (start: Buffer) => {
+    const format = compressed.find(([magic]) => magic.every((byte, index) => start[index] === byte))?.[1];
+    return refuse(format ? `is ${format}-compressed. A root archive is an uncompressed tar, so decompress it first.`
+      : "is not an uncompressed tar archive.");
+  };
+  const header = (data: Buffer) => {
+    if (data.every(byte => byte === 0)) {
+      ended = ++zeroBlocks === 2;
+      return;
+    }
+    zeroBlocks = 0;
+    if (!checksumMatches(data)) throw offset > 0 ? refuse(`is not a valid tar archive: the header at byte ${offset} is damaged.`) : notTar(data);
+    const type = String.fromCharCode(data[156] || 0x30), size = number(data, 124, 12);
+    if (size < 0) throw refuse(`is not a valid tar archive: the header at byte ${offset} has no size.`);
+    if ("xgLK".includes(type)) {
+      if (size > 1 << 20) throw refuse(`has an extended header of ${size} bytes at byte ${offset}.`);
+      meta = { type, data: [], left: size };
+      skip = Math.ceil(size / block) * block;
+      return;
+    }
+    const prefix = text(data, 345, 155);
+    const path = (pax.get("path") ?? longName ?? (prefix ? `${prefix}/` : "") + text(data, 0, 100)).replace(/^(\.?\/)+/, "");
+    for (const key of ["size", "uid", "gid"]) {
+      if (pax.has(key)) throw refuse(`holds ${JSON.stringify(path)} with a pax ${key} record, which the image builder cannot unpack.`);
+    }
+    entries++;
+    if (type === "2") symlinks.set(path, `${number(data, 108, 8)}:${number(data, 116, 8)}`);
+    else symlinks.delete(path);
+    longName = undefined;
+    pax = new Map();
+    // Links, devices, directories and FIFOs carry no data whatever their size field says.
+    skip = "123456".includes(type) ? 0 : Math.ceil(size / block) * block;
+  };
+  for await (const chunk of createReadStream(archive, { highWaterMark: 1 << 20, ...(signal && { signal }) }) as AsyncIterable<Buffer>) {
+    hash.update(chunk);
+    for (let at = 0; at < chunk.length && !ended;) {
+      if (skip > 0) {
+        const take = Math.min(skip, chunk.length - at);
+        if (meta && meta.left > 0) {
+          const data = chunk.subarray(at, at + Math.min(take, meta.left));
+          meta.data.push(Buffer.from(data));
+          meta.left -= data.length;
+        }
+        skip -= take;
+        at += take;
+        offset += take;
+        if (skip === 0 && meta) {
+          const data = Buffer.concat(meta.data);
+          if (meta.type === "x") pax = paxRecords(data);
+          else if (meta.type === "L") longName = text(data, 0, data.length);
+          meta = undefined;
+        }
+        continue;
+      }
+      const take = Math.min(block - pending.length, chunk.length - at);
+      pending = pending.length ? Buffer.concat([pending, chunk.subarray(at, at + take)]) : chunk.subarray(at, at + take);
+      at += take;
+      if (pending.length < block) break;
+      header(pending);
+      pending = Buffer.alloc(0);
+      offset += block;
+    }
+  }
+  if (entries === 0) throw notTar(pending);
+  if (!ended && (skip > 0 || pending.length > 0)) throw refuse("is truncated: it ends inside an entry.");
+  return { sha256: hash.digest("hex"), entries, symlinks };
+}
+
+/** `chown -h` lines for a shell. A path is bytes, quoted so that no byte in it reaches the shell as syntax. */
+function symlinkOwners(symlinks: Map<string, string>) {
+  const byOwner = new Map<string, string[]>();
+  for (const [path, owner] of symlinks) {
+    const paths = byOwner.get(owner) ?? [];
+    if (!paths.length) byOwner.set(owner, paths);
+    paths.push(path);
+  }
+  const lines: string[] = [];
+  for (const [owner, paths] of byOwner) {
+    let line = "";
+    for (const path of paths) {
+      if (line.length > 60_000) {
+        lines.push(line);
+        line = "";
+      }
+      line += `${line ? "" : `chown -h ${owner}`} './${path.replaceAll("'", `'\\''`)}'`;
+    }
+    lines.push(line);
+  }
+  return Buffer.from(lines.join("\n") + "\n", "latin1");
+}
+
+/** An ext2 filesystem of 4 KiB blocks that holds the archive: its bytes, two blocks and an inode for each entry, and slack. */
+function imageSize(archiveBytes: number, entries: number) {
+  const inodes = entries + Math.ceil(entries / 8) + 64;
+  const dataBlocks = Math.ceil(archiveBytes / imageBlock);
+  const blocks = dataBlocks + Math.ceil(dataBlocks / 64) + 2 * entries + Math.ceil(inodes * inodeBytes / imageBlock) + 65536;
+  return { bytes: blocks * imageBlock, inodes, bytesPerInode: Math.floor(blocks * imageBlock / inodes) };
+}
+
+// BusyBox mke2fs ignores -N, so -i sizes the inode table. The archive's owners are numbers:
+// without --numeric-owner tar would look a user name up in the builder's own /etc/passwd.
+const buildScript = `set -eu
+disk() { for d in /sys/block/vd*; do if [ "$(cat "$d/serial")" = "$1" ]; then echo "/dev/\${d##*/}"; fi; done; }
+image=$(disk fabric-image)
+mke2fs -F -b ${imageBlock} -I ${inodeBytes} -i "$1" -m 0 "$image" >/dev/null
+mkdir /image
+mount -t ext4 "$image" /image
+rmdir /image/lost+found
+tar -xpf "$(disk fabric-archive)" -C /image --numeric-owner
+cd /image
+. /dev/stdin
+cd /
+sync
+umount /image
+`;
+
+function manifestAt(value: unknown): RootManifest | undefined {
+  if (!isRecord(value) || value.format !== 1 || value.filesystem !== "ext2" || typeof value.architecture !== "string" ||
+      typeof value.builtWith !== "string" || typeof value.buildMs !== "number" || typeof value.builtAt !== "string") return undefined;
+  const { source, image } = value;
+  if (!isRecord(source) || typeof source.path !== "string" || typeof source.bytes !== "number" || typeof source.mtimeNs !== "string" ||
+      typeof source.sha256 !== "string" || typeof source.entries !== "number" || !isRecord(image) || typeof image.bytes !== "number") return undefined;
+  return { format: 1, architecture: value.architecture, filesystem: "ext2", builtWith: value.builtWith, buildMs: value.buildMs,
+    builtAt: value.builtAt, image: { bytes: image.bytes },
+    source: { path: source.path, bytes: source.bytes, mtimeNs: source.mtimeNs, sha256: source.sha256, entries: source.entries } };
+}
+
+/** The manifest of a complete cache entry, or undefined when the directory holds none. */
+async function cached(directory: string) {
+  try {
+    const manifest = manifestAt(JSON.parse(await readFile(join(directory, "root.json"), "utf8")));
+    return manifest && (await stat(join(directory, "root.img"))).size === manifest.image.bytes ? manifest : undefined;
+  } catch (error) {
+    if (field(error, "code") === "ENOENT" || error instanceof SyntaxError) return undefined;
+    throw error;
+  }
+}
+
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return field(error, "code") === "EPERM";
+  }
+}
+
+/**
+ * Take the build lock for one cache entry, or return undefined after waiting a moment for its holder.
+ * The lock only saves a second build: an entry is published by rename, which is what keeps it whole.
+ */
+async function lockEntry(path: string, signal?: AbortSignal) {
+  const mine = `${path}.${randomUUID()}`;
+  await writeFile(mine, String(process.pid), { mode: 0o600 });
+  try {
+    await link(mine, path);
+    return () => rm(path, { force: true });
+  } catch (error) {
+    if (field(error, "code") !== "EEXIST") throw error;
+    const holder = Number(await readFile(path, "utf8").catch(() => "0"));
+    if (holder && !alive(holder)) await rm(path, { force: true });
+    else await sleep(200, undefined, { signal });
+    return undefined;
+  } finally {
+    await rm(mine, { force: true });
+  }
+}
+
+/** Remove what earlier runs left in the cache: this archive's previous images, and the work of builders that died. */
+async function sweep(cacheDir: string, key: string, source: string) {
+  for (const name of await readdir(cacheDir)) {
+    const builder = /\.(\d+)\.partial$/.exec(name)?.[1];
+    const stale = builder !== undefined ? !alive(Number(builder))
+      : name !== key && !name.includes(".") && (await cached(join(cacheDir, name)))?.source.path === source;
+    if (stale) await rm(join(cacheDir, name), { recursive: true, force: true });
+  }
+}
+
+/**
+ * The read-only root image for an uncompressed root filesystem tar, built on first use and kept
+ * under `cacheDir`. A later call for the same path, size and mtime returns the image without
+ * reading the archive.
+ */
+export async function prepareRoot(archive: string, { cacheDir, onBuild, signal, ...native }: PrepareRootOptions): Promise<PreparedRoot> {
+  const unreadable = (error: unknown) => new RootArchiveError(`Cannot read the root archive ${archive}: ${String(field(error, "code") ?? error)}`);
+  const source = await realpath(archive).catch(error => { throw unreadable(error); });
+  const facts = () => stat(source, { bigint: true }).catch(error => { throw unreadable(error); });
+  const info = await facts();
+  if (!info.isFile()) throw new RootArchiveError(`${archive} is not a regular file. A root is an uncompressed tar archive.`);
+  const key = createHash("sha256").update(`fabric-root-1\0${source}\0${info.size}\0${info.mtimeNs}`).digest("hex");
+  const directory = join(cacheDir, key);
+  await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+  const hit = async (): Promise<PreparedRoot | undefined> => {
+    const manifest = await cached(directory);
+    return manifest && { image: join(directory, "root.img"), sha256: manifest.source.sha256, cache: "hit" };
+  };
+  let unlock: (() => Promise<void>) | undefined;
+  while (!unlock) {
+    signal?.throwIfAborted();
+    const found = await hit();
+    if (found) return found;
+    unlock = await lockEntry(`${directory}.lock`, signal);
+  }
+  const partial = `${directory}.${process.pid}.partial`;
+  try {
+    // The previous holder may have published the entry between the check above and the lock.
+    const found = await hit();
+    if (found) return found;
+    onBuild?.();
+    const started = performance.now();
+    await rm(partial, { recursive: true, force: true });
+    await mkdir(partial, { mode: 0o700 });
+    const scan = await scanArchive(source, signal);
+    const size = imageSize(Number(info.size), scan.entries);
+    const image = join(partial, "root.img");
+    const file = await open(image, "wx", 0o600);
+    try {
+      await file.truncate(size.bytes);
+      const build = await runNativeJob("sh", ["-c", buildScript, "fabric-root", String(size.bytesPerInode)], {
+        ...native, ...(signal && { signal }), cpus: 2, memoryMiB: 2048, timeoutMs: 3_600_000, input: symlinkOwners(scan.symlinks),
+        disks: [{ host: image, serial: "fabric-image", readOnly: false }, { host: source, serial: "fabric-archive", readOnly: true }],
+      });
+      if (build.exitCode !== 0) {
+        throw new Error(`Could not build a root image from ${archive}: the builder exited with ${build.exitCode ?? build.signal}.\n` +
+          build.stderr.toString().trim());
+      }
+      const now = await facts();
+      if (now.size !== info.size || now.mtimeNs !== info.mtimeNs) throw new RootArchiveError(`${archive} changed while its root image was being built.`);
+      await file.sync();
+      const manifest: RootManifest = { format: 1, architecture: build.receipt.architecture, filesystem: "ext2",
+        source: { path: source, bytes: Number(info.size), mtimeNs: String(info.mtimeNs), sha256: scan.sha256, entries: scan.entries },
+        image: { bytes: size.bytes }, builtWith: build.imageDigest, buildMs: Math.round(performance.now() - started), builtAt: new Date().toISOString() };
+      await writeFile(join(partial, "root.json"), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
+      await rm(directory, { recursive: true, force: true });
+      await rename(partial, directory);
+      await sweep(cacheDir, basename(directory), source);
+      return { image: join(directory, "root.img"), sha256: scan.sha256, cache: "miss", buildMs: manifest.buildMs };
+    } finally {
+      await file.close();
+    }
+  } finally {
+    await rm(partial, { recursive: true, force: true });
+    await unlock();
+  }
+}
