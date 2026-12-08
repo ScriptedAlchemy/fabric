@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { probeNativeJob, runNativeJob } from "@fabric/guest/native-job";
 import { RootArchiveError, prepareRoot } from "@fabric/guest/root-image";
-import { tar } from "./root-tar.mjs";
+import { busyboxRoot, cpioFile, tar } from "./root-tar.mjs";
 
 const probe = await probeNativeJob();
 const vm = (name, run) => test(name, { skip: probe.available ? false : probe.reason, timeout: 300_000 }, run);
@@ -178,4 +178,79 @@ vm("a build that was killed leaves nothing a later run mistakes for an image", a
   assert.equal(root.cache, "miss");
   assert.equal(await inspect(root.image, "cat version"), "one\n");
   assert.deepEqual(await readdir(cacheDir), [root.image.split("/").at(-2)]);
+});
+
+/** A root image built from the BusyBox root, in a cache directory that lasts for one test. */
+async function busyboxImage(t, extra) {
+  const directory = await scratch(t);
+  const archive = join(directory, "root.tar"), cacheDir = join(directory, "roots");
+  const busybox = cpioFile(gunzipSync(await readFile(join(probe.imageDir, "initramfs.cpio.gz"))), "bin/busybox");
+  await writeFile(archive, busyboxRoot(busybox, extra));
+  return { directory, archive, cacheDir, root: await prepareRoot(archive, { cacheDir }) };
+}
+
+vm("a job with a root runs the root's command as the root's user, in its directory, on an overlay", async t => {
+  const { root } = await busyboxImage(t);
+  const lines = async (script, options) => {
+    const result = await runNativeJob("sh", ["-c", script], { root, ...options });
+    assert.equal(result.exitCode, 0, result.stderr.toString());
+    return result.stdout.toString().trimEnd().split("\n");
+  };
+  assert.deepEqual(await lines(`id -u; id -g; id -G; pwd; echo "$HOME"; echo "$PATH"; tool; cat /etc/os-release /etc/hosts /proc/self/cgroup
+grep ' / / ' /proc/self/mountinfo | cut -d' ' -f6,9; stat -c %a / /dev/shm /tmp; ls /dev/pts/ptmx /sys/fs/cgroup/cgroup.controllers`,
+  { user: "dev", cwd: "/work" }), [
+    "1000", "1000", "1000", "/work", "/home/dev", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "tool ran",
+    "ID=fabric-test-root", "127.0.0.1 localhost", "::1 localhost", "0::/",
+    "rw,relatime overlay", "755", "1777", "1777", "/dev/pts/ptmx", "/sys/fs/cgroup/cgroup.controllers",
+  ]);
+  const identity = 'echo "$(id -u):$(id -g) $HOME"';
+  assert.deepEqual(await lines(identity), ["0:0 /root"]);
+  assert.deepEqual(await lines(identity, { user: 1001 }), ["1001:2002 /srv/odd"]);
+  assert.deepEqual(await lines(identity, { user: 4242 }), ["4242:4242 /"]);
+  assert.deepEqual(await lines(identity, { user: "dev:7", env: { HOME: "/elsewhere" } }), ["1000:7 /elsewhere"]);
+  await assert.rejects(runNativeJob("id", [], { root, user: "ghost" }), /user: the root has no user "ghost"; pass a numeric uid/);
+  await assert.rejects(runNativeJob("id", [], { root, cwd: "/missing" }), /cwd: \/missing is not a directory in the guest/);
+
+  const started = [];
+  const direct = await runNativeJob("tool", [], { root, cpus: 2, onEvent: event => { if (event.type === "started") started.push(event); } });
+  assert.equal(direct.stdout.toString(), "tool ran\n");
+  assert.equal(direct.observed.onlineCpus, 2);
+  assert.equal(typeof direct.rootMs, "number");
+  assert.equal(started[0].rootMs, direct.rootMs);
+  const plain = await runNativeJob("sh", ["-c", 'echo "$PATH ${HOME-unset}"; ls /init']);
+  assert.equal(plain.stdout.toString(), "/bin unset\n/init\n");
+  assert.equal(plain.rootMs, undefined);
+});
+
+vm("what a guest writes to its root stays in RAM, and the image is the same bytes afterwards", async t => {
+  const { root } = await busyboxImage(t);
+  const before = digest(await readFile(root.image));
+  const written = await runNativeJob("sh", ["-ec",
+    "echo changed > /etc/os-release; rm /usr/local/bin/tool; touch /work/new; cat /etc/os-release; ls /work /usr/local/bin"], { root });
+  assert.equal(written.stdout.toString(), "changed\n/usr/local/bin:\n\n/work:\nnew\n", written.stderr.toString());
+  assert.equal(digest(await readFile(root.image)), before);
+  const next = await runNativeJob("sh", ["-c", "cat /etc/os-release; ls /work /usr/local/bin"], { root });
+  assert.equal(next.stdout.toString(), "ID=fabric-test-root\n/usr/local/bin:\ntool\n\n/work:\n");
+});
+
+vm("a host directory mounts inside the root, and a running guest keeps its image when the archive is replaced", async t => {
+  const { directory, archive, cacheDir, root } = await busyboxImage(t, [{ path: "version", data: "one\n" }]);
+  const shared = join(directory, "shared");
+  await mkdir(shared);
+  await writeFile(join(shared, "input"), "from the host\n");
+  let waiting;
+  const ready = new Promise(resolve => { waiting = resolve; });
+  const running = runNativeJob("sh", ["-c", "cat /input/input; while [ ! -e /input/go ]; do sleep 0.05; done; cat /version"], {
+    root, mounts: [{ host: shared, guest: "/input", readOnly: true }], onStdout: () => waiting(),
+  });
+  await Promise.race([ready, running]);
+  const busybox = cpioFile(gunzipSync(await readFile(join(probe.imageDir, "initramfs.cpio.gz"))), "bin/busybox");
+  await writeFile(archive, busyboxRoot(busybox, [{ path: "version", data: "two\n" }]));
+  await utimes(archive, new Date(), new Date(Date.now() + 5000));
+  const replaced = await prepareRoot(archive, { cacheDir });
+  assert.equal(replaced.cache, "miss");
+  await assert.rejects(stat(root.image), { code: "ENOENT" });
+  await writeFile(join(shared, "go"), "");
+  assert.equal((await running).stdout.toString(), "from the host\none\n");
+  assert.equal((await runNativeJob("cat", ["/version"], { root: replaced })).stdout.toString(), "two\n");
 });

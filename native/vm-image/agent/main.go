@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,14 +42,20 @@ type mount struct {
 	ReadOnly bool   `json:"readOnly"`
 }
 
+// rootSpec names the disk that holds the job's root filesystem.
+type rootSpec struct {
+	Serial string `json:"serial"`
+}
+
 // Byte strings travel as base64 so that an argument is the bytes the caller gave.
 type job struct {
-	Argv   [][]byte `json:"argv"`
-	Env    [][]byte `json:"env"`
-	Cwd    []byte   `json:"cwd"`
-	Stdin  bool     `json:"stdin"`
-	User   string   `json:"user"`
-	Mounts []mount  `json:"mounts"`
+	Argv   [][]byte  `json:"argv"`
+	Env    [][]byte  `json:"env"`
+	Cwd    []byte    `json:"cwd"`
+	Stdin  bool      `json:"stdin"`
+	User   string    `json:"user"`
+	Mounts []mount   `json:"mounts"`
+	Root   *rootSpec `json:"root"`
 }
 
 // observation is the guest's own view of its size, read before the command starts.
@@ -61,6 +68,7 @@ type observation struct {
 type started struct {
 	Pid      int         `json:"pid,omitempty"`
 	Observed observation `json:"observed"`
+	RootMs   *float64    `json:"rootMs,omitempty"`
 }
 
 type failure struct {
@@ -239,6 +247,71 @@ func milliseconds(value syscall.Timeval) float64 {
 	return float64(value.Sec)*1000 + float64(value.Usec)/1000
 }
 
+// enterRoot makes the disk's filesystem this process's root: the image
+// read-only below, a tmpfs above for whatever the job writes, and the mounts
+// setupSystem made moved inside. A mount move and a chroot do this because
+// pivot_root cannot leave the initial RAM filesystem.
+func enterRoot(spec rootSpec) error {
+	device := ""
+	names, _ := filepath.Glob("/sys/block/vd*/serial")
+	for _, name := range names {
+		if text, err := os.ReadFile(name); err == nil && strings.TrimSpace(string(text)) == spec.Serial {
+			device = "/dev/" + filepath.Base(filepath.Dir(name))
+		}
+	}
+	if device == "" {
+		return fmt.Errorf("no disk with serial %s", spec.Serial)
+	}
+	const lower, scratch, root = "/run/fabric/lower", "/run/fabric/scratch", "/run/fabric/root"
+	upper, work := scratch+"/upper", scratch+"/work"
+	for _, directory := range []string{lower, scratch, root} {
+		if err := os.MkdirAll(directory, 0755); err != nil {
+			return err
+		}
+	}
+	if err := syscall.Mount(device, lower, "ext4", syscall.MS_RDONLY, ""); err != nil {
+		return fmt.Errorf("mount ext4 %s: %w", spec.Serial, err)
+	}
+	if err := syscall.Mount("tmpfs", scratch, "tmpfs", 0, "mode=0755"); err != nil {
+		return fmt.Errorf("mount tmpfs: %w", err)
+	}
+	for _, directory := range []string{upper, work} {
+		if err := os.Mkdir(directory, 0755); err != nil {
+			return err
+		}
+	}
+	// The overlay's root directory is the upper directory, so its mode must not depend on the umask.
+	if err := os.Chmod(upper, 0755); err != nil {
+		return err
+	}
+	if err := syscall.Mount("overlay", root, "overlay", 0, "lowerdir="+lower+",upperdir="+upper+",workdir="+work); err != nil {
+		return fmt.Errorf("mount overlay: %w", err)
+	}
+	for _, system := range []string{"/proc", "/sys", "/dev"} {
+		if err := os.MkdirAll(root+system, 0755); err != nil {
+			return err
+		}
+		if err := syscall.Mount(system, root+system, "", syscall.MS_MOVE, ""); err != nil {
+			return fmt.Errorf("move %s: %w", system, err)
+		}
+	}
+	// An exported container has an empty /etc/hosts, because its runtime supplied the file.
+	if info, err := os.Stat(root + "/etc/hosts"); err != nil || info.Size() == 0 {
+		_ = os.MkdirAll(root+"/etc", 0755)
+		_ = os.WriteFile(root+"/etc/hosts", []byte("127.0.0.1 localhost\n::1 localhost\n"), 0644)
+	}
+	if err := os.Chdir(root); err != nil {
+		return err
+	}
+	if err := syscall.Mount(".", "/", "", syscall.MS_MOVE, ""); err != nil {
+		return fmt.Errorf("move the root: %w", err)
+	}
+	if err := syscall.Chroot("."); err != nil {
+		return err
+	}
+	return os.Chdir("/")
+}
+
 func uptimeMs() float64 {
 	text, _ := os.ReadFile("/proc/uptime")
 	fields := strings.Fields(string(text))
@@ -363,41 +436,46 @@ func lookPath(file, cwd string, env []string) (string, int) {
 	return "", 127
 }
 
-func credential(user string) (*syscall.Credential, error) {
-	if user == "" {
-		return nil, nil
-	}
+// credential resolves the job's user against /etc/passwd of the root this
+// process is in, by name or by number, and returns the user's home directory.
+// A number without an entry names itself, and its group is the same number.
+func credential(user string) (*syscall.Credential, string, error) {
 	parse := func(text string) (uint32, bool) {
 		value, err := strconv.ParseUint(text, 10, 32)
 		return uint32(value), err == nil
 	}
 	name, group, hasGroup := strings.Cut(user, ":")
 	uid, numeric := parse(name)
-	gid := uid
-	if !numeric {
-		passwd, _ := os.ReadFile("/etc/passwd")
-		found := false
-		for _, line := range strings.Split(string(passwd), "\n") {
-			fields := strings.Split(line, ":")
-			if len(fields) >= 4 && fields[0] == name {
-				var okUid, okGid bool
-				uid, okUid = parse(fields[2])
-				gid, okGid = parse(fields[3])
-				found = okUid && okGid
-				break
-			}
+	if name == "" {
+		numeric = true
+	}
+	gid, home, found := uid, "/", false
+	passwd, _ := os.ReadFile("/etc/passwd")
+	for _, line := range strings.Split(string(passwd), "\n") {
+		fields := strings.Split(line, ":")
+		if len(fields) < 6 {
+			continue
 		}
-		if !found {
-			return nil, fmt.Errorf("the image has no user %q; pass a numeric uid", name)
+		entryUid, okUid := parse(fields[2])
+		entryGid, okGid := parse(fields[3])
+		if okUid && okGid && ((numeric && entryUid == uid) || (!numeric && fields[0] == name)) {
+			uid, gid, home, found = entryUid, entryGid, fields[5], true
+			break
 		}
+	}
+	if !found && !numeric {
+		return nil, "", fmt.Errorf("the root has no user %q; pass a numeric uid", name)
 	}
 	if hasGroup {
 		var ok bool
 		if gid, ok = parse(group); !ok {
-			return nil, fmt.Errorf("group %q must be a numeric gid", group)
+			return nil, "", fmt.Errorf("group %q must be a numeric gid", group)
 		}
 	}
-	return &syscall.Credential{Uid: uid, Gid: gid, Groups: []uint32{gid}}, nil
+	if user == "" {
+		return nil, home, nil
+	}
+	return &syscall.Credential{Uid: uid, Gid: gid, Groups: []uint32{gid}}, home, nil
 }
 
 var signalNames = []string{"", "SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGBUS", "SIGFPE", "SIGKILL",
@@ -411,6 +489,16 @@ func run(control *port, work job) {
 	if len(work.Argv) == 0 || len(work.Argv[0]) == 0 {
 		fail("job", errors.New("the job names no command"))
 		return
+	}
+	var rootMs *float64
+	if work.Root != nil {
+		begun := time.Now()
+		if err := enterRoot(*work.Root); err != nil {
+			fail("root", err)
+			return
+		}
+		elapsed := float64(time.Since(begun).Microseconds()) / 1000
+		rootMs = &elapsed
 	}
 	attached, err := attach(work.Mounts)
 	release := sync.OnceFunc(func() { detach(work.Mounts[:attached]) })
@@ -428,9 +516,17 @@ func run(control *port, work job) {
 	for i, entry := range work.Env {
 		env[i] = string(entry)
 	}
-	identity, err := credential(work.User)
+	identity, home, err := credential(work.User)
 	if err != nil {
 		fail("user", err)
+		return
+	}
+	// A root has users with home directories. The image's own userland keeps the environment the job gave.
+	if work.Root != nil && !slices.ContainsFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "HOME=") }) {
+		env = append(env, "HOME="+home)
+	}
+	if info, err := os.Stat(string(work.Cwd)); err != nil || !info.IsDir() {
+		fail("cwd", fmt.Errorf("%s is not a directory in the guest", work.Cwd))
 		return
 	}
 	seen := observe()
@@ -438,7 +534,7 @@ func run(control *port, work job) {
 	if shellStatus != 0 {
 		// The job ran and its command could not start, which a shell reports as the command's status.
 		reason := map[int]string{126: "cannot execute", 127: "command not found"}[shellStatus]
-		control.sendJSON('S', started{Observed: seen})
+		control.sendJSON('S', started{Observed: seen, RootMs: rootMs})
 		_ = control.send('2', []byte(fmt.Sprintf("fabric: %s: %s\n", args[0], reason)))
 		release()
 		control.sendJSON('X', map[string]any{"wallMs": 0, "userMs": 0, "systemMs": 0, "exitCode": shellStatus})
@@ -463,7 +559,7 @@ func run(control *port, work job) {
 		fail("exec", err)
 		return
 	}
-	control.sendJSON('S', started{Pid: command.Process.Pid, Observed: seen})
+	control.sendJSON('S', started{Pid: command.Process.Pid, Observed: seen, RootMs: rootMs})
 
 	var streams sync.WaitGroup
 	for kind, stream := range map[byte]*os.File{'1': stdout, '2': stderr} {

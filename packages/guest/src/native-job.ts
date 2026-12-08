@@ -40,6 +40,8 @@ export interface NativeJobOutcome {
   stdoutTruncated: boolean;
   stderrTruncated: boolean;
   placement: LocalPlacement;
+  /** How long the agent took to mount the job's root and move into it. */
+  rootMs: number | undefined;
   /** The guest's online CPUs and MemTotal, read by its agent before the command started. */
   observed: ReturnType<typeof guestObservation>;
   timing: RunTiming;
@@ -59,9 +61,16 @@ interface ProbeOptions {
 
 interface PayloadOptions {
   env?: Record<string, JobBytes>;
+  /** A path in the job's root. */
   cwd?: JobBytes;
+  /** A name or number resolved against /etc/passwd of the job's root. */
   user?: string | number;
   input?: JobBytes;
+  /**
+   * A root image from prepareRoot. The job runs in that filesystem under a RAM overlay, with HOME
+   * from the user's passwd entry, in place of the native image's BusyBox userland.
+   */
+  root?: { image: string };
 }
 
 interface Mount {
@@ -150,10 +159,10 @@ function resultFrame(data: Buffer): AgentResult {
 }
 
 function startedFrame(data: Buffer) {
-  const { pid, observed } = json(data);
-  if ((pid !== undefined && typeof pid !== "number") || !isRecord(observed) || typeof observed.online !== "string" ||
+  const { pid, rootMs, observed } = json(data);
+  if ((pid !== undefined && typeof pid !== "number") || (rootMs !== undefined && typeof rootMs !== "number") || !isRecord(observed) || typeof observed.online !== "string" ||
       typeof observed.present !== "string" || typeof observed.memTotalKiB !== "number") throw new TypeError("Invalid native job start");
-  return { pid, observed: guestObservation(observed.online, observed.present, observed.memTotalKiB) };
+  return { pid, rootMs, observed: guestObservation(observed.online, observed.present, observed.memTotalKiB) };
 }
 
 export async function probeNativeJob({
@@ -221,16 +230,20 @@ function bytes(value: JobBytes, label: string) {
   return result;
 }
 
-export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env = {}, cwd = "/", user, input }: PayloadOptions = {}, mounts: readonly JobMount[] = []) {
+const rootSerial = "fabric-root";
+
+export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env = {}, cwd = "/", user, input, root }: PayloadOptions = {}, mounts: readonly JobMount[] = []) {
   const file = bytes(command, "command");
   if (!file.length || !Array.isArray(args)) throw new TypeError("A native job requires a command and an argument array");
-  const environment = Object.entries({ PATH: "/bin", ...env }).map(([key, value]) => {
+  const path = root ? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" : "/bin";
+  const environment = Object.entries({ PATH: path, ...env }).map(([key, value]) => {
     if (!key || key.includes("=")) throw new TypeError("Invalid environment variable name");
     return Buffer.concat([bytes(key + "=", "environment key"), bytes(value, key)]).toString("base64");
   });
   return Buffer.from(JSON.stringify({
     argv: [file, ...args.map(arg => bytes(arg, "argument"))].map(arg => arg.toString("base64")),
     env: environment, cwd: bytes(cwd, "cwd").toString("base64"), user: user === undefined ? user : String(user), stdin: input !== undefined, mounts,
+    ...(root && { root: { serial: rootSerial } }),
   }));
 }
 
@@ -322,7 +335,8 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   if (input !== undefined && typeof input !== "string" && !(input instanceof Uint8Array)) throw new TypeError("input must be a string or bytes");
   signal?.throwIfAborted();
   const mounts = await validateMounts(options.mounts ?? []);
-  const disks = await validateDisks(options.disks ?? []);
+  const disks = await validateDisks([
+    ...(options.root ? [{ host: options.root.image, serial: rootSerial, readOnly: true }] : []), ...options.disks ?? []]);
   jobPayload(command, args, options);
   const probe = await probeNativeJob(options);
   if (!probe.available) throw new FabricUnavailableError("native-vm", probe.reason);
@@ -431,7 +445,7 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     stdoutTruncated: output["1"].truncated, stderrTruncated: output["2"].truncated,
     placement: { mode: "local", memoryMiB,
       hosts: [{ name: hostname(), role: "local", cpus: [0, cpus - 1] }], guest: { requestedCpus: cpus, memoryMiB } },
-    observed: started.observed,
+    rootMs: started.rootMs, observed: started.observed,
     timing: { bootMs, execMs: report.wallMs, stopMs: now - stopStarted, totalMs: now - start },
     receipt: { kernel: hello.kernel, architecture: hello.arch, userMs: report.userMs,
       systemMs: report.systemMs, maxRssKiB: report.maxRssKiB } };

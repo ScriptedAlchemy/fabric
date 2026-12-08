@@ -45,3 +45,51 @@ export function tar(entries) {
   }
   return Buffer.concat([...parts, Buffer.alloc(1024)]);
 }
+
+/** The bytes of one regular file in a newc cpio archive, such as the native image's unpacked initramfs. */
+export function cpioFile(archive, wanted) {
+  for (let offset = 0; offset < archive.length;) {
+    const field = index => Number.parseInt(archive.toString("ascii", offset + 6 + index * 8, offset + 14 + index * 8), 16);
+    const nameEnd = offset + 110 + field(11);
+    const name = archive.toString("utf8", offset + 110, nameEnd - 1);
+    const data = Math.ceil(nameEnd / 4) * 4;
+    if (name === wanted) return archive.subarray(data, data + field(6));
+    if (name === "TRAILER!!!") break;
+    offset = data + Math.ceil(field(6) / 4) * 4;
+  }
+  throw new Error(`no ${wanted} in the cpio archive`);
+}
+
+// dash rejects `exec --`. This stands in for it, so a run that wraps its command that way fails in this root.
+const dashLikeShell = `#!/bin/busybox sh
+case "$*" in *'exec -- '*) echo 'sh: 1: exec: --: not found' >&2; exit 127;; esac
+exec /bin/busybox sh "$@"
+`;
+
+/**
+ * A small root filesystem around a static BusyBox: three users, a home and a work directory owned by
+ * one of them, a command on the usual PATH but not in /bin, and the empty /etc/hosts a container export has.
+ */
+export function busyboxRoot(busybox, extra = []) {
+  const applets = ["cat", "cut", "env", "grep", "id", "ls", "nproc", "rm", "sleep", "stat", "touch"];
+  return tar([
+    { path: "bin", type: "dir" },
+    { path: "bin/busybox", mode: 0o755, data: busybox },
+    { path: "bin/sh", mode: 0o755, data: dashLikeShell },
+    ...applets.map(applet => ({ path: `bin/${applet}`, type: "symlink", mode: 0o777, target: "busybox" })),
+    { path: "etc", type: "dir" },
+    { path: "etc/passwd", data: "root:x:0:0:root:/root:/bin/sh\ndev:x:1000:1000:Dev:/home/dev:/bin/sh\nodd:x:1001:2002::/srv/odd:/bin/sh\n" },
+    { path: "etc/os-release", data: "ID=fabric-test-root\n" },
+    { path: "etc/hosts" },
+    { path: "root", type: "dir", mode: 0o700 },
+    { path: "home", type: "dir" },
+    { path: "home/dev", type: "dir", uid: 1000, gid: 1000 },
+    { path: "work", type: "dir", uid: 1000, gid: 1000 },
+    { path: "tmp", type: "dir", mode: 0o1777 },
+    { path: "usr", type: "dir" },
+    { path: "usr/local", type: "dir" },
+    { path: "usr/local/bin", type: "dir" },
+    { path: "usr/local/bin/tool", mode: 0o755, data: "#!/bin/sh\necho tool ran\n" },
+    ...extra,
+  ]);
+}
