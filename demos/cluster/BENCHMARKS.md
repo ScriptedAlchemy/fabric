@@ -485,21 +485,9 @@ The first two runs issued zero speculative page reads. The revised model recorde
 
 The CSV records exact primary counter deltas at boot, setup and each build boundary. Secondary phase deltas use the latest telemetry timestamp at or before each primary checkpoint, with observed offsets of 25–1,988 ms. The primary role snapshot precedes shutdown. The secondary snapshot follows shutdown and supplies the reciprocal final primary transfer totals. Both endpoints reported matching send/receive byte counts on all 14 RDMA bridges. The paging stream includes protocol framing in addition to the page payload. The control bridge logged byte counts without endpoint labels, so its two rows are ordered by bytes sent.
 
-## Preparing the Rspack guest build disk
+## Historical: Rspack builds in the shared guest
 
-Run the disk preparer on AArch64 Ubuntu. It creates a 20 GiB sparse ext4 image containing a one-commit bare Rspack mirror at `07c8868736de8abeb1706f99b1ad2f2ce4d893e7`, the GNU compiler and linker, the matching system libraries, the installed AArch64 Rust nightly and the locked Cargo crate cache. Provisioning needs network access to GitHub and the Cargo registry. The guest clones the mirror into `/work/rspack` and runs Cargo offline. No Rspack compilation takes place on the preparation host. [Disk preparer](prepare-rspack-disk.py) · [Guest build workload](rspack-learning.mjs)
-
-This preparation recipe requires an ARM64 Ubuntu host with the listed packages and the pinned Rust toolchain. Run the preparer as an ordinary user.
-
-```sh
-sudo apt-get install build-essential git make cmake pkg-config libssl-dev perl bash coreutils dash tar e2fsprogs ca-certificates
-rustup toolchain install nightly-2026-11-13 --profile minimal
-python3 demos/cluster/prepare-rspack-disk.py ./rspack-build.img
-```
-
-The script checks the installed `rustc` build and target. Use `--toolchain /path/to/nightly-2026-11-13-aarch64-unknown-linux-gnu` for a custom installation. The host stages dependencies with a temporary home, and only the pinned mirror, public dependency data and build tools enter the image. A read-only filesystem check precedes publication to a new output path. Use `--size-gib` to change logical capacity. Temporary staging uses the output directory’s filesystem.
-
-The image configures its login shell through `/etc/profile` with `PATH=/toolchain/bin:/usr/bin:/bin`, `HOME=/home`, `CARGO_HOME=/cargo` and `CARGO_NET_OFFLINE=true`.
+These builds ran from a prepared 20 GiB ext4 image holding a one-commit Rspack mirror at `07c8868736de8abeb1706f99b1ad2f2ce4d893e7` and a pinned Rust toolchain. The image preparer and the measurement driver that trained the page-ownership model were deleted with the model.
 
 ### Historical: Rspack CSS lexer on two Sparks
 

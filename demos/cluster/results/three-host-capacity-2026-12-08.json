@@ -1,0 +1,158 @@
+{
+ "date": "2026-12-08",
+ "scope": "Hardware: one fabric of three physical ARM64 hosts over HTTPS on the LAN, an Acer Veriton GN100 (seed) and two ASUS GX10s, 20 cores and 121 GiB each. Every guest is a native VM under KVM, one kernel per guest and one guest per job. Two batches compare the same jobs on all three providers and pinned to the Acer alone: 12 guests of 20480 MiB that each fill 16 GiB of RAM (192 GiB filled in total, more than any one host has), and 60 one-CPU guests that each hash 3 GiB. Does not show: one guest larger than its host (a guest's RAM is bounded by one machine), guests that share files or memory, idle hosts (the owner's containers ran on all three and other agents ran a few small KVM guests during the memory batch), or more than two runs per arm.",
+ "method": [
+  "Commit 67dacf0 built in ~/fabric-hw/repo10 on each host, Node v24.23.0. Providers: `fabric up --fabric-name trio --name acer --memory-budget-mib 82000` on the Acer, `fabric join --name NAME --memory-budget-mib 82000` on each GX10. `fabric ls` showed three ready providers with wasm,native-vm.",
+  "Memory batch: 12 identical JSON lines {command:/bin/sh,args:[-c,SCRIPT],memoryMiB:20480,backend:native-vm} with SCRIPT below; the one-host arm adds where:{kind:provider,id:<acer>}. `fabric batch FILE --deadline 600s --json` from the Acer, in the order three, one, one, three, 5 s apart. The 82000 MiB budget admits four such guests per host at a time. MemAvailable and the qemu process count were sampled once a second on each host.",
+  "CPU batch: 60 identical JSON lines {command:/bin/sh,args:[-c,'head -c 3221225472 /dev/zero | sha256sum'],memoryMiB:256,backend:native-vm}, same arms and order, 3 s apart.",
+  "Every job had to report done with exit 0. The memory jobs print the size of the filled file; the CPU jobs print a digest that must be the same in every job."
+ ],
+ "memoryJobScript": "mkdir /m && mount -t tmpfs -o size=17g none /m && dd if=/dev/zero of=/m/f bs=1M count=16384 2>/dev/null && stat -c %s /m/f && grep -E \"^(MemTotal|Shmem):\" /proc/meminfo >&2",
+ "kernelSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+ "kernelNote": "SHA-256 of the native VM image manifest reported by `fabric doctor` on all three hosts.",
+ "memoryBatch": {
+  "guests": 12,
+  "declaredMiBEach": 20480,
+  "guestMemTotalMiB": 19990,
+  "filledBytesEach": 17179869184,
+  "runs": [
+   {
+    "arm": "three",
+    "seconds": 57.37,
+    "done": 12,
+    "failed": 0,
+    "placement": {
+     "acer": 4,
+     "node-beta": 4,
+     "node-alpha": 4
+    },
+    "guestExecSeconds": [
+     6.7,
+     55.5
+    ]
+   },
+   {
+    "arm": "one",
+    "seconds": 155.91,
+    "done": 12,
+    "failed": 0,
+    "placement": {
+     "acer": 12
+    },
+    "guestExecSeconds": [
+     46.4,
+     58.3
+    ]
+   },
+   {
+    "arm": "one",
+    "seconds": 189.74,
+    "done": 12,
+    "failed": 0,
+    "placement": {
+     "acer": 12
+    },
+    "guestExecSeconds": [
+     51.1,
+     68.3
+    ]
+   },
+   {
+    "arm": "three",
+    "seconds": 51.27,
+    "done": 12,
+    "failed": 0,
+    "placement": {
+     "acer": 4,
+     "node-beta": 4,
+     "node-alpha": 4
+    },
+    "guestExecSeconds": [
+     3.8,
+     50.1
+    ]
+   }
+  ],
+  "hostMemAvailableMiB": {
+   "acer": {
+    "atStart": 93803,
+    "minimum": 18650
+   },
+   "node-beta": {
+    "atStart": 93312,
+    "minimum": 24625
+   },
+   "node-alpha": {
+    "atStart": 116001,
+    "minimum": 48904
+   }
+  },
+  "notes": [
+   "guestExecSeconds is the fastest and slowest guest in the run. Guests on the Acer filled much more slowly than guests on the GX10s; the Acer started with about 59 GiB of its available memory in page cache, which the kernel had to reclaim while the guests filled.",
+   "Up to six qemu processes were seen on the Acer and five on each GX10, so one or two small guests from other agents overlapped these runs."
+  ]
+ },
+ "cpuBatch": {
+  "guests": 60,
+  "digest": "305b66a59d15b252092fbda9d09711230c429f351897cbd430e7b55a35fd3b97",
+  "runs": [
+   {
+    "arm": "three",
+    "seconds": 24.03,
+    "done": 60,
+    "failed": 0,
+    "placement": {
+     "acer": 20,
+     "node-beta": 20,
+     "node-alpha": 20
+    },
+    "guestExecSeconds": [
+     17.0,
+     22.6
+    ]
+   },
+   {
+    "arm": "one",
+    "seconds": 67.58,
+    "done": 60,
+    "failed": 0,
+    "placement": {
+     "acer": 60
+    },
+    "guestExecSeconds": [
+     17.7,
+     22.6
+    ]
+   },
+   {
+    "arm": "one",
+    "seconds": 67.9,
+    "done": 60,
+    "failed": 0,
+    "placement": {
+     "acer": 60
+    },
+    "guestExecSeconds": [
+     17.0,
+     23.2
+    ]
+   },
+   {
+    "arm": "three",
+    "seconds": 25.67,
+    "done": 60,
+    "failed": 0,
+    "placement": {
+     "acer": 20,
+     "node-beta": 20,
+     "node-alpha": 20
+    },
+    "guestExecSeconds": [
+     17.0,
+     23.7
+    ]
+   }
+  ]
+ },
+ "relatedRecord": "fleet-2026-12-08T03-06-34.785Z-d1665078-52f5-410a-a55d-d550e062807f.json (fabric bench fleet --backend native-vm --rounds 3, same fabric and session)"
+}

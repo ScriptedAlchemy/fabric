@@ -1,0 +1,2657 @@
+{
+  "schema": 2,
+  "mode": "fleet",
+  "startedAt": "2026-12-08T03:06:34.785Z",
+  "scope": "24 independent digest-checked native-VM jobs per arm on 3 distinct hosts over HTTPS, one guest and one kernel per job.",
+  "method": [
+    "fabric bench fleet --backend native-vm --rounds 3",
+    "one pins every job to acer; all queues the same jobs on the benchmark's enrolled providers. Makespan includes placement, admission, boot, execution and teardown.",
+    "Job event offsets record when the client received booted and stopped, measured from the start of fleet scheduling on one clock.",
+    "Jobs 1–24 alternate one and two requested vCPUs and cycle through 1, 8 and 24 MiB of zero bytes with a unique job header. Each guest requests 256 MiB RAM.",
+    "/bin/sh -ec (arguments are the job number and MiB):\nsum=$({ printf 'fabric fleet job %s\\n' \"$1\"; dd if=/dev/zero bs=1M count=\"$2\" 2>/dev/null; } | sha256sum)\nprintf '%s\\n' \"${sum%% *}\"",
+    "Each digest is compared to a host-computed expected SHA-256. Job digests are combined in submission order and checked across every arm and round.",
+    "Arm order: one, all, all, one, one, all"
+  ],
+  "doesNotShow": [
+    "Jobs that share files or memory.",
+    "Long-running jobs.",
+    "Effects of provider loss.",
+    "Wasm performance."
+  ],
+  "network": "hardware",
+  "providers": [
+    {
+      "name": "acer",
+      "identity": {
+        "platform": "linux",
+        "architecture": "arm64",
+        "hardwareModel": "Acer Veriton GN100",
+        "cores": 20,
+        "id": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a"
+      },
+      "load": {
+        "loadAverage": [
+          3.87,
+          5.41,
+          4.64
+        ]
+      },
+      "backends": [
+        "wasm",
+        "native-vm"
+      ]
+    },
+    {
+      "name": "node-beta",
+      "identity": {
+        "platform": "linux",
+        "architecture": "arm64",
+        "hardwareModel": "GX10",
+        "cores": 20,
+        "id": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af"
+      },
+      "load": {
+        "loadAverage": [
+          2.23,
+          2.53,
+          2.41
+        ]
+      },
+      "backends": [
+        "wasm",
+        "native-vm"
+      ]
+    },
+    {
+      "name": "node-alpha",
+      "identity": {
+        "platform": "linux",
+        "architecture": "arm64",
+        "hardwareModel": "GX10",
+        "cores": 20,
+        "id": "f11982ccb7f67d3d7fce333e0348c866e0be4207a16abfc1c0ca5e9ec1e948c4"
+      },
+      "load": {
+        "loadAverage": [
+          1.02,
+          0.67,
+          0.65
+        ]
+      },
+      "backends": [
+        "wasm",
+        "native-vm"
+      ]
+    }
+  ],
+  "kernels": [
+    "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9"
+  ],
+  "rounds": 3,
+  "arms": [
+    "one",
+    "all"
+  ],
+  "runs": [
+    {
+      "round": 1,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 1476.7565519999998,
+          "jobs": [
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 589.380891,
+              "guestEvents": {
+                "bootedMs": 566.0581149999999,
+                "stoppedMs": 606.14673
+              },
+              "bootMs": 192.90425300004426,
+              "execMs": 13.844,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 607.1343609999999,
+              "guestEvents": {
+                "bootedMs": 566.1900019999999,
+                "stoppedMs": 626.2008380000001
+              },
+              "bootMs": 181.0461049999576,
+              "execMs": 33.749,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 656.1838149999999,
+              "guestEvents": {
+                "bootedMs": 565.842035,
+                "stoppedMs": 675.472404
+              },
+              "bootMs": 209.91421900002751,
+              "execMs": 102.167,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 604.891516,
+              "guestEvents": {
+                "bootedMs": 566.76797,
+                "stoppedMs": 624.371111
+              },
+              "bootMs": 147.33311500004493,
+              "execMs": 8.584,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 628.9925949999999,
+              "guestEvents": {
+                "bootedMs": 580.314964,
+                "stoppedMs": 648.762239
+              },
+              "bootMs": 143.4960790000623,
+              "execMs": 35.158,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 667.174093,
+              "guestEvents": {
+                "bootedMs": 580.2140840000001,
+                "stoppedMs": 687.190168
+              },
+              "bootMs": 127.50409500009846,
+              "execMs": 80.554,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 653.4577540000001,
+              "guestEvents": {
+                "bootedMs": 647.4111200000001,
+                "stoppedMs": 673.433494
+              },
+              "bootMs": 148.35617000004277,
+              "execMs": 10.558,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 627.7785960000001,
+              "guestEvents": {
+                "bootedMs": 566.3275219999999,
+                "stoppedMs": 648.009856
+              },
+              "bootMs": 156.68947400001343,
+              "execMs": 46.498,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 746.563933,
+              "guestEvents": {
+                "bootedMs": 623.6218640000001,
+                "stoppedMs": 767.051063
+              },
+              "bootMs": 149.6997370000463,
+              "execMs": 92.032,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 671.0020250000001,
+              "guestEvents": {
+                "bootedMs": 669.768522,
+                "stoppedMs": 691.6109950000001
+              },
+              "bootMs": 124.96948899992276,
+              "execMs": 6.894,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 662.695297,
+              "guestEvents": {
+                "bootedMs": 647.56336,
+                "stoppedMs": 683.516156
+              },
+              "bootMs": 126.05241599993315,
+              "execMs": 30.803,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 853.08856,
+              "guestEvents": {
+                "bootedMs": 766.720359,
+                "stoppedMs": 874.0929709999999
+              },
+              "bootMs": 116.48911500000395,
+              "execMs": 79.406,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 759.614463,
+              "guestEvents": {
+                "bootedMs": 730.389724,
+                "stoppedMs": 780.739033
+              },
+              "bootMs": 146.4351640000241,
+              "execMs": 7.424,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 529.3914,
+              "guestEvents": {
+                "bootedMs": 1132.217749,
+                "stoppedMs": 1217.207183
+              },
+              "bootMs": 128.85855799994897,
+              "execMs": 38.859,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 858.5988580000001,
+              "guestEvents": {
+                "bootedMs": 766.41404,
+                "stoppedMs": 879.8756529999999
+              },
+              "bootMs": 137.8855250000488,
+              "execMs": 88.603,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 470.72458000000006,
+              "guestEvents": {
+                "bootedMs": 1132.041029,
+                "stoppedMs": 1159.1192420000002
+              },
+              "bootMs": 144.783133000019,
+              "execMs": 6.518,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 469.304357,
+              "guestEvents": {
+                "bootedMs": 1099.2987910000002,
+                "stoppedMs": 1158.044923
+              },
+              "bootMs": 144.05678199999966,
+              "execMs": 38.581,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 526.8596110000001,
+              "guestEvents": {
+                "bootedMs": 1099.167351,
+                "stoppedMs": 1215.983632
+              },
+              "bootMs": 124.87742500007153,
+              "execMs": 80.114,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 444.56766200000015,
+              "guestEvents": {
+                "bootedMs": 1086.4341800000002,
+                "stoppedMs": 1132.357493
+              },
+              "bootMs": 147.19077900005504,
+              "execMs": 5.535,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 557.4082990000002,
+              "guestEvents": {
+                "bootedMs": 1194.3964059999998,
+                "stoppedMs": 1247.598192
+              },
+              "bootMs": 145.79391599993687,
+              "execMs": 27.85,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 487.3851219999999,
+              "guestEvents": {
+                "bootedMs": 1381.1441049999999,
+                "stoppedMs": 1475.083498
+              },
+              "bootMs": 146.35450700006913,
+              "execMs": 86.348,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 341.55810199999996,
+              "guestEvents": {
+                "bootedMs": 1295.3568639999999,
+                "stoppedMs": 1329.828685
+              },
+              "bootMs": 117.82504799996968,
+              "execMs": 10.221,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 385.8535609999999,
+              "guestEvents": {
+                "bootedMs": 1341.883761,
+                "stoppedMs": 1374.6337760000001
+              },
+              "bootMs": 124.90660899993964,
+              "execMs": 27.914,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 414.6863149999999,
+              "guestEvents": {
+                "bootedMs": 1296.7818539999998,
+                "stoppedMs": 1403.939714
+              },
+              "bootMs": 134.80168799997773,
+              "execMs": 90.552,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 734.8910309999999,
+          "jobs": [
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 384.86885800000005,
+              "guestEvents": {
+                "bootedMs": 392.7663379999999,
+                "stoppedMs": 405.96168499999976
+              },
+              "bootMs": 129.99140400008764,
+              "execMs": 6.635,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 562.5726299999999,
+              "guestEvents": {
+                "bootedMs": 525.687915,
+                "stoppedMs": 584.059616
+              },
+              "bootMs": 151.2195719999727,
+              "execMs": 40.568,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 593.8168540000001,
+              "guestEvents": {
+                "bootedMs": 529.9249669999999,
+                "stoppedMs": 615.56288
+              },
+              "bootMs": 140.11971200001426,
+              "execMs": 82.019,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 428.84121400000004,
+              "guestEvents": {
+                "bootedMs": 426.98052700000017,
+                "stoppedMs": 450.60615099999995
+              },
+              "bootMs": 138.3775560000213,
+              "execMs": 7.952,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 594.9659730000003,
+              "guestEvents": {
+                "bootedMs": 571.9730199999999,
+                "stoppedMs": 617.140351
+              },
+              "bootMs": 141.98704100004397,
+              "execMs": 40.366,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 711.9908309999998,
+              "guestEvents": {
+                "bootedMs": 612.7422430000001,
+                "stoppedMs": 734.0483119999999
+              },
+              "bootMs": 101.96396399999503,
+              "execMs": 91.103,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 598.4027380000002,
+              "guestEvents": {
+                "bootedMs": 610.784005,
+                "stoppedMs": 620.7120909999999
+              },
+              "bootMs": 129.77945399994496,
+              "execMs": 5.322,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 441.3805930000001,
+              "guestEvents": {
+                "bootedMs": 426.56158400000004,
+                "stoppedMs": 463.661834
+              },
+              "bootMs": 118.60370400000829,
+              "execMs": 28.392,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 599.5832640000001,
+              "guestEvents": {
+                "bootedMs": 536.3961759999997,
+                "stoppedMs": 622.1954970000002
+              },
+              "bootMs": 136.4046250000829,
+              "execMs": 80.719,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 540.672268,
+              "guestEvents": {
+                "bootedMs": 531.9066290000001,
+                "stoppedMs": 563.4229489999998
+              },
+              "bootMs": 132.15990299999248,
+              "execMs": 10.917,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 421.0151569999998,
+              "guestEvents": {
+                "bootedMs": 406.948308,
+                "stoppedMs": 443.6786219999999
+              },
+              "bootMs": 129.57890900003258,
+              "execMs": 29.67,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 601.754927,
+              "guestEvents": {
+                "bootedMs": 525.6455310000001,
+                "stoppedMs": 624.7597030000002
+              },
+              "bootMs": 139.92004600004293,
+              "execMs": 80.832,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 512.647737,
+              "guestEvents": {
+                "bootedMs": 524.8397239999999,
+                "stoppedMs": 535.7700489999997
+              },
+              "bootMs": 146.32520199997816,
+              "execMs": 5.828,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 477.3062679999998,
+              "guestEvents": {
+                "bootedMs": 450.01392799999985,
+                "stoppedMs": 500.56437300000016
+              },
+              "bootMs": 121.0625969999237,
+              "execMs": 30.463,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 615.5619840000002,
+              "guestEvents": {
+                "bootedMs": 546.397958,
+                "stoppedMs": 638.9694960000002
+              },
+              "bootMs": 155.81550400005654,
+              "execMs": 87.784,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 594.4886449999999,
+              "guestEvents": {
+                "bootedMs": 596.3905159999999,
+                "stoppedMs": 618.1671339999998
+              },
+              "bootMs": 127.00993400008883,
+              "execMs": 5.098,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 490.33454299999994,
+              "guestEvents": {
+                "bootedMs": 472.4813610000001,
+                "stoppedMs": 514.0548709999998
+              },
+              "bootMs": 155.92422599997371,
+              "execMs": 34.234,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 667.5427950000001,
+              "guestEvents": {
+                "bootedMs": 581.160691,
+                "stoppedMs": 691.3534749999999
+              },
+              "bootMs": 119.39922999998089,
+              "execMs": 87.45,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 594.3423739999998,
+              "guestEvents": {
+                "bootedMs": 609.0241350000001,
+                "stoppedMs": 618.4355009999999
+              },
+              "bootMs": 105.51634500001092,
+              "execMs": 5.796,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 510.6192749999998,
+              "guestEvents": {
+                "bootedMs": 486.9972499999999,
+                "stoppedMs": 534.7638739999998
+              },
+              "bootMs": 121.43643699993845,
+              "execMs": 27.731,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 627.0888690000002,
+              "guestEvents": {
+                "bootedMs": 554.0009909999999,
+                "stoppedMs": 651.2475479999998
+              },
+              "bootMs": 143.175595000037,
+              "execMs": 92.626,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 540.4589080000001,
+              "guestEvents": {
+                "bootedMs": 536.9437600000001,
+                "stoppedMs": 564.948371
+              },
+              "bootMs": 125.55762899992988,
+              "execMs": 8.636,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 509.68354699999986,
+              "guestEvents": {
+                "bootedMs": 499.25096600000006,
+                "stoppedMs": 534.187891
+              },
+              "bootMs": 117.82259999995586,
+              "execMs": 27.857,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 643.3260039999998,
+              "guestEvents": {
+                "bootedMs": 570.2387819999999,
+                "stoppedMs": 667.9743629999998
+              },
+              "bootMs": 125.27791399997659,
+              "execMs": 78.607,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 740.0383699999998,
+          "jobs": [
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 378.7269759999999,
+              "guestEvents": {
+                "bootedMs": 369.891705,
+                "stoppedMs": 396.39177400000017
+              },
+              "bootMs": 127.76726200000849,
+              "execMs": 9.268,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 596.3462759999998,
+              "guestEvents": {
+                "bootedMs": 567.347937,
+                "stoppedMs": 614.5695690000002
+              },
+              "bootMs": 144.24985000002198,
+              "execMs": 28.515,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 589.7166500000003,
+              "guestEvents": {
+                "bootedMs": 516.197189,
+                "stoppedMs": 608.2370470000001
+              },
+              "bootMs": 152.809283999959,
+              "execMs": 86.251,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 436.53763800000024,
+              "guestEvents": {
+                "bootedMs": 428.6374529999998,
+                "stoppedMs": 455.538274
+              },
+              "bootMs": 141.55488099996,
+              "execMs": 5.618,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 553.731679,
+              "guestEvents": {
+                "bootedMs": 531.119541,
+                "stoppedMs": 572.9675790000001
+              },
+              "bootMs": 156.74755600001663,
+              "execMs": 36.773,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 635.6500430000001,
+              "guestEvents": {
+                "bootedMs": 540.6769880000002,
+                "stoppedMs": 655.3532399999999
+              },
+              "bootMs": 134.76598599995486,
+              "execMs": 90.062,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 538.8529899999999,
+              "guestEvents": {
+                "bootedMs": 542.099514,
+                "stoppedMs": 558.8136890000001
+              },
+              "bootMs": 152.11731500003953,
+              "execMs": 11.43,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 425.3311209999997,
+              "guestEvents": {
+                "bootedMs": 392.70864200000005,
+                "stoppedMs": 445.69068400000015
+              },
+              "bootMs": 93.7852969999658,
+              "execMs": 32.131,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 682.809483,
+              "guestEvents": {
+                "bootedMs": 609.461558,
+                "stoppedMs": 703.5730149999999
+              },
+              "bootMs": 145.44215300003998,
+              "execMs": 88.529,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 509.2543480000004,
+              "guestEvents": {
+                "bootedMs": 507.92774099999997,
+                "stoppedMs": 530.4795899999999
+              },
+              "bootMs": 126.42806099995505,
+              "execMs": 6.791,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 417.390441,
+              "guestEvents": {
+                "bootedMs": 398.8412760000001,
+                "stoppedMs": 439.01357099999996
+              },
+              "bootMs": 148.645160999964,
+              "execMs": 34.73,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 653.0807140000002,
+              "guestEvents": {
+                "bootedMs": 567.4265770000002,
+                "stoppedMs": 675.0861949999999
+              },
+              "bootMs": 131.5562439999776,
+              "execMs": 89.814,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 594.8664529999996,
+              "guestEvents": {
+                "bootedMs": 607.3457199999998,
+                "stoppedMs": 617.2644300000002
+              },
+              "bootMs": 127.09497400000691,
+              "execMs": 7.523,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 424.7360490000001,
+              "guestEvents": {
+                "bootedMs": 390.3777799999998,
+                "stoppedMs": 447.4683140000002
+              },
+              "bootMs": 131.42290699994192,
+              "execMs": 32.939,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 653.7728729999999,
+              "guestEvents": {
+                "bootedMs": 593.6642780000002,
+                "stoppedMs": 676.8957460000001
+              },
+              "bootMs": 145.93820099998266,
+              "execMs": 79.431,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 595.9646279999997,
+              "guestEvents": {
+                "bootedMs": 597.8013460000002,
+                "stoppedMs": 619.4485559999998
+              },
+              "bootMs": 143.32044899999164,
+              "execMs": 8.007,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 392.69035299999996,
+              "guestEvents": {
+                "bootedMs": 375.60769900000014,
+                "stoppedMs": 416.52181800000017
+              },
+              "bootMs": 146.177211000002,
+              "execMs": 35.883,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 714.6982509999998,
+              "guestEvents": {
+                "bootedMs": 632.4470070000002,
+                "stoppedMs": 738.8906910000001
+              },
+              "bootMs": 135.8611690000398,
+              "execMs": 88.03,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 555.1268770000001,
+              "guestEvents": {
+                "bootedMs": 568.788415,
+                "stoppedMs": 579.7172839999998
+              },
+              "bootMs": 143.02443300001323,
+              "execMs": 7.568,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 470.8958110000003,
+              "guestEvents": {
+                "bootedMs": 435.6498459999998,
+                "stoppedMs": 495.8105049999999
+              },
+              "bootMs": 121.52203599992208,
+              "execMs": 38.122,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 707.5294269999999,
+              "guestEvents": {
+                "bootedMs": 649.5130370000002,
+                "stoppedMs": 732.683689
+              },
+              "bootMs": 96.81889700004831,
+              "execMs": 79.064,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 571.6570200000001,
+              "guestEvents": {
+                "bootedMs": 576.4832070000002,
+                "stoppedMs": 597.2701780000002
+              },
+              "bootMs": 108.62096900003962,
+              "execMs": 5.354,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 456.94124899999997,
+              "guestEvents": {
+                "bootedMs": 448.0363940000002,
+                "stoppedMs": 482.864102
+              },
+              "bootMs": 111.41126299998723,
+              "execMs": 27.877,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 713.1605730000001,
+              "guestEvents": {
+                "bootedMs": 632.5281749999999,
+                "stoppedMs": 739.5072660000001
+              },
+              "bootMs": 108.04915999993682,
+              "execMs": 92.625,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 1318.1568379999999,
+          "jobs": [
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 509.359915,
+              "guestEvents": {
+                "bootedMs": 490.29065500000024,
+                "stoppedMs": 537.3990229999999
+              },
+              "bootMs": 166.51216699997894,
+              "execMs": 6.316,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 510.3062339999997,
+              "guestEvents": {
+                "bootedMs": 469.0167730000003,
+                "stoppedMs": 538.9816770000002
+              },
+              "bootMs": 134.53536800004076,
+              "execMs": 43.999,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 507.9723160000003,
+              "guestEvents": {
+                "bootedMs": 428.76854100000037,
+                "stoppedMs": 536.8932800000002
+              },
+              "bootMs": 118.31524000002537,
+              "execMs": 83.985,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 532.6931720000002,
+              "guestEvents": {
+                "bootedMs": 490.4212150000003,
+                "stoppedMs": 562.0958620000001
+              },
+              "bootMs": 146.9398349999683,
+              "execMs": 8.356,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 485.3980190000002,
+              "guestEvents": {
+                "bootedMs": 428.7117410000001,
+                "stoppedMs": 515.0217980000002
+              },
+              "bootMs": 160.50068500009365,
+              "execMs": 43.64,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 508.8945869999998,
+              "guestEvents": {
+                "bootedMs": 428.3065740000002,
+                "stoppedMs": 539.1859010000003
+              },
+              "bootMs": 145.80913199996576,
+              "execMs": 82.146,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 572.7917229999994,
+              "guestEvents": {
+                "bootedMs": 588.3578030000003,
+                "stoppedMs": 603.3739960000003
+              },
+              "bootMs": 181.72655199992005,
+              "execMs": 8.853,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 807.1893729999997,
+              "guestEvents": {
+                "bootedMs": 745.5136119999997,
+                "stoppedMs": 838.022766
+              },
+              "bootMs": 205.65105500002392,
+              "execMs": 40.2,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 830.0449649999996,
+              "guestEvents": {
+                "bootedMs": 745.5822840000001,
+                "stoppedMs": 861.3018620000003
+              },
+              "bootMs": 182.43653499998618,
+              "execMs": 96.531,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 784.9021949999997,
+              "guestEvents": {
+                "bootedMs": 669.7354809999997,
+                "stoppedMs": 816.6612519999999
+              },
+              "bootMs": 153.50566799996886,
+              "execMs": 6.232,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 714.1228269999997,
+              "guestEvents": {
+                "bootedMs": 588.3948270000001,
+                "stoppedMs": 746.0765390000006
+              },
+              "bootMs": 141.9206080000149,
+              "execMs": 33.672,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 783.9039890000004,
+              "guestEvents": {
+                "bootedMs": 669.7646009999999,
+                "stoppedMs": 816.3242600000003
+              },
+              "bootMs": 178.12225100002252,
+              "execMs": 78.997,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 505.03201500000023,
+              "guestEvents": {
+                "bootedMs": 490.4507990000002,
+                "stoppedMs": 537.9336150000004
+              },
+              "bootMs": 115.1146670000162,
+              "execMs": 6.554,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 485.3405469999998,
+              "guestEvents": {
+                "bootedMs": 1028.1049250000005,
+                "stoppedMs": 1086.5261460000002
+              },
+              "bootMs": 127.97934299998451,
+              "execMs": 28.617,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 504.4657440000001,
+              "guestEvents": {
+                "bootedMs": 428.3710860000001,
+                "stoppedMs": 537.619439
+              },
+              "bootMs": 132.59042500006035,
+              "execMs": 84.296,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 525.2801230000005,
+              "guestEvents": {
+                "bootedMs": 1085.9751699999997,
+                "stoppedMs": 1126.9852730000002
+              },
+              "bootMs": 167.6998620000668,
+              "execMs": 9.712,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 509.30029899999954,
+              "guestEvents": {
+                "bootedMs": 1072.67864,
+                "stoppedMs": 1111.3458650000002
+              },
+              "bootMs": 148.70501699997112,
+              "execMs": 30.169,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 596.6497300000001,
+              "guestEvents": {
+                "bootedMs": 1086.06045,
+                "stoppedMs": 1198.68624
+              },
+              "bootMs": 127.90241400001105,
+              "execMs": 87.847,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 499.28235700000005,
+              "guestEvents": {
+                "bootedMs": 1076.508812,
+                "stoppedMs": 1101.596786
+              },
+              "bootMs": 145.11946800001897,
+              "execMs": 5.412,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 550.3113290000001,
+              "guestEvents": {
+                "bootedMs": 1085.855778,
+                "stoppedMs": 1152.5860309999998
+              },
+              "bootMs": 174.68510300002526,
+              "execMs": 30.641,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 622.247496,
+              "guestEvents": {
+                "bootedMs": 1138.8643330000004,
+                "stoppedMs": 1224.8682930000004
+              },
+              "bootMs": 120.46314200002234,
+              "execMs": 81.513,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 302.4170209999993,
+              "guestEvents": {
+                "bootedMs": 1238.552855,
+                "stoppedMs": 1261.1495839999998
+              },
+              "bootMs": 98.48826800007373,
+              "execMs": 7.51,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 285.80921300000045,
+              "guestEvents": {
+                "bootedMs": 1208.7020060000004,
+                "stoppedMs": 1245.148529
+              },
+              "bootMs": 119.6159270000644,
+              "execMs": 31.764,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 357.89354099999946,
+              "guestEvents": {
+                "bootedMs": 1215.2893590000003,
+                "stoppedMs": 1317.6881990000002
+              },
+              "bootMs": 102.16691999998875,
+              "execMs": 78.963,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 1440.3179769999997,
+          "jobs": [
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 534.7153600000001,
+              "guestEvents": {
+                "bootedMs": 467.6097170000003,
+                "stoppedMs": 548.1323400000001
+              },
+              "bootMs": 175.42759800003842,
+              "execMs": 10.165,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 533.540994,
+              "guestEvents": {
+                "bootedMs": 467.71800500000063,
+                "stoppedMs": 547.0921969999999
+              },
+              "bootMs": 151.00811900000554,
+              "execMs": 40.829,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 540.1094199999998,
+              "guestEvents": {
+                "bootedMs": 467.85597300000063,
+                "stoppedMs": 553.924462
+              },
+              "bootMs": 204.01145600003656,
+              "execMs": 81.584,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 429.17266800000016,
+              "guestEvents": {
+                "bootedMs": 390.3897800000004,
+                "stoppedMs": 443.0310220000001
+              },
+              "bootMs": 152.59458100004122,
+              "execMs": 15.496,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 533.8465940000006,
+              "guestEvents": {
+                "bootedMs": 467.79211699999996,
+                "stoppedMs": 548.0033160000003
+              },
+              "bootMs": 169.73437099996954,
+              "execMs": 31.015,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 546.0275249999995,
+              "guestEvents": {
+                "bootedMs": 442.8141590000005,
+                "stoppedMs": 560.0490470000004
+              },
+              "bootMs": 158.1428789999336,
+              "execMs": 96.624,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 538.4099329999999,
+              "guestEvents": {
+                "bootedMs": 522.3709260000005,
+                "stoppedMs": 552.7341910000005
+              },
+              "bootMs": 163.76522599998862,
+              "execMs": 10.151,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 533.1414580000001,
+              "guestEvents": {
+                "bootedMs": 442.34707100000014,
+                "stoppedMs": 547.6244040000001
+              },
+              "bootMs": 166.83520600001793,
+              "execMs": 29.014,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 533.2115229999999,
+              "guestEvents": {
+                "bootedMs": 398.52089200000046,
+                "stoppedMs": 547.8451240000004
+              },
+              "bootMs": 145.93469999998342,
+              "execMs": 84.685,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 546.2071730000007,
+              "guestEvents": {
+                "bootedMs": 522.4092300000002,
+                "stoppedMs": 560.7133030000005
+              },
+              "bootMs": 122.40614800003823,
+              "execMs": 10.44,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 698.2741550000001,
+              "guestEvents": {
+                "bootedMs": 606.4612080000006,
+                "stoppedMs": 713.0088599999999
+              },
+              "bootMs": 135.37605399999302,
+              "execMs": 28.054,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 696.8139160000001,
+              "guestEvents": {
+                "bootedMs": 577.331494,
+                "stoppedMs": 711.4602060000007
+              },
+              "bootMs": 125.94907200010493,
+              "execMs": 78.859,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 740.1258880000005,
+              "guestEvents": {
+                "bootedMs": 674.9426590000003,
+                "stoppedMs": 754.9992010000005
+              },
+              "bootMs": 181.1963280000491,
+              "execMs": 5.752,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 568.8409899999997,
+              "guestEvents": {
+                "bootedMs": 1044.9963150000003,
+                "stoppedMs": 1130.7132030000002
+              },
+              "bootMs": 158.78434999997262,
+              "execMs": 28.174,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 780.1474789999993,
+              "guestEvents": {
+                "bootedMs": 675.2231700000002,
+                "stoppedMs": 795.106393
+              },
+              "bootMs": 152.4649170000339,
+              "execMs": 87.848,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 536.3480309999995,
+              "guestEvents": {
+                "bootedMs": 998.0724420000006,
+                "stoppedMs": 1098.8018760000004
+              },
+              "bootMs": 126.86847899993882,
+              "execMs": 6.196,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 547.1433479999996,
+              "guestEvents": {
+                "bootedMs": 1045.0826830000005,
+                "stoppedMs": 1110.0514970000004
+              },
+              "bootMs": 141.2414249998983,
+              "execMs": 36.265,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 566.0873760000004,
+              "guestEvents": {
+                "bootedMs": 997.9679300000007,
+                "stoppedMs": 1129.3081170000005
+              },
+              "bootMs": 146.22721200005617,
+              "execMs": 78.435,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 566.2696169999999,
+              "guestEvents": {
+                "bootedMs": 1098.4801800000005,
+                "stoppedMs": 1130.1981000000005
+              },
+              "bootMs": 173.40121599996928,
+              "execMs": 7.826,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 496.46725499999957,
+              "guestEvents": {
+                "bootedMs": 1294.088909,
+                "stoppedMs": 1334.2516690000002
+              },
+              "bootMs": 116.33322600007523,
+              "execMs": 27.305,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 763.6678630000006,
+              "guestEvents": {
+                "bootedMs": 1243.6602570000005,
+                "stoppedMs": 1328.0963150000007
+              },
+              "bootMs": 131.49706600001082,
+              "execMs": 79.639,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 488.96798300000046,
+              "guestEvents": {
+                "bootedMs": 1299.9455750000006,
+                "stoppedMs": 1327.2398520000006
+              },
+              "bootMs": 132.5902810000116,
+              "execMs": 5.485,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 535.2159840000004,
+              "guestEvents": {
+                "bootedMs": 1339.697295,
+                "stoppedMs": 1373.916588
+              },
+              "bootMs": 122.45101099996828,
+              "execMs": 27.882,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 600.6801409999998,
+              "guestEvents": {
+                "bootedMs": 1334.8441480000001,
+                "stoppedMs": 1439.7104090000003
+              },
+              "bootMs": 130.54749899997842,
+              "execMs": 89.217,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 835.4432139999999,
+          "jobs": [
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 527.4832239999996,
+              "guestEvents": {
+                "bootedMs": 533.2295050000002,
+                "stoppedMs": 546.5355720000007
+              },
+              "bootMs": 167.35197399999015,
+              "execMs": 7.819,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 696.8057230000004,
+              "guestEvents": {
+                "bootedMs": 653.6260870000006,
+                "stoppedMs": 716.1679910000003
+              },
+              "bootMs": 167.2732229999965,
+              "execMs": 43.525,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 759.6216430000004,
+              "guestEvents": {
+                "bootedMs": 685.2488069999999,
+                "stoppedMs": 779.5068230000006
+              },
+              "bootMs": 224.18966799997725,
+              "execMs": 87.96,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 514.99514,
+              "guestEvents": {
+                "bootedMs": 510.9053040000008,
+                "stoppedMs": 535.0063200000004
+              },
+              "bootMs": 162.40324300003704,
+              "execMs": 7.18,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 699.2224720000004,
+              "guestEvents": {
+                "bootedMs": 667.4823770000003,
+                "stoppedMs": 719.7466590000004
+              },
+              "bootMs": 214.78212900005747,
+              "execMs": 43.758,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 749.4765179999995,
+              "guestEvents": {
+                "bootedMs": 653.5541830000002,
+                "stoppedMs": 770.1551520000003
+              },
+              "bootMs": 150.48618100001477,
+              "execMs": 94.019,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 667.0637210000004,
+              "guestEvents": {
+                "bootedMs": 666.2334500000006,
+                "stoppedMs": 688.1599720000004
+              },
+              "bootMs": 227.43578100006562,
+              "execMs": 11.732,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 533.3786899999996,
+              "guestEvents": {
+                "bootedMs": 511.0480400000006,
+                "stoppedMs": 554.8156750000007
+              },
+              "bootMs": 194.4025060000131,
+              "execMs": 28.998,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 813.0806929999999,
+              "guestEvents": {
+                "bootedMs": 743.5526669999999,
+                "stoppedMs": 834.943518
+              },
+              "bootMs": 154.4232980000088,
+              "execMs": 87.031,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 676.5357760000006,
+              "guestEvents": {
+                "bootedMs": 669.1243590000004,
+                "stoppedMs": 698.7713370000001
+              },
+              "bootMs": 202.25825499999337,
+              "execMs": 14.495,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 524.9858670000003,
+              "guestEvents": {
+                "bootedMs": 514.3261170000005,
+                "stoppedMs": 547.619283
+              },
+              "bootMs": 179.328346000053,
+              "execMs": 28.15,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 750.1091889999998,
+              "guestEvents": {
+                "bootedMs": 664.2819320000008,
+                "stoppedMs": 773.005741
+              },
+              "bootMs": 148.55563900002744,
+              "execMs": 93.987,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 776.6520740000005,
+              "guestEvents": {
+                "bootedMs": 786.8096949999999,
+                "stoppedMs": 799.8541620000005
+              },
+              "bootMs": 184.9056270000292,
+              "execMs": 5.884,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 585.6764439999997,
+              "guestEvents": {
+                "bootedMs": 551.5312469999999,
+                "stoppedMs": 609.0472040000004
+              },
+              "bootMs": 121.60862800001632,
+              "execMs": 36.471,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 783.2000200000002,
+              "guestEvents": {
+                "bootedMs": 723.1077600000008,
+                "stoppedMs": 807.0059470000006
+              },
+              "bootMs": 119.37839800002985,
+              "execMs": 79.292,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 746.8003120000003,
+              "guestEvents": {
+                "bootedMs": 744.7622180000008,
+                "stoppedMs": 770.9119190000001
+              },
+              "bootMs": 208.33782399992924,
+              "execMs": 7.724,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 539.194203,
+              "guestEvents": {
+                "bootedMs": 531.317027,
+                "stoppedMs": 563.6493460000002
+              },
+              "bootMs": 128.0243339999579,
+              "execMs": 28.33,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 800.833858,
+              "guestEvents": {
+                "bootedMs": 734.4091250000001,
+                "stoppedMs": 825.4266000000007
+              },
+              "bootMs": 116.09598499990534,
+              "execMs": 77.799,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 748.3578470000002,
+              "guestEvents": {
+                "bootedMs": 758.5479640000003,
+                "stoppedMs": 773.4668770000007
+              },
+              "bootMs": 195.91300499998033,
+              "execMs": 6.94,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 534.2691199999999,
+              "guestEvents": {
+                "bootedMs": 516.8784660000001,
+                "stoppedMs": 559.5836230000004
+              },
+              "bootMs": 133.98546300001908,
+              "execMs": 27.305,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 763.8212229999999,
+              "guestEvents": {
+                "bootedMs": 696.0458680000002,
+                "stoppedMs": 789.5281240000004
+              },
+              "bootMs": 144.200233999989,
+              "execMs": 88.468,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "native-vm",
+              "ms": 745.54241,
+              "guestEvents": {
+                "bootedMs": 748.417254,
+                "stoppedMs": 771.5031990000007
+              },
+              "bootMs": 169.5833509999793,
+              "execMs": 5.869,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "acer",
+              "backend": "native-vm",
+              "ms": 535.1258070000003,
+              "guestEvents": {
+                "bootedMs": 528.91831,
+                "stoppedMs": 561.3950290000002
+              },
+              "bootMs": 171.55963300005533,
+              "execMs": 28.334,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "node-alpha",
+              "backend": "native-vm",
+              "ms": 724.9371190000002,
+              "guestEvents": {
+                "bootedMs": 654.9791570000007,
+                "stoppedMs": 751.5325150000008
+              },
+              "bootMs": 117.96776000002865,
+              "execMs": 82.889,
+              "receipt": {
+                "backend": "native-vm",
+                "imageSha256": "f6215b843fbea14117c23c29e0792556a7364ea66d1afca94be1ca10979d10b9",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    }
+  ],
+  "summary": [
+    {
+      "arm": "one",
+      "work": "24 independent jobs",
+      "ms": {
+        "values": [
+          1476.7565519999998,
+          1318.1568379999999,
+          1440.3179769999997
+        ],
+        "count": 3,
+        "medianMs": 1440.3179769999997
+      }
+    },
+    {
+      "arm": "all",
+      "work": "24 independent jobs",
+      "ms": {
+        "values": [
+          734.8910309999999,
+          740.0383699999998,
+          835.4432139999999
+        ],
+        "count": 3,
+        "medianMs": 740.0383699999998
+      }
+    }
+  ]
+}
