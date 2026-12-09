@@ -4,7 +4,7 @@ export const peerTagOffset = 72;
 export const peerSmallBytes = 64 * 1024;
 export const peerBulkBytes = 1024 * 1024;
 
-export const peerOperation = { read: 1, echo: 2, close: 3, truncate: 4 } as const;
+export const peerOperation = { read: 1, echo: 2, close: 3, truncate: 4, write: 5 } as const;
 export type PeerOperation = (typeof peerOperation)[keyof typeof peerOperation];
 
 export interface PeerHeader {
@@ -29,7 +29,7 @@ const maxOffset = (1n << 63n) - 1n;
 
 function operation(value: number): value is PeerOperation {
   return value === peerOperation.read || value === peerOperation.echo ||
-    value === peerOperation.close || value === peerOperation.truncate;
+    value === peerOperation.close || value === peerOperation.truncate || value === peerOperation.write;
 }
 
 function validate(header: PeerHeader) {

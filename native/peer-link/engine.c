@@ -272,7 +272,7 @@ static bool send_slot(struct engine *e, unsigned index, unsigned slot)
     return true;
 }
 
-int link_post(struct engine *e, unsigned index, struct frame request, unsigned *slot)
+int link_post(struct engine *e, unsigned index, struct frame request, const void *data, unsigned *slot)
 {
     struct lane *lane = &e->lanes[index];
     if (atomic_load(&e->stopping) || !e->ready) return ENOTCONN;
@@ -282,6 +282,7 @@ int link_post(struct engine *e, unsigned index, struct frame request, unsigned *
         uint64_t start = now();
         request.id = lane->sent_seq + 1;
         *lane->send[i].message = request;
+        if (request.length) memcpy(lane->send[i].message + 1, data, request.length);
         *pending = (struct pending){ .id = request.id, .sent = start, .wakes = lane->wakes, .call = request };
         if (!send_slot(e, index, i)) {
             pending->id = 0;
@@ -345,6 +346,20 @@ static void close_handle(struct engine *e, struct handle *handle)
     e->descriptors--;
 }
 
+static int write_file(const struct read_work *work, const struct frame *request)
+{
+    const uint8_t *bytes = (const void *)(request + 1);
+    size_t done = 0;
+    while (done < request->length) {
+        if (!valid_lease(work->handle)) return ETIMEDOUT;
+        ssize_t count = pwrite(work->fd, bytes + done, request->length - done, request->offset + done);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return count < 0 ? errno : EIO;
+        done += count;
+    }
+    return 0;
+}
+
 static void *disk_work(void *opaque)
 {
     struct engine *e = opaque;
@@ -364,6 +379,8 @@ static void *disk_work(void *opaque)
             result->error = ETIMEDOUT;
         } else if (result->op == op_truncate) {
             if (ftruncate(work.fd, request->offset)) result->error = errno;
+        } else if (result->op == op_write) {
+            result->error = write_file(&work, request);
         } else {
             file_result(result, pread(work.fd, result + 1, request->requested, request->offset));
         }
@@ -389,7 +406,8 @@ static bool finish_reply(struct engine *e, unsigned index, unsigned tx, unsigned
 {
     struct lane *lane = &e->lanes[index];
     struct frame *result = lane->send[tx].message;
-    if (result->op == op_read && !result->error && !valid_lease(&e->handles[result->handle - 1])) {
+    if ((result->op == op_read || result->op == op_write || result->op == op_truncate) && !result->error &&
+        !valid_lease(&e->handles[result->handle - 1])) {
         result->error = ETIMEDOUT;
         result->length = 0;
     }
@@ -423,7 +441,7 @@ static bool service(struct engine *e, unsigned index, unsigned tx, unsigned rx, 
             close_handle(e, handle);
         } else if (!valid_lease(handle)) {
             result->error = ETIMEDOUT;
-        } else if (request->op == op_truncate) {
+        } else if (request->op == op_truncate || request->op == op_write) {
             if (handle->writable) { enqueue_disk(e, handle, index, tx, rx, arrived); return true; }
             result->error = EACCES;
         } else if (request->op == op_read) {
@@ -497,8 +515,10 @@ static bool receive_frame(struct engine *e, unsigned index, unsigned slot, uint3
     lane->receive[slot].used = true;
     uint64_t verified = now();
     if (e->server) {
-        if (frame->id != frame->seq || frame->length || frame->requested > lane->capacity ||
-            frame->offset > INT64_MAX || frame->op < op_read || frame->op > op_truncate) return false;
+        if (frame->id != frame->seq || frame->requested > lane->capacity ||
+            frame->requested > INT64_MAX - frame->offset ||
+            (frame->op == op_write ? frame->length != frame->requested : frame->length) ||
+            ((frame->op == op_close || frame->op == op_truncate) && frame->requested)) return false;
         if (e->poll_policy == poll_adaptive_tail && e->last_request) {
             uint64_t gap = arrived - e->last_request;
             if (gap > max_tail_us * 1000) gap = max_tail_us * 1000;
@@ -516,7 +536,8 @@ static bool receive_frame(struct engine *e, unsigned index, unsigned slot, uint3
         const struct frame *request = &pending->call;
         if (pending->received || request->scope != frame->scope || request->op != frame->op ||
             request->handle != frame->handle || request->requested != frame->requested ||
-            frame->length > request->requested || (frame->error && frame->length)) return false;
+            frame->length > request->requested || (frame->error && frame->length) ||
+            (request->op == op_write && frame->length)) return false;
         pending->received = true;
         pending->receive_slot = slot;
         pending->size = frame->length;

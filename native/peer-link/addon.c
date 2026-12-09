@@ -188,11 +188,12 @@ static napi_value invoke(napi_env env, napi_callback_info info)
     void *output, *sample;
     size_t output_size, sample_size;
     if (s->engine.server ||
-        !integer(env, args[0], op_read, op_truncate, &op) ||
+        !integer(env, args[0], op_read, op_write, &op) ||
         !integer(env, args[1], 0, UINT32_MAX, &scope) ||
         !integer(env, args[2], 0, UINT32_MAX, &handle) ||
         !uint64(env, args[3], &offset) || offset > INT64_MAX ||
-        !integer(env, args[4], 0, bulk_bytes, &bytes) ||
+        !integer(env, args[4], 0, bulk_bytes, &bytes) || bytes > INT64_MAX - offset ||
+        ((op == op_close || op == op_truncate) && bytes) ||
         !integer(env, args[5], 0, 1000, &spin) ||
         napi_get_buffer_info(env, args[6], &output, &output_size) != napi_ok || output_size < bytes ||
         napi_get_buffer_info(env, args[7], &sample, &sample_size) != napi_ok || sample_size != sizeof(struct timings)) {
@@ -200,9 +201,10 @@ static napi_value invoke(napi_env env, napi_callback_info info)
     }
     struct engine *e = &s->engine;
     unsigned lane = bytes > small_bytes ? lane_bulk : lane_small, slot;
-    struct frame request = { .op = op, .scope = scope, .handle = handle, .offset = offset, .requested = bytes };
+    struct frame request = { .op = op, .scope = scope, .handle = handle, .offset = offset, .requested = bytes,
+        .length = op == op_write ? bytes : 0 };
     pthread_mutex_lock(&e->lock);
-    int status = link_post(e, lane, request, &slot);
+    int status = link_post(e, lane, request, output, &slot);
     pthread_mutex_unlock(&e->lock);
     if (status) return throw_error(env, status);
     uint64_t until = now() + spin * 1000;

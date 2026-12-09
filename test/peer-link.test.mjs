@@ -1,31 +1,42 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { peerOperation } from "@fabric/contract/peer";
+import { resolveNative } from "../packages/guest/src/native.ts";
 import { rootRdmaHelper } from "@fabric/guest/rdma";
 
 const run = promisify(execFile);
 const require = createRequire(import.meta.url);
-const nativeBuildAvailable = process.platform === "linux" &&
+const nativeBuildAvailable = process.platform === "linux" && process.arch === "arm64" &&
   existsSync(resolve(dirname(process.execPath), "../include/node/node_api.h")) &&
   spawnSync("pkg-config", ["--exists", "libibverbs", "librdmacm"]).status === 0;
 
-test("the phase zero addon builds apart from the public packages and loads in Node", {
-  skip: !nativeBuildAvailable && "needs Node and RDMA development headers",
+test("the native build publishes a verified peer engine", {
+  skip: !nativeBuildAvailable && "needs RDMA",
 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), "fabric-peer-link-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const build = fileURLToPath(new URL("../experiments/peer-link/build.mjs", import.meta.url));
-  const artifact = join(directory, "engine.node");
+  const build = fileURLToPath(new URL("../scripts/build-native.mjs", import.meta.url));
+  const base = pathToFileURL(join(directory, "node") + "/");
+  await mkdir(base);
+  await writeFile(new URL("mf-manifest.json", base), "{}");
+  await run(process.execPath, [build, directory]);
+  const artifact = await resolveNative("fabric-peer-link", { base });
+  assert.ok(artifact.path, artifact.reason);
   const frameTest = join(directory, "frames");
-  await run(process.execPath, [build, artifact, frameTest]);
-  const engine = require(artifact);
+  const { stdout: verbs } = await run("pkg-config", ["--cflags", "--libs", "libibverbs", "librdmacm"]);
+  const crypto = spawnSync("pkg-config", ["--cflags", "--libs", "libcrypto"], { encoding: "utf8" });
+  await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
+    fileURLToPath(new URL("./fixtures/peer-link-frames.c", import.meta.url)), ...verbs.trim().split(/\s+/),
+    ...(crypto.status === 0 ? crypto.stdout.trim().split(/\s+/) : ["-l:libcrypto.so.3"]), "-o", frameTest]);
+  const engine = require(artifact.path);
   assert.ok(engine.now() > 0n);
   assert.throws(() => engine.start("0.0.0.0", "invalid", 0, Buffer.alloc(32)), { errno: 22 });
   assert.throws(() => engine.start("127.0.0.1", "127.0.0.1", 0, Buffer.alloc(32), true), { errno: 22 });
@@ -36,7 +47,7 @@ test("the phase zero addon builds apart from the public packages and loads in No
   });
 
   const helper = await rootRdmaHelper(new URL("../dist/node/", import.meta.url));
-  await t.test("the local RoCEv2 engine matches four reads and closes its scoped handles", {
+  await t.test("the local RoCEv2 engine orders reads and writes and closes its scoped handles", {
     skip: !helper && "needs RDMA",
   }, async () => {
     const [{ address }] = helper.interfaces;
@@ -57,7 +68,11 @@ test("the phase zero addon builds apart from the public packages and loads in No
       const expiring = await open(fixture, "r");
       try { server.register(2, 22, expiring.fd, false, engine.now() + 60_000_000_000n, false); }
       finally { await expiring.close(); }
-      assert.equal(server.stats().descriptors, 2);
+      const outputPath = join(directory, "written");
+      const writable = await open(outputPath, "w+");
+      try { server.register(3, 33, writable.fd, true, engine.now() + 60_000_000_000n, false); }
+      finally { await writable.close(); }
+      assert.equal(server.stats().descriptors, 3);
       assert.equal(server.renew(2, engine.now()), true);
       const invoke = (op, scope, offset, output) =>
         client.invoke(op, scope, 1, BigInt(offset), output.length, 0, output, Buffer.alloc(80));
@@ -66,6 +81,16 @@ test("the phase zero addon builds apart from the public packages and loads in No
         [4096, 4096, 4096, 4096]);
       assert.deepEqual(Buffer.concat(outputs), contents);
       await assert.rejects(invoke(1, 12, 0, outputs[0]), { errno: 9 });
+      const write = (scope, handle, offset, buffer) =>
+        client.invoke(peerOperation.write, scope, handle, BigInt(offset), buffer.length, 0, buffer, Buffer.alloc(80));
+      await assert.rejects(write(11, 1, 0, outputs[0]), { errno: 13 });
+      const bulk = Buffer.alloc(1024 * 1024, 0xaa);
+      await write(33, 3, 0, bulk);
+      assert.deepEqual(await readFile(outputPath), bulk);
+      await write(33, 3, 4096, outputs[0]);
+      assert.equal(await client.invoke(peerOperation.truncate, 33, 3, 8192n, 0, 0, Buffer.alloc(0), Buffer.alloc(80)), 0);
+      assert.equal(await client.invoke(peerOperation.close, 33, 3, 0n, 0, 0, Buffer.alloc(0), Buffer.alloc(80)), 0);
+      assert.deepEqual(await readFile(outputPath), Buffer.concat([bulk.subarray(0, 4096), outputs[0]]));
       assert.equal(await invoke(3, 11, 0, Buffer.alloc(0)), 0);
       await assert.rejects(invoke(1, 11, 0, outputs[0]), { errno: 9 });
       assert.equal(server.stats().descriptors, 0);

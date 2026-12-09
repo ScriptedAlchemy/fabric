@@ -39,6 +39,10 @@ const targets = {
     name: "fabric-rdma-memory", file: "fabric-rdma-memory.node",
     command: ["cc", "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-I", nodeHeaders,
       join(root, "native/rdma/channel-memory.c")],
+  }, {
+    name: "fabric-peer-link", file: "fabric-peer-link.node",
+    command: ["cc", "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-shared", "-fPIC", "-I", nodeHeaders,
+      join(root, "native/peer-link/engine.c"), join(root, "native/peer-link/addon.c"), ...rdma.stdout.trim().split(/\s+/)],
   }] : [])] : [],
   darwin: [
     ...(process.arch === "arm64" ? [{

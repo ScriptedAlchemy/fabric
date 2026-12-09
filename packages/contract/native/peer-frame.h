@@ -8,7 +8,7 @@
 #endif
 
 enum { small_bytes = 64 * 1024, bulk_bytes = 1024 * 1024 };
-enum operation { op_read = 1, op_echo, op_close, op_truncate };
+enum operation { op_read = 1, op_echo, op_close, op_truncate, op_write };
 enum direction { call = 0, reply = 1 };
 
 struct frame {
@@ -34,6 +34,6 @@ _Static_assert(offsetof(struct frame, tag) == 72, "peer frame tag offset");
 static inline bool valid_frame_header(const struct frame *frame)
 {
     return frame->seq && frame->id && frame->offset <= INT64_MAX && frame->length <= bulk_bytes &&
-        frame->requested <= bulk_bytes && frame->op >= op_read && frame->op <= op_truncate &&
+        frame->requested <= bulk_bytes && frame->op >= op_read && frame->op <= op_write &&
         frame->direction <= reply && !frame->reserved[0] && !frame->reserved[1];
 }

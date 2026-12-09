@@ -81,6 +81,6 @@ void *link_progress(void *opaque);
 void link_wake(struct engine *e);
 void link_stop(struct engine *e);
 void link_release(struct engine *e);
-int link_post(struct engine *e, unsigned lane, struct frame call, unsigned *slot);
+int link_post(struct engine *e, unsigned lane, struct frame call, const void *data, unsigned *slot);
 int link_take(struct engine *e, unsigned lane, unsigned slot, void *bytes, struct timings *timings, bool spin, int *length);
 void link_poll_locked(struct engine *e);
