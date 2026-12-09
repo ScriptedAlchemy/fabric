@@ -33,10 +33,12 @@ test("retired execution APIs and their source modules stay removed", async () =>
   const provider = await import("@fabric/provider");
   assert.equal(Object.hasOwn(provider, "createComputeServer"), false);
   assert.equal(typeof provider.createJobServer, "function");
-  assert.equal(typeof client.createWorkspaceClient, "function");
+  assert.equal(Object.hasOwn(client, "createWorkspaceClient"), false);
+  assert.equal(typeof (await import("@fabric/client/peer-jobs")).PeerJobClient, "function");
 
   const retired = {
-    client: ["connect", "batch", "compute-pool", "workspace-session", "select-providers", "job-options", "discovery", "errors"],
+    client: ["connect", "batch", "compute-pool", "workspace-session", "select-providers", "job-options", "discovery", "errors",
+      "workspace-client", "enrolled-guest"],
     provider: ["provider-http", "provider"],
     guest: ["ownership-model", "browser-ownership-model"],
   };

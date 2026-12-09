@@ -17,6 +17,8 @@ import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-t
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { discoveredWorkspace } from "@fabric/client/discovered-workspace";
+import { PeerJobClient } from "@fabric/client/peer-jobs";
+import { PeerSessions } from "@fabric/peer";
 import { EnrolledProviderPool, placeFleetJob } from "@fabric/client/provider-pool";
 import { computeMembership } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
@@ -26,7 +28,6 @@ import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.
 
 const workspaceJob = { isolation: "process", command: "/bin/pwd", args: [], where: { kind: "workspace", cwd: "/workspace/work" } };
 const guestJob = command => ({ isolation: "guest", command, args: [], where: { kind: "any" } });
-const guestPath = (provider, job = randomUUID()) => `/v1/guest-jobs/${provider.id}/${job}`;
 const direct = async address => address;
 const auth = token => ({ authorization: `Bearer ${token}` });
 
@@ -77,25 +78,36 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
         timing: { bootMs: 1, execMs: 2, stopMs: 3 } };
     },
   });
+  const starts = new EventEmitter();
+  const peers = new PeerSessions({ key, localLinks: [], provider: id, admit: async () => true,
+    handle(session, frame, body, signal) {
+      if (frame.operation === 24 && frame.handle === 0) starts.emit("start", session);
+      return server.handlePeer(session, frame, body, signal);
+    } });
+  server.on("upgrade", (request, socket, head) => { void peers.accept(request, socket, head); });
   const close = async () => {
     if (!server.listening) return;
+    peers.close();
     server.cancelJobs();
+    server.closeAllConnections();
     await server[Symbol.asyncDispose]();
   };
   t.after(close);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   address = { id, url: `https://127.0.0.1:${server.address().port}` };
-  return { address, server, close, runs, release: () => gate.emit("release") };
+  return { address, server, close, runs, starts, release: () => gate.emit("release") };
 }
 
 async function enrollment(t, seedMemory) {
   const dir = await directory(t);
-  const seedKey = await providerIdentity(join(dir, "seed"));
+  // The seed's home is this directory, so an installed CLI pointed at it holds the seed's TLS key.
+  const seedKey = await providerIdentity(dir);
   const authority = await MemberStore.open(join(dir, "authority.json"), seedKey.id, "fixture");
   const seed = await provider(t, "seed", seedKey, { work: dir }, (token, scope) => authority.verify(token, seedKey.id, scope),
     authority, undefined, seedMemory);
   const reader = membershipClient({ fabricName: "fixture", seed: seed.address, access: authority.self }, direct);
+  readerKeys.set(reader, seedKey);
 
   async function member(name, scopes, workspaces = {}) {
     const key = await providerIdentity(join(dir, name));
@@ -118,6 +130,28 @@ function request(target, path, token, method = "GET", body, key) {
     method, headers: { ...auth(token), ...(body && { "content-type": "application/json" }) },
     ...(body && { body: JSON.stringify(body) }),
   }, key);
+}
+
+const readerKeys = new WeakMap();
+
+/** A job client holding `key`, closed with the test. */
+function jobs(t, key) {
+  const client = new PeerJobClient({ key });
+  t.after(() => client.close());
+  return client;
+}
+
+/**
+ * Submit a job on a peer session holding `key`. Resolves at admission with status 200 and the job's `ended`
+ * promise, or with the refusal.
+ */
+function submit(client, address, grant, job, { kind = job.isolation === "process" ? "workspace" : "guest" } = {}) {
+  const controller = new AbortController();
+  const admitted = Promise.withResolvers();
+  const ended = client.submit(address, { kind, id: randomUUID(), grant, job, mountGrants: [] },
+    { signal: controller.signal, settle: true, onEvent() {}, onAdmitted: () => admitted.resolve() });
+  return Promise.race([admitted.promise.then(() => ({ status: 200, ended: ended.then(result => result.outcome), cancel: () => controller.abort() })),
+    ended.then(result => ({ status: result.refused?.status ?? 0, refusal: result.refused, result }))]);
 }
 
 async function outcome(response, status) {
@@ -193,10 +227,11 @@ test("declared transports survive membership persistence and appear in every sna
   assert.deepEqual(await reader.providers(), [seed.address, address]);
 });
 
-test("real job handlers enforce grant scope, audience and ownership and deny revoked grants on admission", async t => {
+test("peer job calls enforce grant scope, audience and owner and deny revoked grants on admission", async t => {
   const { seed, authority, member } = await enrollment(t);
   const beta = await member("beta", ["guest-jobs"]);
   const gamma = await member("gamma", ["guest-jobs", "workspace-commands"]);
+  const asBeta = jobs(t, beta.key), asGamma = jobs(t, gamma.key);
   const guest = await beta.client.grant(seed.address.id, "guest-jobs");
   const peerGuest = await beta.client.grant(gamma.peer.address.id, "guest-jobs");
   const gammaGuest = await gamma.client.grant(seed.address.id, "guest-jobs");
@@ -204,46 +239,43 @@ test("real job handlers enforce grant scope, audience and ownership and deny rev
   assert.equal(new Set([guest, peerGuest, gammaGuest, workspace]).size, 4);
   await assert.rejects(beta.client.grant(seed.address.id, "workspace-commands"), { status: 403 });
   await assert.rejects(redeemInvite(beta.invite, seed.address, beta.peer.address, "beta", beta.key), { status: 403 });
-  const path = `/v1/jobs/${seed.address.id}/${randomUUID()}`;
-  await outcome(await request(seed.address, path, guest, "POST", workspaceJob), 401);
-  await outcome(await request(seed.address, path, guest, "DELETE"), 401);
+  assert.equal((await submit(asBeta, seed.address, guest, workspaceJob)).status, 401);
   // A seed-issued workspace grant is bound to the member's TLS key, like a destination's: a copied token is not enough.
-  await outcome(await request(seed.address, path, workspace, "POST", workspaceJob), 401);
-  await outcome(await request(seed.address, `/v1/jobs/${seed.address.id}/${randomUUID()}`, workspace, "POST", workspaceJob, beta.key), 403);
-  assert.match(await outcome(await request(seed.address, path, workspace, "POST", workspaceJob, gamma.key), 200), /"status":"done","exitCode":0/);
-  const peerPath = `/v1/jobs/${gamma.key.id}/${randomUUID()}`;
+  assert.equal((await submit(asBeta, seed.address, workspace, workspaceJob)).status, 403);
+  const done = await submit(asGamma, seed.address, workspace, workspaceJob);
+  assert.equal(done.status, 200);
+  assert.deepEqual([(await done.ended).status, (await done.ended).exitCode], ["done", 0]);
   // gamma admits its own TLS key, but a grant addressed to the seed does not verify at gamma.
-  await outcome(await request(gamma.peer.address, peerPath, workspace, "POST", workspaceJob, gamma.key), 401);
-  await outcome(await request(seed.address, guestPath(seed.address), workspace, "POST", guestJob("fixture")), 401);
-  await outcome(await request(seed.address, guestPath(seed.address), peerGuest, "POST", guestJob("fixture")), 401);
-  await outcome(await request(seed.address, guestPath(seed.address), beta.access.access.credential, "POST", guestJob("fixture")), 401);
-  assert.match(await outcome(await request(gamma.peer.address, guestPath(gamma.peer.address), peerGuest, "POST", guestJob("fixture")), 200), /guest fixture/);
-  const route = guestPath(seed.address);
-  assert.match(await outcome(await request(seed.address, route, workspace, "POST", guestJob("fixture")), 401), /"status":"refused"/);
-  assert.match(await outcome(await request(seed.address, route, guest, "POST", workspaceJob), 400), /"status":"refused"/);
+  assert.equal((await submit(asGamma, gamma.peer.address, workspace, workspaceJob)).status, 401);
+  assert.equal((await submit(asGamma, seed.address, workspace, guestJob("fixture"))).status, 401);
+  assert.equal((await submit(asBeta, seed.address, peerGuest, guestJob("fixture"))).status, 401);
+  assert.equal((await submit(asBeta, seed.address, beta.access.access.credential, guestJob("fixture"))).status, 401);
+  assert.equal((await submit(asGamma, seed.address, guest, guestJob("fixture"))).status, 403, "a guest grant belongs to its member");
+  const peerRun = await submit(asBeta, gamma.peer.address, peerGuest, guestJob("fixture"));
+  assert.equal((await peerRun.ended).stdout, "guest fixture");
+  assert.equal((await submit(asBeta, seed.address, guest, workspaceJob, { kind: "guest" })).status, 400);
 
-  const active = await request(seed.address, guestPath(seed.address), guest, "POST", guestJob("wait"));
-  const [jobId] = seed.server.active.keys();
-  assert.ok(jobId);
-  const cancel = guestPath(seed.address, jobId);
-  await outcome(await request(seed.address, cancel, gammaGuest, "DELETE"), 403);
-  const stopped = outcome(active, 200);
-  await outcome(await request(seed.address, cancel, guest, "DELETE"), 204);
-  await stopped;
+  const active = await submit(asBeta, seed.address, guest, guestJob("wait"));
+  assert.equal(active.status, 200);
+  assert.equal(seed.server.active.size, 1);
+  active.cancel();
+  assert.equal((await active.ended).status, "lost");
+  assert.equal(seed.server.active.size, 0);
 
-  const previous = await request(gamma.peer.address, guestPath(gamma.peer.address), peerGuest, "POST", guestJob("wait"));
-  const [peerJob] = gamma.peer.server.active.keys();
-  const previousDone = outcome(previous, 200);
+  const previous = await submit(asBeta, gamma.peer.address, peerGuest, guestJob("wait"));
+  assert.equal(previous.status, 200);
   assert.equal(await authority.revoke(beta.key.id), true);
-  await outcome(await request(gamma.peer.address, guestPath(gamma.peer.address), peerGuest, "DELETE"), 401);
-  await outcome(await request(gamma.peer.address, guestPath(gamma.peer.address), peerGuest, "POST", guestJob("fixture")), 401);
-  await outcome(await request(seed.address, guestPath(seed.address), guest, "POST", guestJob("fixture")), 401);
+  assert.equal((await submit(asBeta, gamma.peer.address, peerGuest, guestJob("fixture"))).status, 401);
+  assert.equal((await submit(asBeta, seed.address, guest, guestJob("fixture"))).status, 401);
   await assert.rejects(beta.client.grant(seed.address.id, "guest-jobs"), { status: 401 });
-  const otherPeer = await gamma.client.grant(gamma.peer.address.id, "guest-jobs");
-  await outcome(await request(gamma.peer.address, guestPath(gamma.peer.address, peerJob), otherPeer, "DELETE"), 403);
-  await outcome(await request(gamma.peer.address, guestPath(gamma.peer.address, peerJob), peerGuest, "DELETE"), 204);
-  assert.match(await previousDone, /"status":"lost"/);
-  assert.match(await outcome(await request(seed.address, guestPath(seed.address), gammaGuest, "POST", guestJob("fixture")), 200), /guest fixture/);
+  // Another member's session cannot name the job: a cancel on the same stream number reaches nothing.
+  const intruder = await asGamma.sessions.connect(gamma.peer.address, AbortSignal.timeout(5000));
+  await intruder.frames.exchange({ operation: 24, stream: 1, handle: 1 }, AbortSignal.timeout(5000));
+  assert.equal(gamma.peer.server.active.size, 1);
+  previous.cancel();
+  assert.equal((await previous.ended).status, "lost");
+  const gammaRun = await submit(asGamma, seed.address, gammaGuest, guestJob("fixture"));
+  assert.equal((await gammaRun.ended).stdout, "guest fixture");
 });
 
 test("joined providers reuse pinned TLS for grant checks and membership reads and still see revocation", async t => {
@@ -284,79 +316,69 @@ test("an admitted guest job can be cancelled at a joined provider while the seed
   const { seed, member } = await enrollment(t);
   const destination = await member("destination", ["guest-jobs"]);
   const caller = await member("caller", ["guest-jobs"]);
+  const asCaller = jobs(t, caller.key);
   const token = await caller.client.grant(destination.key.id, "guest-jobs");
-  const active = await request(destination.peer.address, guestPath(destination.peer.address), token, "POST", guestJob("wait"));
-  const [job] = destination.peer.server.active.keys();
-  assert.ok(job);
+  const active = await submit(asCaller, destination.peer.address, token, guestJob("wait"));
+  assert.equal(active.status, 200);
   await seed.close();
-  await outcome(await request(destination.peer.address, guestPath(destination.peer.address), token, "POST", guestJob("fixture")), 503);
-  await outcome(await request(destination.peer.address, guestPath(destination.peer.address, job), token, "DELETE"), 204);
-  assert.match(await outcome(active, 200), /"status":"lost"/);
+  assert.equal((await submit(asCaller, destination.peer.address, token, guestJob("fixture"))).status, 503);
+  active.cancel();
+  assert.equal((await active.ended).status, "lost");
   assert.equal(destination.peer.server.active.size, 0);
 });
 
-test("only the admitted workspace credential and TLS key can cancel while the seed is down", async t => {
+test("an admitted workspace job is cancelled by its own session while the seed is down", async t => {
   const { dir, seed, member } = await enrollment(t);
   const destination = await member("destination", ["guest-jobs"], { work: dir });
   const caller = await member("caller", ["guest-jobs"]);
-  const other = await member("other", ["guest-jobs"]);
   await destination.localScopes.setWorkspaceAccess(caller.key.id, true);
-  await destination.localScopes.setWorkspaceAccess(other.key.id, true);
   const token = await caller.client.grant(destination.key.id, "workspace-commands");
-  const path = `/v1/jobs/${destination.key.id}/${randomUUID()}`;
-  const active = await request(destination.peer.address, path, token, "POST",
-    { ...workspaceJob, command: "/bin/sleep", args: ["30"] }, caller.key);
+  const active = await submit(jobs(t, caller.key), destination.peer.address, token, { ...workspaceJob, command: "/bin/sleep", args: ["30"] });
+  assert.equal(active.status, 200);
   await seed.close();
-  await outcome(await request(destination.peer.address, path, token, "DELETE"), 401);
-  await outcome(await request(destination.peer.address, path, token, "DELETE", undefined, other.key), 503);
-  await outcome(await request(destination.peer.address, path, token, "DELETE", undefined, caller.key), 204);
-  assert.match(await outcome(active, 200), /"status":"killed","signal":"SIGTERM"/);
+  active.cancel();
+  const ended = await active.ended;
+  assert.deepEqual([ended.status, ended.signal], ["killed", "SIGTERM"]);
   assert.equal(destination.peer.server.active.size, 0);
 });
 
-for (const method of ["POST", "DELETE"]) {
-  test(`a seed workspace invite does not authorize ${method} on a joined provider`, async t => {
-    const { dir, member } = await enrollment(t);
-    const destination = await member("destination", ["guest-jobs"], { work: dir });
-    const caller = await member("caller", ["guest-jobs", "workspace-commands"]);
-    const token = await caller.client.grant(destination.key.id, "workspace-commands");
-    const path = `/v1/jobs/${destination.key.id}/${randomUUID()}`;
-    const job = method === "POST" ? workspaceJob : undefined;
-    await outcome(await request(destination.peer.address, path, token, method, job, caller.key), 403);
-  });
-}
+test("a seed workspace invite does not authorize workspace commands on a joined provider", async t => {
+  const { dir, member } = await enrollment(t);
+  const destination = await member("destination", ["guest-jobs"], { work: dir });
+  const caller = await member("caller", ["guest-jobs", "workspace-commands"]);
+  const token = await caller.client.grant(destination.key.id, "workspace-commands");
+  assert.equal((await submit(jobs(t, caller.key), destination.peer.address, token, workspaceJob)).status, 403);
+});
 
 test("joined workspace admission requires local approval and the approved member's TLS key", async t => {
-  const { dir, seed, member } = await enrollment(t);
+  const { seed, dir, member } = await enrollment(t);
   const destination = await member("destination", ["guest-jobs"], { work: dir });
   const caller = await member("caller", ["guest-jobs"]);
   const other = await member("other", ["guest-jobs"]);
+  const asCaller = jobs(t, caller.key);
   const token = await caller.client.grant(destination.key.id, "workspace-commands");
-  const path = `/v1/jobs/${destination.key.id}/${randomUUID()}`;
   await outcome(await request(seed.address, "/v1/membership/grants", caller.access.access.credential, "POST",
     { audience: destination.key.id, scope: "workspace-commands" }), 403);
-  await outcome(await request(destination.peer.address, path, token, "POST", workspaceJob, caller.key), 403);
+  assert.equal((await submit(asCaller, destination.peer.address, token, workspaceJob)).status, 403);
   assert.equal(await destination.localScopes.setWorkspaceAccess(caller.key.id, true), true);
   assert.equal(await destination.localScopes.setWorkspaceAccess(other.key.id, true), true);
-  await outcome(await request(destination.peer.address, path, token, "POST", workspaceJob, other.key), 403);
-  await outcome(await request(destination.peer.address, path, token, "POST", workspaceJob), 401);
-  assert.match(await outcome(await request(destination.peer.address, path, token, "POST", workspaceJob, caller.key), 200),
-    /"status":"done","exitCode":0/);
+  assert.equal((await submit(jobs(t, other.key), destination.peer.address, token, workspaceJob)).status, 403);
+  const done = await submit(asCaller, destination.peer.address, token, workspaceJob);
+  assert.deepEqual([(await done.ended).status, (await done.ended).exitCode], ["done", 0]);
   assert.equal(await destination.localScopes.setWorkspaceAccess(caller.key.id, false), true);
-  await outcome(await request(destination.peer.address, path, token, "POST", workspaceJob, caller.key), 403);
+  assert.equal((await submit(asCaller, destination.peer.address, token, workspaceJob)).status, 403);
 });
 
 test("a joined provider admits its own workspace commands without a local approval while it is a member", async t => {
   const { dir, authority, member } = await enrollment(t);
   const destination = await member("destination", ["guest-jobs"], { work: dir });
+  const own = jobs(t, destination.key);
   const token = await destination.client.grant(destination.key.id, "workspace-commands");
-  const path = () => `/v1/jobs/${destination.key.id}/${randomUUID()}`;
   assert.equal(destination.localScopes.allows(destination.key.id, "workspace-commands"), false);
-  assert.match(await outcome(await request(destination.peer.address, path(), token, "POST", workspaceJob, destination.key), 200),
-    /"status":"done","exitCode":0/);
-  await outcome(await request(destination.peer.address, path(), token, "POST", workspaceJob), 401);
+  const done = await submit(own, destination.peer.address, token, workspaceJob);
+  assert.deepEqual([(await done.ended).status, (await done.ended).exitCode], ["done", 0]);
   assert.equal(await authority.revoke(destination.key.id), true);
-  await outcome(await request(destination.peer.address, path(), token, "POST", workspaceJob, destination.key), 401);
+  assert.equal((await submit(own, destination.peer.address, token, workspaceJob)).status, 401);
 });
 
 test("registry adds late peers and retains unreachable owners and conflicts", async t => {
@@ -454,7 +476,7 @@ test("discovered workspace routes to one owner, refuses missing approval and nev
   assert.equal(result.receipt.cwd, "/workspace/build");
   assert.equal(result.receipt.backend.kind, "process");
   assert.deepEqual(events.map(event => event.type), ["accepted", "output", "stopped"]);
-  assert.equal(Buffer.from(events[1].chunk.base64, "base64").toString(), "build output");
+  assert.equal(Buffer.from(events[1].data).toString(), "build output");
 
   await member("gamma", ["guest-jobs"], { build: dir });
   await registry.refresh();
@@ -491,7 +513,7 @@ const guest = (command = "fixture", provider, resources = {}) => ({ isolation: "
   where: provider ? { kind: "provider", id: provider } : { kind: "any" }, ...resources });
 
 function pool(reader) {
-  return new EnrolledProviderPool(new ProviderRegistry({ client: reader }), reader);
+  return new EnrolledProviderPool(new ProviderRegistry({ client: reader }), reader, readerKeys.get(reader));
 }
 
 test("fleet placement uses slots, cores, aggregate memory, per-guest limits and pinning", () => {
@@ -522,10 +544,8 @@ test("fleet dispatches queued work to a provider that joins mid-run and records 
   const { seed, reader, member } = await enrollment(t);
   const [occupied, refused, joinedWork] = Array.from({ length: 3 }, () => Promise.withResolvers());
   let attempts = 0;
-  seed.server.on("request", request => {
-    if (request.method === "POST" && request.url.startsWith("/v1/guest-jobs/")) {
-      if (++attempts === 2) refused.resolve();
-    }
+  seed.starts.on("start", () => {
+    if (++attempts === 2) refused.resolve();
   });
   const batch = pool(reader).schedule([guest("hold", seed.address.id), guest()], { deadlineMs: 5_000, onEvent(index, event) {
     if (event.type !== "accepted") return;
@@ -624,13 +644,12 @@ for (const accepted of [false, true]) {
     const { seed, reader, member } = await enrollment(t);
     const beta = await member("beta", ["guest-jobs"]);
     const target = beta.key.id;
-    let socket;
+    let session;
     let attempts = 0;
     const departing = Promise.withResolvers();
-    beta.peer.server.on("request", request => {
-      if (request.method !== "POST" || !request.url.startsWith("/v1/guest-jobs/")) return;
+    beta.peer.starts.on("start", started => {
       attempts++;
-      socket = request.socket;
+      session = started;
       if (!accepted) departing.resolve();
     });
     const batch = pool(reader).schedule([guest("hold", target), guest("fixture", seed.address.id), guest("fixture", seed.address.id)], {
@@ -639,7 +658,7 @@ for (const accepted of [false, true]) {
       },
     });
     await departing.promise;
-    socket.destroy();
+    session.frames.close();
     await beta.peer.close();
     const results = await batch;
     assert.deepEqual(results.map(job => [job.index, job.outcome.status]), [[0, accepted ? "lost" : "unknown"], [1, "done"], [2, "done"]]);

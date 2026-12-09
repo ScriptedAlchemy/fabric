@@ -71,7 +71,14 @@ test("a fleet job on another provider mounts with a grant bound to that provider
       tls: { cert: key.cert, key: key.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
       startGuest,
     });
-    t.after(async () => { if (server.listening) await server[Symbol.asyncDispose](); });
+    const jobs = new PeerSessions({ key, localLinks: [], provider: key.id, admit: async () => true,
+      handle: (session, frame, body, signal) => server.handlePeer(session, frame, body, signal) });
+    server.on("upgrade", (request, socket, head) => { void jobs.accept(request, socket, head); });
+    t.after(async () => {
+      jobs.close();
+      server.closeAllConnections();
+      if (server.listening) await server[Symbol.asyncDispose]();
+    });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     address = { id: key.id, url: `https://127.0.0.1:${server.address().port}` };

@@ -1,5 +1,3 @@
-import { createHash, timingSafeEqual } from "node:crypto";
-import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ServerOptions as TlsOptions } from "node:https";
 import { createServer as createHttpsServer } from "node:https";
@@ -8,10 +6,14 @@ import { TLSSocket } from "node:tls";
 import type { JobScope } from "@fabric/contract/membership";
 import { socketTransferLink, tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
-import { captureOutput, guestRootBuilder, guestRootHeader, parseGuestRootJson, parseJobId, parseJobJson, parseMountGrant,
+import { captureOutput, guestRootBuilder, guestRootHeader, parseGuestRootJson, parseJobId,
   parseProviderId, parseReceipt, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
 import type { GuestJob, Job, JobTransfer, Mount, MountGrant } from "@fabric/contract";
-import { guestWorkingSetMiB, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
+import { guestWorkingSetMiB, wasmGuestMaximumMiB } from "@fabric/contract/membership";
+import { encodePeerJobPieces, encodePeerJobReply, parsePeerJobStart, peerBulkBytes, peerJobControl, peerJobPieceBytes,
+  peerJobPieces, peerOperation } from "@fabric/contract/peer";
+import type { PeerJobPiece, PeerJobRecord } from "@fabric/contract/peer";
+import type { PeerCommandHeader, PeerReply, PeerSession } from "@fabric/peer";
 import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
 import { RootArchiveError } from "@fabric/guest/root-image";
 import type { GuestRoots } from "./guest-roots.ts";
@@ -33,7 +35,7 @@ export interface GuestExecutionJob {
   mounts?: readonly { at: Mount["at"]; mode: "ro" | "rw"; grant: MountGrant }[];
 }
 
-/** Local adapter output, converted to a parsed contract receipt before crossing HTTP. */
+/** Local adapter output, converted to a parsed contract receipt before it leaves the provider. */
 export interface GuestExecutionResult {
   exitCode: number | null;
   stdout?: string;
@@ -61,7 +63,7 @@ export interface GuestExecutionContext {
   onEvent(event: GuestExecutionEvent): void | Promise<void>;
 }
 
-/** An error returned by the job endpoint before a stream starts. */
+/** Why a request or job submission was refused. */
 interface SerializedError {
   name: string;
   message: string;
@@ -83,10 +85,7 @@ export interface ProviderLimits {
   heartbeatMs?: number;
 }
 
-type JobExecutionEvent = Exclude<ContractEvent, { type: "output" }> |
-  { type: "output"; stream: "stdout" | "stderr"; data: Buffer };
-
-type SendJobEvent = (event: JobExecutionEvent) => void | Promise<void>;
+type SendJobEvent = (event: ContractEvent) => void | Promise<void>;
 
 type ExecuteJob = (cpus: number, context: Omit<GuestExecutionContext, "onEvent">, send: SendJobEvent,
   member: ProviderId) => Promise<ContractOutcome>;
@@ -98,10 +97,9 @@ interface WorkspaceStream {
 
 export interface JobMembership {
   route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean>;
-  authorize(request: IncomingMessage, scope: JobScope): ProviderId | Promise<ProviderId>;
+  /** The member a grant names. `peer` is the caller's TLS identity when it presented one. */
+  authorize(peer: ProviderId | undefined, token: string, scope: JobScope): ProviderId | Promise<ProviderId>;
 }
-
-export const jobOutputChunkBytes = 48 * 1024;
 
 export interface JobServerOptions {
   membership: JobMembership;
@@ -120,8 +118,6 @@ export interface JobServerOptions {
   files?: { route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean> };
 }
 
-const maxBody = 16 * 1048576;
-
 class RequestError extends Error {
   declare status: number;
   declare error: SerializedError;
@@ -133,17 +129,6 @@ class RequestError extends Error {
   }
 }
 
-function digest(value: string) {
-  return createHash("sha256").update(value).digest();
-}
-
-function cancellationProof(request: IncomingMessage, scope: JobScope) {
-  const peer = scope === "workspace-commands" && request.socket instanceof TLSSocket
-    ? tlsPeerId(request.socket)
-    : undefined;
-  return digest(JSON.stringify([request.headers.authorization, peer]));
-}
-
 function serialize(error: unknown): SerializedError {
   const name = field(error, "name");
   const code = field(error, "code");
@@ -151,18 +136,6 @@ function serialize(error: unknown): SerializedError {
   return { name: typeof name === "string" ? name : "Error", message: String(field(error, "message") ?? error),
     ...(code !== undefined && { code }),
     ...(capability !== undefined && { capability, reason: field(error, "reason") }) };
-}
-
-async function readBody(request: IncomingMessage) {
-  let size = 0;
-  const chunks: Buffer[] = [];
-  // No encoding is set on this incoming body, so Node delivers Buffer chunks.
-  for await (const chunk of request as AsyncIterable<Buffer>) {
-    size += chunk.length;
-    if (size > maxBody) throw new RequestError(413, { name: "TooLarge", message: `Request body exceeds ${maxBody} bytes` });
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
 }
 
 const bad = (message: string) => new RequestError(400, { name: "BadRequest", message });
@@ -178,20 +151,99 @@ function executionEnvironment(environment: GuestJob["env"]): GuestExecutionJob["
   return Object.fromEntries(Object.entries(environment).filter((entry): entry is [string, string] => entry[1] !== undefined));
 }
 
-function grantedMounts(header: string | undefined, mounts: readonly Mount[], job: JobId) {
-  if (!header) throw bad("A guest mount needs a grant from the exporting provider");
-  let parsed: unknown;
-  try { parsed = membershipWire.document(new TextEncoder().encode(header)); }
-  catch { throw bad("The mount grant header is not a JSON list"); }
-  if (!Array.isArray(parsed) || parsed.length !== mounts.length) throw bad("Each guest mount needs its own grant");
+function grantedMounts(grants: readonly MountGrant[], mounts: readonly Mount[], job: JobId) {
+  if (!grants.length) throw bad("A guest mount needs a grant from the exporting provider");
+  if (grants.length !== mounts.length) throw bad("Each guest mount needs its own grant");
   return mounts.map((mount, index) => {
-    const grant = parseMountGrant(parsed[index]);
-    if (!grant.ok) throw bad(`${grant.error.path}: ${grant.error.message}`);
-    if (grant.value.export !== mount.export || grant.value.mode !== mount.mode || grant.value.job !== job) {
+    const grant = grants[index]!;
+    if (grant.export !== mount.export || grant.mode !== mount.mode || grant.job !== job) {
       throw bad("The mount grant does not match this guest job");
     }
-    return { at: mount.at, mode: mount.mode, grant: grant.value };
+    return { at: mount.at, mode: mount.mode, grant };
   });
+}
+
+function requestPeer(request: IncomingMessage) {
+  const peer = request.socket instanceof TLSSocket ? tlsPeerId(request.socket) : undefined;
+  if (!peer) return undefined;
+  const parsed = parseProviderId(peer);
+  return parsed.ok ? parsed.value : undefined;
+}
+
+const bearer = (request: IncomingMessage) => /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? "")?.[1] ?? "";
+
+/** Queued records past this wait for the submitter to acknowledge earlier ones. */
+const queuedRecordBytes = 4 * peerBulkBytes;
+
+/** Sends one job's records to its submitter in order, batching what queues while a batch is unacknowledged. */
+function jobRecordSender(session: PeerSession, submitterStream: number, job: AbortSignal, lost: (error: unknown) => void) {
+  const stream = session.frames.newStream();
+  const queue: PeerJobPiece[] = [];
+  let queued = 0;
+  let flushing: Promise<void> | undefined;
+  let failed = false;
+
+  async function flush() {
+    while (queue.length) {
+      const batch: PeerJobPiece[] = [];
+      let size = 0;
+      while (queue.length && size + peerJobPieceBytes(queue[0]!) <= peerBulkBytes) {
+        const piece = queue.shift()!;
+        size += peerJobPieceBytes(piece);
+        batch.push(piece);
+      }
+      queued -= size;
+      await call(encodePeerJobPieces(batch));
+    }
+  }
+
+  function call(body: Uint8Array) {
+    return session.frames.exchange({ operation: peerOperation.jobEvent, stream, handle: submitterStream, body }, session.frames.signal);
+  }
+
+  function drain() {
+    flushing ??= flush().catch(error => {
+      failed = true;
+      queue.length = 0;
+      lost(error);
+    }).finally(() => { flushing = undefined; });
+    return flushing;
+  }
+
+  function enqueue(record: PeerJobRecord) {
+    for (const piece of peerJobPieces(record)) {
+      queue.push(piece);
+      queued += peerJobPieceBytes(piece);
+    }
+  }
+
+  return {
+    send(event: ContractEvent) {
+      if (failed) return;
+      // The adapter may reuse its output buffer once this returns.
+      enqueue(event.type === "output" ? { kind: "output", stream: event.stream, data: Buffer.from(event.data) } : { kind: "event", event });
+      const sending = drain();
+      if (queued <= queuedRecordBytes) return undefined;
+      // A stopped job does not wait for its submitter.
+      return new Promise<void>(resolve => {
+        const done = () => {
+          job.removeEventListener("abort", done);
+          resolve();
+        };
+        job.addEventListener("abort", done, { once: true });
+        if (job.aborted) done();
+        void sending.then(done);
+      });
+    },
+    heartbeat() {
+      if (!failed && !flushing) void call(new Uint8Array(0)).catch(error => { failed = true; lost(error); });
+    },
+    async finish(outcome: ContractOutcome) {
+      if (failed) return;
+      enqueue({ kind: "outcome", outcome });
+      while (queue.length || flushing) await drain();
+    },
+  };
 }
 
 const failure = (status: number, name: string, message: string) => new RequestError(status, { name, message });
@@ -216,7 +268,7 @@ export function wasmUnsupported(job: { readonly memoryMiB?: number | undefined }
   return undefined;
 }
 
-/** Serve only the current contract endpoints, authenticated by enrolled membership over TLS. */
+/** Serve the provider's TLS routes and its peer job calls, authenticated by enrolled membership. */
 export function createJobServer({ membership, providerId, startGuest, limits, allowOrigins = [], tls, log = () => {},
   host = {}, workspaceStream, guestBackends, files, roots, readAvailableMemoryMiB }: JobServerOptions) {
   if (!membership || !tls) throw new TypeError("A provider needs enrolled membership and TLS");
@@ -225,7 +277,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
   const self = identity.value;
   const guestBackend = guestBackends?.find(backend => backend.kind === "wasm") ?? guestBackends?.[0];
   const active = new Map<string, { cpus: number; memoryMiB: number; bootedAt?: number;
-    controller: AbortController; member: ProviderId; cancelProof: Buffer; scope: JobScope }>();
+    controller: AbortController; member: ProviderId; scope: JobScope }>();
+  const peerJobs = new WeakMap<PeerSession, Map<number, AbortController>>();
   const config = { maxCpus: 4, maxMemoryMiB: 2048, concurrency: 1, maxSeconds: 3600, ...limits };
   config.memoryBudgetMiB ??= config.maxMemoryMiB * config.concurrency;
   if (!Number.isSafeInteger(config.memoryBudgetMiB) || config.memoryBudgetMiB < 64) {
@@ -278,8 +331,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     response.end(JSON.stringify(body));
   }
 
-  function admit(id: JobId, scope: JobScope, member: ProviderId, cancelProof: Buffer,
-    requestedCpus: number | undefined, memoryMiB: number, requestedTimeout: number | undefined, retry: () => void) {
+  function admit(id: JobId, scope: JobScope, member: ProviderId,
+    requestedCpus: number | undefined, memoryMiB: number, requestedTimeout: number | undefined, retry = () => {}) {
     if (busy()) {
       retry();
       throw failure(429, "Busy", `This provider runs ${config.concurrency} job(s) at a time`);
@@ -308,7 +361,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     const timer = setTimeout(() => controller.abort(new DOMException(`Job exceeded ${timeoutMs / 1000} s`, "TimeoutError")), timeoutMs);
     // No await separates the resource checks from this reservation. A second
     // admission sees RAM held until execute finishes, including cancellation.
-    active.set(id, { cpus, memoryMiB, controller, scope, member, cancelProof });
+    active.set(id, { cpus, memoryMiB, controller, scope, member });
     return { cpus, controller, release: () => { clearTimeout(timer); active.delete(id); } };
   }
 
@@ -324,7 +377,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     if (!roots || !guestBackends?.some(backend => backend.kind === "native-vm")) {
       throw failure(404, "NotFound", "This provider has no native-vm root storage");
     }
-    const member = await membership.authorize(request, "guest-jobs");
+    const member = await membership.authorize(requestPeer(request), bearer(request), "guest-jobs");
     const parsed = parseGuestRootJson(requestHeader(request.headers[guestRootHeader]) ?? "");
     if (!parsed.ok) throw bad(`${parsed.error.path}: ${parsed.error.message}`);
     const root = parsed.value;
@@ -344,8 +397,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     if (maxJobCpus < guestRootBuilder.cpus || config.maxMemoryMiB < guestRootBuilder.memoryMiB) {
       throw failure(409, "RootBuilderUnavailable", "A root image builder needs two vCPUs and 2048 MiB");
     }
-    const { controller, release } = admit(id, "guest-jobs", member, cancellationProof(request, "guest-jobs"),
-      guestRootBuilder.cpus, guestRootBuilder.memoryMiB, undefined, () => response.setHeader("retry-after", "5"));
+    const { controller, release } = admit(id, "guest-jobs", member, guestRootBuilder.cpus, guestRootBuilder.memoryMiB,
+      undefined, () => response.setHeader("retry-after", "5"));
     const { signal } = controller;
     cancelOnDisconnect(response, controller);
     try {
@@ -377,14 +430,14 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     }
   }
 
-  async function prepareRun(job: Job, id: JobId, scope: JobScope, transfer: JobTransfer, grants: string | undefined) {
+  async function prepareRun(job: Job, id: JobId, scope: JobScope, transfer: JobTransfer, grants: readonly MountGrant[]) {
     if (job.cpus !== undefined && job.cpus > maxJobCpus) throw bad(`cpus must be 1 to ${maxJobCpus}`);
     const execute = scope === "workspace-commands" ? await prepareWorkspace() : prepareGuest();
     return { cpus: job.cpus, timeoutMs: job.timeoutMs, execute,
       memoryMiB: job.isolation === "guest" ? job.memoryMiB ?? Math.min(2048, config.maxMemoryMiB) : 0 };
 
     async function prepareWorkspace(): Promise<ExecuteJob> {
-      if (!workspaceStream || job.isolation !== "process") throw bad("This endpoint supports workspace process jobs");
+      if (!workspaceStream || job.isolation !== "process") throw bad("A workspace submission carries a process job");
       const execute = await workspaceStream.prepare(job, id, self, transfer);
       return async (cpus, { signal }, send) => {
         const started = Date.now();
@@ -396,7 +449,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     }
 
     function prepareGuest(): ExecuteJob {
-      if (!startGuest || !guestBackends || !guestBackend || job.isolation !== "guest") throw bad("This endpoint supports guest jobs");
+      if (!startGuest || !guestBackends || !guestBackend || job.isolation !== "guest") throw bad("A guest submission carries a guest job");
       const executeGuest = startGuest;
       const backends = guestBackends;
       const defaultBackend = guestBackend;
@@ -470,88 +523,88 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     const upload = /^\/v1\/guest-roots\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
     const uploadId = upload && upload[1] === self ? parseJobId(upload[2]) : undefined;
     if ((request.method === "PUT" || request.method === "POST") && uploadId?.ok) return stageRoot(request, response, uploadId.value);
-    const typedPath = /^\/v1\/(jobs|guest-jobs)\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
-    const typedId = typedPath?.[2] === self ? parseJobId(typedPath[3]) : undefined;
-    const scope: JobScope = typedPath?.[1] === "jobs" ? "workspace-commands" : "guest-jobs";
-    const enabled = scope === "workspace-commands" ? workspaceStream : startGuest && guestBackends && guestBackend;
-    if (!typedId?.ok || !enabled) throw failure(404, "NotFound", `${request.method} ${pathname} is not an endpoint`);
-    const id = typedId.value;
-    if (request.method === "DELETE") {
-      const job = active.get(id);
-      const matchesAdmission = job?.scope === scope && job.cancelProof &&
-        timingSafeEqual(job.cancelProof, cancellationProof(request, scope));
-      if (!matchesAdmission) {
-        const member = await membership.authorize(request, scope);
-        if (job && (job.member !== member || job.scope !== scope)) {
-          throw failure(403, "Forbidden", "This grant does not own the job");
-        }
-      }
-      job?.controller.abort(new DOMException("The client cancelled the job", "AbortError"));
-      response.writeHead(204).end();
-      return;
-    }
-    if (request.method !== "POST") {
-      throw failure(404, "NotFound", `${request.method} ${pathname} is not an endpoint`);
-    }
+    throw failure(404, "NotFound", `${request.method} ${pathname} is not an endpoint`);
+  }
 
-    const transfer: JobTransfer = { kind: "job", protocol: "tls", links: [socketTransferLink(request.socket, "receiver")] };
-    await membership.authorize(request, scope);
-    const body = await readBody(request);
-    let source;
-    try { source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body); }
-    catch { throw bad("Expected UTF-8 JSON"); }
-    const parsed = parseJobJson(source);
-    if (!parsed.ok) throw bad(`${parsed.error.path}: ${parsed.error.message}`);
-    const run = await prepareRun(parsed.value, id, scope, transfer, requestHeader(request.headers["x-fabric-mount-grants"]));
-    const member = await membership.authorize(request, scope);
-    const { cpus, controller, release } = admit(id, scope, member, cancellationProof(request, scope),
-      run.cpus, run.memoryMiB, run.timeoutMs, () => response.setHeader("retry-after", "5"));
+  async function streamPeerJob(session: PeerSession, submitterStream: number, id: JobId, scope: JobScope,
+    run: Awaited<ReturnType<typeof prepareRun>>, member: ProviderId, admitted: ReturnType<typeof admit>) {
+    const { cpus, controller, release } = admitted;
     const { signal } = controller;
-    let heartbeat, outcome;
-
-    cancelOnDisconnect(response, controller);
+    const disconnect = () => controller.abort(new DOMException("The client disconnected", "AbortError"));
+    const sessionSignal = session.frames.signal;
+    sessionSignal.addEventListener("abort", disconnect, { once: true });
+    const held = session.frames.retain();
+    const sender = jobRecordSender(session, submitterStream, signal, disconnect);
+    const heartbeat = setInterval(() => sender.heartbeat(), config.heartbeatMs ?? 15_000);
     const started = Date.now();
-    let streamIncomplete = false;
-    let draining: Promise<void> | undefined;
-    const writeEvent = (event: ContractEvent) => response.write(`${JSON.stringify(event)}\n`);
-    const send: SendJobEvent = event => {
-      if (streamIncomplete || response.writableEnded || response.destroyed) return;
-      if (event.type !== "output") { writeEvent(event); return; }
-      let blocked = false;
-      for (let offset = 0; offset < event.data.length; offset += jobOutputChunkBytes) {
-        const base64 = event.data.subarray(offset, offset + jobOutputChunkBytes).toString("base64");
-        if (!writeEvent({ type: "output", stream: event.stream, chunk: { base64 } })) blocked = true;
-      }
-      if (!blocked) return;
-      draining ??= once(response, "drain", { signal }).then(() => {}, () => { streamIncomplete = true; })
-        .finally(() => { draining = undefined; });
-      return draining;
-    };
+    let outcome: ContractOutcome;
     try {
       signal.throwIfAborted();
-      response.setHeader("content-type", "application/x-ndjson");
-      response.setHeader("cache-control", "no-store");
-      response.setHeader("x-content-type-options", "nosniff");
-      if (scope === "guest-jobs") heartbeat = setInterval(() => { if (!response.destroyed) response.write("\n"); }, config.heartbeatMs ?? 15_000);
-      outcome = await run.execute(cpus, { id, signal }, send, member);
+      outcome = await run.execute(cpus, { id, signal }, event => sender.send(event), member);
     } catch (error) {
-      if (!response.headersSent) throw error;
-      if (scope === "workspace-commands") { response.destroy(); return; }
-      outcome = { status: "lost", provider: self, reason: serialize(error).message || "The guest run failed" };
+      outcome = { status: "lost", provider: self, reason: serialize(error).message || "The job failed" };
       log(`job ${id} failed after ${Date.now() - started} ms: ${field(error, "name")}: ${field(error, "message")}`);
     } finally {
       clearInterval(heartbeat);
       release();
     }
-    if (streamIncomplete) response.destroy();
-    else if (!response.destroyed) response.end(`${JSON.stringify(outcome)}\n`);
+    try { await sender.finish(outcome); }
+    finally {
+      sessionSignal.removeEventListener("abort", disconnect);
+      held();
+    }
+  }
+
+  /** Serves job calls on a peer session. The session's TLS identity must hold the submitted grant. */
+  async function handlePeer(session: PeerSession, frame: PeerCommandHeader, body: Buffer, signal: AbortSignal): Promise<PeerReply> {
+    // The frame layer aborts a call's signal when the submitter resets its stream.
+    if (frame.operation === peerOperation.reset) return {};
+    if (frame.operation !== peerOperation.job) throw new Error("Not a peer job call");
+    let jobs = peerJobs.get(session);
+    if (!jobs) peerJobs.set(session, jobs = new Map());
+    if (frame.handle === peerJobControl.cancel) {
+      if (body.length) throw new Error("A peer job cancellation carries no body");
+      jobs.get(frame.stream)?.abort(new DOMException("The client cancelled the job", "AbortError"));
+      return {};
+    }
+    if (frame.handle !== peerJobControl.start || jobs.has(frame.stream)) throw new Error("Invalid peer job call");
+    try {
+      const start = parsePeerJobStart(body);
+      if (!start.ok) throw bad(`${start.error.path}: ${start.error.message}`);
+      const { kind, id, grant, job, mountGrants } = start.value;
+      const scope: JobScope = kind === "workspace" ? "workspace-commands" : "guest-jobs";
+      if (scope === "workspace-commands" ? !workspaceStream : !(startGuest && guestBackends && guestBackend)) {
+        throw failure(404, "NotFound", `This provider does not run ${kind} jobs`);
+      }
+      const owner = async () => {
+        const member = await membership.authorize(session.peer, grant, scope);
+        if (member !== session.peer) throw failure(403, "Forbidden", "The grant belongs to another member");
+        return member;
+      };
+      await owner();
+      const transfer: JobTransfer = { kind: "job", protocol: "tls", links: [{ sender: session.link.receiver, receiver: session.link.sender }] };
+      const run = await prepareRun(job, id, scope, transfer, mountGrants);
+      const member = await owner();
+      // A submitter that abandoned this call before admission sends a cancel nobody would receive.
+      signal.throwIfAborted();
+      const admitted = admit(id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs);
+      jobs.set(frame.stream, admitted.controller);
+      void streamPeerJob(session, frame.stream, id, scope, run, member, admitted)
+        .finally(() => jobs.delete(frame.stream));
+      return { body: encodePeerJobReply({ admitted: true }) };
+    } catch (error) {
+      const rejection = error instanceof RequestError || error instanceof MembershipError;
+      if (!rejection) log(`peer job refused: ${field(error, "name")}: ${field(error, "message")}`);
+      const { name, message } = error instanceof RequestError ? error.error : serialize(error);
+      return { body: encodePeerJobReply({ refused: { status: rejection ? error.status : 500, name, message, host: hostName } }) };
+    }
   }
 
   const listener = (request: IncomingMessage, response: ServerResponse) => handle(request, response).catch(error => {
     if (response.destroyed) return;
     if (response.headersSent) { response.end(); return; }
     const rejection = error instanceof RequestError || error instanceof MembershipError;
-    if (rejection && (request.url?.startsWith("/v1/guest-jobs/") || request.url?.startsWith("/v1/guest-roots/"))) {
+    if (rejection && request.url?.startsWith("/v1/guest-roots/")) {
       reply(response, error.status, { status: "refused", reason: { kind: "no-fit", providers: [
         { name: hostName, state: "ready", why: error.message },
       ] } });
@@ -568,6 +621,6 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       controller.abort(new DOMException("Provider is shutting down", "AbortError"));
     }
   };
-  return Object.assign(server, { active, cancelJobs, freeCores, freeMemoryMiB, freeGuestBudgetMiB, reservedMemoryMiB,
+  return Object.assign(server, { active, cancelJobs, handlePeer, freeCores, freeMemoryMiB, freeGuestBudgetMiB, reservedMemoryMiB,
     freeSlots: () => closing ? 0 : config.concurrency - active.size });
 }

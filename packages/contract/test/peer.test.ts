@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { decodePeerHeader, decodePeerPath, decodePeerPathAttributes, encodePeerHeader, encodePeerPath, peerOperation } from "../src/peer.ts";
+import { parseJob, parseJobId, parseJobOutcome, parseMountGrant } from "../src/index.ts";
+import {
+  decodePeerHeader, decodePeerJobRecords, decodePeerPath, decodePeerPathAttributes, encodePeerHeader, encodePeerJobRecords,
+  encodePeerJobPieces, encodePeerJobReply, encodePeerJobStart, encodePeerPath, parsePeerJobReply, parsePeerJobStart,
+  peerBulkBytes, peerJobPieces, peerJobRecordReader, peerOperation,
+} from "../src/peer.ts";
+import { doneOutcome, guestJob, providerId } from "./fixtures.ts";
 import { decodeJsonText } from "../src/validation.ts";
 import { isRecord } from "../src/wire.ts";
 
@@ -37,4 +43,59 @@ test("peer path flags and native decimal attribute values have one wire shape", 
   assert.ok(raw.ok);
   assert.ok(isRecord(raw.value));
   assert.deepEqual(decodePeerPathAttributes(raw.value), { size: 128, nlink: 1, atimeMs: 0.1, mtimeMs: 1, ctimeMs: 2 });
+});
+
+test("a peer job submission, its reply and its records have one wire shape", () => {
+  const job = parseJob(guestJob);
+  const grant = parseMountGrant({ export: "fixtures", mode: "ro", job: "job-123", exporter: providerId,
+    url: "https://provider.example/grant", token: "opaque", expiresAt: 1 });
+  const id = parseJobId("job-123");
+  assert.ok(job.ok && grant.ok && id.ok);
+  const start = { kind: "guest", id: id.value, grant: "g".repeat(43), job: job.value, mountGrants: [grant.value] } as const;
+  assert.deepEqual(parsePeerJobStart(encodePeerJobStart(start)), { ok: true, value: start });
+  const text = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+  assert.equal(parsePeerJobStart(text({ ...start, grant: "short" })).ok, false);
+  assert.equal(parsePeerJobStart(text({ ...start, extra: 1 })).ok, false);
+  assert.equal(parsePeerJobStart(text({ ...start, kind: "process" })).ok, false);
+
+  assert.deepEqual(parsePeerJobReply(encodePeerJobReply({ admitted: true })), { ok: true, value: { admitted: true } });
+  const refused = { refused: { status: 429, name: "Busy", message: "This provider has 0 free cores", host: "worker" } };
+  assert.deepEqual(parsePeerJobReply(encodePeerJobReply(refused)), { ok: true, value: refused });
+  assert.equal(parsePeerJobReply(text({ refused: { ...refused.refused, status: 200 } })).ok, false);
+  assert.equal(parsePeerJobReply(text({ admitted: false })).ok, false);
+
+  const outcome = parseJobOutcome(doneOutcome);
+  assert.ok(outcome.ok);
+  const records = [
+    { kind: "event", event: { type: "stopped" } },
+    { kind: "output", stream: "stdout", data: Uint8Array.of(0xff, 0, 0xfe) },
+    { kind: "output", stream: "stderr", data: new Uint8Array(0) },
+    { kind: "outcome", outcome: outcome.value },
+  ] as const;
+  const encoded = encodePeerJobRecords(records);
+  assert.deepEqual(decodePeerJobRecords(encoded), { ok: true, value: records });
+  assert.deepEqual(decodePeerJobRecords(new Uint8Array(0)), { ok: true, value: [] });
+  assert.equal(decodePeerJobRecords(encoded.subarray(0, encoded.length - 1)).ok, false);
+  assert.equal(decodePeerJobRecords(Uint8Array.of(9, 0, 0, 0, 0)).ok, false);
+  const jsonOutput = text({ type: "output", stream: "stdout", chunk: { base64: "AA==" } });
+  const smuggled = new Uint8Array(5 + jsonOutput.length);
+  smuggled[0] = 1;
+  new DataView(smuggled.buffer).setUint32(1, jsonOutput.length, true);
+  smuggled.set(jsonOutput, 5);
+  assert.equal(decodePeerJobRecords(smuggled).ok, false, "output is never a JSON event");
+  assert.equal(peerOperation.job, 24);
+  assert.equal(peerOperation.jobEvent, 25);
+});
+
+test("an outcome larger than one frame spans several job calls and is read whole", () => {
+  const outcome = parseJobOutcome({ ...doneOutcome, stdout: "\u0001".repeat(400_000), stderr: "x".repeat(900_000) });
+  assert.ok(outcome.ok);
+  const pieces = peerJobPieces({ kind: "outcome", outcome: outcome.value });
+  assert.ok(pieces.length > 2);
+  const read = peerJobRecordReader();
+  const bodies = pieces.map(piece => encodePeerJobPieces([piece]));
+  assert.ok(bodies.every(body => body.byteLength <= peerBulkBytes));
+  for (const body of bodies.slice(0, -1)) assert.deepEqual(read(body), { ok: true, value: [] });
+  assert.deepEqual(read(bodies.at(-1)!), { ok: true, value: [{ kind: "outcome", outcome: outcome.value }] });
+  assert.equal(decodePeerJobRecords(bodies.at(-1)!).ok, false, "the last piece alone is not an outcome");
 });

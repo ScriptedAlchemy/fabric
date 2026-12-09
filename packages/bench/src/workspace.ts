@@ -37,7 +37,7 @@ export async function runWorkspaceBenchmark(
       onEvent(event) {
         if (event.type === "accepted") observe?.("exec");
         if (event.type === "stopped") observe?.("stop");
-        if (event.type === "output") streams[event.stream].push(Buffer.from(event.chunk.base64, "base64"));
+        if (event.type === "output") streams[event.stream].push(Buffer.from(event.data));
       },
     });
     if (outcome.status !== "done" && outcome.status !== "killed") {

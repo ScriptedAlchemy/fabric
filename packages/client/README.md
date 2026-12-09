@@ -10,9 +10,9 @@ A provider can lose capacity between discovery and submission. The pool refreshe
 
 ## Workspace processes
 
-`discoveredWorkspace` from `@fabric/client/discovered-workspace` takes the provider registry, membership client and caller identity (`id`, `key` and `cert`). Its `run(cwd, command, args, { signal, onEvent })` resolves the unique workspace owner, obtains a current workspace grant, and submits through a transport pinned to that provider's TLS identity. The destination must have approved the caller for workspace commands. The installed `fabric shell` uses this adapter.
+`discoveredWorkspace` from `@fabric/client/discovered-workspace` takes the provider registry, membership client and caller identity (`id`, `key` and `cert`). Its `run(cwd, command, args, { signal, onEvent })` resolves the unique workspace owner, obtains a current workspace grant, and submits on a peer session pinned to that provider's TLS identity. The destination must have approved the caller for workspace commands. The installed `fabric shell` uses this adapter.
 
-`createWorkspaceClient(url, { token, providerId, fetch })` is the lower-level typed stream client. Its `runJob(processJob, { signal, onEvent })` verifies acceptance, output frames and the terminal receipt. An enrolled integration supplies the workspace grant and a fetch adapter that pins the provider certificate and presents the caller's TLS identity. Each call submits once; an uncertain or lost run is not retried. [Workspace setup and stream behavior](../../demos/fabric/workspace-shell.md)
+`PeerJobClient` from `@fabric/client/peer-jobs` is the lower-level client. It holds the caller's TLS identity, and the grant it submits must belong to that identity. `runWorkspace(target, grant, processJob, { signal, onEvent })` and `runGuest(...)` check acceptance, the output records and the terminal receipt. Output events carry the bytes as `data`. Each call submits once; an uncertain or lost run is not retried. [Workspace setup and stream behavior](../../demos/fabric/workspace-shell.md)
 
 ## Load local guests and mount files
 

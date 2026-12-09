@@ -235,9 +235,12 @@ export type JobOutcome = CloseUnion<
 export type JobEvent = CloseUnion<
   | { readonly type: "accepted"; readonly job: JobId; readonly provider: ProviderId }
   | { readonly type: "booted"; readonly backend: Backend }
-  | { readonly type: "output"; readonly stream: "stdout" | "stderr"; readonly chunk: BinaryInput }
+  | { readonly type: "output"; readonly stream: "stdout" | "stderr"; readonly data: Uint8Array }
   | { readonly type: "stopped" }
 >;
+
+/** The events a provider sends as JSON. Output travels as raw bytes beside them. */
+export type JobStatusEvent = Exclude<JobEvent, { readonly type: "output" }>;
 
 export interface ProviderCapabilities {
   readonly schema: 1;

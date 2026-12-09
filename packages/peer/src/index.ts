@@ -19,6 +19,8 @@ import type { PeerCommandHeader, PeerReply } from "./frames.ts";
 import { LeaseAdmissions } from "./lease.ts";
 import type { NativePeer, PeerCommandOperation, PeerEngine } from "./native.ts";
 
+export type { PeerCommandHeader, PeerReply } from "./frames.ts";
+
 const route = "/v1/peer";
 const protocol = "fabric-peer";
 const token = () => randomBytes(16).toString("hex");

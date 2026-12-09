@@ -89,7 +89,7 @@ test("a job server requires enrolled membership, TLS and a provider identity", (
   assert.throws(() => createJobServer({ membership: {}, tls: {} }), /provider/i);
 });
 
-test("an enrolled job server authenticates and streams a typed guest receipt", { timeout: 10000 }, async t => {
+test("an enrolled job server authenticates and streams a typed guest receipt on a peer session", { timeout: 10000 }, async t => {
   const provider = await providerFixture(t, { host: { name: "here", cores: 8, kernel: { cpuLimit: 2 } },
     limits: { maxCpus: 8, heartbeatMs: 20 }, startGuest: async (_job, { onEvent }) => {
       onEvent({ type: "booted" });
@@ -106,12 +106,12 @@ test("an enrolled job server authenticates and streams a typed guest receipt", {
   assert.equal(result.receipt.provider.id, provider.key.id);
   assert.equal(result.receipt.placement.onlineCpus, 2);
   assert.equal(result.receipt.decided.provider, "first-fit");
-  const unauthorized = await provider.submit({}, { headers: { authorization: "Bearer invalid" } });
+  const unauthorized = await provider.submit({}, { grant: "i".repeat(43) });
   assert.equal(unauthorized.status, 401);
-  assert.equal((await unauthorized.json()).status, "refused");
+  assert.ok(unauthorized.refusal);
   const tooWide = await provider.submit({ cpus: 99 });
   assert.equal(tooWide.status, 400);
-  assert.equal((await tooWide.json()).status, "refused");
+  assert.ok(tooWide.refusal);
   assert.equal(provider.server.active.size, 0);
   assert.equal(provider.server.freeCores(), 2);
 });
@@ -125,7 +125,7 @@ test("a typed guest outcome preserves termination by signal", async t => {
 
 test("an enrolled provider exposes CORS headers only for allowed origins", async t => {
   const provider = await providerFixture(t, { allowOrigins: ["http://app.test"] });
-  const path = `/v1/guest-jobs/${provider.key.id}/11111111-2222-4333-8444-555555555555`;
+  const path = `/v1/guest-roots/${provider.key.id}/11111111-2222-4333-8444-555555555555`;
   const allowed = await provider.request(path, { method: "OPTIONS", headers: { origin: "http://app.test" } });
   assert.equal(allowed.status, 204);
   assert.equal(allowed.headers.get("access-control-allow-origin"), "http://app.test");
@@ -140,14 +140,12 @@ test("cancelling an enrolled guest frees its slot and failures produce a typed l
     if (job.command === "unavailable") throw new Error("the selected backend is unavailable");
     return new Promise((_, reject) => signal.addEventListener("abort", () => { aborted = signal.reason; reject(signal.reason); }, { once: true }));
   } });
-  const response = await provider.submit();
+  const response = await provider.submit({}, { settle: true });
   const streamed = events(response);
-  const [id] = provider.server.active.keys();
   const busy = await provider.submit({ command: "second" });
   assert.equal(busy.status, 429);
-  await busy.json();
   assert.equal(provider.server.freeCores(), 0);
-  assert.equal((await provider.request(`/v1/guest-jobs/${provider.key.id}/${id}`, { method: "DELETE" })).status, 204);
+  response.cancel(new Error("cancelled by the test"));
   assert.equal((await streamed).at(-1).status, "lost");
   assert.equal(aborted.name, "AbortError");
   assert.equal(provider.server.active.size, 0);
@@ -168,7 +166,6 @@ test("provider shutdown cancels a running guest and closes admission", { timeout
   assert.equal(provider.server.active.size, 0);
   const refused = await provider.submit();
   assert.equal(refused.status, 429);
-  await refused.json();
 });
 
 test("provider refuses unknown job fields, invalid values and unknown routes", async t => {
@@ -176,7 +173,7 @@ test("provider refuses unknown job fields, invalid values and unknown routes", a
   for (const body of [{ unknown: 1 }, { memoryMiB: 63 }]) {
     const response = await provider.submit(body);
     assert.equal(response.status, 400);
-    assert.equal((await response.json()).status, "refused");
+    assert.ok(response.refusal);
   }
   for (const method of ["GET", "POST"]) {
     const response = await provider.request("/v1/unknown", { method });

@@ -77,6 +77,7 @@ export type {
   Job,
   JobDecisions,
   JobEvent,
+  JobStatusEvent,
   JobId,
   JobOutcome,
   JobTimings,

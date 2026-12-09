@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pinnedRequest } from "@fabric/contract/membership-tls";
+import { PeerJobClient } from "@fabric/client/peer-jobs";
+import { PeerSessions } from "@fabric/peer";
 import { createJobServer } from "@fabric/provider/job-server";
 import { computeMembership } from "@fabric/provider/membership-service";
 import { MembershipError } from "@fabric/provider/membership-store";
@@ -20,7 +22,7 @@ export function guestResult(job, result = {}) {
     timing: { bootMs: 1, execMs: 2, stopMs: 1 }, ...result };
 }
 
-/** Exercise the current TLS/membership routes with an in-process guest adapter. */
+/** Exercise the provider's TLS routes and peer job calls with an in-process guest adapter. */
 export async function providerFixture(t, { cleanup = () => {}, startGuest = () => ({}), guestBackends = [wasmBackend],
   workspaces, roots, directory: suppliedDirectory, allowOrigins, host = {}, limits = {}, readAvailableMemoryMiB = () => 65_536 } = {}) {
   const directory = suppliedDirectory ?? await mkdtemp(join(tmpdir(), "fabric-provider-test-"));
@@ -53,9 +55,15 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
     cpus: config.maxCpus, concurrency: config.concurrency, maxSeconds: config.maxSeconds, memoryFloorMiB: config.memoryFloorMiB,
     maxMemoryMiB: config.maxMemoryMiB, memoryBudgetMiB: config.memoryBudgetMiB })
     : createJobServer({ ...common, host, limits: config });
+  const peers = new PeerSessions({ key, localLinks: [], provider: key.id, admit: async () => true,
+    handle: (session, frame, body, signal) => server.handlePeer(session, frame, body, signal) });
+  server.on("upgrade", (request, socket, head) => { void peers.accept(request, socket, head); });
+  const jobs = new PeerJobClient({ key });
   t.after(async () => {
     try { await cleanup(); }
     finally {
+      jobs.close();
+      peers.close();
       server.cancelJobs();
       server.closeAllConnections();
       await server[Symbol.asyncDispose]();
@@ -83,16 +91,31 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
   };
   const request = (path, init = {}) => fetch(address.url + path,
     { ...init, headers: { authorization: `Bearer ${token}`, ...init.headers } });
-  const submit = (body = {}, { id = randomUUID(), kind = "guest-jobs", ...init } = {}) => request(`/v1/${kind}/${key.id}/${id}`, {
-    ...init, method: "POST", headers: { "content-type": "application/json", ...init.headers },
-    body: JSON.stringify(kind === "guest-jobs"
+  /**
+   * Submit a job on a peer session. Resolves at admission with status 200 and the job's `stream` of events and
+   * outcome, or with the refusal's status. `cancel()` aborts the submission.
+   */
+  const submit = (body = {}, { id = randomUUID(), kind = "guest-jobs", grant = token, mountGrants = [], signal, settle, client = jobs } = {}) => {
+    const controller = new AbortController();
+    const stop = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const job = kind === "guest-jobs"
       ? { isolation: "guest", where: { kind: "any" }, command: "work", cpus: 1, memoryMiB: 512, ...body }
-      : body),
-  });
+      : body;
+    const events = [];
+    const admitted = Promise.withResolvers();
+    const result = client.submit(address, { kind: kind === "guest-jobs" ? "guest" : "workspace", id, grant, job, mountGrants },
+      { signal: stop, settle, onEvent: event => events.push(event), onAdmitted: () => admitted.resolve() });
+    const stream = result.then(ended => "outcome" in ended ? [...events, ended.outcome] : [...events, ended]);
+    const cancel = reason => controller.abort(reason);
+    return Promise.race([admitted.promise.then(() => ({ status: 200, id, stream, cancel })), result.then(ended => ({
+      status: "refused" in ended ? ended.refused.status : 0, id, stream, cancel, refusal: ended.refused, ended }))]);
+  };
   const view = async () => (await request("/v1/membership/view")).json();
-  return { server, directory, key, token, address, url: address.url, fetch, request, submit, view };
+  return { server, directory, key, token, address, url: address.url, fetch, request, submit, view,
+    client: () => { const client = new PeerJobClient({ key }); t.after(() => client.close()); return client; } };
 }
 
-export async function events(response) {
-  return (await response.text()).trim().split("\n").filter(Boolean).map(JSON.parse);
+/** A submission's events followed by its outcome, or by how the submission ended on the client. */
+export function events(submission) {
+  return submission.stream;
 }

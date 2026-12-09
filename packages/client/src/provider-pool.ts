@@ -20,7 +20,7 @@ import type { ProviderRegistry } from "./discovery-registry.ts";
 import { stageGuestRoot } from "./guest-root-upload.ts";
 import type { RdmaRootSource } from "./guest-root-upload.ts";
 import type { RootRdmaOffer } from "@fabric/contract";
-import { runEnrolledGuest } from "./enrolled-guest.ts";
+import { PeerJobClient } from "./peer-jobs.ts";
 import { listFileExports, requestFileGrant } from "./file-grants.ts";
 
 interface Reservation {
@@ -157,12 +157,14 @@ export class EnrolledProviderPool {
   readonly registry: ProviderRegistry;
   readonly self: ProviderAddress | undefined;
   readonly #client: ReturnType<typeof membershipClient>;
-  readonly #key: IdentityKey | undefined;
+  readonly #key: IdentityKey;
+  readonly #jobs: PeerJobClient;
 
-  constructor(registry: ProviderRegistry, client: ReturnType<typeof membershipClient>, key?: IdentityKey, self?: ProviderAddress) {
+  constructor(registry: ProviderRegistry, client: ReturnType<typeof membershipClient>, key: IdentityKey, self?: ProviderAddress) {
     this.registry = registry;
     this.#client = client;
     this.#key = key;
+    this.#jobs = new PeerJobClient({ key, localLinks: self ? declaredLinks(self) : [] });
     this.self = self;
   }
 
@@ -178,7 +180,6 @@ export class EnrolledProviderPool {
   #exports(names: readonly ExportName[]) {
     return Effect.suspend(() => {
       const key = this.#key;
-      if (!key) return Effect.fail(unavailable(new Error("A mounted fleet job needs the submitting provider's TLS key")));
       const targets = this.registry.list().filter(ready).flatMap(view => this.registry.target(view.capabilities.id) ?? []);
       return Effect.forEach(targets, target => request(stop => listFileExports(target, key, stop)).pipe(
         Effect.catch(error => message(error.cause).includes("HTTP 404") ? Effect.succeed([]) : Effect.fail(error)),
@@ -336,7 +337,7 @@ export class EnrolledProviderPool {
       }
       if (remaining() <= 0) return park();
       // The queue deadline ends here. Only the caller's abort, which interrupts this fiber, stops a submitted guest.
-      const outcome = yield* Effect.promise(stop => runEnrolledGuest(target, token, { ...work.job, cpus: reservation.cpus, memoryMiB: reservation.memoryMiB }, stop, event => {
+      const outcome = yield* Effect.promise(stop => self.#jobs.runGuest(target, token, { ...work.job, cpus: reservation.cpus, memoryMiB: reservation.memoryMiB }, stop, event => {
         if (stop.aborted) return;
         if (event.type === "accepted") reservation.accepted = true;
         try { onEvent?.(work.index, event); } catch { /* Observers do not control admission. */ }

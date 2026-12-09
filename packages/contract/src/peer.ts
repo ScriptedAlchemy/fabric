@@ -1,6 +1,8 @@
-import { artifactPathAt } from "./capabilities.ts";
-import { sha256At } from "./identifiers.ts";
-import { decodeJsonText, fail, ok, onlyFields, recordAt } from "./validation.ts";
+import { artifactPathAt, parseMountGrant } from "./capabilities.ts";
+import { parseJobId, sha256At } from "./identifiers.ts";
+import { parseJob, parseJobEvent, parseJobOutcome } from "./jobs.ts";
+import type { Job, JobId, JobOutcome, JobStatusEvent, MountGrant, ParseResult } from "./types.ts";
+import { arrayAt, decodeJsonText, fail, literalAt, ok, onlyFields, recordAt, stringAt } from "./validation.ts";
 
 /** Peer frame header. All integers on the wire are unsigned and little-endian. */
 export const peerHeaderBytes = 88;
@@ -12,7 +14,7 @@ export const peerFilesystemPageBytes = peerSmallBytes - peerFilesystemPageHeader
 export const peerFileErrors = ["EIO", "EACCES", "EROFS", "EBADF", "EINVAL", "ENOENT", "ENOSPC", "ETIMEDOUT", "ECANCELED"] as const;
 
 export const peerOperation = { read: 1, echo: 2, close: 3, truncate: 4, write: 5,
-  mount: 16, filesystem: 17, unmount: 18, reset: 19, path: 20, application: 21, artifactOpen: 22, artifactClose: 23 } as const;
+  mount: 16, filesystem: 17, unmount: 18, reset: 19, path: 20, application: 21, artifactOpen: 22, artifactClose: 23, job: 24, jobEvent: 25 } as const;
 export type PeerOperation = (typeof peerOperation)[keyof typeof peerOperation];
 
 const pathCodes = { getattr: 1, fileGetattr: 2, open: 3, closeFile: 4, readdir: 5 } as const;
@@ -133,7 +135,7 @@ const maxOffset = (1n << 63n) - 1n;
 
 function operation(value: number): value is PeerOperation {
   return (value >= peerOperation.read && value <= peerOperation.write) ||
-    (value >= peerOperation.mount && value <= peerOperation.artifactClose);
+    (value >= peerOperation.mount && value <= peerOperation.jobEvent);
 }
 
 function validate(header: PeerHeader) {
@@ -222,4 +224,209 @@ export function decodePeerArtifact(body: Uint8Array) {
   const bytes = view.getBigUint64(4, true);
   if (!handle || bytes > BigInt(Number.MAX_SAFE_INTEGER)) throw new TypeError("Invalid peer artifact descriptor");
   return { handle, bytes: Number(bytes) };
+}
+
+/** A job call's handle: 0 submits the job on a new stream, 1 cancels the job on that stream. */
+export const peerJobControl = { start: 0, cancel: 1 } as const;
+
+/** A guest or workspace job submitted on a peer session. The grant belongs to the session's TLS identity. */
+export interface PeerJobStart {
+  readonly kind: "guest" | "workspace";
+  readonly id: JobId;
+  readonly grant: string;
+  readonly job: Job;
+  readonly mountGrants: readonly MountGrant[];
+}
+
+export interface PeerJobRefusal {
+  readonly status: number;
+  readonly name: string;
+  readonly message: string;
+  readonly host: string;
+}
+
+export type PeerJobReply = { readonly admitted: true } | { readonly refused: PeerJobRefusal };
+
+const jobText = new TextEncoder();
+
+function jsonRecord(bytes: Uint8Array, limit: number, what: string) {
+  if (bytes.byteLength > limit) return fail("$", "invalid-value", `${what} exceeds its size limit.`);
+  let text: string;
+  try { text = paths.decode(bytes); }
+  catch { return fail("$", "invalid-value", `${what} must be UTF-8.`); }
+  const decoded = decodeJsonText(text);
+  return decoded.ok ? recordAt(decoded.value, "$") : decoded;
+}
+
+export function encodePeerJobStart(start: PeerJobStart) {
+  const bytes = jobText.encode(JSON.stringify(start));
+  if (bytes.byteLength > peerBulkBytes) throw new RangeError("A peer job submission takes at most 1 MiB");
+  return bytes;
+}
+
+export function parsePeerJobStart(bytes: Uint8Array): ParseResult<PeerJobStart> {
+  const record = jsonRecord(bytes, peerBulkBytes, "Peer job submission");
+  if (!record.ok) return record;
+  const extra = onlyFields(record.value, ["kind", "id", "grant", "job", "mountGrants"], "$");
+  if (extra) return extra;
+  const kind = literalAt(record.value.kind, ["guest", "workspace"] as const, "$.kind");
+  if (!kind.ok) return kind;
+  const id = parseJobId(record.value.id);
+  if (!id.ok) return id;
+  const grant = stringAt(record.value.grant, "$.grant");
+  if (!grant.ok) return grant;
+  if (!/^[A-Za-z0-9_-]{43}$/.test(grant.value)) return fail("$.grant", "invalid-value", "Expected a membership grant.");
+  const job = parseJob(record.value.job);
+  if (!job.ok) return job;
+  const list = arrayAt(record.value.mountGrants, "$.mountGrants");
+  if (!list.ok) return list;
+  const mountGrants: MountGrant[] = [];
+  for (const value of list.value) {
+    const grant = parseMountGrant(value);
+    if (!grant.ok) return grant;
+    mountGrants.push(grant.value);
+  }
+  return ok({ kind: kind.value, id: id.value, grant: grant.value, job: job.value, mountGrants });
+}
+
+export function encodePeerJobReply(reply: PeerJobReply) {
+  return jobText.encode(JSON.stringify(reply));
+}
+
+export function parsePeerJobReply(bytes: Uint8Array): ParseResult<PeerJobReply> {
+  const record = jsonRecord(bytes, peerSmallBytes, "Peer job reply");
+  if (!record.ok) return record;
+  if (record.value.admitted === true) {
+    const extra = onlyFields(record.value, ["admitted"], "$");
+    return extra ?? ok({ admitted: true });
+  }
+  const extra = onlyFields(record.value, ["refused"], "$");
+  if (extra) return extra;
+  const refused = recordAt(record.value.refused, "$.refused");
+  if (!refused.ok) return refused;
+  const fields = onlyFields(refused.value, ["status", "name", "message", "host"], "$.refused");
+  if (fields) return fields;
+  const { status } = refused.value;
+  if (typeof status !== "number" || !Number.isInteger(status) || status < 400 || status > 599) {
+    return fail("$.refused.status", "invalid-value", "Expected a refusal status.");
+  }
+  const name = stringAt(refused.value.name, "$.refused.name", true);
+  if (!name.ok) return name;
+  const message = stringAt(refused.value.message, "$.refused.message");
+  if (!message.ok) return message;
+  const host = stringAt(refused.value.host, "$.refused.host", true);
+  if (!host.ok) return host;
+  return ok({ refused: { status, name: name.value, message: message.value, host: host.value } });
+}
+
+/** What a provider sends a job's submitter, in order. Output bytes travel unencoded. */
+export type PeerJobRecord =
+  | { readonly kind: "event"; readonly event: JobStatusEvent }
+  | { readonly kind: "output"; readonly stream: "stdout" | "stderr"; readonly data: Uint8Array }
+  | { readonly kind: "outcome"; readonly outcome: JobOutcome };
+
+const recordCodes = { event: 1, stdout: 2, stderr: 3, outcome: 4, outcomePart: 5 } as const;
+const peerJobRecordHeaderBytes = 5;
+const pieceBytes = peerBulkBytes - peerJobRecordHeaderBytes;
+/** An outcome carries up to 1,048,576 characters of each stream, which JSON may escape to six bytes each. */
+const outcomeBytes = 16 * peerBulkBytes;
+
+/** One record's share of a frame: an output piece, an event, or a piece of an outcome too large for one frame. */
+export interface PeerJobPiece {
+  readonly code: number;
+  readonly body: Uint8Array;
+}
+
+/** Split a record into pieces that each fit one frame with its header. */
+export function peerJobPieces(record: PeerJobRecord): PeerJobPiece[] {
+  if (record.kind === "event") return [{ code: recordCodes.event, body: jobText.encode(JSON.stringify(record.event)) }];
+  const body = record.kind === "output" ? record.data : jobText.encode(JSON.stringify(record.outcome));
+  const code = record.kind === "output" ? recordCodes[record.stream] : recordCodes.outcome;
+  if (body.byteLength <= pieceBytes) return [{ code, body }];
+  const pieces: PeerJobPiece[] = [];
+  for (let offset = 0; offset < body.byteLength; offset += pieceBytes) {
+    const last = offset + pieceBytes >= body.byteLength;
+    pieces.push({ code: record.kind === "output" || last ? code : recordCodes.outcomePart, body: body.subarray(offset, offset + pieceBytes) });
+  }
+  return pieces;
+}
+
+export const peerJobPieceBytes = (piece: PeerJobPiece) => peerJobRecordHeaderBytes + piece.body.byteLength;
+
+/** Pieces for one jobEvent call. The caller keeps a batch within one bulk frame. */
+export function encodePeerJobPieces(pieces: readonly PeerJobPiece[]) {
+  const size = pieces.reduce((sum, piece) => sum + peerJobPieceBytes(piece), 0);
+  if (size > peerBulkBytes) throw new RangeError("Peer job records exceed one frame");
+  const bytes = new Uint8Array(size);
+  const view = new DataView(bytes.buffer);
+  let offset = 0;
+  for (const { code, body } of pieces) {
+    bytes[offset] = code;
+    view.setUint32(offset + 1, body.byteLength, true);
+    bytes.set(body, offset + peerJobRecordHeaderBytes);
+    offset += peerJobRecordHeaderBytes + body.byteLength;
+  }
+  return bytes;
+}
+
+export function encodePeerJobRecords(records: readonly PeerJobRecord[]) {
+  return encodePeerJobPieces(records.flatMap(peerJobPieces));
+}
+
+/** Reads one job's jobEvent bodies in order, joining an outcome that spans several. */
+export function peerJobRecordReader() {
+  let parts: Uint8Array[] = [];
+  let partBytes = 0;
+  return (bytes: Uint8Array): ParseResult<PeerJobRecord[]> => {
+    const records: PeerJobRecord[] = [];
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (let offset = 0; offset < bytes.byteLength;) {
+      const path = `$[${records.length}]`;
+      if (bytes.byteLength - offset < peerJobRecordHeaderBytes) return fail(path, "invalid-value", "Truncated peer job record.");
+      const code = bytes[offset];
+      const length = view.getUint32(offset + 1, true);
+      const start = offset + peerJobRecordHeaderBytes;
+      if (length > bytes.byteLength - start) return fail(path, "invalid-value", "Truncated peer job record.");
+      let body = bytes.subarray(start, start + length);
+      offset = start + length;
+      if (code === recordCodes.stdout || code === recordCodes.stderr) {
+        records.push({ kind: "output", stream: code === recordCodes.stdout ? "stdout" : "stderr", data: body });
+        continue;
+      }
+      if (code === recordCodes.outcomePart || (code === recordCodes.outcome && parts.length)) {
+        partBytes += body.byteLength;
+        if (partBytes > outcomeBytes) return fail(path, "invalid-value", "A peer job outcome exceeds its size limit.");
+        parts.push(body.slice());
+        if (code === recordCodes.outcomePart) continue;
+        body = new Uint8Array(partBytes);
+        let at = 0;
+        for (const part of parts) {
+          body.set(part, at);
+          at += part.byteLength;
+        }
+        parts = [];
+        partBytes = 0;
+      }
+      if (code !== recordCodes.event && code !== recordCodes.outcome) return fail(path, "invalid-value", "Unknown peer job record.");
+      let text: string;
+      try { text = paths.decode(body); }
+      catch { return fail(path, "invalid-value", "A peer job record must be UTF-8."); }
+      const decoded = decodeJsonText(text);
+      if (!decoded.ok) return decoded;
+      if (code === recordCodes.event) {
+        const event = parseJobEvent(decoded.value);
+        if (!event.ok) return event;
+        records.push({ kind: "event", event: event.value });
+      } else {
+        const outcome = parseJobOutcome(decoded.value);
+        if (!outcome.ok) return outcome;
+        records.push({ kind: "outcome", outcome: outcome.value });
+      }
+    }
+    return ok(records);
+  };
+}
+
+export function decodePeerJobRecords(bytes: Uint8Array) {
+  return peerJobRecordReader()(bytes);
 }

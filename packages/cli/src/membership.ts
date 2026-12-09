@@ -319,6 +319,10 @@ async function launch({ command, args, home }: Launch) {
         if (frame.operation === peerOperation.application) {
           return application ? application(session, frame, body, signal) : { error: 1 };
         }
+        if (frame.operation === peerOperation.job) {
+          if (!server) throw new Error("The provider is not serving jobs yet");
+          return server.handlePeer(session, frame, body, signal);
+        }
         if (frame.operation === peerOperation.artifactOpen || frame.operation === peerOperation.artifactClose ||
             artifacts?.owns(session, frame.stream)) {
           return artifacts ? artifacts.handle(session, frame, body, signal) : { error: 1 };
@@ -481,6 +485,7 @@ export async function enrolledPool(home = fabricHome(), probe?: TransportProbe) 
   const local = declaredLinks(self);
   const client = membershipClient(enrollment, locator(new URL(origin).hostname), undefined, local);
   const identity = await providerIdentity(home);
+  if (identity.id !== enrollment.access.id) throw new Error("Local TLS identity does not match enrollment");
   return new EnrolledProviderPool(new ProviderRegistry({ client, localLinks: local,
     ...(probe && { onAddress: peer => { void selectTransports(local, peer, { kind: "rocev2", probe }); } }),
   }), client, identity, self);

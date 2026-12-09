@@ -8,9 +8,10 @@ import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { parseReceiptJson } from "@fabric/contract";
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
-import { httpRequest, membershipReply, pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
+import { httpRequest, membershipReply } from "@fabric/contract/membership-tls";
 import { browseProviders } from "@fabric/client/discovery-announcement";
 import { membershipClient } from "@fabric/client/discovery-enrollment";
+import { PeerJobClient } from "@fabric/client/peer-jobs";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { mainModule as cli } from "../../packages/cli/src/build-dir.ts";
@@ -66,25 +67,25 @@ function checkList(output, expected) {
     expected.map(name => [name, "ready"]).sort());
 }
 
-async function guest(target, token) {
-  const response = await pinnedRequest(target, `/v1/guest-jobs/${target.id}/${randomUUID()}`, { method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ isolation: "guest", where: { kind: "provider", id: target.id },
-      command: "printf", args: ["fabric-guest"], cpus: 1, memoryMiB: 256 }),
-    signal: AbortSignal.timeout(20_000),
-  });
-  const text = (await readMembershipBody(response, 65536)).toString();
-  return { status: response.statusCode, text };
+/** Submit one job on a peer session holding `key`: status 200 with its outcome, or the refusal's status. */
+async function submitJob(target, key, grant, job) {
+  const jobs = new PeerJobClient({ key });
+  try {
+    const result = await jobs.submit(target, { kind: job.isolation === "process" ? "workspace" : "guest", id: randomUUID(), grant, job,
+      mountGrants: [] }, { signal: AbortSignal.timeout(20_000), onEvent() {} });
+    if ("refused" in result) return { status: result.refused.status, text: result.refused.message };
+    if ("outcome" in result) return { status: 200, outcome: result.outcome, text: JSON.stringify(result.outcome) };
+    return { status: 0, text: JSON.stringify(result) };
+  } finally {
+    jobs.close();
+  }
 }
 
-async function workspaceJob(target, token, key) {
-  const response = await pinnedRequest(target, `/v1/jobs/${target.id}/${randomUUID()}`, { method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ isolation: "process", command: "/bin/pwd", args: [],
-      where: { kind: "workspace", cwd: "/workspace/shared" } }),
-  }, key);
-  return { status: response.statusCode, text: (await readMembershipBody(response, 65536)).toString() };
-}
+const guest = (target, key, grant) => submitJob(target, key, grant, { isolation: "guest", where: { kind: "provider", id: target.id },
+  command: "printf", args: ["fabric-guest"], cpus: 1, memoryMiB: 256 });
+
+const workspaceJob = (target, grant, key) => submitJob(target, key, grant, { isolation: "process", command: "/bin/pwd", args: [],
+  where: { kind: "workspace", cwd: "/workspace/shared" } });
 
 async function localReceipts(id) {
   const receipts = [];
@@ -139,16 +140,17 @@ try {
   const betaBefore = membershipWire.enrollment(await readFile(join(home("beta"), "membership.json")));
   const betaClient = membershipClient(betaBefore, async seed => seed);
   const oldGrant = await betaClient.grant(gamma.id, "guest-jobs");
-  const guestJob = await guest(gamma, oldGrant);
+  const betaKey = await providerIdentity(home("beta"));
+  const guestJob = await guest(gamma, betaKey, oldGrant);
   assert.equal(guestJob.status, 200, guestJob.text);
-  assert.match(guestJob.text, /"stdout":"fabric-guest"/);
-  const guestBackend = /"backend":\{"kind":"(native-vm|wasm)"/.exec(guestJob.text)?.[1];
-  assert.ok(guestBackend, guestJob.text);
+  assert.equal(guestJob.outcome.stdout, "fabric-guest");
+  const guestBackend = guestJob.outcome.receipt.backend.kind;
+  assert.ok(["native-vm", "wasm"].includes(guestBackend), guestJob.text);
 
   await stop("beta");
   const rotated = await start("beta", "join", "--invite-file", await invite("beta-rotation"));
   assert.equal(rotated.id, beta.id);
-  assert.equal((await guest(gamma, oldGrant)).status, 401);
+  assert.equal((await guest(gamma, betaKey, oldGrant)).status, 401);
   const betaAfter = membershipWire.enrollment(await readFile(join(home("beta"), "membership.json")));
   assert.ok(betaBefore.access.credential !== betaAfter.access.credential, "re-enrollment issues a new credential");
   await call("alpha", "revoke", beta.id);
@@ -163,7 +165,7 @@ try {
   await call("gamma", "approve", alpha.id, "--workspace-commands");
   const native = await workspaceJob(gamma, workspaceGrant, alphaKey);
   assert.equal(native.status, 200, native.text);
-  assert.match(native.text, /"status":"done","exitCode":0/);
+  assert.deepEqual([native.outcome.status, native.outcome.exitCode], ["done", 0]);
   await stop("gamma");
   const gammaAgain = await start("gamma", "join");
   assert.equal(gammaAgain.id, gamma.id);

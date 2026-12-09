@@ -36,7 +36,7 @@ export function remoteSpeed(session: Session, cwd: string, target: ProviderAddre
       signal, cpus: 1, timeoutMs: 150_000, input: JSON.stringify(input),
       onEvent(event) {
         if (!onLine || event.type !== "output" || event.stream !== "stdout") return;
-        pending += Buffer.from(event.chunk.base64, "base64").toString();
+        pending += Buffer.from(event.data).toString();
         let end: number;
         while ((end = pending.indexOf("\n")) >= 0) {
           try { onLine(membershipWire.document(Buffer.from(pending.slice(0, end)))); }

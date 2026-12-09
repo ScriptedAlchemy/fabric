@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { createWorkspaceClient } from "@fabric/client/workspace-client";
 import { providerFixture } from "./provider-fixture.mjs";
 
 const posix = { skip: process.platform === "win32" };
@@ -19,8 +18,9 @@ async function fixture(t) {
   const provider = await providerFixture(t, { directory, workspaces: { project: workspace }, startGuest: null,
     guestBackends: [], host: { name: "worker" }, limits: { maxCpus: 4, concurrency: 1 } });
   t.after(() => rm(directory, { recursive: true, force: true }));
-  return { ...provider, workspace: await realpath(workspace),
-    client: createWorkspaceClient(provider.url, { token: provider.token, providerId: provider.key.id, fetch: provider.fetch }) };
+  const jobs = provider.client();
+  const run = (grant, job, options) => jobs.runWorkspace(provider.address, grant, job, options);
+  return { ...provider, workspace: await realpath(workspace), run, client: { runJob: (job, options) => run(provider.token, job, options) } };
 }
 
 test("workspace provider advertises its mounts and runs a command with streamed output and binary input", posix, async t => {
@@ -32,8 +32,8 @@ test("workspace provider advertises its mounts and runs a command with streamed 
     if (previous === undefined) delete process.env.WORKSPACE_TEST_SECRET;
     else process.env.WORKSPACE_TEST_SECRET = previous;
   }
-  const { client, workspace, url, key, fetch } = host;
-  await assert.rejects(createWorkspaceClient(url, { token: "wrong", providerId: key.id, fetch }).runJob(processJob("true")), { status: 401 });
+  const { client, workspace, run } = host;
+  await assert.rejects(run("w".repeat(43), processJob("true")), { status: 401 });
   const { capabilities, offer } = await host.view();
   assert.equal(capabilities.name, "worker");
   assert.equal(offer.freeCores, 4);
@@ -49,7 +49,7 @@ test("workspace provider advertises its mounts and runs a command with streamed 
   `], {
     where: { kind: "workspace", cwd: "/workspace/project/nested" },
     input: { base64: Buffer.from([0, 255, 7]).toString("base64") }, env: { JOB_VALUE: "démo" },
-  }), { onEvent(event) { if (event.type === "output") output[event.stream] += Buffer.from(event.chunk.base64, "base64").toString(); } });
+  }), { onEvent(event) { if (event.type === "output") output[event.stream] += Buffer.from(event.data).toString(); } });
   assert.equal(result.exitCode, 7);
   assert.equal(result.status, "done");
   assert.equal(output.stdout, `${join(workspace, "nested")}\n00ff07\nundefined\n`);
@@ -65,7 +65,9 @@ test("workspace provider rejects unmounted roots, cwd escapes and user switches"
   await assert.rejects(run("/workspace/project/.."), /workspace|path/i);
   await assert.rejects(run("/workspace/project/outside"), /outside workspace project/);
   await assert.rejects(run("/workspace/project", { user: "root" }), /user|field/i);
-  await assert.rejects(client.runJob(processJob("/does-not-exist")), { code: "ENOENT" });
+  const missing = await client.runJob(processJob("/does-not-exist"));
+  assert.equal(missing.status, "lost");
+  assert.match(missing.reason, /ENOENT/);
 });
 
 test("disconnect terminates the running job and its descendants before releasing capacity", { ...posix, timeout: 5000 }, async t => {
@@ -87,7 +89,7 @@ test("disconnect terminates the running job and its descendants before releasing
       signal: controller.signal,
       onEvent(event) {
         if (event.type !== "output" || event.stream !== "stdout") return;
-        stdout += Buffer.from(event.chunk.base64, "base64").toString();
+        stdout += Buffer.from(event.data).toString();
         if (stdout.includes("ready\n")) controller.abort();
       },
     }), { name: "AbortError" });
@@ -109,7 +111,7 @@ test("a workspace command can run after cancellation has completed process clean
     console.log("ready");
     setInterval(() => {}, 1000);
   `]), { signal: controller.signal, onEvent(event) {
-    if (event.type === "output" && Buffer.from(event.chunk.base64, "base64").toString().includes("ready")) ready.resolve();
+    if (event.type === "output" && Buffer.from(event.data).toString().includes("ready")) ready.resolve();
   } }), { name: "AbortError" });
   await ready.promise;
   controller.abort();

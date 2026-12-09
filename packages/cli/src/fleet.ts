@@ -169,7 +169,7 @@ export async function runFleet(request: GuestRequest, { signal, stdout, stderr, 
   }, onEvent: event => {
     if (event.type !== "output") return;
     streamed = true;
-    (event.stream === "stdout" ? stdout : stderr)(Buffer.from(event.chunk.base64, "base64"));
+    (event.stream === "stdout" ? stdout : stderr)(event.data);
   } });
   const { outcome } = job;
   if (outcome.status === "done" || outcome.status === "killed") {

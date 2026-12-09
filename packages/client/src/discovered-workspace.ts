@@ -1,47 +1,21 @@
 import { parseWorkspacePath } from "@fabric/contract";
 import type { JobEvent, ProcessJob, ProviderId, WorkspacePath } from "@fabric/contract";
 import type { ProviderAddress } from "@fabric/contract/membership";
-import { MembershipHttpError, pinnedRequest } from "@fabric/contract/membership-tls";
+import { MembershipHttpError } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
-import { createWorkspaceClient, WorkspaceClientError } from "./workspace-client.ts";
+import { declaredLinks } from "@fabric/contract/transports";
+import { PeerJobClient, WorkspaceClientError } from "./peer-jobs.ts";
 import type { membershipClient } from "./discovery-enrollment.ts";
 import type { ProviderRegistry } from "./discovery-registry.ts";
 
-function workspaceFetch(target: ProviderAddress, identity: IdentityKey): typeof fetch {
-  return async (input, init) => {
-    const url = new URL(String(input));
-    if (url.origin !== target.url || (init?.method !== "POST" && init?.method !== "DELETE")) {
-      throw new Error("Unexpected workspace request");
-    }
-    const response = await pinnedRequest(target, url.pathname, {
-      method: init.method,
-      headers: Object.fromEntries(new Headers(init.headers)),
-      ...(typeof init.body === "string" && { body: init.body }),
-      ...(init.signal && { signal: init.signal }),
-    }, identity);
-    const status = response.statusCode ?? 500;
-    const noBody = [204, 205, 304].includes(status);
-    if (noBody) response.resume();
-    const bytes = response[Symbol.asyncIterator]();
-    return new Response(noBody ? null : new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        const chunk = await bytes.next();
-        if (chunk.done) controller.close();
-        else controller.enqueue(chunk.value);
-      },
-      cancel() { response.destroy(); },
-    }), {
-      status,
-      headers: response.headers["content-type"] ? { "content-type": response.headers["content-type"] } : {},
-    });
-  };
-}
-
-export function discoveredWorkspace({ registry, client, identity }: {
+export function discoveredWorkspace({ registry, client, identity, self }: {
   registry: ProviderRegistry;
   client: ReturnType<typeof membershipClient>;
   identity: IdentityKey & { id: ProviderId };
+  /** This machine's provider, whose links the sessions leave from. */
+  self?: ProviderAddress;
 }) {
+  const jobs = new PeerJobClient({ key: identity, localLinks: self ? declaredLinks(self) : [] });
   function describe(id: ProviderId) {
     const view = registry.list().find(view => (view.state === "unreachable" ? view.id : view.capabilities.id) === id);
     const name = view?.state === "unreachable" ? view.name : view?.capabilities.name;
@@ -92,9 +66,8 @@ export function discoveredWorkspace({ registry, client, identity }: {
       isolation: "process", where: { kind: "workspace", cwd: selected.cwd }, command, args,
       ...(input !== undefined && { input }), ...(cpus !== undefined && { cpus }), ...(timeoutMs !== undefined && { timeoutMs }),
     };
-    const peer = createWorkspaceClient(target.url, { token, providerId: target.id, fetch: workspaceFetch(target, identity) });
     try {
-      return await peer.runJob(job, { ...(signal && { signal }), ...(onEvent && { onEvent }) });
+      return await jobs.runWorkspace(target, token, job, { ...(signal && { signal }), ...(onEvent && { onEvent }) });
     } catch (error) {
       if (error instanceof WorkspaceClientError && error.status === 403 &&
           error.message === "This provider has not approved the member for workspace commands") throw refused();

@@ -12,10 +12,10 @@ const require = createRequire(import.meta.url);
 const rspack = require("@rspack/core");
 const { ModuleFederationPlugin } = require("@module-federation/enhanced/rspack");
 
-const workspaceError = "Execution provider error";
+const releaseRefused = "ReleaseRefused";
 const loaderError = "An application host needs a module loader";
 const workerError = "A worker host bootstrap must be a trusted local file";
-const fleetError = "A mounted fleet job needs the submitting provider's TLS key";
+const fleetError = "Guest receipt does not match the submission";
 const effectId = "~effect/Effect";
 const sdkWorker = "unkernel-worker";
 
@@ -122,8 +122,8 @@ test("a production host keeps used packed exports and drops unused SDK, Effect a
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   stagePackages(directory);
 
-  const narrow = await build(directory, "narrow", `import { createWorkspaceClient } from "@fabric/client";\nglobalThis.kept = createWorkspaceClient;\n`);
-  assert.match(narrow.text, new RegExp(workspaceError));
+  const narrow = await build(directory, "narrow", `import { ReleaseRefused } from "@fabric/client";\nglobalThis.kept = ReleaseRefused;\n`);
+  assert.match(narrow.text, new RegExp(releaseRefused));
   assert.equal(narrow.text.includes(effectId), false);
   assert.equal(narrow.text.includes(workerError), false);
   assert.equal(narrow.text.includes(sdkWorker), false);

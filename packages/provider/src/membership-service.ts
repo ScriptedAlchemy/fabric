@@ -40,22 +40,16 @@ interface MembershipOptions {
 
 export function computeMembership({ id, address, capabilities, offer, hostSample, authority, localScopes, verify }: MembershipOptions): JobMembership {
   return {
-    async authorize(request, scope) {
-      const token = bearer(request);
+    async authorize(peer, token, scope) {
       if (scope !== "workspace-commands") return verify(token, scope);
-      if (authority) {
-        // The seed's own workspace grants are bound to the member's TLS key too, so a copied token is useless.
-        if (!token) throw new MembershipError(401, "A grant is required");
-        const peer = identity(request);
-        const member = await verify(token, scope);
-        if (member !== peer) throw new MembershipError(403, "Workspace access requires the member's TLS key");
-        return member;
-      }
       if (!token) throw new MembershipError(401, "A grant is required");
-      const peer = identity(request);
+      if (!peer) throw new MembershipError(401, "A member TLS certificate is required");
+      // A workspace grant is bound to the member's TLS key, so a copied token is useless.
       // A joined provider admits its own TLS key the way the seed does; other members need a local approval.
-      if (peer !== id && !localScopes?.allows(peer, scope)) throw new MembershipError(403, "This provider has not approved the member for workspace commands");
-      const member = await verify(token, "guest-jobs");
+      if (!authority && peer !== id && !localScopes?.allows(peer, scope)) {
+        throw new MembershipError(403, "This provider has not approved the member for workspace commands");
+      }
+      const member = await verify(token, authority ? scope : "guest-jobs");
       if (member !== peer) throw new MembershipError(403, "Workspace access requires the member's TLS key");
       return member;
     },

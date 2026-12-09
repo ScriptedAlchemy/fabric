@@ -58,13 +58,22 @@ export class PeerFrames {
   constructor(socket: Duplex, initiator: boolean, handler: Handler, activity = () => {}) {
     this.#socket = socket;
     this.#handler = handler;
-    this.#activity = activity;
+    // An idle session does not keep its process running.
+    const hold = (held: boolean) => {
+      const handle: unknown = Reflect.get(socket, held ? "ref" : "unref");
+      if (typeof handle === "function") handle.call(socket);
+    };
+    this.#activity = () => {
+      hold(!this.idle);
+      activity();
+    };
     this.#localHigh = !initiator;
     this.#nextStream = initiator ? 1 : 0x80000001;
     socket.on("readable", () => this.#read());
     socket.on("error", error => this.close(error));
     socket.once("end", () => this.close(new Error("Peer ended the frame stream")));
     socket.once("close", () => this.close(new Error("Peer closed the frame stream")));
+    hold(false);
   }
 
   get idle() { return this.#retained === 0 && this.#pending.size === 0 && this.#activeFrames === 0; }

@@ -27,7 +27,7 @@ import type {
   GuestJobInit,
   GuestReceipt,
   Job,
-  JobEvent,
+  JobStatusEvent,
   JobOutcome,
   Mount,
   OutputCapture,
@@ -746,7 +746,7 @@ function parseRefusal(value: unknown, path: string): ParseResult<Refusal> {
   return ok({ kind: kind.value, export: exportName.value, why: why.value });
 }
 
-export function parseJobEvent(value: unknown): ParseResult<JobEvent> {
+export function parseJobEvent(value: unknown): ParseResult<JobStatusEvent> {
   const path = "$";
   const data = checkJsonData(value);
   if (!data.ok) return data;
@@ -754,7 +754,7 @@ export function parseJobEvent(value: unknown): ParseResult<JobEvent> {
   if (!record.ok) return record;
   const typeField = fieldAt(record.value, "type", path);
   if (!typeField.ok) return typeField;
-  const type = literalAt(typeField.value, ["accepted", "booted", "output", "stopped"] as const, child(path, "type"));
+  const type = literalAt(typeField.value, ["accepted", "booted", "stopped"] as const, child(path, "type"));
   if (!type.ok) return type;
 
   if (type.value === "accepted") {
@@ -779,20 +779,6 @@ export function parseJobEvent(value: unknown): ParseResult<JobEvent> {
     const backend = parseBackendAt(backendField.value, child(path, "backend"));
     if (!backend.ok) return backend;
     return ok({ type: type.value, backend: backend.value });
-  }
-
-  if (type.value === "output") {
-    const unexpected = onlyFields(record.value, ["type", "stream", "chunk"], path);
-    if (unexpected) return unexpected;
-    const streamField = fieldAt(record.value, "stream", path);
-    if (!streamField.ok) return streamField;
-    const stream = literalAt(streamField.value, ["stdout", "stderr"] as const, child(path, "stream"));
-    if (!stream.ok) return stream;
-    const chunkField = fieldAt(record.value, "chunk", path);
-    if (!chunkField.ok) return chunkField;
-    const chunk = binaryInputAt(chunkField.value, child(path, "chunk"));
-    if (!chunk.ok) return chunk;
-    return ok({ type: type.value, stream: stream.value, chunk: chunk.value });
   }
 
   const unexpected = onlyFields(record.value, ["type"], path);

@@ -30,10 +30,10 @@ function background(line: string) {
 
 /** Routes workspace commands to their owners with this machine's enrollment and TLS identity, as fabric shell does. */
 export async function enrolledWorkspaces(home?: string) {
-  const { registry, client, enrollment } = await discoverMembership(home);
+  const { registry, client, enrollment, self } = await discoverMembership(home);
   const identity = await providerIdentity(home);
   if (identity.id !== enrollment.access.id) throw new Error("Local TLS identity does not match enrollment");
-  return { registry, enrollment, session: discoveredWorkspace({ registry, client, identity }) };
+  return { registry, enrollment, session: discoveredWorkspace({ registry, client, identity, self }) };
 }
 
 type ShellResult ={ code: number; receipt?: ProcessReceipt };
@@ -103,7 +103,7 @@ export async function shellCommand(args: string[]) {
         const outcome = await session.run(path, "/bin/sh", ["-c", command], {
           signal, ...(cpus === undefined ? {} : { cpus }),
           onEvent(event) {
-            if (event.type === "output") process[event.stream].write(Buffer.from(event.chunk.base64, "base64"));
+            if (event.type === "output") process[event.stream].write(event.data);
           },
         });
         if (outcome.status !== "done" && outcome.status !== "killed") {

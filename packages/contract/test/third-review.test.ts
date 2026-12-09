@@ -139,7 +139,6 @@ test("third review 3: mount grants and job events have closed value and JSON par
   const events = [
     { type: "accepted", job: "job-123", provider },
     { type: "booted", backend: providerCapabilities.backends[0] },
-    { type: "output", stream: "stdout", chunk: { base64: "AP8=" } },
     { type: "stopped" },
   ];
   for (const event of events) {
@@ -147,8 +146,9 @@ test("third review 3: mount grants and job events have closed value and JSON par
     assert.equal(parseEventJson(JSON.stringify(event)).ok, true);
   }
   assert.equal(parseEvent({ type: "accepted", provider }).ok, false);
-  assert.equal(parseEvent({ type: "output", stream: "stdout", chunk: new Uint8Array([0]) }).ok, false);
-  assert.equal(parseEvent({ type: "output", stream: "stdout", chunk: { base64: "not base64" } }).ok, false);
+  // Output travels as raw bytes in peer job records, never as JSON.
+  assert.equal(parseEvent({ type: "output", stream: "stdout", chunk: { base64: "AP8=" } }).ok, false);
+  assert.equal(parseEvent({ type: "output", stream: "stdout", data: new Uint8Array([0]) }).ok, false);
 });
 
 test("wire parser class: every exported boundary document has a parser pair", () => {

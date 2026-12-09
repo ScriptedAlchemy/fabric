@@ -41,7 +41,7 @@ test("embedded providers use a finite budget and an attainable default guest siz
   assert.equal(received, 512);
   const oversized = await limited.submit({ memoryMiB: 513 });
   assert.equal(oversized.status, 400);
-  assert.equal((await oversized.json()).status, "refused");
+  assert.ok(oversized.refusal);
 });
 
 test("concurrent CPU-light guest jobs reserve aggregate RAM before acceptance", { timeout: 10000 }, async t => {
@@ -57,9 +57,9 @@ test("concurrent CPU-light guest jobs reserve aggregate RAM before acceptance", 
   });
   const responses = await Promise.all(["first", "second"].map(command => provider.submit({ command })));
   assert.deepEqual(responses.map(response => response.status).sort(), [200, 429]);
-  const refusal = await responses.find(response => response.status === 429).json();
-  assert.equal(refusal.status, "refused");
-  assert.match(refusal.reason.providers[0].why, /256 MiB.*768 MiB.*512 MiB/);
+  const { refusal } = responses.find(response => response.status === 429);
+  assert.equal(refusal.name, "Busy");
+  assert.match(refusal.message, /256 MiB.*768 MiB.*512 MiB/);
   assert.equal(gates.size, 1);
   const firstDone = events(responses.find(response => response.status === 200));
   const { offer } = await provider.view();
@@ -98,7 +98,7 @@ test("live headroom reserves startup working sets and refreshes before the next 
   assert.equal(small.status, 200);
   const refused = await provider.submit({ command: "refused", memoryMiB: 64 });
   assert.equal(refused.status, 429);
-  assert.match((await refused.json()).reason.providers[0].why, /1344 MiB available.*1024 MiB floor.*64 MiB/);
+  assert.match(refused.refusal.message, /1344 MiB available.*1024 MiB floor.*64 MiB/);
   assert.equal((await provider.view()).offer.freeMemoryMiB, 0);
   assert.deepEqual(ran, ["big", "small"]);
   allDone.resolve();
@@ -107,7 +107,7 @@ test("live headroom reserves startup working sets and refreshes before the next 
   await released(provider.server, 0);
   const pressured = await provider.submit({ memoryMiB: 64 });
   assert.equal(pressured.status, 429);
-  assert.match((await pressured.json()).reason.providers[0].why, /1023 MiB available.*1024 MiB floor/);
+  assert.match(pressured.refusal.message, /1023 MiB available.*1024 MiB floor/);
 });
 
 test("a per-guest CPU limit leaves the rest of the provider's cores available to other guests", { timeout: 10000 }, async t => {
@@ -124,7 +124,6 @@ test("a per-guest CPU limit leaves the rest of the provider's cores available to
   });
   const tooWide = await provider.submit({ cpus: 2, memoryMiB: 64 });
   assert.equal(tooWide.status, 400);
-  await tooWide.json();
   const guests = await Promise.all(Array.from({ length: 4 }, () => provider.submit({ memoryMiB: 64 })));
   const streams = guests.map(events);
   assert.deepEqual(guests.map(response => response.status), [200, 200, 200, 200]);
@@ -168,16 +167,15 @@ test("disconnect cancellation retains guest RAM until the worker actually finish
       throw signal.reason;
     },
   });
-  const controller = new AbortController();
-  const response = await provider.submit({}, { signal: controller.signal });
+  const client = provider.client();
+  const response = await provider.submit({}, { client });
   assert.equal(response.status, 200);
-  const ended = response.text().catch(error => error);
-  controller.abort();
+  const ended = events(response);
+  client.close();
   await cancelled.promise;
   assert.equal((await provider.view()).offer.freeMemoryMiB, 256);
   const refused = await provider.submit();
   assert.equal(refused.status, 429);
-  await refused.json();
   stopped.resolve();
   await ended;
   await released(provider.server);
@@ -278,7 +276,7 @@ test("native and Wasm guest jobs share one budget while workspace jobs remain in
   assert.equal(provider.server.reservedMemoryMiB(), 512);
   const refused = await provider.submit(guest("wasm"));
   assert.equal(refused.status, 429);
-  assert.equal((await refused.json()).status, "refused");
+  assert.ok(refused.refusal);
   assert.deepEqual(received, ["native-vm"]);
   const processResponse = await provider.submit({ isolation: "process", where: { kind: "workspace", cwd: "/workspace/project" },
     command: "/bin/sh", args: ["-c", "printf process"], cpus: 1 }, { kind: "jobs" });

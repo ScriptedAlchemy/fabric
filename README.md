@@ -51,7 +51,7 @@ const result = await run("uname", ["-sm"], { cpus: 1, memoryMiB: 256 });
 console.log(result.exitCode, result.stdout.trim());   // 0 Linux aarch64
 ```
 
-The package also exports `EnrolledProviderPool` for fleet jobs, `createWorkspaceClient()` for typed workspace process streams, and `openFilesystem()` for guest mounts. The enrolled workspace adapter resolves the owning provider and supplies its grant and pinned TLS transport. [Package notes](packages/client/README.md)
+The package also exports `EnrolledProviderPool` for fleet jobs and `openFilesystem()` for guest mounts. `PeerJobClient` from `@fabric/client/peer-jobs` submits guest jobs and workspace processes on pinned peer sessions. The enrolled workspace adapter resolves the owning provider and supplies its grant. [Package notes](packages/client/README.md)
 
 ### Your own Module Federation consumer
 
