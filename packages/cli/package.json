@@ -8,8 +8,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
-    "./open": "./src/open.ts",
-    "./share": "./src/share.ts"
+    "./open": "./src/open.ts"
   },
   "engines": {
     "node": ">=24.20"

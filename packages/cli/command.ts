@@ -4,23 +4,22 @@ import { membershipCommands, membershipUsage, serviceNotes, serviceUsage, shareU
 const benchFlags = "[--rounds N] [--out DIR] [--json]";
 const benchUsage = `  fabric bench local|portable ${benchFlags}
   fabric bench browser [--build-dir DIR] ${benchFlags}
-  fabric bench mount [--dist DIR] ${benchFlags}
-  fabric bench mount --across [--local-providers N] ${benchFlags}
+  fabric bench mount [--across] ${benchFlags}
   fabric bench fleet [--local-providers N] [--backend wasm|native-vm] ${benchFlags}
   ${workspaceBenchUsage}
   ${speedBenchUsage}`;
 const benchHelp = `fabric bench local runs the native and Wasm arms on this host.
 fabric bench portable runs the Wasm arm only.
 fabric bench browser and fabric bench mount write a schema-2 record.
-fabric bench mount --across compares guest-here with guest-elsewhere.
---local-providers 2 runs that comparison on two providers on this machine and labels the record local-socket.
+fabric bench mount compares guest-here with guest-elsewhere on two providers on this machine
+and labels the record local-socket. --across runs it on the enrolled providers.
 fabric bench speed records hardware ceilings and Fabric and guest paths on enrolled providers.
 fabric bench fleet compares one provider with all enrolled providers on 24 digest-checked jobs.
 Its jobs request Wasm guests; --backend native-vm requests native VMs and needs every provider to offer one.
 An installed CLI runs portable, fleet, and the Wasm arm of local. The local native arm needs
 a Linux image and, on macOS, a separately built helper.
-Browser and local mount find the checkout build or installed remote automatically.
-Browser also needs Chromium. Use --build-dir or --dist to select another build.
+Browser and mount find the checkout build or installed remote automatically.
+Browser also needs Chromium. Use --build-dir to select another build.
 Use the checkout CLI for mount --across. Workspace --local-providers needs checkout fixtures.
 Workspace --workspace works from an installed CLI when each provider serves a checkout
 with the benchmark fixtures and dependencies.
@@ -182,13 +181,9 @@ async function bench(args: string[]) {
         await Promise.all([import(/* webpackIgnore: true */ "@fabric/bench/browser"), import("./src/open.ts"), import("./src/build-dir.ts")]);
       return await browserBenchmarkCommand(rest, startBrowserUi, { buildDir, resultsDir });
     }
-    if (mode === "mount" && rest.includes("--across")) {
-      const { mountAcrossCommand } = await import("./src/bench-mount.ts");
-      return await withJobSignals(signal => mountAcrossCommand(rest, signal));
-    }
     if (mode === "mount") {
-      const [{ runMountCommand }, { buildDir, resultsDir }] = await Promise.all([import(/* webpackIgnore: true */ "@fabric/bench/mount"), import("./src/build-dir.ts")]);
-      return await runMountCommand(rest, { buildDir, resultsDir });
+      const { mountBenchCommand } = await import("./src/bench-mount.ts");
+      return await withJobSignals(signal => mountBenchCommand(rest, signal));
     }
     if (mode === "fleet") {
       const { fleetBenchCommand } = await import("./src/bench-fleet.ts");
