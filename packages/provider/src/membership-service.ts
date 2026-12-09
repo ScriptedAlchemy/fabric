@@ -1,9 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { TLSSocket } from "node:tls";
-import { locationWithLinks, membershipBodyLimit, membershipLinksHeader, membershipWire } from "@fabric/contract/membership";
+import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { GrantScope, ProviderAddress } from "@fabric/contract/membership";
 import { tlsPeerId, readMembershipBody } from "@fabric/contract/membership-tls";
-import { guestRootOfferHeader } from "@fabric/contract";
 import type { Offer, ProviderCapabilities, ProviderId } from "@fabric/contract";
 import type { JobMembership } from "./job-server.ts";
 import { LocalMemberScopes, MemberStore, MembershipError } from "./membership-store.ts";
@@ -28,16 +27,11 @@ export function membershipResponse(response: ServerResponse, status: number, bod
   response.end(JSON.stringify(body));
 }
 
-function registeredLocation(url: string, request: IncomingMessage) {
-  try { return locationWithLinks(url, request.headers[membershipLinksHeader]); }
-  catch { throw new MembershipError(400, "Invalid provider links"); }
-}
-
 interface MembershipOptions {
   readonly id: ProviderId;
   readonly address: () => ProviderAddress;
   readonly capabilities: () => ProviderCapabilities;
-  readonly offer: (withRoots: boolean) => Offer;
+  readonly offer: () => Offer;
   readonly hostSample?: () => Promise<ReturnType<typeof membershipWire.hostSample>>;
   readonly authority: MemberStore | undefined;
   readonly localScopes?: LocalMemberScopes;
@@ -71,15 +65,15 @@ export function computeMembership({ id, address, capabilities, offer, hostSample
       let result: unknown;
       if (method === "GET" && path === "/v1/membership/view") {
         await verify(bearer(request), "discovery");
-        result = { capabilities: capabilities(), offer: offer(request.headers[guestRootOfferHeader] === "1") };
+        result = { capabilities: capabilities(), offer: offer() };
       } else if (method === "GET" && path === "/v1/membership/host" && hostSample) {
         await verify(bearer(request), "discovery");
         result = await hostSample();
       } else if (!authority || !path.startsWith("/v1/membership/")) {
         return false;
       } else if (method === "POST" && path === "/v1/membership/join") {
-        const { code, fabricName, name, url } = await requestDocument(request, membershipWire.join);
-        result = await authority.join(code, fabricName, { id: identity(request), name, ...registeredLocation(url, request) });
+        const { code, fabricName, name, ...location } = await requestDocument(request, membershipWire.join);
+        result = await authority.join(code, fabricName, { id: identity(request), name, ...location });
       } else if (method === "GET" && path === "/v1/membership/providers") {
         authority.authenticate(bearer(request));
         result = { fabricName: authority.fabricName, self: address(), providers: authority.providers() };
@@ -87,8 +81,8 @@ export function computeMembership({ id, address, capabilities, offer, hostSample
         const { audience, scope } = await requestDocument(request, membershipWire.grantRequest);
         result = { token: authority.issue(bearer(request), audience, scope) };
       } else if (method === "POST" && path === "/v1/membership/register") {
-        const url = await requestDocument(request, membershipWire.registration);
-        result = { id: await authority.register(bearer(request), identity(request), registeredLocation(url, request)) };
+        const location = await requestDocument(request, membershipWire.registration);
+        result = { id: await authority.register(bearer(request), identity(request), location) };
       } else if (method === "POST" && path === "/v1/membership/check") {
         const audience = authority.authenticate(bearer(request)).id;
         if (audience === id || audience !== identity(request)) throw new MembershipError(403, "Grant checks require the audience's TLS key");

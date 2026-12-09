@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
-import { locationWithLinks, membershipDecoder, membershipProviderId, providerAddress } from "../src/membership.ts";
+import { membershipDecoder, membershipProviderId, membershipWire, providerAddress } from "../src/membership.ts";
 import { invalidateTransportSelection, selectTransports, transportCandidates } from "../src/transports.ts";
 import type { TransportProbe } from "../src/transports.ts";
 
@@ -23,7 +23,10 @@ test("provider membership parses one declaration for TCP and RoCEv2, including t
   const link = { ...cable1, roceProbe: { port: 45454, token: "b".repeat(64) } };
   const links = [link, { ...main, mbps: null }];
   assert.deepEqual(providerAddress({ id, url: lan, links }), { id, url: lan, links });
-  assert.deepEqual(locationWithLinks(lan, JSON.stringify(links)), { url: lan, links });
+  const body = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+  assert.deepEqual(membershipWire.registration(body({ url: lan, links })), { url: lan, links });
+  assert.deepEqual(membershipWire.registration(body({ url: lan })), { url: lan });
+  assert.throws(() => membershipWire.registration(body({ url: lan, links: [link, link] })), /Invalid membership field links/);
   for (const invalid of [
     [link, link],
     [{ ...link, url: "https://other.example:47631" }],

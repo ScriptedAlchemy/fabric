@@ -31,7 +31,6 @@ export interface AuthorityState {
 }
 export const membershipBodyLimit = 64 * 1024;
 export const membershipProtocol = 1;
-export const membershipLinksHeader = "x-fabric-links";
 export const maxProviderLinks = 8;
 
 /** The most RAM an emulated Wasm guest is given. A larger guest runs only in a native VM. */
@@ -144,12 +143,6 @@ function providerLocation({ url, links }: { url?: unknown; links?: unknown }): P
   return links === undefined ? { url: origin } : { url: origin, links: providerLinks(links, origin) };
 }
 
-export function locationWithLinks(url: string, header: string | string[] | undefined): ProviderLocation {
-  if (header === undefined) return { url };
-  if (typeof header !== "string") return invalid("links");
-  return membershipDecoder(links => providerLocation({ url, links }))(new TextEncoder().encode(header));
-}
-
 export function providerAddress(value: unknown): ProviderAddress {
   const address = shape(value, ["id", "url"], ["links"]);
   return { id: membershipProviderId(address.id), ...providerLocation(address) };
@@ -208,8 +201,8 @@ function localScopes(value: unknown) {
 }
 
 function join(value: unknown) {
-  const { code, name, url, fabricName } = object(value, "code", "name", "url", "fabricName");
-  return { code: membershipCredential(code), name: membershipName(name), url: membershipOrigin(url), fabricName: membershipName(fabricName) };
+  const { code, name, url, links, fabricName } = shape(value, ["code", "name", "url", "fabricName"], ["links"]);
+  return { code: membershipCredential(code), name: membershipName(name), ...providerLocation({ url, links }), fabricName: membershipName(fabricName) };
 }
 
 export function grantToken(value: unknown): string {
@@ -287,7 +280,7 @@ export const membershipWire = {
   inviteRequest: membershipDecoder(value => scopes(object(value, "scopes").scopes)),
   join: membershipDecoder(join),
   address: membershipDecoder(providerAddress),
-  registration: membershipDecoder(value => membershipOrigin(object(value, "url").url)),
+  registration: membershipDecoder(value => providerLocation(shape(value, ["url"], ["links"]))),
   grantRequest: membershipDecoder(grantRequest),
   grantCheck: membershipDecoder(grantCheck),
   grant: membershipDecoder(value => grantToken(object(value, "token").token)),

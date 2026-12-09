@@ -18,7 +18,6 @@ export interface GuestRootOffer {
   readonly rdma?: RootRdmaOffer;
 }
 
-export const guestRootOfferHeader = "x-fabric-root-offer";
 export const guestRootBuilder = { cpus: 2, memoryMiB: 2048 } as const;
 export const guestRootHeader = "x-fabric-root";
 

@@ -9,7 +9,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { setTimeout as delay } from "node:timers/promises";
-import { guestRootHeader, guestRootOfferHeader, parseRootRdmaFrame, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
+import { guestRootHeader, parseRootRdmaFrame, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
 import { listenRdmaProbes, probeTransports, rootRdmaHelper, startRootRdma } from "@fabric/guest/rdma";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
 import { stageGuestRoot } from "../packages/client/src/guest-root-upload.ts";
@@ -67,7 +67,7 @@ else if (mode === "wait") {
     guestBackends: [wasmBackend, backend],
     startGuest: ({ root }) => { disk = root.image; return { backend }; },
   });
-  const view = await provider.request("/v1/membership/view", { headers: { [guestRootOfferHeader]: "1" } });
+  const view = await provider.request("/v1/membership/view");
   const { offer } = await view.json();
   const { builder } = offer.roots.rdma;
   const unauthorized = await provider.request(`/v1/guest-roots/${provider.key.id}/${randomUUID()}`, { method: "POST", headers: {

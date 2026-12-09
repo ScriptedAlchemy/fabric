@@ -1,4 +1,3 @@
-import { guestRootOfferHeader } from "@fabric/contract";
 import { EventEmitter, once } from "node:events";
 import { workspaceOwners } from "@fabric/contract";
 import type { ProviderId, ProviderView } from "@fabric/contract";
@@ -123,7 +122,7 @@ export class ProviderRegistry {
       const token = await this.#client.grant(id, "discovery");
       const response = await pinnedRequest(address, "/v1/membership/view", {
         localLinks: this.#localLinks,
-        headers: { authorization: `Bearer ${token}`, [guestRootOfferHeader]: "1" },
+        headers: { authorization: `Bearer ${token}` },
       });
       const { capabilities, offer } = await membershipReply(response, membershipWire.view, membershipBodyLimit);
       if (capabilities.id !== id) throw new Error("Provider capability identity mismatch");
