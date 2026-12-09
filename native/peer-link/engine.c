@@ -314,7 +314,7 @@ int link_take(struct engine *e, unsigned index, unsigned slot, void *bytes, stru
         pending->timings.copy_ns = now() - copy;
     }
     pending->timings.spin_hit = spin;
-    memcpy(timings, &pending->timings, sizeof(*timings));
+    if (timings) memcpy(timings, &pending->timings, sizeof(*timings));
     *length = pending->size;
     int error = pending->error;
     if (!pending->destination && !repost(lane, pending->receive_slot)) {
@@ -462,6 +462,31 @@ static bool finish_reply(struct engine *e, unsigned index, unsigned tx, unsigned
     return true;
 }
 
+int link_filesystem_reply(struct engine *e, unsigned rx, uint64_t id, const void *data, unsigned bytes, unsigned error)
+{
+    struct lane *lane = &e->lanes[lane_small];
+    struct filesystem_work *work = &e->filesystem[rx];
+    if (atomic_load(&e->stopping)) return ENOTCONN;
+    if (!work->handed) return EINVAL;
+    const struct frame *request = lane->receive[rx].message;
+    if (request->id != id || bytes > request->requested) return EINVAL;
+    unsigned tx = lane_slots;
+    while (tx < wire_slots && lane->send[tx].used) tx++;
+    if (tx == wire_slots) return EAGAIN;
+    struct frame *result = lane->send[tx].message;
+    *result = (struct frame){ .id = id, .scope = request->scope, .handle = request->handle, .op = op_filesystem,
+        .direction = reply, .requested = request->requested, .length = bytes, .error = error };
+    lane->send[tx].synthetic = false;
+    if (bytes) memcpy(result + 1, data, bytes);
+    uint64_t arrived = work->arrived;
+    *work = (struct filesystem_work){ 0 };
+    if (!finish_reply(e, lane_small, tx, rx, arrived)) {
+        fail(e, EIO);
+        return EIO;
+    }
+    return 0;
+}
+
 static bool service(struct engine *e, unsigned index, unsigned tx, unsigned rx, uint64_t arrived, uint64_t verify_ns)
 {
     struct lane *lane = &e->lanes[index];
@@ -562,6 +587,15 @@ static bool receive_frame(struct engine *e, unsigned index, unsigned slot, uint3
     lane->receive[slot].used = true;
     uint64_t verified = now();
     if (frame->direction == call) {
+        if (frame->op == op_filesystem) {
+            if (index != lane_small || !e->filesystem_enabled || frame->id != frame->seq || frame->error ||
+                !frame->scope || (frame->scope >= 0x80000000u) == e->server || frame->offset || frame->requested != small_bytes ||
+                (!!frame->handle != !frame->length)) return false;
+            e->last_request = arrived;
+            e->filesystem[slot].arrived = arrived;
+            e->notify(e);
+            return true;
+        }
         if (frame->id != frame->seq || frame->requested > lane->capacity ||
             frame->requested > INT64_MAX - frame->offset ||
             (frame->op == op_write ? frame->length != frame->requested : frame->length) ||

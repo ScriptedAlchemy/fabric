@@ -1,6 +1,8 @@
 import { createRequire } from "node:module";
 import type { PeerOperation } from "@fabric/contract/peer";
 
+export type PeerFilesystemHandler = (id: bigint, slot: number, stream: number, ticket: number, body: Buffer) => void;
+
 export interface PeerEngine {
   readonly port?: number;
   readonly ready: Promise<unknown>;
@@ -9,6 +11,9 @@ export interface PeerEngine {
     buffer: Buffer, timings: Buffer): number | Promise<number>;
   invoke(op: 1, stream: number, handle: number, offset: bigint, bytes: number, spin: number,
     buffer: undefined, timings: Buffer): Buffer<ArrayBuffer> | Promise<Buffer<ArrayBuffer>>;
+  filesystem(stream: number, ticket: number, body: Buffer, output: Buffer): Promise<number>;
+  onFilesystem(handler: PeerFilesystemHandler): void;
+  replyFilesystem(id: bigint, slot: number, body: Buffer, error: number): void;
   register(handle: number, stream: number, fd: number, writable: boolean, deadline: bigint, gate: boolean): number;
   renew(handle: number, deadline: bigint): boolean;
   metadata(stream: number, handle: number, acquire: boolean): number;

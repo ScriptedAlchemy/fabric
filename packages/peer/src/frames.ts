@@ -17,6 +17,7 @@ export interface PeerCall {
 }
 
 export type PeerReply = { readonly body?: Uint8Array; readonly error?: number };
+export type PeerCommandHeader = Pick<PeerHeader, "stream" | "operation" | "handle" | "offset" | "requested">;
 type Pending = { frame: PeerHeader; reply: PromiseWithResolvers<Buffer> };
 type Handler = (frame: PeerHeader, body: Buffer, signal: AbortSignal) => Promise<PeerReply>;
 

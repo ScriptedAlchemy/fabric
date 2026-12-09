@@ -23,7 +23,7 @@ export interface FilesystemAccess {
 }
 
 export interface NativeHandles {
-  register(handle: number, fd: number, writable: boolean): void;
+  register(fd: number, writable: boolean): number;
   use<T>(handle: number, operation: (fd: number) => Promise<T>): Promise<T>;
   close(handle: number): Promise<void>;
 }
@@ -359,10 +359,9 @@ export async function createFilesystemOperations(root: string) {
         await checkRoot();
         const path = await checkPath(args[0], { child: true });
         checkAccess(permission, op);
-        if (permission?.native && permission.nextHandle) {
+        if (permission?.native) {
           if (handles.size + opening >= maxHandles) throw new RequestError("EMFILE", "Too many open filesystem handles", 503);
           const native = permission.native;
-          const id = permission.nextHandle();
           const create = op === "create";
           const flags = create ? { read: true, write: true, truncate: false, append: false } : openFlags(args[1]);
           if (permission.mode === "ro" && (flags.write || flags.truncate || flags.append)) throw new RequestError("EROFS", "Mount grant is read-only", 403);
@@ -372,9 +371,10 @@ export async function createFilesystemOperations(root: string) {
           opening++;
           try {
             const descriptor = await open(resolve(directory, `.${path}`), options, create ? mode(args[1]) : undefined);
+            let id: number;
             try {
               checkAccess(permission, op);
-              native.register(id, descriptor.fd, flags.write);
+              id = native.register(descriptor.fd, flags.write);
             } finally {
               await descriptor.close();
             }

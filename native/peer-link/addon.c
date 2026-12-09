@@ -47,7 +47,7 @@ static void release_read_buffer(napi_env env, void *bytes, void *hint)
 struct session {
     struct engine engine;
     napi_threadsafe_function signal_js;
-    napi_ref owner;
+    napi_ref owner, filesystem;
     napi_deferred ready, closed;
     atomic_bool notified;
     bool started;
@@ -172,11 +172,41 @@ static bool drain_requests(napi_env env, struct session *s, bool spin)
                 else napi_reject_deferred(env, request->promise, error_value(env, ENOMEM));
             }
             if (request->output) napi_delete_reference(env, request->output);
-            napi_delete_reference(env, request->sample);
+            if (request->sample) napi_delete_reference(env, request->sample);
             *request = (struct js_request){ 0 };
         }
     }
     return waiting;
+}
+
+static void drain_filesystem(napi_env env, struct session *s)
+{
+    if (!s->filesystem) return;
+    struct engine *e = &s->engine;
+    napi_value handler, self;
+    napi_get_reference_value(env, s->filesystem, &handler);
+    napi_get_undefined(env, &self);
+    for (unsigned slot = 0; slot < wire_slots; slot++) {
+        napi_value args[5], unused;
+        pthread_mutex_lock(&e->lock);
+        struct filesystem_work *work = &e->filesystem[slot];
+        if (atomic_load(&e->stopping) || !work->arrived || work->handed) {
+            pthread_mutex_unlock(&e->lock);
+            continue;
+        }
+        const struct frame *frame = e->lanes[lane_small].receive[slot].message;
+        napi_create_bigint_uint64(env, frame->id, &args[0]);
+        args[1] = number(env, slot);
+        args[2] = number(env, frame->scope);
+        args[3] = number(env, frame->handle);
+        napi_status copied = napi_create_buffer_copy(env, frame->length, frame + 1, NULL, &args[4]);
+        work->handed = true;
+        pthread_mutex_unlock(&e->lock);
+        if (copied != napi_ok || napi_call_function(env, self, handler, 5, args, &unused) != napi_ok) {
+            link_stop(e);
+            return;
+        }
+    }
 }
 
 static void signal_js(napi_env env, napi_value callback, void *context, void *data)
@@ -197,14 +227,21 @@ static void signal_js(napi_env env, napi_value callback, void *context, void *da
         s->ready = NULL;
     }
     drain_requests(env, s, false);
-    bool closed = e->closed;
-    if (closed) napi_resolve_deferred(env, s->closed, statistics(env, e));
+    bool closed = e->closed && s->closed;
+    if (closed) {
+        napi_resolve_deferred(env, s->closed, statistics(env, e));
+        s->closed = NULL;
+    }
     pthread_mutex_unlock(&e->lock);
     if (closed) {
+        if (s->filesystem) napi_delete_reference(env, s->filesystem);
+        s->filesystem = NULL;
         if (s->started) pthread_join(e->thread, NULL);
         s->started = false;
         napi_release_threadsafe_function(s->signal_js, napi_tsfn_release);
         napi_delete_reference(env, s->owner);
+    } else {
+        drain_filesystem(env, s);
     }
 }
 
@@ -219,6 +256,53 @@ static struct session *session(napi_env env, napi_callback_info info, size_t cou
         return NULL;
     }
     return s;
+}
+
+static napi_value submit(napi_env env, struct session *s, struct frame request, const void *input, unsigned spin,
+    struct js_request pending, napi_value output, napi_value sample)
+{
+    struct engine *e = &s->engine;
+    unsigned lane = request.requested > small_bytes ? lane_bulk : lane_small, slot;
+    pthread_mutex_lock(&e->lock);
+    int status = link_post(e, lane, request, input, pending.owned ? pending.bytes : NULL, &slot);
+    pthread_mutex_unlock(&e->lock);
+    if (status) {
+        if (pending.owned) release_read_buffer(env, pending.bytes, NULL);
+        return throw_error(env, status);
+    }
+    uint64_t until = now() + spin * 1000;
+    int length;
+    while (spin && now() < until) {
+        if (pthread_mutex_trylock(&e->lock)) continue;
+        link_poll_locked(e);
+        status = link_take(e, lane, slot, pending.bytes, pending.timings, true, &length);
+        pthread_mutex_unlock(&e->lock);
+        if (status != EINPROGRESS) {
+            if (status) {
+                if (pending.owned) release_read_buffer(env, pending.bytes, NULL);
+                return throw_error(env, status);
+            }
+            if (pending.owned) {
+                napi_value result = read_buffer(env, pending.bytes, length);
+                return result ? result : throw_error(env, ENOMEM);
+            }
+            return number(env, length);
+        }
+    }
+
+    struct js_request *wait = &s->requests[lane][slot];
+    *wait = pending;
+    napi_value promise;
+    napi_create_promise(env, &wait->promise, &promise);
+    if (output) napi_create_reference(env, output, 1, &wait->output);
+    if (sample) napi_create_reference(env, sample, 1, &wait->sample);
+    pthread_mutex_lock(&e->lock);
+    struct pending *pending_slot = &e->lanes[lane].pending[slot];
+    pending_slot->waiting = true;
+    bool completed = pending_slot->received || atomic_load(&e->stopping);
+    pthread_mutex_unlock(&e->lock);
+    if (completed) notify(e);
+    return promise;
 }
 
 static napi_value invoke(napi_env env, napi_callback_info info)
@@ -250,51 +334,61 @@ static napi_value invoke(napi_env env, napi_callback_info info)
     } else if (napi_get_buffer_info(env, args[6], &output, &output_size) != napi_ok || output_size < bytes) {
         return throw_error(env, EINVAL);
     }
-    struct engine *e = &s->engine;
-    unsigned lane = bytes > small_bytes ? lane_bulk : lane_small, slot;
     struct frame request = { .op = op, .scope = scope, .handle = handle, .offset = offset, .requested = bytes,
         .length = op == op_write ? bytes : 0 };
-    pthread_mutex_lock(&e->lock);
-    int status = link_post(e, lane, request, output, owned ? output : NULL, &slot);
-    pthread_mutex_unlock(&e->lock);
-    if (status) {
-        if (owned) release_read_buffer(env, output, NULL);
-        return throw_error(env, status);
-    }
-    uint64_t until = now() + spin * 1000;
-    int length;
-    while (spin && now() < until) {
-        if (pthread_mutex_trylock(&e->lock)) continue;
-        link_poll_locked(e);
-        status = link_take(e, lane, slot, output, sample, true, &length);
-        pthread_mutex_unlock(&e->lock);
-        if (status != EINPROGRESS) {
-            if (status) {
-                if (owned) release_read_buffer(env, output, NULL);
-                return throw_error(env, status);
-            }
-            if (owned) {
-                napi_value result = read_buffer(env, output, length);
-                return result ? result : throw_error(env, ENOMEM);
-            }
-            return number(env, length);
-        }
-    }
+    struct js_request pending = { .bytes = output, .timings = sample, .owned = owned };
+    return submit(env, s, request, output, spin, pending, owned ? NULL : args[6], args[7]);
+}
 
-    const struct js_request pending = { .bytes = output, .timings = sample, .owned = owned };
-    struct js_request *wait = &s->requests[lane][slot];
-    *wait = pending;
-    napi_value promise;
-    napi_create_promise(env, &wait->promise, &promise);
-    if (!owned) napi_create_reference(env, args[6], 1, &wait->output);
-    napi_create_reference(env, args[7], 1, &wait->sample);
-    pthread_mutex_lock(&e->lock);
-    struct pending *pending_slot = &e->lanes[lane].pending[slot];
-    pending_slot->waiting = true;
-    bool completed = pending_slot->received || atomic_load(&e->stopping);
-    pthread_mutex_unlock(&e->lock);
-    if (completed) notify(e);
-    return promise;
+static napi_value filesystem(napi_env env, napi_callback_info info)
+{
+    napi_value args[4];
+    struct session *s = session(env, info, 4, args);
+    if (!s) return NULL;
+    uint32_t scope, ticket;
+    size_t length, capacity;
+    void *input, *output;
+    if (!integer(env, args[0], 1, UINT32_MAX, &scope) || !integer(env, args[1], 0, UINT32_MAX, &ticket) ||
+        napi_get_buffer_info(env, args[2], &input, &length) != napi_ok || length > small_bytes || (!!ticket != !length) ||
+        napi_get_buffer_info(env, args[3], &output, &capacity) != napi_ok || capacity < small_bytes) return throw_error(env, EINVAL);
+    struct frame request = { .op = op_filesystem, .scope = scope, .handle = ticket, .requested = small_bytes, .length = length };
+    return submit(env, s, request, input, 0, (struct js_request){ .bytes = output }, args[3], NULL);
+}
+
+static napi_value on_filesystem(napi_env env, napi_callback_info info)
+{
+    napi_value args[1], value;
+    struct session *s = session(env, info, 1, args);
+    if (!s) return NULL;
+    napi_valuetype kind;
+    if (s->filesystem || atomic_load(&s->engine.stopping) ||
+        napi_typeof(env, args[0], &kind) != napi_ok || kind != napi_function) return throw_error(env, EINVAL);
+    if (napi_create_reference(env, args[0], 1, &s->filesystem) != napi_ok) return throw_error(env, ENOMEM);
+    pthread_mutex_lock(&s->engine.lock);
+    s->engine.filesystem_enabled = true;
+    pthread_mutex_unlock(&s->engine.lock);
+    napi_get_undefined(env, &value);
+    return value;
+}
+
+static napi_value reply_filesystem(napi_env env, napi_callback_info info)
+{
+    napi_value args[4], value;
+    struct session *s = session(env, info, 4, args);
+    if (!s) return NULL;
+    uint64_t id;
+    uint32_t slot, error;
+    void *input;
+    size_t length;
+    if (!uint64(env, args[0], &id) || !integer(env, args[1], 0, wire_slots - 1, &slot) ||
+        napi_get_buffer_info(env, args[2], &input, &length) != napi_ok || length > small_bytes ||
+        !integer(env, args[3], 0, UINT32_MAX, &error) || (error && length)) return throw_error(env, EINVAL);
+    pthread_mutex_lock(&s->engine.lock);
+    int result = link_filesystem_reply(&s->engine, slot, id, input, length, error);
+    pthread_mutex_unlock(&s->engine.lock);
+    if (result) return throw_error(env, result);
+    napi_get_undefined(env, &value);
+    return value;
 }
 
 // The batch submits all of its calls before giving them a shared spin budget.
@@ -340,10 +434,15 @@ static napi_value register_handle(napi_env env, napi_callback_info info)
     int copy = fcntl(fd, F_DUPFD_CLOEXEC, 0);
     if (copy < 0) return throw_error(env, errno);
     struct engine *e = &s->engine;
-    struct handle *handle = &e->handles[(id - 1) % max_handles];
     pthread_mutex_lock(&e->lock);
-    bool allowed = !atomic_load(&e->stopping) && handle->fd < 0;
-    if (allowed) {
+    if (id <= e->last_handle) id = e->last_handle == UINT32_MAX ? 0 : e->last_handle + 1;
+    struct handle *handle = NULL;
+    for (unsigned examined = 0; !atomic_load(&e->stopping) && id && examined < max_handles; examined++, id++) {
+        struct handle *candidate = &e->handles[(id - 1) % max_handles];
+        if (candidate->fd < 0) { handle = candidate; break; }
+    }
+    if (handle) {
+        e->last_handle = id;
         handle->id = id;
         handle->fd = copy;
         handle->scope = scope;
@@ -355,7 +454,7 @@ static napi_value register_handle(napi_env env, napi_callback_info info)
         if (e->ready) link_wake(e);
     }
     pthread_mutex_unlock(&e->lock);
-    if (!allowed) { close(copy); return throw_error(env, EINVAL); }
+    if (!handle) { close(copy); return throw_error(env, atomic_load(&e->stopping) ? ENOTCONN : id ? EMFILE : EOVERFLOW); }
     return number(env, id);
 }
 
@@ -517,6 +616,9 @@ static napi_value start(napi_env env, napi_callback_info info)
     if (e->server) field(env, object, "port", listening);
     const napi_property_descriptor methods[] = {
         { .utf8name = "invoke", .method = invoke },
+        { .utf8name = "filesystem", .method = filesystem },
+        { .utf8name = "onFilesystem", .method = on_filesystem },
+        { .utf8name = "replyFilesystem", .method = reply_filesystem },
         { .utf8name = "spin", .method = spin_batch },
         { .utf8name = "register", .method = register_handle },
         { .utf8name = "renew", .method = renew },

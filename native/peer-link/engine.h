@@ -55,6 +55,11 @@ struct read_work {
     bool waiting, done;
 };
 
+struct filesystem_work {
+    uint64_t arrived;
+    bool handed;
+};
+
 struct engine {
     struct sockaddr_in local, remote;
     struct rdma_event_channel *events;
@@ -62,6 +67,7 @@ struct engine {
     struct lane lanes[lane_count];
     struct handle handles[max_handles];
     struct read_work work;
+    struct filesystem_work filesystem[wire_slots];
     uint8_t key[key_bytes];
     bool server;
     enum poll_policy poll_policy;
@@ -72,8 +78,9 @@ struct engine {
     pthread_cond_t disk_ready;
     int signal;
     unsigned registered, descriptors, borrowed, rejected;
+    uint32_t last_handle;
     uint64_t tid, disk_fallbacks, unsupported_nowait, uncached_nowait, wakes, requests, response_auth_ns, response_post_ns;
-    bool ready, closed, disk_started;
+    bool ready, closed, disk_started, filesystem_enabled;
     int failure;
     void (*notify)(struct engine *);
 };
@@ -89,3 +96,4 @@ void link_poll_locked(struct engine *e);
 struct handle *link_handle(struct engine *e, uint32_t scope, uint32_t id);
 int link_borrow(struct engine *e, uint32_t scope, uint32_t id, int *fd);
 bool link_return(struct engine *e, uint32_t scope, uint32_t id);
+int link_filesystem_reply(struct engine *e, unsigned slot, uint64_t id, const void *data, unsigned bytes, unsigned error);

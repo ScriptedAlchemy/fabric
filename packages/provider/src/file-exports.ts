@@ -4,11 +4,10 @@ import { TLSSocket } from "node:tls";
 import { setTimeout } from "node:timers/promises";
 import { parseExportName, parseJobId, parseMountGrant, parseProviderId } from "@fabric/contract";
 import { decodeJsonText } from "@fabric/contract";
-import { peerBulkBytes, peerFileErrors, peerOperation } from "@fabric/contract/peer";
-import type { PeerHeader } from "@fabric/contract/peer";
+import { encodePeerFilesystemPage, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
 import { field } from "@fabric/contract/wire";
 import type { PeerSession } from "@fabric/peer";
-import type { PeerReply } from "@fabric/peer/frames";
+import type { PeerCommandHeader, PeerReply } from "@fabric/peer/frames";
 import { MembershipLeases } from "@fabric/peer/lease";
 import type { MembershipLease } from "@fabric/peer/lease";
 import { membershipWire } from "@fabric/contract/membership";
@@ -153,12 +152,14 @@ export function createFileExports(options: {
     readonly scope: string;
     readonly stop: AbortController;
     readonly pending: Set<Promise<unknown>>;
+    readonly pages: Map<number, Uint8Array>;
+    readonly owner: State;
     export?: LiveExport;
     access?: FilesystemAccess;
     lease?: MembershipLease;
     closing?: Promise<void>;
   };
-  type State = { lastStream: number; handle: number; mounts: Map<number, Binding> };
+  type State = { lastStream: number; handle: number; ticket: number; pageCount: number; mounts: Map<number, Binding> };
   const sessions = new WeakMap<PeerSession, State>();
   const bindings = new Set<Binding>();
   let closing = false;
@@ -181,6 +182,8 @@ export function createFileExports(options: {
     return binding.closing ??= Promise.resolve().then(async () => {
       binding.stop.abort(reason);
       binding.lease?.close();
+      binding.owner.pageCount -= binding.pages.size;
+      binding.pages.clear();
       await Promise.allSettled(binding.pending);
       await binding.export?.closeScope(binding.scope);
       bindings.delete(binding);
@@ -227,10 +230,11 @@ export function createFileExports(options: {
         return ++state.handle;
       },
       ...(native && { native: {
-        register(handle, fd, writable) {
+        register(fd, writable) {
           check();
-          native.register(handle, stream, fd, writable, lease.deadline, false);
+          const handle = native.register(1, stream, fd, writable, lease.deadline, false);
           registered.add(handle);
+          return handle;
         },
         async use(handle, operation) {
           let fd: number;
@@ -251,14 +255,30 @@ export function createFileExports(options: {
     };
   }
 
-  function reply(value: unknown): PeerReply {
-    return { body: Buffer.from(JSON.stringify({ result: value ?? null }, (_, field: unknown) => typeof field === "bigint" ? field.toString() : field)) };
+  function reply(value: unknown) {
+    return Buffer.from(JSON.stringify({ result: value ?? null }, (_, field: unknown) => typeof field === "bigint" ? field.toString() : field));
   }
 
-  async function handlePeer(session: PeerSession, frame: PeerHeader, body: Buffer, signal: AbortSignal): Promise<PeerReply> {
+  function filesystemPage(binding: Binding, bytes: Uint8Array, ticket = 0) {
+    const { owner, pages } = binding;
+    if (bytes.byteLength > peerBulkBytes) throw filesystemAccessError(413, "Peer filesystem reply exceeds its size limit");
+    if (bytes.byteLength <= peerFilesystemPageBytes) {
+      if (ticket && pages.delete(ticket)) owner.pageCount--;
+      return { body: encodePeerFilesystemPage(0, bytes) };
+    }
+    if (!ticket) {
+      if (owner.pageCount >= 8 || owner.ticket >= 0xffffffff) throw filesystemAccessError(503, "Peer filesystem reply slots are full");
+      ticket = ++owner.ticket;
+      owner.pageCount++;
+    }
+    pages.set(ticket, bytes.subarray(peerFilesystemPageBytes));
+    return { body: encodePeerFilesystemPage(ticket, bytes.subarray(0, peerFilesystemPageBytes)) };
+  }
+
+  async function handlePeer(session: PeerSession, frame: PeerCommandHeader, body: Buffer, signal: AbortSignal): Promise<PeerReply> {
     let state = sessions.get(session);
     if (!state) {
-      const created: State = { lastStream: 0, handle: 0, mounts: new Map() };
+      const created: State = { lastStream: 0, handle: 0, ticket: 0, pageCount: 0, mounts: new Map() };
       state = created;
       sessions.set(session, created);
       session.frames.signal.addEventListener("abort", () => {
@@ -273,12 +293,12 @@ export function createFileExports(options: {
           await release(binding);
           state.mounts.delete(stream);
         }
-        return reply(null);
+        return { body: reply(null) };
       }
       if (operation === peerOperation.mount) {
         if (binding || stream <= state.lastStream || state.mounts.size >= 64 || closing) throw filesystemAccessError(403, "Invalid mount binding");
         state.lastStream = stream;
-        binding = { scope: randomBytes(32).toString("hex"), stop: new AbortController(), pending: new Set() };
+        binding = { scope: randomBytes(32).toString("hex"), stop: new AbortController(), pending: new Set(), pages: new Map(), owner: state };
         state.mounts.set(stream, binding);
         bindings.add(binding);
         const opening = bind(session, stream, body, state, binding);
@@ -286,12 +306,24 @@ export function createFileExports(options: {
         try { await opening; }
         catch (error) { void release(binding, error); state.mounts.delete(stream); throw error; }
         finally { binding.pending.delete(opening); }
-        return reply(null);
+        return { body: reply(null) };
       }
       const entry = binding?.export;
       const access = binding?.access;
       if (!binding || !entry || !access) throw filesystemAccessError(403, "No active mount binding");
       const current = binding;
+      if (operation === peerOperation.filesystem) {
+        if (frame.requested !== peerSmallBytes || frame.offset !== 0n || body.byteLength > peerSmallBytes) {
+          throw filesystemAccessError(400, "Invalid peer filesystem frame");
+        }
+        if (frame.handle) {
+          signal.throwIfAborted();
+          access.check?.();
+          const bytes = current.pages.get(frame.handle);
+          if (!bytes || body.length) throw filesystemAccessError(400, "Unknown peer filesystem page");
+          return filesystemPage(current, bytes, frame.handle);
+        }
+      }
       const run = (async () => {
         signal.throwIfAborted();
         access.check?.();
@@ -315,7 +347,8 @@ export function createFileExports(options: {
         const value = await run;
         signal.throwIfAborted();
         access.check?.();
-        return Buffer.isBuffer(value) ? { body: value } : reply(value);
+        if (operation === peerOperation.filesystem) return filesystemPage(current, reply(value));
+        return { body: Buffer.isBuffer(value) ? value : reply(value) };
       } finally { current.pending.delete(run); }
     } catch (error) {
       const failure = filesystemFailure(error);
@@ -323,7 +356,7 @@ export function createFileExports(options: {
         const code = field(error, "code");
         return { error: Math.max(1, peerFileErrors.findIndex(value => value === code) + 1) };
       }
-      return { body: failure.body };
+      return { body: operation === peerOperation.filesystem ? encodePeerFilesystemPage(0, failure.body) : failure.body };
     }
   }
 

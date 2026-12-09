@@ -12,9 +12,10 @@ import { socketTransferLink, tlsPeerId } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 import { invalidateTransportSelection, selectTransports, sharesIpv4Subnet } from "@fabric/contract/transports";
 import type { LinkInterface, TransportCandidate, TransportProbe } from "@fabric/contract/transports";
-import type { PeerHeader } from "@fabric/contract/peer";
+import { peerOperation, peerSmallBytes } from "@fabric/contract/peer";
+import { filesystemFrames } from "./filesystem-frames.ts";
 import { PeerFrames } from "./frames.ts";
-import type { PeerReply } from "./frames.ts";
+import type { PeerCommandHeader, PeerReply } from "./frames.ts";
 import type { NativePeer, PeerEngine } from "./native.ts";
 
 const route = "/v1/peer";
@@ -23,7 +24,7 @@ const token = () => randomBytes(16).toString("hex");
 const isToken = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 const reject = (socket: Duplex, status: string) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 
-type Handler = (session: PeerSession, frame: PeerHeader, body: Buffer, signal: AbortSignal) => Promise<PeerReply>;
+type Handler = (session: PeerSession, frame: PeerCommandHeader, body: Buffer, signal: AbortSignal) => Promise<PeerReply>;
 
 export interface PeerSession {
   readonly peer: ProviderId;
@@ -31,6 +32,7 @@ export interface PeerSession {
   readonly frames: PeerFrames;
   readonly link: TransferLink;
   readonly native?: PeerEngine;
+  filesystem(stream: number, command: Buffer, signal: AbortSignal): Promise<Buffer>;
 }
 
 class SessionRefusal extends Error {}
@@ -135,10 +137,15 @@ export class PeerSessions {
     this.#probe = options.probe;
   }
 
-  #attach(peer: ProviderId, incarnation: string, socket: TLSSocket, initiator: boolean, native?: PeerEngine) {
+  #attach(peer: ProviderId, incarnation: string, socket: TLSSocket, initiator: boolean, native?: PeerEngine): PeerSession {
     const link = socketTransferLink(socket, "sender");
-    const frames = new PeerFrames(socket, initiator, (frame, body, signal) => this.#handle(session, frame, body, signal));
-    const session: PeerSession = { peer, incarnation, frames, link, ...(native && { native }) };
+    const frames = new PeerFrames(socket, initiator, (frame, body, signal) => {
+      if (native && frame.operation === peerOperation.filesystem) return Promise.reject(new Error("Filesystem command arrived outside the small lane"));
+      return this.#handle(session, frame, body, signal);
+    });
+    const filesystem = filesystemFrames(frames, native, (stream, ticket, body, signal) => this.#handle(session,
+      { stream, operation: peerOperation.filesystem, handle: ticket, offset: 0n, requested: peerSmallBytes }, body, signal));
+    const session: PeerSession = { peer, incarnation, frames, link, filesystem, ...(native && { native }) };
     this.#sessions.add(session);
     frames.signal.addEventListener("abort", () => this.#sessions.delete(session), { once: true });
     if (native) {

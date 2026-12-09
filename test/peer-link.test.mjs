@@ -65,6 +65,15 @@ test("the native build publishes a verified peer engine", {
       finally { await file.close(); }
       client = engine.start(address, address, server.port, key);
       await Promise.all([server.ready, client.ready]);
+      const commands = [];
+      server.onFilesystem((id, slot, stream, ticket, body) => {
+        commands.push({ stream, ticket, text: body.toString() });
+        server.replyFilesystem(id, slot, Buffer.from("filesystem reply"), 0);
+      });
+      const response = Buffer.alloc(64 * 1024);
+      const received = await client.filesystem(11, 0, Buffer.from("getattr"), response);
+      assert.equal(response.subarray(0, received).toString(), "filesystem reply");
+      assert.deepEqual(commands, [{ stream: 11, ticket: 0, text: "getattr" }]);
       const reverse = await open(fixture, "r");
       try { client.register(1, 0x80000001, reverse.fd, false, engine.now() + 60_000_000_000n, false); }
       finally { await reverse.close(); }
@@ -104,6 +113,7 @@ test("the native build publishes a verified peer engine", {
       assert.deepEqual(latest.subarray(4096, 8192), outputs[0]);
       assert.deepEqual(original, bulk);
       assert.deepEqual(view, bulk.subarray(0, 4096));
+      assert.equal(commands.length, 1, "native reads and writes do not invoke the filesystem callback");
       assert.equal(await client.invoke(peerOperation.truncate, 33, 3, 8192n, 0, 0, Buffer.alloc(0), Buffer.alloc(80)), 0);
       const fd = server.metadata(33, 3, true);
       const closing = client.invoke(peerOperation.close, 33, 3, 0n, 0, 0, Buffer.alloc(0), Buffer.alloc(80));
@@ -115,6 +125,14 @@ test("the native build publishes a verified peer engine", {
       }
       assert.equal(await closing, 0);
       assert.deepEqual(await readFile(outputPath), Buffer.concat([bulk.subarray(0, 4096), outputs[0]]));
+      const colliding = await open(fixture, "r");
+      let newHandle;
+      try { newHandle = server.register(1025, 11, colliding.fd, false, engine.now() + 60_000_000_000n, false); }
+      finally { await colliding.close(); }
+      assert.equal(newHandle, 1026);
+      assert.deepEqual(await ownedRead(newHandle, 11), contents);
+      assert.deepEqual(await ownedRead(1, 11), contents);
+      assert.equal(await client.invoke(peerOperation.close, 11, newHandle, 0n, 0, 0, Buffer.alloc(0), Buffer.alloc(80)), 0);
       assert.equal(await invoke(3, 11, 0, Buffer.alloc(0)), 0);
       await assert.rejects(invoke(1, 11, 0, outputs[0]), { errno: 9 });
       assert.equal(server.stats().descriptors, 0);

@@ -102,9 +102,8 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
         dispatched = true;
         return read ? bytes : Number(result(bytes));
       }
-      const bytes = await session.frames.exchange({ operation: peerOperation.filesystem, stream,
-        body: Buffer.from(JSON.stringify({ op, args })) }, deadline);
-      if (!native) dispatched = true;
+      const bytes = await session.filesystem(stream, Buffer.from(JSON.stringify({ op, args })), deadline);
+      dispatched = true;
       return result(bytes);
     } catch (error) {
       if (signal.aborted && op !== "closeFile") throw fault("ECANCELED", "Mount operation cancelled", signal.reason);

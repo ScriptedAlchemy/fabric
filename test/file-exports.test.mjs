@@ -104,6 +104,11 @@ test("a sharing provider issues a job grant and serves the file to that recipien
     const attr = await fs.getattr("/hello");
     assert.equal(attr.type, "file");
     assert.equal(attr.size, 5);
+    const directory = join(fabric.root, "directory");
+    await mkdir(directory);
+    const names = Array.from({ length: 330 }, (_, index) => `${String(index).padStart(3, "0")}-${"a".repeat(214)}`);
+    for (const name of names) await writeFile(join(directory, name), "");
+    assert.deepEqual((await fs.readdir("/directory")).map(entry => entry.name).sort(), names);
   } finally { await fs.close(); }
 });
 

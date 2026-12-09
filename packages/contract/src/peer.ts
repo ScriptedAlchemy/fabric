@@ -3,11 +3,31 @@ export const peerHeaderBytes = 88;
 export const peerTagOffset = 72;
 export const peerSmallBytes = 64 * 1024;
 export const peerBulkBytes = 1024 * 1024;
+const peerFilesystemPageHeaderBytes = 4;
+export const peerFilesystemPageBytes = peerSmallBytes - peerFilesystemPageHeaderBytes;
 export const peerFileErrors = ["EIO", "EACCES", "EROFS", "EBADF", "EINVAL", "ENOENT", "ENOSPC", "ETIMEDOUT", "ECANCELED"] as const;
 
 export const peerOperation = { read: 1, echo: 2, close: 3, truncate: 4, write: 5,
   mount: 16, filesystem: 17, unmount: 18, reset: 19 } as const;
 export type PeerOperation = (typeof peerOperation)[keyof typeof peerOperation];
+
+export function encodePeerFilesystemPage(ticket: number, body: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (!Number.isInteger(ticket) || ticket < 0 || ticket > 0xffffffff || body.byteLength > peerFilesystemPageBytes ||
+      (ticket !== 0 && body.byteLength !== peerFilesystemPageBytes)) throw new RangeError("Invalid peer filesystem page");
+  const bytes = new Uint8Array(peerFilesystemPageHeaderBytes + body.byteLength);
+  new DataView(bytes.buffer).setUint32(0, ticket, true);
+  bytes.set(body, peerFilesystemPageHeaderBytes);
+  return bytes;
+}
+
+export function decodePeerFilesystemPage(bytes: Uint8Array) {
+  if (bytes.byteLength < peerFilesystemPageHeaderBytes || bytes.byteLength > peerSmallBytes) {
+    throw new RangeError("Invalid peer filesystem page length");
+  }
+  const ticket = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
+  if (ticket && bytes.byteLength !== peerSmallBytes) throw new RangeError("Incomplete peer filesystem page");
+  return { ticket, body: bytes.subarray(peerFilesystemPageHeaderBytes) };
+}
 
 export interface PeerHeader {
   readonly sequence: bigint;
