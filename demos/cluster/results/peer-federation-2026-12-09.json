@@ -1,0 +1,1189 @@
+{
+  "schema": 1,
+  "mode": "peer-federation",
+  "network": "hardware",
+  "hardwareRunDate": "2026-12-09",
+  "scope": "Two enrolled scratch providers on node-gamma and node-beta. Warm application calls in each direction on the 10.203.12 cable and on LAN-only pinned TLS. Cold sealed Node remote adoption and one local Wasm uname per host over the cable. The installed services stayed active on both hosts.",
+  "method": [
+    "Check getconf PAGESIZE reports 4096, 20 GiB of memory remain available and 50 GiB of disk remain free on both hosts. Run Node 24.23.0. Read 1, 5 and 15 minute host load averages.",
+    "Copy the worktree build to a new directory on node-beta with rsync. Generate separate provider identities and FABRIC_HOME directories for the cable and LAN pairs. Run fabric up and fabric join with --listen set to the recorded address and port zero. Pass --no-announce, an application bootstrap and sealed directories with --publish-release. Use a scratch invite for each pair.",
+    "Run the installed build's standalone HTTPS application host with a scratch certificate and the same persistent counter on each host. Call get once at a time and check that the result remains zero. Inspect the counter and warm each arm with 32 calls. Alternate peer and HTTPS order across four rounds of 192 calls per arm. Report the median of each round's median, p95 and p99. The exporter load brackets the whole group of rounds.",
+    "Require a native lane for the cable runs at 10.203.12.2 and 10.203.12.1. Bind the TLS pair only to 192.168.231.167 and 192.168.231.63 and require the session to have no native lane. Baseline HTTPS binds to the same addresses as its paired test.",
+    "Build the Node remote with rsbuild build --environment node and UNKERNEL_REMOTE_NAME set to fabric_ followed by 64 zeroes. Seal the node directory for fabric.run contract 1. Put a counter at the top of remoteEntry.js before sealing so the run can count evaluations.",
+    "In each direction use a fresh private cache under /tmp and a cold container. Start the timer before gate.adopt(peerRelease(sessions, target, digest), { capability: 'fabric.run', contractVersion: 1 }). Time adoption and then gate.open separately. Invoke run with uname -sm, verify exit zero and Linux aarch64, and time the first stdout available through the capability. Sum the read intervals of the executable files to report the chunk transfer time.",
+    "After the peer run in each direction, run loadNodeRemote(url, 'machine') against a temporary server for the installed build's Node remote and call machine.run('uname', ['-sm']). Then run scp -q -o BatchMode=yes -r from the requester across the cable and adopt the local copy in a fresh process using the installed build. Verify the command output for each arm.",
+    "Publish a distinct sealed release on node-beta. Change a byte of its remoteEntry.js after publication. Use the original pin on the Acer to request it over RoCEv2. Verify the digest refusal and that the evaluation counter remains unchanged."
+  ],
+  "kernelSha256": "86f468b1be0ea5b72687f0aec99a988efe8a086908cb579b35d6b33334c82ea6",
+  "builds": {
+    "peer": "f457aa4",
+    "installedBaseline": "9d48de0e"
+  },
+  "releaseDigest": "706ec2fc53af4e7f2b9137f61dabe038688546b6852f5f7ebd92caa71f2b1dd1",
+  "sealedFilesBytes": 41767921,
+  "historicalReference": {
+    "record": "rocev2-capability-audit-2026-12-08.json",
+    "httpsApplication": {
+      "medianMs": 0.785952,
+      "bytesPerOperation": 195,
+      "requesterLoadAverage": [
+        21.54,
+        25.82,
+        28.63
+      ],
+      "exporterLoadAverage": [
+        1.7,
+        1.37,
+        1
+      ],
+      "doesNotShow": "Earlier small RPC workload on one direction at a different system load."
+    },
+    "scpSealedRelease": {
+      "copyMs": 333.55648999999994,
+      "bytes": 384147,
+      "requesterLoadAverage": [
+        21.54,
+        25.82,
+        28.63
+      ],
+      "doesNotShow": "The earlier copy used an application release and did not run a guest command."
+    },
+    "httpNodeRemote": {
+      "ms": 413.793866,
+      "bytes": 16193805,
+      "requesterLoadAverage": [
+        21.54,
+        25.82,
+        28.63
+      ],
+      "doesNotShow": "An earlier ordinary URL run. It did not verify a sealed release."
+    }
+  },
+  "earlierAcerPeerTrial": {
+    "link": {
+      "sender": "10.203.12.2",
+      "receiver": "10.203.12.1"
+    },
+    "stdout": "Linux aarch64\n",
+    "load": {
+      "start": [
+        50.89,
+        49.67,
+        46.23
+      ],
+      "end": [
+        51.3,
+        49.78,
+        46.29
+      ]
+    },
+    "adoptMs": 2571.0373960000015,
+    "openMs": 50.028863999999885,
+    "firstOutputMs": 3419.953904,
+    "executableBytes": 4530199,
+    "executableTransferMs": 77.8340790000002,
+    "bytes": 16574509,
+    "files": 15,
+    "exporterLoad": {
+      "start": [
+        0.31,
+        0.75,
+        2.4
+      ],
+      "end": [
+        0.31,
+        0.75,
+        2.4
+      ]
+    },
+    "doesNotShow": "Acer only. The reverse run stopped before adoption because the scratch cache's parent was group-writable. The complete run uses private caches under /tmp on both hosts. This earlier result does not establish which step caused the longer adoption."
+  },
+  "application": [
+    {
+      "requester": "node-gamma",
+      "exporter": "node-beta",
+      "lane": "rocev2",
+      "exporterLoad": {
+        "start": [
+          0.44,
+          0.69,
+          2.25
+        ],
+        "end": [
+          0.44,
+          0.69,
+          2.25
+        ]
+      },
+      "link": {
+        "sender": "10.203.12.2",
+        "receiver": "10.203.12.1"
+      },
+      "rows": [
+        {
+          "round": 0,
+          "arm": "rocev2",
+          "samples": 192,
+          "load": {
+            "start": [
+              50.44,
+              49.8,
+              46.55
+            ],
+            "end": [
+              50.44,
+              49.8,
+              46.55
+            ]
+          },
+          "medianMs": 1.1383520000003955,
+          "p95Ms": 2.7532000000001062,
+          "p99Ms": 4.042335999999523,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 0,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              50.44,
+              49.8,
+              46.55
+            ],
+            "end": [
+              50.44,
+              49.8,
+              46.55
+            ]
+          },
+          "medianMs": 0.642327999999452,
+          "p95Ms": 1.910015999999814,
+          "p99Ms": 2.2844480000003387,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 1,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              50.44,
+              49.8,
+              46.55
+            ],
+            "end": [
+              50.44,
+              49.8,
+              46.55
+            ]
+          },
+          "medianMs": 0.4750960000001214,
+          "p95Ms": 1.2084959999992861,
+          "p99Ms": 1.8397279999999228,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 1,
+          "arm": "rocev2",
+          "samples": 192,
+          "load": {
+            "start": [
+              50.44,
+              49.8,
+              46.55
+            ],
+            "end": [
+              50.44,
+              49.8,
+              46.55
+            ]
+          },
+          "medianMs": 0.9993680000002314,
+          "p95Ms": 1.9949280000000726,
+          "p99Ms": 4.478544000000511,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 2,
+          "arm": "rocev2",
+          "samples": 192,
+          "load": {
+            "start": [
+              50.44,
+              49.8,
+              46.55
+            ],
+            "end": [
+              50.44,
+              49.8,
+              46.55
+            ]
+          },
+          "medianMs": 0.9962799999998424,
+          "p95Ms": 2.019072000000051,
+          "p99Ms": 4.834783999999672,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 2,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              50.44,
+              49.8,
+              46.55
+            ],
+            "end": [
+              50.44,
+              49.8,
+              46.55
+            ]
+          },
+          "medianMs": 0.43175200000041514,
+          "p95Ms": 1.2665600000000268,
+          "p99Ms": 2.9758240000001024,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 3,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              50.44,
+              49.8,
+              46.55
+            ],
+            "end": [
+              49.93,
+              49.71,
+              46.53
+            ]
+          },
+          "medianMs": 0.5094480000002477,
+          "p95Ms": 2.3205440000001545,
+          "p99Ms": 5.959984000000077,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 3,
+          "arm": "rocev2",
+          "samples": 192,
+          "load": {
+            "start": [
+              49.93,
+              49.71,
+              46.53
+            ],
+            "end": [
+              49.93,
+              49.71,
+              46.53
+            ]
+          },
+          "medianMs": 0.9968960000001061,
+          "p95Ms": 2.001408000000083,
+          "p99Ms": 3.1186720000005153,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        }
+      ],
+      "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload.",
+      "medianOfRoundStatisticsMs": {
+        "rocev2": {
+          "medianMs": 0.9981320000001688,
+          "p95Ms": 2.010240000000067,
+          "p99Ms": 4.260440000000017
+        },
+        "https": {
+          "medianMs": 0.49227200000018456,
+          "p95Ms": 1.5882879999999204,
+          "p99Ms": 2.6301360000002205
+        }
+      }
+    },
+    {
+      "requester": "node-gamma",
+      "exporter": "node-beta",
+      "lane": "tls",
+      "exporterLoad": {
+        "start": [
+          0.44,
+          0.69,
+          2.25
+        ],
+        "end": [
+          0.4,
+          0.68,
+          2.24
+        ]
+      },
+      "link": {
+        "sender": "192.168.231.167",
+        "receiver": "192.168.231.63"
+      },
+      "rows": [
+        {
+          "round": 0,
+          "arm": "tls",
+          "samples": 192,
+          "load": {
+            "start": [
+              49.93,
+              49.71,
+              46.53
+            ],
+            "end": [
+              49.93,
+              49.71,
+              46.53
+            ]
+          },
+          "medianMs": 0.7466800000001967,
+          "p95Ms": 1.6027359999998225,
+          "p99Ms": 2.077024000000165,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 0,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              49.93,
+              49.71,
+              46.53
+            ],
+            "end": [
+              49.93,
+              49.71,
+              46.53
+            ]
+          },
+          "medianMs": 0.7127040000004854,
+          "p95Ms": 0.933552000000418,
+          "p99Ms": 2.4517439999999624,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 1,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              49.93,
+              49.71,
+              46.53
+            ],
+            "end": [
+              49.93,
+              49.71,
+              46.53
+            ]
+          },
+          "medianMs": 0.708983999999873,
+          "p95Ms": 1.0197760000000926,
+          "p99Ms": 2.7816800000000512,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 1,
+          "arm": "tls",
+          "samples": 192,
+          "load": {
+            "start": [
+              49.93,
+              49.71,
+              46.53
+            ],
+            "end": [
+              49.93,
+              49.71,
+              46.53
+            ]
+          },
+          "medianMs": 0.6106399999998757,
+          "p95Ms": 1.2009760000000824,
+          "p99Ms": 1.4884000000001834,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 2,
+          "arm": "tls",
+          "samples": 192,
+          "load": {
+            "start": [
+              49.93,
+              49.71,
+              46.53
+            ],
+            "end": [
+              49.93,
+              49.71,
+              46.53
+            ]
+          },
+          "medianMs": 0.47212000000035914,
+          "p95Ms": 1.1106239999999161,
+          "p99Ms": 1.777632000000267,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 2,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              49.93,
+              49.71,
+              46.53
+            ],
+            "end": [
+              49.93,
+              49.71,
+              46.53
+            ]
+          },
+          "medianMs": 0.6700879999998506,
+          "p95Ms": 1.5943680000000313,
+          "p99Ms": 1.9738720000004832,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 3,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              49.93,
+              49.71,
+              46.53
+            ],
+            "end": [
+              49.93,
+              49.71,
+              46.53
+            ]
+          },
+          "medianMs": 0.6485199999997349,
+          "p95Ms": 8.276526999999987,
+          "p99Ms": 23.323312000000442,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 3,
+          "arm": "tls",
+          "samples": 192,
+          "load": {
+            "start": [
+              49.93,
+              49.71,
+              46.53
+            ],
+            "end": [
+              49.93,
+              49.71,
+              46.53
+            ]
+          },
+          "medianMs": 0.5188080000002628,
+          "p95Ms": 1.204464000000371,
+          "p99Ms": 1.9844320000001971,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        }
+      ],
+      "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload.",
+      "medianOfRoundStatisticsMs": {
+        "tls": {
+          "medianMs": 0.5647240000000693,
+          "p95Ms": 1.2027200000002267,
+          "p99Ms": 1.881032000000232
+        },
+        "https": {
+          "medianMs": 0.6895359999998618,
+          "p95Ms": 1.307072000000062,
+          "p99Ms": 2.616712000000007
+        }
+      }
+    },
+    {
+      "requester": "node-beta",
+      "exporter": "node-gamma",
+      "lane": "rocev2",
+      "exporterLoad": {
+        "start": [
+          49.93,
+          49.71,
+          46.53
+        ],
+        "end": [
+          49.93,
+          49.71,
+          46.53
+        ]
+      },
+      "link": {
+        "sender": "10.203.12.1",
+        "receiver": "10.203.12.2"
+      },
+      "rows": [
+        {
+          "round": 0,
+          "arm": "rocev2",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.5478804999997919,
+          "p95Ms": 1.0802410000005693,
+          "p99Ms": 2.3923540000005232,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 0,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.6688159999998788,
+          "p95Ms": 1.95785799999976,
+          "p99Ms": 2.6425789999993867,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 1,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.5972084999998515,
+          "p95Ms": 1.3884330000000773,
+          "p99Ms": 2.0034420000001774,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 1,
+          "arm": "rocev2",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.9004010000003291,
+          "p95Ms": 2.3546100000003207,
+          "p99Ms": 3.114803000000393,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 2,
+          "arm": "rocev2",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.769840500000555,
+          "p95Ms": 2.4462579999999434,
+          "p99Ms": 4.463955999999598,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 2,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.5400080000008529,
+          "p95Ms": 1.691729000000123,
+          "p99Ms": 2.7291540000005625,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 3,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.35459199999968405,
+          "p95Ms": 0.49833699999908276,
+          "p99Ms": 0.9982730000010633,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 3,
+          "arm": "rocev2",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.34908850000101666,
+          "p95Ms": 0.8205930000003718,
+          "p99Ms": 1.8671860000013112,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        }
+      ],
+      "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload.",
+      "medianOfRoundStatisticsMs": {
+        "rocev2": {
+          "medianMs": 0.6588605000001735,
+          "p95Ms": 1.717425500000445,
+          "p99Ms": 2.753578500000458
+        },
+        "https": {
+          "medianMs": 0.5686082500003522,
+          "p95Ms": 1.5400810000001002,
+          "p99Ms": 2.323010499999782
+        }
+      }
+    },
+    {
+      "requester": "node-beta",
+      "exporter": "node-gamma",
+      "lane": "tls",
+      "exporterLoad": {
+        "start": [
+          49.93,
+          49.71,
+          46.53
+        ],
+        "end": [
+          50.09,
+          49.75,
+          46.56
+        ]
+      },
+      "link": {
+        "sender": "192.168.231.63",
+        "receiver": "192.168.231.167"
+      },
+      "rows": [
+        {
+          "round": 0,
+          "arm": "tls",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.7521769999998469,
+          "p95Ms": 2.989618000000519,
+          "p99Ms": 11.320138000000043,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 0,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.8701685000000907,
+          "p95Ms": 1.9302419999994527,
+          "p99Ms": 2.628787000000557,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 1,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.7102730000001429,
+          "p95Ms": 0.9581770000004326,
+          "p99Ms": 1.3936650000005102,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 1,
+          "arm": "tls",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.601792999999816,
+          "p95Ms": 1.473681000000397,
+          "p99Ms": 1.8220499999997628,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 2,
+          "arm": "tls",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.48895249999986845,
+          "p95Ms": 1.0848649999998088,
+          "p99Ms": 1.3977459999996427,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 2,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.7216805000002751,
+          "p95Ms": 1.6313449999997829,
+          "p99Ms": 2.0523059999995894,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 3,
+          "arm": "https",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.7396249999997053,
+          "p95Ms": 1.9701460000005682,
+          "p99Ms": 4.090516000000207,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        },
+        {
+          "round": 3,
+          "arm": "tls",
+          "samples": 192,
+          "load": {
+            "start": [
+              0.4,
+              0.68,
+              2.24
+            ],
+            "end": [
+              0.4,
+              0.68,
+              2.24
+            ]
+          },
+          "medianMs": 0.5364799999997558,
+          "p95Ms": 1.0776170000008278,
+          "p99Ms": 1.61539300000004,
+          "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload."
+        }
+      ],
+      "doesNotShow": "Warm serial calls to one counter. The figures include both Node processes. They do not isolate network time, concurrent capacity or a different workload.",
+      "medianOfRoundStatisticsMs": {
+        "tls": {
+          "medianMs": 0.5691364999997859,
+          "p95Ms": 1.279273000000103,
+          "p99Ms": 1.7187214999999014
+        },
+        "https": {
+          "medianMs": 0.7306527499999902,
+          "p95Ms": 1.7807934999996178,
+          "p99Ms": 2.340546500000073
+        }
+      }
+    }
+  ],
+  "tampered": {
+    "refusal": "digest-mismatch",
+    "containersEvaluated": 0,
+    "path": "remoteEntry.js",
+    "load": {
+      "start": [
+        51.47,
+        50.06,
+        46.7
+      ],
+      "end": [
+        51.47,
+        50.06,
+        46.7
+      ]
+    },
+    "elapsedMs": 100.272782,
+    "exporterLoad": [
+      0.46,
+      0.68,
+      2.21
+    ],
+    "doesNotShow": "One same-length change in a published entry. The altered bytes crossed the RoCEv2 session. The hardware run did not inject a fault on the network. The Federation test separately changes a lazy chunk in the TLS reply."
+  },
+  "releaseRuns": [
+    {
+      "requester": "node-gamma",
+      "exporter": "node-beta",
+      "session": {
+        "link": {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        "stdout": "Linux aarch64\n",
+        "load": {
+          "start": [
+            50.09,
+            49.75,
+            46.56
+          ],
+          "end": [
+            50.09,
+            49.75,
+            46.56
+          ]
+        },
+        "adoptMs": 167.36971000000085,
+        "openMs": 94.65993499999968,
+        "firstOutputMs": 604.5464580000007,
+        "executableBytes": 4530199,
+        "executableTransferMs": 82.19622300000265,
+        "allFileTransferMs": 122.99686300000212,
+        "bytes": 16574509,
+        "files": 15,
+        "exporterLoad": {
+          "start": [
+            0.4,
+            0.68,
+            2.24
+          ],
+          "end": [
+            0.37,
+            0.67,
+            2.23
+          ]
+        },
+        "doesNotShow": "One cold cache and container per host. The command returns captured stdout on completion. The timer does not observe the timing of guest writes. The chunk time includes opening, reading and closing files over the session."
+      },
+      "http": {
+        "load": {
+          "start": [
+            50.09,
+            49.75,
+            46.56
+          ],
+          "end": [
+            50.09,
+            49.75,
+            46.56
+          ]
+        },
+        "loadMs": 87.07891099999999,
+        "firstOutputMs": 1751.8085429999999,
+        "stdout": "Linux aarch64\n",
+        "exporterLoad": {
+          "start": [
+            0.37,
+            0.67,
+            2.23
+          ],
+          "end": [
+            0.37,
+            0.67,
+            2.23
+          ]
+        },
+        "doesNotShow": "One ordinary URL remote. Its load timer ends when the machine module returns. It does not include release pin and file verification or the later kernel fetch."
+      },
+      "scp": {
+        "copyMs": 468.12781899999993,
+        "load": {
+          "start": [
+            51.69,
+            50.08,
+            46.69
+          ],
+          "end": [
+            51.69,
+            50.08,
+            46.69
+          ]
+        },
+        "exporterLoad": {
+          "start": [
+            0.37,
+            0.67,
+            2.23
+          ],
+          "end": [
+            0.37,
+            0.67,
+            2.23
+          ]
+        },
+        "execution": {
+          "load": {
+            "start": [
+              51.69,
+              50.08,
+              46.69
+            ],
+            "end": [
+              51.69,
+              50.08,
+              46.69
+            ]
+          },
+          "adoptMs": 82.452607,
+          "openMs": 70.56932799999998,
+          "firstOutputMs": 636.72729,
+          "stdout": "Linux aarch64\n",
+          "doesNotShow": "Local adoption and execution after scp ends. The timer does not include the file copy or process startup."
+        },
+        "sumMs": 1104.855109,
+        "doesNotShow": "One copy of the entire sealed directory, including assets the command never reads. The sum adds independently measured copy and execution intervals and excludes the process launch gap."
+      }
+    },
+    {
+      "requester": "node-beta",
+      "exporter": "node-gamma",
+      "session": {
+        "link": {
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        "stdout": "Linux aarch64\n",
+        "load": {
+          "start": [
+            0.5,
+            0.69,
+            2.22
+          ],
+          "end": [
+            0.5,
+            0.69,
+            2.22
+          ]
+        },
+        "adoptMs": 122.6152800000018,
+        "openMs": 48.74290800000017,
+        "firstOutputMs": 478.2300200000027,
+        "executableBytes": 4530199,
+        "executableTransferMs": 52.06243199999881,
+        "allFileTransferMs": 74.1476679999978,
+        "bytes": 16574509,
+        "files": 15,
+        "exporterLoad": {
+          "start": [
+            51.69,
+            50.08,
+            46.69
+          ],
+          "end": [
+            51.69,
+            50.08,
+            46.69
+          ]
+        },
+        "doesNotShow": "One cold cache and container per host. The command returns captured stdout on completion. The timer does not observe the timing of guest writes. The chunk time includes opening, reading and closing files over the session."
+      },
+      "http": {
+        "load": {
+          "start": [
+            0.5,
+            0.69,
+            2.22
+          ],
+          "end": [
+            0.5,
+            0.69,
+            2.22
+          ]
+        },
+        "loadMs": 62.056408000000005,
+        "firstOutputMs": 1182.590103,
+        "stdout": "Linux aarch64\n",
+        "exporterLoad": {
+          "start": [
+            51.69,
+            50.08,
+            46.69
+          ],
+          "end": [
+            51.69,
+            50.08,
+            46.69
+          ]
+        },
+        "doesNotShow": "One ordinary URL remote. Its load timer ends when the machine module returns. It does not include release pin and file verification or the later kernel fetch."
+      },
+      "scp": {
+        "copyMs": 585.3301980000001,
+        "load": {
+          "start": [
+            0.5,
+            0.69,
+            2.22
+          ],
+          "end": [
+            0.5,
+            0.69,
+            2.22
+          ]
+        },
+        "exporterLoad": {
+          "start": [
+            51.69,
+            50.08,
+            46.69
+          ],
+          "end": [
+            51.47,
+            50.06,
+            46.7
+          ]
+        },
+        "execution": {
+          "load": {
+            "start": [
+              0.5,
+              0.69,
+              2.22
+            ],
+            "end": [
+              0.5,
+              0.69,
+              2.22
+            ]
+          },
+          "adoptMs": 78.64711199999999,
+          "openMs": 56.35342700000001,
+          "firstOutputMs": 405.57017799999994,
+          "stdout": "Linux aarch64\n",
+          "doesNotShow": "Local adoption and execution after scp ends. The timer does not include the file copy or process startup."
+        },
+        "sumMs": 990.900376,
+        "doesNotShow": "One copy of the entire sealed directory, including assets the command never reads. The sum adds independently measured copy and execution intervals and excludes the process launch gap."
+      }
+    }
+  ]
+}
