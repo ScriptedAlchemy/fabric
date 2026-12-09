@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "@rstest/core";
 import * as contract from "../src/index.ts";
 import type { ParseResult, ProviderView } from "../src/index.ts";
 import { artifactManifest, capabilityDescriptor, doneOutcome, guestJob, guestReceipt, offer, processJob, providerCapabilities } from "./fixtures.ts";

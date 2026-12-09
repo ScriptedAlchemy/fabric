@@ -7,6 +7,10 @@
 # temporary repositories and would act on this one instead, so clear them.
 unset $(git rev-parse --local-env-vars)
 out=$(npm test 2>&1) && exit 0
-echo "$out" | grep -E '^✖|^ℹ (pass|fail)' >&2
+printf '%s\n' "$out" | awk '
+  /^ℹ duration_ms/ { summary = 1 }
+  summary || /^✖|^ℹ (pass|fail)/ { print; printed = 1 }
+  END { exit !printed }
+' >&2 || printf '%s\n' "$out" >&2
 echo "pre-commit: npm test failed; fix the tests listed above, then commit again." >&2
 exit 1

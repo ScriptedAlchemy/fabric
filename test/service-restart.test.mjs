@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import { capabilityTest } from "./rstest/capability-test.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -59,13 +59,11 @@ function start(args, env) {
   };
 }
 
-test("a restarted join without the invite rejoins the same fabric, and a crashed seed returns on its address", {
-  skip: unixSocketUnavailable || (!existsSync(manifest) && "the checkout is not built. Run npm run build."),
-  timeout: 120_000,
-}, async t => {
+capabilityTest("a restarted join without the invite rejoins the same fabric, and a crashed seed returns on its address",
+  unixSocketUnavailable || (!existsSync(manifest) && "the checkout is not built. Run npm run build."), async t => {
   const root = await mkdtemp(join(tmpdir(), "fabric-service-restart-"));
   const running = [];
-  t.after(async () => {
+  t.onTestFinished(async () => {
     for (const provider of running.reverse()) await provider.stop();
     await rm(root, { recursive: true, force: true });
   });
@@ -133,4 +131,4 @@ test("a restarted join without the invite rejoins the same fabric, and a crashed
   assert.equal((await restartedSeed.ready).url, seedAt);
   const afterCrash = await run(process.execPath, [bin, "ls"], { env: seedEnv, encoding: "utf8", timeout: 15_000 });
   assert.match(afterCrash.stdout, /^member {2}ready {2}/m);
-});
+}, { timeout: 120_000 });
