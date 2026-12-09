@@ -166,6 +166,8 @@ export class PeerFrames {
     const abort = () => {
       // Keep the charged slot until the peer replies or the socket closes.
       reply.reject(signal.reason);
+      // A reply read earlier in this turn already settled the call; nothing is left to abandon.
+      if (!this.#pending.has(sequence)) return;
       this.#abandoned.add(sequence);
       this.#activity();
       if (this.signal.aborted) return;
@@ -184,6 +186,8 @@ export class PeerFrames {
   }
 
   #read() {
+    // Bytes of a frame still arriving count as hearing from the peer, so a slow link carrying a large body stays open.
+    this.#heard = performance.now();
     try {
       while (!this.signal.aborted) {
         if (this.#header === undefined) {
@@ -191,7 +195,6 @@ export class PeerFrames {
           if (bytes === null) break;
           if (!Buffer.isBuffer(bytes)) throw new Error("Peer frame header is not binary");
           const frame = decodePeerHeader(bytes);
-          this.#heard = performance.now();
           if (frame.sequence !== ++this.#received || !frame.stream || frame.tag.some(value => value !== 0)) {
             throw new Error("Invalid peer TLS sequence, stream or tag");
           }

@@ -21,6 +21,7 @@ import { stageGuestRoot } from "./guest-root-upload.ts";
 import type { RdmaRootSource } from "./guest-root-upload.ts";
 import type { RootRdmaOffer } from "@fabric/contract";
 import { PeerJobClient } from "./peer-jobs.ts";
+import { encodePeerJobStart } from "@fabric/contract/peer";
 import { listFileExports, requestFileGrant } from "./file-grants.ts";
 
 interface Reservation {
@@ -153,6 +154,10 @@ export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderVi
     b.offer.freeMemoryMiB - a.offer.freeMemoryMiB || a.view.capabilities.id.localeCompare(b.view.capabilities.id))[0];
 }
 
+const placeholder = parseJobId("00000000-0000-4000-8000-000000000000");
+if (!placeholder.ok) throw new Error(placeholder.error.message);
+const placeholderJob = placeholder.value;
+
 export class EnrolledProviderPool {
   readonly registry: ProviderRegistry;
   readonly self: ProviderAddress | undefined;
@@ -260,6 +265,9 @@ export class EnrolledProviderPool {
         throw new TypeError(`Job ${index + 1} needs fleet guest placement and at least 64 MiB of RAM`);
       }
       if (value.root && !rootArchive) throw new TypeError(`Job ${index + 1} needs an archive source for its fleet root`);
+      // A submission larger than one peer frame is refused by every provider, so it is refused here.
+      try { encodePeerJobStart({ kind: "guest", id: placeholderJob, grant: "x".repeat(43), job: value, mountGrants: [] }); }
+      catch (error) { throw new TypeError(`Job ${index + 1}: ${error instanceof Error ? error.message : String(error)}`); }
       return [index, { index, job: value, refusals: new Map<string, FleetDiagnostic>(), retryAt: new Map<ProviderId, number>(),
         mountable: undefined as ReadonlySet<ProviderId> | undefined }];
     }));

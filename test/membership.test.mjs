@@ -809,3 +809,10 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
   assert.match(malformed.stderr, /Batch line 2/);
   assert.deepEqual(seed.runs, previous);
 });
+
+test("fleet scheduling refuses a job too large for one peer frame before placing anything", async t => {
+  const { seed, reader } = await enrollment(t);
+  const big = guest("fixture", undefined, { args: Array.from({ length: 20 }, () => "a".repeat(60_000)) });
+  await assert.rejects(pool(reader).schedule([guest(), big], { deadlineMs: 5_000 }), /Job 2: .*at most 1 MiB/);
+  assert.deepEqual(seed.runs, []);
+});

@@ -227,7 +227,10 @@ test("a guest job's submitter learns of admission before its first event, so can
     onEvent: event => { order.push(event.type); if (event.type === "accepted") controller.abort(); } });
   assert.deepEqual(result, { cancelled: true });
   assert.deepEqual(order.slice(0, 2), ["admitted", "accepted"]);
-  for (let turn = 0; provider.server.active.size; turn++) await new Promise(resolve => setImmediate(resolve));
+  while (provider.server.active.size) {
+    t.signal.throwIfAborted();
+    await new Promise(resolve => setImmediate(resolve));
+  }
 });
 
 test("a guest job too large for one frame is refused before it is sent", async t => {
