@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
@@ -18,11 +18,30 @@ const allowedSkips = new Set([
   "root opens any file",
 ]);
 
-export function gateSkips(output) {
+/**
+ * The environment each step runs in. The gate gives every step its own cache directory. On Linux, Playwright looks for
+ * its browsers under that directory, so the steps also need to be told where the browsers really are. Without that,
+ * a host with Chromium installed ran every browser check as "needs Chromium" and the gate passed.
+ */
+export function gateEnvironment(work, base = process.env, platform = process.platform, home = homedir()) {
+  const env = { ...base, FABRIC_HOME: join(work, "home"), XDG_CACHE_HOME: join(work, "cache") };
+  delete env.UNKERNEL_BUILD_DIR;
+  if (platform === "linux" && !env.PLAYWRIGHT_BROWSERS_PATH) {
+    env.PLAYWRIGHT_BROWSERS_PATH = join(base.XDG_CACHE_HOME || join(home, ".cache"), "ms-playwright");
+  }
+  return env;
+}
+
+/** A capability skip is accepted only while this host lacks the capability. */
+export function gateAllowsSkip(reason, { chromium }) {
+  return allowedSkips.has(reason) && !(chromium && reason === "needs Chromium");
+}
+
+export function gateSkips(output, capabilities = { chromium: false }) {
   return [...stripVTControlCharacters(output).matchAll(/^\s*﹣ [^\r\n]+/gm)].map(([line]) => {
     const marker = line.lastIndexOf(" # ");
     return marker < 0 ? undefined : line.slice(marker + 3).trim();
-  }).map(reason => ({ reason: reason || "unspecified", allowed: allowedSkips.has(reason) }));
+  }).map(reason => ({ reason: reason || "unspecified", allowed: gateAllowsSkip(reason, capabilities) }));
 }
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -37,16 +56,15 @@ function cleanBuild() {
   return [npm, "run", "build"];
 }
 
-async function filesystem() {
-  const browser = await launchChromium();
-  await browser?.close();
-  return [process.execPath, "scripts/filesystem-smoke.mjs", ...(!browser ? ["--node-only"] : [])];
-}
 
 async function main() {
   const work = mkdtempSync(join(tmpdir(), "fabric-gate-"));
-  const env = { ...process.env, FABRIC_HOME: join(work, "home"), XDG_CACHE_HOME: join(work, "cache") };
-  delete env.UNKERNEL_BUILD_DIR;
+  const env = gateEnvironment(work);
+  // Probe once, in this process. A step that then reports "needs Chromium" on a host that has it fails the gate.
+  const browser = await launchChromium();
+  await browser?.close();
+  const capabilities = { chromium: Boolean(browser) };
+  const filesystem = () => [process.execPath, "scripts/filesystem-smoke.mjs", ...(capabilities.chromium ? [] : ["--node-only"])];
   const steps = [
     ["build", cleanBuild],
     ["test", () => [npm, "test"]],
@@ -72,14 +90,17 @@ async function main() {
           closeSync(fd);
         }
         output = readFileSync(path, "utf8");
-        const skips = gateSkips(output);
+        const skips = gateSkips(output, capabilities);
         if (name === "filesystem" && args.includes("--node-only")) {
-          skips.push({ reason: "needs Chromium", allowed: true });
+          skips.push({ reason: "needs Chromium", allowed: gateAllowsSkip("needs Chromium", capabilities) });
         }
         const unexpected = [...new Set(skips.filter(skip => !skip.allowed).map(skip => skip.reason))];
         passed = child.status === 0 && unexpected.length === 0;
         if (child.status !== 0) detail = child.error?.message ?? `command exited with ${child.signal ?? child.status}`;
-        else if (unexpected.length) detail = `unexpected skips: ${unexpected.join(", ")}`;
+        else if (unexpected.length) {
+          detail = `unexpected skips: ${unexpected.join(", ")}`;
+          if (unexpected.includes("needs Chromium")) detail += ". This host launches Chromium, so a step that cannot find it has the wrong environment";
+        }
         else if (skips.length) detail = `${skips.length} named skips: ${[...new Set(skips.map(skip => skip.reason))].join(", ")}`;
         else detail = "completed";
       } catch (error) {

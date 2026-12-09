@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { gateSkips } from "../scripts/gate.mjs";
+import { gateEnvironment, gateSkips } from "../scripts/gate.mjs";
 
 const demos = new URL("../demos/", import.meta.url);
 const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -52,3 +52,23 @@ test("the gate distinguishes named capability skips from incomplete checks", () 
     { reason: "unspecified", allowed: false },
   ]);
 });
+
+test("a gate step finds the host's browsers, and a Chromium skip fails where Chromium launches", () => {
+  // On 2026-12-08 the Acer had Chromium installed and the gate still passed with every browser check skipped.
+  // Each step ran with its own cache directory, and on Linux Playwright looks for its browsers there.
+  const linux = gateEnvironment("/tmp/gate", { HOME: "/home/user", UNKERNEL_BUILD_DIR: "elsewhere" }, "linux", "/home/user");
+  assert.equal(linux.XDG_CACHE_HOME, "/tmp/gate/cache");
+  assert.equal(linux.PLAYWRIGHT_BROWSERS_PATH, "/home/user/.cache/ms-playwright");
+  assert.equal(linux.UNKERNEL_BUILD_DIR, undefined);
+  assert.equal(gateEnvironment("/tmp/gate", { XDG_CACHE_HOME: "/var/cache/user" }, "linux", "/home/user").PLAYWRIGHT_BROWSERS_PATH,
+    "/var/cache/user/ms-playwright");
+  assert.equal(gateEnvironment("/tmp/gate", { PLAYWRIGHT_BROWSERS_PATH: "/opt/browsers" }, "linux", "/home/user").PLAYWRIGHT_BROWSERS_PATH,
+    "/opt/browsers");
+  // macOS keeps its browsers outside the cache directory the gate replaces.
+  assert.equal(gateEnvironment("/tmp/gate", {}, "darwin", "/Users/user").PLAYWRIGHT_BROWSERS_PATH, undefined);
+
+  const output = "﹣ one # needs Chromium\n﹣ two # needs KVM";
+  assert.deepEqual(gateSkips(output, { chromium: false }).map(skip => skip.allowed), [true, true]);
+  assert.deepEqual(gateSkips(output, { chromium: true }).map(skip => skip.allowed), [false, true]);
+});
+
