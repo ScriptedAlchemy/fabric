@@ -136,7 +136,7 @@ Each provider counts stored images and staging against a 64 GiB cap and leaves 1
 
 Every result names its backend. Its receipt names the provider that ran the job, the backend, the image digest and the timings. The backend is `native-vm`, emulated `wasm`, or a native process.
 
-Job receipts include `transfers`. Each entry names the protocol and the IP endpoints that carried the job stream, root upload or mounted export requests. A mount entry gives its guest path. An entry's `sender` initiated the exchange, and responses travel back on the same link. Local CLI jobs have an empty list. A root cache hit has no root upload entry.
+Job receipts include `transfers`. Each entry names the protocol and the IP endpoints that carried the job's peer session, root upload or mounted export requests. A mount entry gives its guest path. An entry's `sender` initiated the exchange, and responses travel back on the same link. Local CLI jobs have an empty list. A root cache hit has no root upload entry.
 
 ## Ways to drive it
 

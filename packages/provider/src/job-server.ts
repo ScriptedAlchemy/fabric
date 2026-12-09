@@ -107,7 +107,6 @@ export interface JobServerOptions {
   startGuest?(job: GuestExecutionJob, context: GuestExecutionContext): GuestExecutionResult | Promise<GuestExecutionResult>;
   limits?: Partial<ProviderLimits>;
   readAvailableMemoryMiB?: () => number | undefined;
-  allowOrigins?: readonly string[] | undefined;
   log?: (message: string) => void;
   host?: { name?: string; cores?: number; kernel?: { cpuLimit: number | undefined } };
   workspaceStream?: WorkspaceStream;
@@ -265,7 +264,7 @@ export function wasmUnsupported(job: { readonly memoryMiB?: number | undefined }
 }
 
 /** Serve the provider's TLS routes and its peer job calls, authenticated by enrolled membership. */
-export function createJobServer({ membership, providerId, startGuest, limits, allowOrigins = [], tls, log = () => {},
+export function createJobServer({ membership, providerId, startGuest, limits, tls, log = () => {},
   host = {}, workspaceStream, guestBackends, files, roots, readAvailableMemoryMiB }: JobServerOptions) {
   if (!membership || !tls) throw new TypeError("A provider needs enrolled membership and TLS");
   const identity = parseProviderId(providerId);
@@ -311,17 +310,6 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
   }
 
   const freeMemoryMiB = () => closing ? 0 : Math.min(freeGuestBudgetMiB(), liveMemory().headroomMiB);
-  function cors(request: IncomingMessage, response: ServerResponse) {
-    const origin = request.headers.origin;
-    if (origin && (allowOrigins.includes("*") || allowOrigins.includes(origin))) {
-      response.setHeader("access-control-allow-origin", origin);
-      response.setHeader("vary", "origin");
-      response.setHeader("access-control-allow-headers", "authorization, content-type");
-      response.setHeader("access-control-allow-methods", "GET, POST, DELETE");
-      response.setHeader("access-control-max-age", "600");
-    }
-  }
-
   function reply(response: ServerResponse, status: number, body: unknown) {
     response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
     response.end(JSON.stringify(body));
@@ -511,8 +499,6 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
-    cors(request, response);
-    if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
     const { pathname } = new URL(String(request.url), "http://provider");
     if (files && await files.route(request, response, pathname)) return;
     if (await membership.route(request, response, pathname)) return;

@@ -51,7 +51,7 @@ export class PinnedRequestDispatched extends Error {
 }
 
 type RequestBody = string | Uint8Array | (() => Readable);
-type RequestInput = Pick<RequestOptions, "method" | "headers" | "signal"> & { body?: RequestBody; idleMs?: number; localLinks?: readonly LinkInterface[] | undefined };
+type RequestInput = Pick<RequestOptions, "method" | "headers" | "signal"> & { body?: RequestBody; localLinks?: readonly LinkInterface[] | undefined };
 
 async function pinnedSocket(origin: string, id: ProviderAddress["id"], signal: AbortSignal, key?: IdentityKey, localAddress?: string) {
   signal.throwIfAborted();
@@ -90,7 +90,7 @@ async function connectProvider(target: ProviderAddress, signal: AbortSignal, key
   throw failure;
 }
 
-export async function pinnedRequest(target: ProviderAddress, path: string, { idleMs, localLinks, ...options }: RequestInput = {}, key?: IdentityKey) {
+export async function pinnedRequest(target: ProviderAddress, path: string, { localLinks, ...options }: RequestInput = {}, key?: IdentityKey) {
   const signal = options.signal ?? AbortSignal.timeout(4_000);
   const { socket, host, port, failed } = await connectProvider(target, signal, key, localLinks);
   const abort = () => socket.destroy();
@@ -98,7 +98,6 @@ export async function pinnedRequest(target: ProviderAddress, path: string, { idl
   socket.once("close", () => signal.removeEventListener("abort", abort));
   try {
     signal.throwIfAborted();
-    if (idleMs !== undefined) socket.setTimeout(idleMs, () => socket.destroy());
     // Supply only the verified socket. The HTTP agent can never reconnect or follow redirects.
     const agent = new Agent();
     agent.createConnection = () => socket;
@@ -129,7 +128,7 @@ export async function openPinnedConnection(target: ProviderAddress, signal: Abor
   return {
     link: socketTransferLink(socket, "sender"),
     get closed() { return socket.destroyed || socket.readableEnded || socket.writableEnded; },
-    async request(path: string, options: Omit<RequestInput, "idleMs" | "localLinks">) {
+    async request(path: string, options: Omit<RequestInput, "localLinks">) {
       options.signal?.throwIfAborted();
       try {
         const response = await httpRequest({ ...options, host, port, path, agent });

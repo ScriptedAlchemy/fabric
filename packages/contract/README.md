@@ -140,11 +140,13 @@ captured.append("stderr", errorChunk);
 const outcome = { status: "done", exitCode: 0, receipt, ...captured.finish() };
 ```
 
-### Streaming job responses
+### Job records on a peer session
 
-A job stream arrives as an `AsyncIterable<Uint8Array>`, and a client can read it before it ends. `readLines(body)` yields its decoded lines. Each frame is capped at `MAX_JSON_BYTES` UTF-8 bytes while chunks are read. An oversized frame throws instead of being buffered. CR is stripped only from a CRLF delimiter; a final bare CR is data.
+A job travels on a pinned peer session. `@fabric/contract/peer` encodes the submission (`encodePeerJobStart`), the provider's admitted or refused reply (`parsePeerJobReply`) and the records the provider sends afterwards. A record carries a JSON event, raw stdout or stderr bytes, or the outcome; an outcome larger than one frame spans several records, and `peerJobRecordReader()` joins them in order.
 
-A job client must distinguish three stream endings. A received `done` outcome is `done`. A disconnect after a valid `accepted` event for the expected job and provider is `lost`. A disconnect before that acceptance is `unknown`. A malformed frame or acceptance for another job or provider is a protocol error, not `lost`.
+A job client must distinguish three endings. A received `done` outcome is `done`. A session that closes after the provider admitted the job is `lost`. One that closes before the admission reply is `unknown`. An invalid record or a receipt for another job or provider is a protocol error, not `lost`.
+
+`readLines(body)` yields the decoded lines of an NDJSON body, such as root staging's RoCEv2 frames. Each line is capped at `MAX_JSON_BYTES` UTF-8 bytes while chunks are read. An oversized line throws instead of being buffered. CR is stripped only from a CRLF delimiter; a final bare CR is data.
 
 ### What the types enforce
 

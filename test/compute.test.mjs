@@ -126,17 +126,6 @@ test("a typed guest outcome preserves termination by signal", async t => {
   assert.equal(result.signal, "9");
 });
 
-test("an enrolled provider exposes CORS headers only for allowed origins", async t => {
-  const provider = await providerFixture(t, { allowOrigins: ["http://app.test"] });
-  const path = `/v1/guest-roots/${provider.key.id}/11111111-2222-4333-8444-555555555555`;
-  const allowed = await provider.request(path, { method: "OPTIONS", headers: { origin: "http://app.test" } });
-  assert.equal(allowed.status, 204);
-  assert.equal(allowed.headers.get("access-control-allow-origin"), "http://app.test");
-  assert.match(allowed.headers.get("access-control-allow-headers"), /authorization/);
-  const other = await provider.request(path, { method: "OPTIONS", headers: { origin: "http://evil.test" } });
-  assert.equal(other.headers.get("access-control-allow-origin"), null);
-});
-
 test("cancelling an enrolled guest frees its slot and failures produce a typed lost outcome", { timeout: 10000 }, async t => {
   let aborted;
   const provider = await providerFixture(t, { limits: { concurrency: 1 }, startGuest: (job, { signal }) => {
