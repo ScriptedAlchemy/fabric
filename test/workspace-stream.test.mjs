@@ -5,7 +5,7 @@ import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { PeerJobClient } from "@fabric/client/peer-jobs";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { providerIdentity } from "@fabric/provider/provider-identity";
@@ -252,10 +252,14 @@ for (const [name, script, status] of [
   ["the reply is malformed", () => ({ body: Buffer.from('{"admitted":"yes"}') }), "unknown"],
 ]) {
   test(`a workspace job is ${status} when ${name}`, { timeout }, async t => {
-    const { run, identity } = await scripted(t, script);
+    const { run, identity, calls } = await scripted(t, script);
     const outcome = await run(job("unused"));
     assert.equal(outcome.status, status);
     assert.equal(outcome.provider, identity.id);
+    if (name === "the reply is malformed") {
+      for (let turn = 0; calls.length < 2; turn++) await nextTurn();
+      assert.deepEqual(calls, ["start", "cancel"], "a job the reply may have admitted is cancelled");
+    }
   });
 }
 
@@ -269,20 +273,57 @@ test("a workspace job is lost when its records are malformed after admission", {
   assert.match(outcome.reason, /Invalid job records/);
 });
 
-test("a provider that never answers a submission loses it at the idle deadline", { timeout }, async t => {
-  const { run, calls } = await scripted(t, () => new Promise(() => {}), { idleMs: 50 });
+test("a provider that never answers a submission loses it at the idle deadline, and its session closes", { timeout }, async t => {
+  let session;
+  const { run, calls, jobs } = await scripted(t, ({ session: accepted }) => {
+    session = accepted;
+    return new Promise(() => {});
+  }, { idleMs: 50 });
   const outcome = await run(job("unused"));
   assert.equal(outcome.status, "unknown");
   assert.match(outcome.reason, /sent nothing/);
-  for (let turn = 0; calls.length < 2; turn++) await nextTurn();
-  assert.deepEqual(calls, ["start", "cancel"], "the abandoned submission is cancelled in case it was admitted");
+  assert.deepEqual(jobs.sessions.stats(), [], "the client holds no session to the silent provider");
+  for (let turn = 0; !session.frames.signal.aborted; turn++) await nextTurn();
+  assert.deepEqual(calls, ["start"]);
 });
 
-test("a provider that goes quiet after admission loses the job and is told to stop it", { timeout }, async t => {
-  const { run, calls } = await scripted(t, () => ({ body: encodePeerJobReply({ admitted: true }) }), { idleMs: 50 });
+test("a provider that goes quiet after admission loses the job, and its session closes", { timeout }, async t => {
+  let session;
+  const { run, jobs } = await scripted(t, ({ session: accepted }) => {
+    session = accepted;
+    return { body: encodePeerJobReply({ admitted: true }) };
+  }, { idleMs: 50 });
   const outcome = await run(job("unused"));
   assert.equal(outcome.status, "lost");
   assert.match(outcome.reason, /sent nothing/);
-  for (let turn = 0; calls.length < 2; turn++) await nextTurn();
-  assert.deepEqual(calls, ["start", "cancel"]);
+  assert.deepEqual(jobs.sessions.stats(), []);
+  for (let turn = 0; !session.frames.signal.aborted; turn++) await nextTurn();
+});
+
+test("the admission reply counts as hearing from the provider", { timeout }, async t => {
+  // Each step comes after 70% of the idle interval: late measured from the submission, on time measured from the reply.
+  const idleMs = 200;
+  const { run } = await scripted(t, async ({ start, send, session }) => {
+    await delay(idleMs * 0.7);
+    setTimeout(() => void send([{ kind: "outcome", outcome: parseJobOutcome({ ...doneOutcome, receipt: { ...processReceipt,
+      job: start.id, cwd: "/workspace/project", provider: { id: session.peer, name: "peer" } } }).value }]), idleMs * 0.7);
+    return { body: encodePeerJobReply({ admitted: true }) };
+  }, { idleMs });
+  assert.equal((await run(job("unused"))).status, "done");
+});
+
+test("records written before the admission reply reach the caller after it", { timeout }, async t => {
+  const { jobs, target } = await scripted(t, ({ start, send, session }) => {
+    void send([{ kind: "event", event: { type: "accepted", job: start.id, provider: session.peer } }]);
+    return { body: encodePeerJobReply({ admitted: true }) };
+  }, { idleMs: 100 });
+  const order = [];
+  const controller = new AbortController();
+  const result = await jobs.submit(target, { kind: "workspace", id: crypto.randomUUID(), grant: token, job: job("unused"), mountGrants: [] },
+    { signal: controller.signal, onAdmitted: () => order.push("admitted"), onEvent: event => {
+      order.push(event.type);
+      controller.abort();
+    } });
+  assert.deepEqual(order, ["admitted", "accepted"]);
+  assert.deepEqual(result, { cancelled: true });
 });

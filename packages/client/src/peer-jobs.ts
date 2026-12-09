@@ -87,20 +87,15 @@ export class PeerJobClient {
     const finished = Promise.withResolvers<JobOutcome>();
     finished.promise.catch(() => {});
     let idle: NodeJS.Timeout | undefined;
-    // A provider that answers nothing, not even a heartbeat, loses the job. That covers the submission's reply too.
-    const silence = new AbortController();
-    const quiet = () => {
-      const error = new Error(`Provider ${target.id} sent nothing for ${this.#idleMs / 1000} s`);
-      silence.abort(error);
-      finished.reject(error);
-    };
+    // A provider that sends nothing, not even a heartbeat or an answer to the submission, is broken. Closing its
+    // session releases what this side holds there and stops its jobs.
     const heard = () => {
       clearTimeout(idle);
-      idle = setTimeout(quiet, this.#idleMs);
+      idle = setTimeout(() => session.frames.close(new Error(`Provider ${target.id} sent nothing for ${this.#idleMs / 1000} s`)),
+        this.#idleMs);
     };
     const read = peerJobRecordReader();
-    streams.set(stream, body => {
-      heard();
+    const deliver = (body: Buffer) => {
       const records = read(body);
       if (!records.ok) {
         finished.reject(new Error(`Invalid job records from the provider: ${records.error.message}`));
@@ -113,6 +108,13 @@ export class PeerJobClient {
           catch { /* Observers do not control the job. */ }
         }
       }
+    };
+    // Records can be read before the admission reply's continuation runs; they wait for it.
+    let early: Buffer[] | undefined = [];
+    streams.set(stream, body => {
+      heard();
+      if (early) early.push(body);
+      else deliver(body);
     });
     const closed = () => finished.reject(session.frames.signal.reason);
     session.frames.signal.addEventListener("abort", closed, { once: true });
@@ -129,18 +131,24 @@ export class PeerJobClient {
       let reply: Buffer;
       heard();
       try {
-        reply = await session.frames.exchange({ operation: peerOperation.job, stream, handle: peerJobControl.start, body },
-          AbortSignal.any([signal, silence.signal]));
+        reply = await session.frames.exchange({ operation: peerOperation.job, stream, handle: peerJobControl.start, body }, signal);
       } catch (error) {
         // A job admitted after this call was abandoned still belongs to this stream until cancelled.
         stopJob();
         if (signal.aborted) throw signal.reason;
-        return { lost: `The submission got no answer: ${message(silence.signal.aborted ? silence.signal.reason : error)}`, admitted: false };
+        return { lost: `The submission got no answer: ${message(session.frames.signal.reason ?? error)}`, admitted: false };
       }
+      heard();
       const parsed = parsePeerJobReply(reply);
-      if (!parsed.ok) return { lost: `Invalid provider job reply: ${parsed.error.message}`, admitted: false };
+      if (!parsed.ok) {
+        stopJob();
+        return { lost: `Invalid provider job reply: ${parsed.error.message}`, admitted: false };
+      }
       if ("refused" in parsed.value) return { refused: parsed.value.refused };
       onAdmitted();
+      const waiting = early;
+      early = undefined;
+      for (const body of waiting) deliver(body);
       signal.addEventListener("abort", cancel, { once: true });
       if (signal.aborted) cancel();
       try { return { outcome: await finished.promise }; }
