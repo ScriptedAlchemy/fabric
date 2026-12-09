@@ -29,8 +29,39 @@ static void check_frame(enum lane_class index, bool corrupt_body, bool corrupt_h
     free(frame);
 }
 
-int main(void)
+static void check_headers(const char *path)
 {
+    FILE *input = fopen(path, "r");
+    assert(input);
+    char name[32], hex[2 * sizeof(struct frame) + 1];
+    unsigned count = 0;
+    while (fscanf(input, "%31s %176s", name, hex) == 2) {
+        struct frame frame = { 0 };
+        size_t length = strlen(hex) / 2;
+        for (size_t i = 0; i < length; i++) {
+            unsigned byte;
+            assert(sscanf(hex + 2 * i, "%2x", &byte) == 1);
+            ((uint8_t *)&frame)[i] = byte;
+        }
+        bool valid = length == sizeof(frame) && valid_frame_header(&frame);
+        assert(valid == !strcmp(name, "valid"));
+        if (valid) {
+            assert(frame.seq == 0x0102030405060708 && frame.id == 0x1122334455667788);
+            assert(frame.offset == 0x0102131425263738 && frame.service_ns == 11 && frame.read_ns == 22 && frame.verify_ns == 33);
+            assert(frame.scope == 0x82345678 && frame.handle == 0x11223344 && frame.length == 4096 && frame.requested == 8192);
+            assert(!frame.error && frame.op == op_read && frame.direction == reply);
+            for (unsigned i = 0; i < sizeof(frame.tag); i++) assert(frame.tag[i] == i);
+        }
+        count++;
+    }
+    assert(count == 7);
+    fclose(input);
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    check_headers(argv[1]);
     check_frame(lane_small, false, false, true);
     check_frame(lane_small, true, false, false);
     check_frame(lane_bulk, false, false, true);

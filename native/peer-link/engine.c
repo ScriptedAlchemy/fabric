@@ -489,8 +489,8 @@ static bool receive_frame(struct engine *e, unsigned index, unsigned slot, uint3
     struct lane *lane = &e->lanes[index];
     struct frame *frame = lane->receive[slot].message;
     uint8_t expected[16];
-    if (bytes < sizeof(*frame) || frame->direction != (e->server ? call : reply) ||
-        !frame->id || frame->seq != lane->received_seq + 1 ||
+    if (bytes < sizeof(*frame) || !valid_frame_header(frame) || frame->direction != (e->server ? call : reply) ||
+        frame->seq != lane->received_seq + 1 ||
         frame->length > lane->capacity || bytes - sizeof(*frame) != frame->length ||
         !tag(e, index, frame, expected) || CRYPTO_memcmp(expected, frame->tag, sizeof(expected))) return false;
     lane->received_seq++;

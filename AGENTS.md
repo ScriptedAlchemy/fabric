@@ -98,6 +98,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | The RoCEv2 helper builds on a Linux ARM64 host that has the verbs and connection-manager development files and OpenSSL's runtime library, with or without OpenSSL's development package. `fabric doctor` there says whether the transfer is ready and on which addresses. | `test/root-rdma.test.mjs` compiles the helper with its own OpenSSL declarations forced, compares its link list with the built helper's, and checks the doctor line. A native probe test measures round trips and checks the probe token. Device tests skip with `needs RDMA` when the helper finds no RoCEv2 interface. |
 | A ready-built image skips the fleet builder only when the sender and receiver have compatible root builders. The image is available after chunk verification, and its disk cache entry is published only after the copy completes. | `test/root-rdma.test.mjs` covers incompatible images, archive verification and durable reuse. |
 | The phase 0 peer-link RoCEv2 queues match concurrent reads by request ID and release the registered memory and scoped descriptors on teardown. | `test/peer-link.test.mjs` builds and loads the addon separately and checks the local RoCEv2 path when a device is available. |
+| The TypeScript codec and the native peer engine use the same frame header layout and reject invalid headers. | `packages/contract/test/peer.test.ts` and `test/peer-link.test.mjs` read the same vectors. |
 
 Judgment calls, which nothing enforces:
 

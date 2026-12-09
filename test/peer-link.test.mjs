@@ -31,8 +31,8 @@ test("the phase zero addon builds apart from the public packages and loads in No
   assert.throws(() => engine.start("127.0.0.1", "127.0.0.1", 0, Buffer.alloc(32), true), { errno: 22 });
   assert.throws(() => engine.start("127.0.0.1", "127.0.0.1", 1, Buffer.alloc(32), "open"), { errno: 22 });
 
-  await t.test("the small class authenticates the body and the bulk class authenticates the header", async () => {
-    await run(frameTest);
+  await t.test("the native engine reads the shared vectors and authenticates each lane class", async () => {
+    await run(frameTest, [fileURLToPath(new URL("./fixtures/peer-frame-headers.txt", import.meta.url))]);
   });
 
   const helper = await rootRdmaHelper(new URL("../dist/node/", import.meta.url));
