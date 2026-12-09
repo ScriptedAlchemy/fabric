@@ -10,8 +10,8 @@ enum poll_policy { poll_fixed_tail, poll_adaptive_tail, poll_open_handles };
 
 struct handle {
     int fd;
-    uint32_t scope;
-    bool writable, expired, gate_read;
+    uint32_t id, scope;
+    bool writable, expired, gate_read, borrowed;
     atomic_uint_fast64_t expires;
 };
 
@@ -41,8 +41,9 @@ struct lane {
     EVP_CIPHER_CTX *cipher;
     uint64_t sent_seq, received_seq, wakes;
     bool armed;
-    struct slot receive[lane_slots], send[lane_slots];
+    struct slot receive[wire_slots], send[wire_slots];
     struct pending pending[lane_slots];
+    struct { uint64_t arrived, verify_ns; } incoming[wire_slots];
 };
 
 struct read_work {
@@ -69,7 +70,7 @@ struct engine {
     pthread_mutex_t lock;
     pthread_cond_t disk_ready;
     int signal;
-    unsigned registered, descriptors, rejected;
+    unsigned registered, descriptors, borrowed, rejected;
     uint64_t tid, disk_fallbacks, unsupported_nowait, uncached_nowait, wakes, requests, response_auth_ns, response_post_ns;
     bool ready, closed, disk_started;
     int failure;
@@ -84,3 +85,6 @@ void link_release(struct engine *e);
 int link_post(struct engine *e, unsigned lane, struct frame call, const void *data, unsigned *slot);
 int link_take(struct engine *e, unsigned lane, unsigned slot, void *bytes, struct timings *timings, bool spin, int *length);
 void link_poll_locked(struct engine *e);
+struct handle *link_handle(struct engine *e, uint32_t scope, uint32_t id);
+int link_borrow(struct engine *e, uint32_t scope, uint32_t id, int *fd);
+bool link_return(struct engine *e, uint32_t scope, uint32_t id);

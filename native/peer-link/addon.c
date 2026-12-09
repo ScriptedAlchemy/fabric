@@ -103,8 +103,8 @@ static napi_value statistics(napi_env env, struct engine *e)
     unsigned slots = 0;
     if (!e->closed && e->ready) {
         for (unsigned i = 0; i < lane_count; i++) {
-            for (unsigned j = 0; j < lane_slots; j++) {
-                slots += e->lanes[i].send[j].used || e->lanes[i].receive[j].used || e->lanes[i].pending[j].id;
+            for (unsigned j = 0; j < wire_slots; j++) {
+                slots += e->lanes[i].send[j].used || e->lanes[i].receive[j].used || (j < lane_slots && e->lanes[i].pending[j].id);
             }
         }
     }
@@ -187,8 +187,7 @@ static napi_value invoke(napi_env env, napi_callback_info info)
     uint64_t offset;
     void *output, *sample;
     size_t output_size, sample_size;
-    if (s->engine.server ||
-        !integer(env, args[0], op_read, op_write, &op) ||
+    if (!integer(env, args[0], op_read, op_write, &op) ||
         !integer(env, args[1], 0, UINT32_MAX, &scope) ||
         !integer(env, args[2], 0, UINT32_MAX, &handle) ||
         !uint64(env, args[3], &offset) || offset > INT64_MAX ||
@@ -243,7 +242,7 @@ static napi_value spin_batch(napi_env env, napi_callback_info info)
     struct session *s = session(env, info, 1, args);
     if (!s) return NULL;
     uint32_t spin;
-    if (s->engine.server || !integer(env, args[0], 0, 1000, &spin)) return throw_error(env, EINVAL);
+    if (!integer(env, args[0], 0, 1000, &spin)) return throw_error(env, EINVAL);
     struct engine *e = &s->engine;
     uint64_t until = now() + spin * 1000;
     while (now() < until) {
@@ -266,8 +265,7 @@ static napi_value register_handle(napi_env env, napi_callback_info info)
     uint32_t id, scope, fd;
     uint64_t expires;
     bool writable, gate;
-    if (!s->engine.server ||
-        !integer(env, args[0], 1, max_handles, &id) ||
+    if (!integer(env, args[0], 1, UINT32_MAX, &id) ||
         !integer(env, args[1], 1, UINT32_MAX, &scope) ||
         !integer(env, args[2], 0, INT32_MAX, &fd) ||
         napi_get_value_bool(env, args[3], &writable) != napi_ok || !uint64(env, args[4], &expires) ||
@@ -280,14 +278,16 @@ static napi_value register_handle(napi_env env, napi_callback_info info)
     int copy = fcntl(fd, F_DUPFD_CLOEXEC, 0);
     if (copy < 0) return throw_error(env, errno);
     struct engine *e = &s->engine;
-    struct handle *handle = &e->handles[id - 1];
+    struct handle *handle = &e->handles[(id - 1) % max_handles];
     pthread_mutex_lock(&e->lock);
-    bool allowed = !atomic_load(&e->stopping) && !handle->scope;
+    bool allowed = !atomic_load(&e->stopping) && handle->fd < 0;
     if (allowed) {
+        handle->id = id;
         handle->fd = copy;
         handle->scope = scope;
         handle->writable = writable;
         handle->gate_read = gate;
+        handle->expired = false;
         atomic_store(&handle->expires, expires);
         e->descriptors++;
         if (e->ready) link_wake(e);
@@ -304,13 +304,13 @@ static napi_value renew(napi_env env, napi_callback_info info)
     if (!s) return NULL;
     uint32_t id;
     uint64_t expires;
-    if (!s->engine.server || !integer(env, args[0], 1, max_handles, &id) ||
+    if (!integer(env, args[0], 1, UINT32_MAX, &id) ||
         !uint64(env, args[1], &expires)) return throw_error(env, EINVAL);
     struct engine *e = &s->engine;
     pthread_mutex_lock(&e->lock);
-    struct handle *handle = &e->handles[id - 1];
+    struct handle *handle = &e->handles[(id - 1) % max_handles];
     uint64_t previous = atomic_load(&handle->expires);
-    bool current = handle->fd >= 0 && now() < previous;
+    bool current = handle->id == id && handle->fd >= 0 && now() < previous;
     if (current) {
         atomic_store(&handle->expires, expires);
         if (e->ready && expires < previous) link_wake(e);
@@ -319,6 +319,23 @@ static napi_value renew(napi_env env, napi_callback_info info)
     napi_value result;
     napi_get_boolean(env, current, &result);
     return result;
+}
+
+static napi_value metadata(napi_env env, napi_callback_info info)
+{
+    napi_value args[3];
+    struct session *s = session(env, info, 3, args);
+    if (!s) return NULL;
+    uint32_t scope, id;
+    bool acquire;
+    if (!integer(env, args[0], 1, UINT32_MAX, &scope) || !integer(env, args[1], 1, UINT32_MAX, &id) ||
+        napi_get_value_bool(env, args[2], &acquire) != napi_ok) return throw_error(env, EINVAL);
+    struct engine *e = &s->engine;
+    pthread_mutex_lock(&e->lock);
+    int fd = -1;
+    int status = acquire ? link_borrow(e, scope, id, &fd) : link_return(e, scope, id) ? 0 : EBADF;
+    pthread_mutex_unlock(&e->lock);
+    return status ? throw_error(env, status) : number(env, fd);
 }
 
 static napi_value stats(napi_env env, napi_callback_info info)
@@ -423,6 +440,7 @@ static napi_value start(napi_env env, napi_callback_info info)
         { .utf8name = "spin", .method = spin_batch },
         { .utf8name = "register", .method = register_handle },
         { .utf8name = "renew", .method = renew },
+        { .utf8name = "metadata", .method = metadata },
         { .utf8name = "stats", .method = stats },
         { .utf8name = "stop", .method = stop }
     };

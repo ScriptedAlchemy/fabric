@@ -20,7 +20,7 @@ static void check_frame(enum lane_class index, bool corrupt_body, bool corrupt_h
     lane->cipher = EVP_CIPHER_CTX_new();
     assert(lane->cipher);
     memset(engine.key, 0x65, sizeof(engine.key));
-    assert(tag(&engine, index, frame, frame->tag));
+    assert(tag(&engine, index, true, frame, frame->tag));
     if (corrupt_body) ((uint8_t *)(frame + 1))[0] ^= 1;
     if (corrupt_header) frame->service_ns ^= 1;
     assert(receive_frame(&engine, index, 0, sizeof(*frame) + size) == accepted);

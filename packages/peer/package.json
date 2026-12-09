@@ -16,6 +16,10 @@
     "./lease": {
       "types": "./dist/src/lease.d.ts",
       "import": "./src/lease.ts"
+    },
+    "./native": {
+      "types": "./dist/src/native.d.ts",
+      "import": "./src/native.ts"
     }
   },
   "dependencies": { "@fabric/contract": "0.0.0" },

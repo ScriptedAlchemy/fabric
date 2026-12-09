@@ -5,15 +5,17 @@ import type { IncomingMessage } from "node:http";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { connect, TLSSocket } from "node:tls";
+import { parseRdmaLink } from "@fabric/contract";
 import type { ProviderId, TransferLink } from "@fabric/contract";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { socketTransferLink, tlsPeerId } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
-import { invalidateTransportSelection, selectTransports } from "@fabric/contract/transports";
-import type { LinkInterface, TransportCandidate } from "@fabric/contract/transports";
+import { invalidateTransportSelection, selectTransports, sharesIpv4Subnet } from "@fabric/contract/transports";
+import type { LinkInterface, TransportCandidate, TransportProbe } from "@fabric/contract/transports";
 import type { PeerHeader } from "@fabric/contract/peer";
 import { PeerFrames } from "./frames.ts";
 import type { PeerReply } from "./frames.ts";
+import type { NativePeer, PeerEngine } from "./native.ts";
 
 const route = "/v1/peer";
 const protocol = "fabric-peer";
@@ -28,11 +30,18 @@ export interface PeerSession {
   readonly incarnation: string;
   readonly frames: PeerFrames;
   readonly link: TransferLink;
+  readonly native?: PeerEngine;
 }
 
 class SessionRefusal extends Error {}
 
-async function upgrade(key: IdentityKey, peer: ProviderAddress, candidate: TransportCandidate, incarnation: string, signal: AbortSignal) {
+function laneKey(socket: TLSSocket, initiator: string, acceptor: string, attempt: string, link: TransferLink) {
+  return socket.exportKeyingMaterial(32, "EXPORTER-Fabric-Peer-Lanes",
+    Buffer.from(JSON.stringify([initiator, acceptor, attempt, link.sender, link.receiver])));
+}
+
+async function upgrade(key: IdentityKey, peer: ProviderAddress, candidate: TransportCandidate, incarnation: string, signal: AbortSignal,
+  native?: NativePeer) {
   const url = new URL(candidate.url);
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const port = Number(url.port || 443);
@@ -44,19 +53,26 @@ async function upgrade(key: IdentityKey, peer: ProviderAddress, candidate: Trans
     await once(socket, "secureConnect", { signal });
     if (tlsPeerId(socket) !== peer.id) throw new SessionRefusal(`TLS identity at ${url.origin} does not match ${peer.id}`);
     const attempt = token();
-    const remote = await new Promise<string>((resolve, reject) => {
+    const rdma = candidate.kind === "rocev2";
+    const { remote, lanePort } = await new Promise<{ remote: string; lanePort?: number }>((resolve, reject) => {
       const agent = new Agent();
       agent.createConnection = () => socket;
       const outgoing = request({ agent, host, port, path: route, signal, headers: { connection: "Upgrade", upgrade: protocol,
-        "fabric-incarnation": incarnation, "fabric-attempt": attempt } });
+        "fabric-incarnation": incarnation, "fabric-attempt": attempt,
+        ...(rdma && { "fabric-lane": JSON.stringify({ sender: candidate.local, receiver: candidate.remote }) }) } });
       outgoing.once("upgrade", (response, transport, head) => {
         const identity = response.headers["fabric-incarnation"];
+        const port = Number(response.headers["fabric-lane-port"]);
         if (transport !== socket || response.headers.upgrade !== protocol || response.headers["fabric-attempt"] !== attempt || !isToken(identity)) {
           reject(new SessionRefusal("Invalid peer admission reply"));
           return;
         }
+        if (rdma && (!Number.isInteger(port) || port < 1 || port > 65535)) {
+          reject(new SessionRefusal("Invalid admitted RoCEv2 port"));
+          return;
+        }
         if (head.length) socket.unshift(head);
-        resolve(identity);
+        resolve({ remote: identity, ...(rdma && { lanePort: port }) });
       });
       outgoing.once("error", reject);
       outgoing.once("response", response => {
@@ -67,6 +83,24 @@ async function upgrade(key: IdentityKey, peer: ProviderAddress, candidate: Trans
       outgoing.end();
     });
     signal.throwIfAborted();
+    if (candidate.kind === "rocev2" && native && lanePort) {
+      const link = socketTransferLink(socket, "sender");
+      if (link.sender !== candidate.local || link.receiver !== candidate.remote) throw new SessionRefusal("RoCEv2 admission used different endpoints");
+      const lane = native.start(link.sender, link.receiver, lanePort, laneKey(socket, incarnation, remote, attempt, link));
+      socket.once("close", () => lane.stop());
+      try {
+        await lane.ready;
+        signal.throwIfAborted();
+        return { remote, socket, lane };
+      } catch (error) {
+        lane.stop();
+        await lane.closed;
+        if (typeof error === "object" && error !== null && "errno" in error && error.errno === 13) {
+          throw new SessionRefusal("RoCEv2 lane authentication failed");
+        }
+        throw error;
+      }
+    }
     return { remote, socket };
   } catch (error) {
     socket.destroy();
@@ -82,6 +116,8 @@ export class PeerSessions {
   readonly #key: IdentityKey;
   readonly #links: readonly LinkInterface[];
   readonly #handle: Handler;
+  readonly #native: NativePeer | undefined;
+  readonly #probe: TransportProbe | undefined;
   readonly #admit: (peer: ProviderId, signal: AbortSignal) => Promise<boolean>;
   readonly #active = new Map<ProviderId, { declaration: string; opening: Promise<PeerSession> }>();
   readonly #inbound = new Map<string, PeerSession>();
@@ -90,36 +126,43 @@ export class PeerSessions {
   #pendingAdmissions = 0;
 
   constructor(options: { key: IdentityKey; localLinks: readonly LinkInterface[]; handle: Handler;
-    admit: (peer: ProviderId, signal: AbortSignal) => Promise<boolean> }) {
+    admit: (peer: ProviderId, signal: AbortSignal) => Promise<boolean>; native?: NativePeer; probe?: TransportProbe }) {
     this.#key = options.key;
     this.#links = options.localLinks;
     this.#handle = options.handle;
     this.#admit = options.admit;
+    this.#native = options.native;
+    this.#probe = options.probe;
   }
 
-  #attach(peer: ProviderId, incarnation: string, socket: TLSSocket, initiator: boolean) {
+  #attach(peer: ProviderId, incarnation: string, socket: TLSSocket, initiator: boolean, native?: PeerEngine) {
     const link = socketTransferLink(socket, "sender");
     const frames = new PeerFrames(socket, initiator, (frame, body, signal) => this.#handle(session, frame, body, signal));
-    const session: PeerSession = { peer, incarnation, frames, link };
+    const session: PeerSession = { peer, incarnation, frames, link, ...(native && { native }) };
     this.#sessions.add(session);
     frames.signal.addEventListener("abort", () => this.#sessions.delete(session), { once: true });
+    if (native) {
+      frames.signal.addEventListener("abort", () => native.stop(), { once: true });
+      void native.closed.then(() => frames.close(new Error("The peer RoCEv2 lane closed")));
+    }
     return session;
   }
 
   async #connect(peer: ProviderAddress) {
-    const routes = await selectTransports(this.#links, peer, { kind: "tcp" });
+    const routes = await selectTransports(this.#links, peer, { ...(!this.#native && { kind: "tcp" }),
+      ...(this.#probe && { probe: this.#probe }) });
     const lifetime = this.#lifetime.signal;
     let failure: unknown;
     for (const candidate of routes.candidates) {
       lifetime.throwIfAborted();
       try {
         const signal = AbortSignal.any([lifetime, AbortSignal.timeout(candidate.kind === "tcp" && candidate.main ? 4000 : 1000)]);
-        const { socket, remote } = await upgrade(this.#key, peer, candidate, this.#incarnation, signal);
-        return this.#attach(peer.id, remote, socket, true);
+        const { socket, remote, lane } = await upgrade(this.#key, peer, candidate, this.#incarnation, signal, this.#native);
+        return this.#attach(peer.id, remote, socket, true, lane);
       } catch (error) {
         if (error instanceof SessionRefusal) throw error;
         failure = error;
-        invalidateTransportSelection(this.#links, peer, "tcp");
+        invalidateTransportSelection(this.#links, peer, candidate.kind);
       }
     }
     throw failure ?? new Error("No pinned peer route");
@@ -169,6 +212,8 @@ export class PeerSessions {
       return;
     }
     const key = `${peer}:${remote}`;
+    const proposed = request.headers["fabric-lane"];
+    let native: PeerEngine | undefined;
     const abort = new AbortController();
     const gone = () => abort.abort();
     transport.on("error", gone);
@@ -185,12 +230,32 @@ export class PeerSessions {
         reject(transport, "409 Conflict");
         return;
       }
+      if (proposed !== undefined) {
+        if (typeof proposed !== "string") {
+          reject(transport, "400 Bad Request");
+          return;
+        }
+        const parsed = parseRdmaLink(proposed);
+        const route = socketTransferLink(transport, "receiver");
+        if (!parsed.ok || parsed.value.sender !== route.sender || parsed.value.receiver !== route.receiver) {
+          reject(transport, "403 Forbidden");
+          return;
+        }
+        if (!this.#native || !this.#links.some(link => link.roce && link.address === route.receiver && sharesIpv4Subnet(link, route.sender))) {
+          reject(transport, "503 Service Unavailable");
+          return;
+        }
+        native = this.#native.start(route.receiver, route.sender, 0, laneKey(transport, remote, this.#incarnation, attempt, route));
+        void native.ready.catch(() => transport.destroy());
+      }
       transport.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${protocol}\r\n` +
-        `Fabric-Incarnation: ${this.#incarnation}\r\nFabric-Attempt: ${attempt}\r\n\r\n`);
-      const session = this.#attach(peer, remote, transport, false);
+        `Fabric-Incarnation: ${this.#incarnation}\r\nFabric-Attempt: ${attempt}\r\n` +
+        (native ? `Fabric-Lane-Port: ${native.port}\r\n` : "") + "\r\n");
+      const session = this.#attach(peer, remote, transport, false, native);
       this.#inbound.set(key, session);
       session.frames.signal.addEventListener("abort", () => this.#inbound.delete(key), { once: true });
     } catch {
+      native?.stop();
       if (!transport.destroyed) reject(transport, "503 Service Unavailable");
     } finally {
       this.#pendingAdmissions--;

@@ -1,0 +1,23 @@
+import { createRequire } from "node:module";
+import type { PeerOperation } from "@fabric/contract/peer";
+
+export interface PeerEngine {
+  readonly port?: number;
+  readonly ready: Promise<unknown>;
+  readonly closed: Promise<unknown>;
+  invoke(op: PeerOperation, stream: number, handle: number, offset: bigint, bytes: number, spin: number,
+    buffer: Buffer, timings: Buffer): number | Promise<number>;
+  register(handle: number, stream: number, fd: number, writable: boolean, deadline: bigint, gate: boolean): number;
+  renew(handle: number, deadline: bigint): boolean;
+  metadata(stream: number, handle: number, acquire: boolean): number;
+  stop(): void;
+}
+
+export interface NativePeer {
+  start(local: string, remote: string, port: number, key: Buffer): PeerEngine;
+}
+
+/** The caller supplies the path after verifying the artifact's manifest digest. */
+export function loadPeerEngine(path: string): NativePeer {
+  return createRequire(path)(path);
+}

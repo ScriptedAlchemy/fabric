@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, fstatSync } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -65,6 +65,9 @@ test("the native build publishes a verified peer engine", {
       finally { await file.close(); }
       client = engine.start(address, address, server.port, key);
       await Promise.all([server.ready, client.ready]);
+      const reverse = await open(fixture, "r");
+      try { client.register(1, 0x80000001, reverse.fd, false, engine.now() + 60_000_000_000n, false); }
+      finally { await reverse.close(); }
       const expiring = await open(fixture, "r");
       try { server.register(2, 22, expiring.fd, false, engine.now() + 60_000_000_000n, false); }
       finally { await expiring.close(); }
@@ -77,9 +80,12 @@ test("the native build publishes a verified peer engine", {
       const invoke = (op, scope, offset, output) =>
         client.invoke(op, scope, 1, BigInt(offset), output.length, 0, output, Buffer.alloc(80));
       const outputs = Array.from({ length: 4 }, () => Buffer.alloc(4096));
-      assert.deepEqual(await Promise.all(outputs.map((bytes, index) => invoke(1, 11, index * 4096, bytes))),
-        [4096, 4096, 4096, 4096]);
+      const reverseBytes = Buffer.alloc(4096);
+      assert.deepEqual(await Promise.all([...outputs.map((bytes, index) => invoke(1, 11, index * 4096, bytes)),
+        server.invoke(peerOperation.read, 0x80000001, 1, 0n, 4096, 0, reverseBytes, Buffer.alloc(80))]),
+      [4096, 4096, 4096, 4096, 4096]);
       assert.deepEqual(Buffer.concat(outputs), contents);
+      assert.deepEqual(reverseBytes, outputs[0]);
       await assert.rejects(invoke(1, 12, 0, outputs[0]), { errno: 9 });
       const write = (scope, handle, offset, buffer) =>
         client.invoke(peerOperation.write, scope, handle, BigInt(offset), buffer.length, 0, buffer, Buffer.alloc(80));
@@ -89,7 +95,15 @@ test("the native build publishes a verified peer engine", {
       assert.deepEqual(await readFile(outputPath), bulk);
       await write(33, 3, 4096, outputs[0]);
       assert.equal(await client.invoke(peerOperation.truncate, 33, 3, 8192n, 0, 0, Buffer.alloc(0), Buffer.alloc(80)), 0);
-      assert.equal(await client.invoke(peerOperation.close, 33, 3, 0n, 0, 0, Buffer.alloc(0), Buffer.alloc(80)), 0);
+      const fd = server.metadata(33, 3, true);
+      const closing = client.invoke(peerOperation.close, 33, 3, 0n, 0, 0, Buffer.alloc(0), Buffer.alloc(80));
+      try {
+        assert.throws(() => server.metadata(11, 3, true), { errno: 9 });
+        assert.equal(fstatSync(fd).size, 8192);
+      } finally {
+        server.metadata(33, 3, false);
+      }
+      assert.equal(await closing, 0);
       assert.deepEqual(await readFile(outputPath), Buffer.concat([bulk.subarray(0, 4096), outputs[0]]));
       assert.equal(await invoke(3, 11, 0, Buffer.alloc(0)), 0);
       await assert.rejects(invoke(1, 11, 0, outputs[0]), { errno: 9 });

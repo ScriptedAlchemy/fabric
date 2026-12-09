@@ -5,7 +5,8 @@ enum lane_class { lane_small, lane_bulk, lane_count };
 
 enum {
     lane_slots = 8,
-    max_handles = 16,
+    wire_slots = 2 * lane_slots,
+    max_handles = 1024,
     key_bytes = 32,
     default_tail_us = 200,
     max_tail_us = 20000,

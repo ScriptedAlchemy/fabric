@@ -73,17 +73,17 @@ static bool setup_lane(struct engine *e, unsigned index)
     struct rdma_cm_id *id = lane->id;
     lane->capacity = index == lane_bulk ? bulk_bytes : small_bytes;
     lane->stride = (sizeof(struct frame) + lane->capacity + 4095) & ~(size_t)4095;
-    lane->bytes = 2 * lane_slots * lane->stride;
+    lane->bytes = 2 * wire_slots * lane->stride;
     if (!reserve_memory(lane->bytes)) { errno = ENOMEM; return false; }
     lane->memory = mmap(NULL, lane->bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (lane->memory == MAP_FAILED) { lane->memory = NULL; return false; }
     lane->channel = ibv_create_comp_channel(id->verbs);
     if (!lane->channel || !nonblocking(lane->channel->fd)) return false;
-    lane->cq = ibv_create_cq(id->verbs, 2 * lane_slots + 4, NULL, lane->channel, 0);
+    lane->cq = ibv_create_cq(id->verbs, 2 * wire_slots + 4, NULL, lane->channel, 0);
     if (!lane->cq) return false;
     struct ibv_qp_init_attr attr = {
         .send_cq = lane->cq, .recv_cq = lane->cq, .qp_type = IBV_QPT_RC,
-        .cap = { .max_send_wr = lane_slots, .max_recv_wr = lane_slots, .max_send_sge = 1, .max_recv_sge = 1 }
+        .cap = { .max_send_wr = wire_slots, .max_recv_wr = wire_slots, .max_send_sge = 1, .max_recv_sge = 1 }
     };
     if (rdma_create_qp(id, NULL, &attr)) return false;
     lane->mr = ibv_reg_mr(id->pd, lane->memory, lane->bytes, IBV_ACCESS_LOCAL_WRITE);
@@ -93,9 +93,9 @@ static bool setup_lane(struct engine *e, unsigned index)
     pthread_mutex_unlock(&e->lock);
     lane->cipher = EVP_CIPHER_CTX_new();
     if (!lane->cipher) return false;
-    for (unsigned slot = 0; slot < lane_slots; slot++) {
+    for (unsigned slot = 0; slot < wire_slots; slot++) {
         lane->receive[slot].message = (void *)((uint8_t *)lane->memory + slot * lane->stride);
-        lane->send[slot].message = (void *)((uint8_t *)lane->memory + (slot + lane_slots) * lane->stride);
+        lane->send[slot].message = (void *)((uint8_t *)lane->memory + (slot + wire_slots) * lane->stride);
         if (!repost(lane, slot)) return false;
     }
     return true;
@@ -241,9 +241,9 @@ static bool accept_lanes(struct engine *e)
     return true;
 }
 
-static bool tag(struct engine *e, unsigned index, struct frame *frame, uint8_t result[16])
+static bool tag(struct engine *e, unsigned index, bool acceptor, struct frame *frame, uint8_t result[16])
 {
-    uint8_t nonce[12] = { index, frame->direction };
+    uint8_t nonce[12] = { index, acceptor };
     for (unsigned i = 0; i < 8; i++) nonce[11 - i] = frame->seq >> (8 * i);
     EVP_CIPHER_CTX *cipher = e->lanes[index].cipher;
     uint8_t unused[16];
@@ -261,10 +261,10 @@ static bool send_slot(struct engine *e, unsigned index, unsigned slot)
     struct frame *frame = lane->send[slot].message;
     frame->seq = ++lane->sent_seq;
     uint64_t start = now();
-    if (!tag(e, index, frame, frame->tag)) return false;
+    if (!tag(e, index, e->server, frame, frame->tag)) return false;
     uint64_t post = now();
     if (!post_message(lane->id->qp, frame, sizeof(*frame) + frame->length, lane->mr->lkey, slot, true)) return false;
-    if (e->server) {
+    if (frame->direction == reply) {
         e->response_auth_ns += post - start;
         e->response_post_ns += now() - post;
     }
@@ -336,7 +336,50 @@ static void file_result(struct frame *result, ssize_t bytes)
 
 static bool valid_lease(const struct handle *handle)
 {
-    return now() < atomic_load(&handle->expires);
+    return handle && now() < atomic_load(&handle->expires);
+}
+
+struct handle *link_handle(struct engine *e, uint32_t scope, uint32_t id)
+{
+    if (!id || !scope) return NULL;
+    struct handle *handle = &e->handles[(id - 1) % max_handles];
+    return handle->id == id && handle->scope == scope ? handle : NULL;
+}
+
+static bool disk_owns(struct engine *e, struct handle *handle)
+{
+    return (e->work.waiting || e->work.done) && e->work.handle == handle;
+}
+
+int link_borrow(struct engine *e, uint32_t scope, uint32_t id, int *fd)
+{
+    if (atomic_load(&e->stopping)) return ENOTCONN;
+    struct handle *handle = link_handle(e, scope, id);
+    if (!handle || handle->fd < 0) return EBADF;
+    if (!valid_lease(handle)) return ETIMEDOUT;
+    if (handle->borrowed || disk_owns(e, handle)) return EAGAIN;
+    for (unsigned lane = 0; lane < lane_count; lane++) {
+        for (unsigned slot = 0; slot < wire_slots; slot++) {
+            if (!e->lanes[lane].incoming[slot].arrived) continue;
+            const struct frame *queued = e->lanes[lane].receive[slot].message;
+            if (queued->scope == scope && queued->handle == id) return EAGAIN;
+        }
+    }
+    handle->borrowed = true;
+    e->borrowed++;
+    *fd = handle->fd;
+    return 0;
+}
+
+bool link_return(struct engine *e, uint32_t scope, uint32_t id)
+{
+    struct handle *handle = link_handle(e, scope, id);
+    if (!handle || !handle->borrowed) return false;
+    handle->borrowed = false;
+    e->borrowed--;
+    pthread_cond_signal(&e->disk_ready);
+    link_wake(e);
+    return true;
 }
 
 static void close_handle(struct engine *e, struct handle *handle)
@@ -407,7 +450,7 @@ static bool finish_reply(struct engine *e, unsigned index, unsigned tx, unsigned
     struct lane *lane = &e->lanes[index];
     struct frame *result = lane->send[tx].message;
     if ((result->op == op_read || result->op == op_write || result->op == op_truncate) && !result->error &&
-        !valid_lease(&e->handles[result->handle - 1])) {
+        !valid_lease(link_handle(e, result->scope, result->handle))) {
         result->error = ETIMEDOUT;
         result->length = 0;
     }
@@ -432,8 +475,8 @@ static bool service(struct engine *e, unsigned index, unsigned tx, unsigned rx, 
         }
         result->length = request->requested;
     } else {
-        struct handle *handle = handle_id && handle_id <= max_handles ? &e->handles[handle_id - 1] : NULL;
-        if (!handle || handle->scope != scope || (handle->fd < 0 && !handle->expired)) {
+        struct handle *handle = link_handle(e, scope, handle_id);
+        if (!handle || (handle->fd < 0 && !handle->expired)) {
             result->error = EBADF;
         } else if (handle->expired) {
             result->error = ETIMEDOUT;
@@ -480,22 +523,24 @@ static bool service_ready(struct engine *e)
         unsigned index = 0, tx = 0, rx = 0;
         for (unsigned i = 0; i < lane_count; i++) {
             struct lane *lane = &e->lanes[i];
-            unsigned send = 0;
-            while (send < lane_slots && lane->send[send].used) send++;
-            for (unsigned j = 0; j < lane_slots; j++) {
-                struct pending *queued = &lane->pending[j];
-                if (queued->arrived && queued->arrived < oldest) {
-                    oldest = queued->arrived;
+            unsigned send = lane_slots;
+            while (send < wire_slots && lane->send[send].used) send++;
+            for (unsigned j = 0; j < wire_slots; j++) {
+                uint64_t arrived = lane->incoming[j].arrived;
+                if (arrived && arrived < oldest) {
+                    const struct frame *queued = lane->receive[j].message;
+                    struct handle *handle = link_handle(e, queued->scope, queued->handle);
+                    if (handle && handle->borrowed) continue;
+                    oldest = arrived;
                     index = i;
                     tx = send;
                     rx = j;
                 }
             }
         }
-        if (oldest == UINT64_MAX || tx == lane_slots) return true;
-        struct pending *queued = &e->lanes[index].pending[rx];
-        uint64_t verify = queued->timings.verify_ns;
-        queued->arrived = 0;
+        if (oldest == UINT64_MAX || tx == wire_slots) return true;
+        uint64_t verify = e->lanes[index].incoming[rx].verify_ns;
+        e->lanes[index].incoming[rx].arrived = 0;
         if (!service(e, index, tx, rx, oldest, verify)) return false;
         if (e->work.waiting) return true;
     }
@@ -507,14 +552,14 @@ static bool receive_frame(struct engine *e, unsigned index, unsigned slot, uint3
     struct lane *lane = &e->lanes[index];
     struct frame *frame = lane->receive[slot].message;
     uint8_t expected[16];
-    if (bytes < sizeof(*frame) || !valid_frame_header(frame) || frame->direction != (e->server ? call : reply) ||
+    if (bytes < sizeof(*frame) || !valid_frame_header(frame) ||
         frame->seq != lane->received_seq + 1 ||
         frame->length > lane->capacity || bytes - sizeof(*frame) != frame->length ||
-        !tag(e, index, frame, expected) || CRYPTO_memcmp(expected, frame->tag, sizeof(expected))) return false;
+        !tag(e, index, !e->server, frame, expected) || CRYPTO_memcmp(expected, frame->tag, sizeof(expected))) return false;
     lane->received_seq++;
     lane->receive[slot].used = true;
     uint64_t verified = now();
-    if (e->server) {
+    if (frame->direction == call) {
         if (frame->id != frame->seq || frame->requested > lane->capacity ||
             frame->requested > INT64_MAX - frame->offset ||
             (frame->op == op_write ? frame->length != frame->requested : frame->length) ||
@@ -525,8 +570,8 @@ static bool receive_frame(struct engine *e, unsigned index, unsigned slot, uint3
             e->request_gap = e->request_gap ? (3 * e->request_gap + gap) / 4 : gap;
         }
         e->last_request = arrived;
-        lane->pending[slot].arrived = arrived;
-        lane->pending[slot].timings.verify_ns = verified - arrived;
+        lane->incoming[slot].arrived = arrived;
+        lane->incoming[slot].verify_ns = verified - arrived;
         return service_ready(e);
     }
 
@@ -565,11 +610,11 @@ static bool poll_lanes(struct engine *e)
         if (count < 0) { fail(e, EIO); return false; }
         for (int j = 0; j < count; j++) {
             unsigned slot = wc[j].wr_id;
-            if (slot >= lane_slots || wc[j].status != IBV_WC_SUCCESS) { fail(e, ENOTCONN); return false; }
+            if (slot >= wire_slots || wc[j].status != IBV_WC_SUCCESS) { fail(e, ENOTCONN); return false; }
             active = true;
             if (wc[j].opcode == IBV_WC_SEND) {
                 lane->send[slot].used = false;
-                if (!e->server) {
+                if (slot < lane_slots) {
                     lane->pending[slot].sent_done = true;
                     release_pending(&lane->pending[slot]);
                 }
@@ -579,7 +624,7 @@ static bool poll_lanes(struct engine *e)
             }
         }
     }
-    if (e->server && !service_ready(e)) fail(e, EIO);
+    if (!service_ready(e)) fail(e, EIO);
     return active;
 }
 
@@ -601,10 +646,9 @@ static bool arm(struct engine *e)
 static uint64_t reap_handles(struct engine *e, uint64_t time)
 {
     uint64_t next = UINT64_MAX;
-    if (!e->server) return next;
     for (unsigned i = 0; i < max_handles; i++) {
         struct handle *handle = &e->handles[i];
-        if (handle->fd < 0 || ((e->work.waiting || e->work.done) && e->work.handle == handle)) continue;
+        if (handle->fd < 0 || handle->borrowed || disk_owns(e, handle)) continue;
         uint64_t expires = atomic_load(&handle->expires);
         if (time >= expires) {
             handle->expired = true;
@@ -637,14 +681,14 @@ static void event_loop(struct engine *e)
         bool active = poll_lanes(e);
         uint64_t time = now();
         if (time >= reap_at) reap_at = reap_handles(e, time);
-        if (!e->server && active) requester_until = time + e->tail_ns;
+        if (active) requester_until = time + e->tail_ns;
         uint64_t tail = e->poll_policy == poll_adaptive_tail ? adaptive_tail(e) : e->tail_ns;
-        bool polling = e->server ? (e->poll_policy == poll_open_handles && e->descriptors) ||
-            (e->last_request && time - e->last_request < tail) : time < requester_until;
+        bool polling = (e->poll_policy == poll_open_handles && e->descriptors) ||
+            (e->last_request && time - e->last_request < tail) || time < requester_until;
         if (!polling) {
             if (!arm(e)) fail(e, EIO);
             else if (poll_lanes(e)) {
-                if (!e->server) requester_until = now() + e->tail_ns;
+                requester_until = now() + e->tail_ns;
                 pthread_mutex_unlock(&e->lock);
                 continue;
             }
@@ -708,7 +752,7 @@ void *link_progress(void *opaque)
     bool attached = e->server ? accept_lanes(e) : connect_lane(e, lane_small) && connect_lane(e, lane_bulk);
     int error = errno;
     pthread_mutex_lock(&e->lock);
-    if (attached && e->server) {
+    if (attached) {
         error = pthread_create(&e->disk_thread, NULL, disk_work, e);
         attached = !error;
         e->disk_started = attached;
@@ -724,6 +768,7 @@ void *link_progress(void *opaque)
     pthread_mutex_unlock(&e->lock);
     if (e->disk_started) pthread_join(e->disk_thread, NULL);
     pthread_mutex_lock(&e->lock);
+    while (e->borrowed) pthread_cond_wait(&e->disk_ready, &e->lock);
     link_release(e);
     e->closed = true;
     e->notify(e);
