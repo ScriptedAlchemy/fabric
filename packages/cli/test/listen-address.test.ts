@@ -74,3 +74,18 @@ test("a host with only a tunnel still advertises it", async () => {
   const bind = await listenAddress("0.0.0.0:0", { utun0: [ipv4("100.64.0.5")] }, async () => "100.64.0.5");
   assert.equal(bind.advertise, "100.64.0.5");
 });
+
+test("a second interface on the main address's subnet is not declared as another link", async () => {
+  // Measured on 2026-12-08: a host with wired 192.168.231.167 and Wi-Fi 192.168.231.26 on one /24 declared both.
+  // A 2 GiB stream between the two Wi-Fi addresses then ran out its time, and the wired pair read 1,079 MiB/s one way
+  // and 164 MiB/s the other.
+  const host = { enP7s7: [ipv4("192.168.231.167")], wlP9s9: [ipv4("192.168.231.26")], rocep1s0f1: [ipv4("10.203.12.2")], lo: [ipv4("127.0.0.1", true)] };
+  const speeds = new Map([["enP7s7", 10_000], ["rocep1s0f1", 200_000]]);
+  const bind = await listenAddress("0.0.0.0:0", host, async () => "192.168.231.167", name => speeds.get(name));
+  assert.equal(bind.advertise, "192.168.231.167");
+  assert.deepEqual(bind.links.map(link => link.address), ["192.168.231.167", "10.203.12.2"]);
+  // When the route uses the Wi-Fi address, that is the main address and the wired one is the duplicate.
+  const viaWifi = await listenAddress("0.0.0.0:0", host, async () => "192.168.231.26", name => speeds.get(name));
+  assert.deepEqual(viaWifi.links.map(link => link.address), ["192.168.231.26", "10.203.12.2"]);
+});
+

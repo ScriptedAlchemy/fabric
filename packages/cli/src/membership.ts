@@ -15,7 +15,7 @@ import type { GuestExecutionContext, GuestExecutionJob, GuestExecutionResult } f
 import { maxProviderLinks, membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { Enrollment, GrantScope, ProviderAddress, RoceProbe } from "@fabric/contract/membership";
 import { httpRequest, membershipReply, MembershipHttpError, PinnedRequestDispatched, readMembershipBody } from "@fabric/contract/membership-tls";
-import { declaredLinks, hostLinks, interfaceSpeedMbps, selectTransports, transportProbeBudgetMs } from "@fabric/contract/transports";
+import { declaredLinks, hostLinks, interfaceSpeedMbps, selectTransports, sharesIpv4Subnet, transportProbeBudgetMs } from "@fabric/contract/transports";
 import type { LinkInterface, MeasuredTransport, TransportProbe } from "@fabric/contract/transports";
 import { announceProvider, browseProviders } from "@fabric/client/discovery-announcement";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
@@ -78,7 +78,12 @@ export async function listenAddress(
     ?? candidates.find(entry => privateLan.test(entry.address)) ?? candidates[0];
   const advertise = primary?.address ?? "127.0.0.1";
   const advertised = new Set([advertise, ...physical.map(link => link.address)]);
+  // A second interface on the main address's own subnet is the same network, not another link. The kernel routes that
+  // subnet through one of them whatever source a socket binds, so a Wi-Fi address beside a wired one declared a path
+  // that carried the wired traffic one way and the Wi-Fi traffic the other.
+  const main = available.find(link => link.address === advertise);
   const links = available.filter(link => advertised.delete(link.address))
+    .filter(link => link.address === advertise || !main || !sharesIpv4Subnet(main, link.address, Math.min(main.prefix, link.prefix)))
     .sort((a, b) => Number(b.address === advertise) - Number(a.address === advertise) || (b.mbps ?? 0) - (a.mbps ?? 0))
     .slice(0, maxProviderLinks);
   return { host, port, advertise, links };
