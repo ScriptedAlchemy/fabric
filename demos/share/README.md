@@ -30,8 +30,9 @@ What the checks cover, and what they do not:
 
 - `--allow-all-members` covers members that join after the export is published, not only the members at that moment.
 - Any member can list export names, modes and recipients. It cannot read or write an export without a grant.
-- The exporting provider checks each file operation against the export, the recipient's TLS key, the mode, the expiry and current membership. The binding to one job is checked by the receiving provider before the guest starts.
-- While the seed is unreachable, the exporting provider cannot confirm membership, so file operations fail with `EIO` and a running guest loses access to the mount until the seed returns.
+- The exporting provider binds the grant to the recipient's TLS identity, the export, the job, the mode and the expiry. A binding needs a live decision from the seed.
+- The exporting provider checks established access against a membership view at most one second old. If the seed stops responding, the mount closes when its lease expires.
+- A Node guest uses its provider's peer session for mounted files. The session uses RoCEv2 on a shared link and pinned TLS when it cannot open that link.
 
 ```sh
 fabric bench mount --across --rounds 3

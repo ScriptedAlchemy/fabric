@@ -7,10 +7,10 @@ import test from "node:test";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const dependencies = {
   application: ["client"],
-  client: [],
+  client: ["peer"],
   guest: [],
   peer: [],
-  provider: ["guest"],
+  provider: ["guest", "peer"],
 };
 const compositionRoots = [
   "packages/client/src/filesystem-client",

@@ -1,0 +1,132 @@
+import { setImmediate } from "node:timers/promises";
+import { getSystemErrorName } from "node:util";
+import { decodeJsonText, parseMountGrant } from "@fabric/contract";
+import type { JobTransfer, MountGrant } from "@fabric/contract";
+import type { ProviderAddress } from "@fabric/contract/membership";
+import { peerFileErrors, peerOperation } from "@fabric/contract/peer";
+import { field, isRecord } from "@fabric/contract/wire";
+import type { PeerSessions } from "@fabric/peer";
+import { PeerReplyError } from "@fabric/peer/frames";
+import { untilAbort } from "./abort.ts";
+import { filesystemFromOperations } from "./filesystem-client.ts";
+
+function fault(code: string, message: string, cause?: unknown) {
+  return Object.assign(new Error(message, { cause }), { code });
+}
+
+function handleId(value: unknown) {
+  if (typeof value !== "string" || !/^[1-9][0-9]{0,9}$/.test(value) || Number(value) > 0xffffffff) {
+    throw fault("EBADF", "Invalid peer file handle");
+  }
+  return Number(value);
+}
+
+function fileOffset(value: unknown, length: number) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > Number.MAX_SAFE_INTEGER - length) {
+    throw fault("EINVAL", "Invalid peer file offset");
+  }
+  return BigInt(value);
+}
+
+export async function openPeerMount(sessions: PeerSessions, target: ProviderAddress, value: unknown,
+  expected: Pick<MountGrant, "export" | "job" | "mode">, signal: AbortSignal) {
+  const parsed = parseMountGrant(value);
+  if (!parsed.ok) throw fault("EINVAL", parsed.error.message);
+  const grant = parsed.value;
+  if (grant.exporter !== target.id || grant.job !== expected.job || grant.export !== expected.export || grant.mode !== expected.mode ||
+      !grant.url.startsWith("https://")) throw fault("EACCES", "Invalid approved mount grant");
+  if (grant.expiresAt <= Date.now()) throw fault("EACCES", "Mount grant expired");
+  const session = await sessions.connect(target, signal);
+  const stream = session.frames.newStream();
+  const timeout = () => AbortSignal.timeout(30_000);
+  const bound = await session.frames.exchange({ operation: peerOperation.mount, stream, body: Buffer.from(JSON.stringify(grant)) },
+    AbortSignal.any([signal, timeout()]));
+  function result(bytes: Buffer) {
+    const decoded = decodeJsonText(bytes.toString());
+    if (!decoded.ok || !isRecord(decoded.value)) throw fault("EPROTO", "Invalid peer mount reply");
+    const document = decoded.value;
+    if (document.error !== undefined) {
+      const code = field(document.error, "code");
+      const message = field(document.error, "message");
+      throw fault(typeof code === "string" ? code : "EIO", typeof message === "string" ? message : "Peer mount failed");
+    }
+    return document.result;
+  }
+  if (result(bound) !== null) throw fault("EPROTO", "Invalid mount acknowledgement");
+
+  let closed: Promise<void> | undefined;
+  let dispatched = false;
+  const native = session.native;
+  const pending = new Set<Promise<number>>();
+  const sample = Buffer.alloc(80);
+
+  async function runNative(op: typeof peerOperation.read | typeof peerOperation.write, handle: number, offset: bigint,
+    bytes: Buffer, deadline: AbortSignal) {
+    if (!native) throw new Error("Missing native peer lane");
+    let call: number | Promise<number>;
+    for (;;) {
+      deadline.throwIfAborted();
+      try {
+        call = native.invoke(op, stream, handle, offset, bytes.length, 25, bytes, sample);
+        break;
+      } catch (error) {
+        if (field(error, "errno") !== 11) throw error;
+        await setImmediate(undefined, { signal: deadline });
+      }
+    }
+    if (typeof call === "number") return call;
+    pending.add(call);
+    return untilAbort(() => call.finally(() => pending.delete(call)), deadline);
+  }
+
+  const fs = filesystemFromOperations(async (op, args, transfer) => {
+    const deadline = op === "closeFile" ? timeout() : AbortSignal.any([timeout(), signal]);
+    if (grant.expiresAt <= Date.now() && op !== "closeFile") throw fault("EACCES", "Mount grant expired");
+    try {
+      if (op === "read" || op === "write") {
+        const read = op === "read";
+        const length = read ? Number(args[2]) : transfer instanceof Uint8Array ? transfer.length : 0;
+        const operation = read ? peerOperation.read : peerOperation.write;
+        const handle = handleId(args[0]);
+        const offset = fileOffset(args[1], length);
+        const data = read ? Buffer.allocUnsafe(length) : transfer instanceof Uint8Array
+          ? Buffer.from(transfer.buffer, transfer.byteOffset, transfer.byteLength) : Buffer.alloc(0);
+        if (native) {
+          dispatched = true;
+          const count = await runNative(operation, handle, offset, data, deadline);
+          return read ? data.subarray(0, count) : length;
+        }
+        const bytes = await session.frames.exchange({ operation, stream, handle, offset, requested: length, ...(!read && { body: data }) }, deadline);
+        dispatched = true;
+        return read ? bytes : Number(result(bytes));
+      }
+      const bytes = await session.frames.exchange({ operation: peerOperation.filesystem, stream,
+        body: Buffer.from(JSON.stringify({ op, args })) }, deadline);
+      if (!native) dispatched = true;
+      return result(bytes);
+    } catch (error) {
+      if (signal.aborted && op !== "closeFile") throw fault("ECANCELED", "Mount operation cancelled", signal.reason);
+      if (error instanceof PeerReplyError) throw fault(peerFileErrors[error.errno - 1] ?? "EIO", error.message);
+      const errno = field(error, "errno");
+      if (typeof errno === "number" && errno > 0) throw fault(getSystemErrorName(-errno), String(field(error, "message")), error);
+      throw error;
+    }
+  }, signal);
+
+  return {
+    ...fs,
+    transfer(at: `/${string}`): JobTransfer | undefined {
+      return dispatched ? { kind: "mount", at, protocol: native ? "rdma" : "tls", links: [session.link] } : undefined;
+    },
+    async close() {
+      return closed ??= (async () => {
+        try {
+          if (!session.frames.signal.aborted) await session.frames.exchange({ operation: peerOperation.unmount, stream }, timeout());
+        } finally {
+          await Promise.allSettled(pending);
+          if (session.frames.signal.aborted) await native?.closed;
+        }
+      })();
+    },
+  };
+}

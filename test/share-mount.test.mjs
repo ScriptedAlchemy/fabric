@@ -3,16 +3,13 @@ import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { existsSync } from "node:fs";
-import { createServer as createHttpsServer } from "node:https";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { memberFetch } from "@fabric/client/file-grants";
-import { openFilesystem } from "@fabric/client/filesystem-client";
-import { filesystemBytesType } from "@fabric/contract";
-import { tlsPeerId } from "@fabric/contract/membership-tls";
+import { openPeerMount } from "@fabric/client/peer-mount";
+import { PeerSessions } from "@fabric/peer";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { EnrolledProviderPool } from "@fabric/client/provider-pool";
@@ -31,87 +28,6 @@ const built = existsSync(new URL("../dist/node/mf-manifest.json", import.meta.ur
 const execute = promisify(execFile);
 const direct = async address => address;
 
-async function posted(fetch, url, token, key) {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ op: "getattr", args: ["/hello"] }),
-  });
-  return { status: response.status, body: await response.json() };
-}
-
-test("an enrolled mount reuses one verified socket and never replays an interrupted byte read", { timeout: 5000 }, async () => {
-  const dir = await mkdtemp(join(tmpdir(), "fabric-mount-connection-"));
-  try {
-    const exporter = await providerIdentity(join(dir, "exporter"));
-    const runner = await providerIdentity(join(dir, "runner"));
-    let handshakes = 0;
-    const operations = [];
-    const reading = Promise.withResolvers();
-    const disconnected = Promise.withResolvers();
-    await using server = createHttpsServer({
-      cert: exporter.cert, key: exporter.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3",
-    }, async (request, response) => {
-      assert.equal(tlsPeerId(request.socket), runner.id);
-      const { op, args } = await new Response(request).json();
-      operations.push(op);
-      if (op === "read") {
-        response.writeHead(200, { "content-type": filesystemBytesType, "content-length": "4" });
-        if (args[1] === 8) response.write(Buffer.of(1, 2), () => response.destroy());
-        else if (args[1] === 12) {
-          response.once("close", disconnected.resolve);
-          response.flushHeaders();
-          reading.resolve();
-        }
-        else response.end(Buffer.of(1, 2, 3, 4));
-      } else {
-        response.setHeader("content-type", "application/json");
-        const result = op === "open" ? { handle: "file", writable: false }
-          : op === "getattr" ? { type: "dir", version: 1 } : null;
-        response.end(JSON.stringify({ result }));
-      }
-    });
-    server.on("secureConnection", () => { handshakes++; });
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    const url = `https://127.0.0.1:${server.address().port}`;
-    const fetch = memberFetch({ id: exporter.id, url }, runner);
-    try {
-      const fs = openFilesystem(url, { token: "mount-token", fetch });
-      const file = await fs.open("/file", { read: true, write: false, truncate: false, append: false });
-      const reads = await Promise.all([file.read(0, 4), file.read(4, 4)]);
-      assert.deepEqual(reads, [Uint8Array.of(1, 2, 3, 4), Uint8Array.of(1, 2, 3, 4)]);
-      assert.equal(handshakes, 1);
-      await assert.rejects(file.read(8, 4), { code: "ENOTCONN" });
-      assert.deepEqual(operations, ["open", "read", "read", "read"]);
-      assert.equal(handshakes, 1);
-      assert.deepEqual(await fs.getattr("/"), { type: "dir", version: 1 });
-      const controller = new AbortController();
-      const pending = assert.rejects(fetch(url, {
-        method: "POST", signal: controller.signal, body: JSON.stringify({ op: "read", args: ["file", 12, 4] }),
-      }), { name: "AbortError" });
-      await reading.promise;
-      controller.abort();
-      await pending;
-      await disconnected.promise;
-      await fs.close();
-      assert.equal(handshakes, 3);
-      assert.deepEqual(operations, ["open", "read", "read", "read", "getattr", "read", "closeFile"]);
-    } finally {
-      fetch.close();
-    }
-    const wrong = memberFetch({ id: runner.id, url }, runner);
-    try {
-      await assert.rejects(wrong(url), /TLS identity.*does not match/);
-      assert.equal(operations.length, 7);
-    } finally {
-      wrong.close();
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 test("a fleet job on another provider mounts with a grant bound to that provider, and placement skips providers without a grant", async t => {
   const dir = await mkdtemp(join(tmpdir(), "fabric-mount-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -126,7 +42,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
   const files = createFileExports({
     exporter: seedKey.id,
     origin: () => seedAddress.url,
-    accepted: async () => new Set([seedKey.id, ...authority.providers().map(provider => provider.id)]),
+    liveMembers: async () => new Set([seedKey.id, ...authority.providers().map(provider => provider.id)]),
   });
   const runs = [];
 
@@ -182,19 +98,17 @@ test("a fleet job on another provider mounts with a grant bound to that provider
     tls: { cert: seedKey.cert, key: seedKey.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
     startGuest: () => { throw new Error("The export host was not asked to run this job"); },
   });
-  let certificateReads = 0;
-  const observedSockets = new WeakSet();
-  seed.prependListener("request", request => {
-    const { socket } = request;
-    if (!request.url?.endsWith("/v1/filesystem") || observedSockets.has(socket)) return;
-    observedSockets.add(socket);
-    const certificate = socket.getPeerCertificate.bind(socket);
-    socket.getPeerCertificate = (...args) => {
-      certificateReads++;
-      return certificate(...args);
-    };
-  });
+  let admissions = 0;
+  const receiving = new PeerSessions({ key: seedKey, localLinks: [], handle: files.handlePeer,
+    admit: async () => { admissions++; return true; } });
+  seed.on("upgrade", (request, socket, head) => { void receiving.accept(request, socket, head); });
+  const outbound = key => new PeerSessions({ key, localLinks: [], handle: async () => ({}), admit: async () => false });
+  const wrong = outbound(seedKey);
+  let requester;
   t.after(async () => {
+    wrong.close();
+    requester?.close();
+    receiving.close();
     await files.close();
     if (seed.listening) await seed[Symbol.asyncDispose]();
   });
@@ -207,22 +121,13 @@ test("a fleet job on another provider mounts with a grant bound to that provider
     const mount = job.mounts?.[0];
     assert.equal(mount?.grant.exporter, seedKey.id);
     assert.equal(mount?.mode, "ro");
-    const filesystem = new URL("v1/filesystem", mount.grant.url);
-    const fetch = memberFetch({ id: seedKey.id, url: new URL(mount.grant.url).origin }, runner.key);
-    const wrong = memberFetch({ id: seedKey.id, url: filesystem.origin }, seedKey);
+    requester ??= outbound(runner.key);
+    await assert.rejects(openPeerMount(wrong, seedAddress, mount.grant, mount.grant, t.signal), /wrong recipient/);
+    const fs = await openPeerMount(requester, seedAddress, mount.grant, mount.grant, t.signal);
     try {
-      const denied = await posted(wrong, filesystem, mount.grant.token);
-      assert.equal(denied.status, 403);
-      assert.equal(denied.body.error.message, "wrong recipient");
-      for (let i = 0; i < 2; i++) {
-        const read = await posted(fetch, filesystem, mount.grant.token);
-        assert.equal(read.status, 200, JSON.stringify(read.body));
-        assert.equal(read.body.result.size, 5);
-      }
-    } finally {
-      wrong.close();
-      fetch.close();
-    }
+      for (let i = 0; i < 2; i++) assert.equal((await fs.getattr("/hello")).size, 5);
+      await assert.rejects(fs.create("/bad", 0o644), { code: "EROFS" });
+    } finally { await fs.close(); }
     return { exitCode: 0, stdout: "hello\n", stderr: "", placement: { mode: "local", guest: { onlineCpus: 1, online: "0", linuxMemTotalMiB: 48 } },
       timing: { bootMs: 1, execMs: 2, stopMs: 3 } };
   });
@@ -243,7 +148,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
   assert.equal(served.provider.id, runner.address.id);
   assert.equal(placed.outcome.status, "done", JSON.stringify(placed));
   assert.equal(placed.provider.id, runner.address.id);
-  assert.equal(certificateReads, 4, "each mount connection extracts its TLS identity once");
+  assert.equal(admissions, 2, "each requester reused its pinned session for the second mount");
   assert.deepEqual(runs, ["cat", "cat"]);
   assert.equal(refused.outcome.status, "refused");
   assert.equal(refused.provider, undefined);

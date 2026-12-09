@@ -1,5 +1,4 @@
-import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader, parseMountGrant } from "@fabric/contract";
-import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
+import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
 import type { Fs, FsAttr, FsDirEntry, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
 import { field, isRecord } from "@fabric/contract/wire";
 
@@ -9,26 +8,7 @@ export interface FilesystemClientOptions {
   signal?: AbortSignal;
 }
 
-type BufferedFilesystemResponse = Pick<Response, "status" | "ok" | "headers" | "body" | "json"> & {
-  readonly data: Uint8Array<ArrayBuffer>;
-};
-
-export type FilesystemFetch = (...args: Parameters<typeof globalThis.fetch>) => Promise<Response | BufferedFilesystemResponse>;
-
-const utf8 = new TextDecoder();
-
-/** A pinned transport has already received the whole body into owned bytes. */
-export function bufferedFilesystemResponse(bytes: Uint8Array, status: number, headers: HeadersInit): BufferedFilesystemResponse {
-  const data = bytes.buffer instanceof ArrayBuffer
-    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    : Uint8Array.from(bytes);
-  return { status, ok: status >= 200 && status < 300, headers: new Headers(headers), body: null, data,
-    async json() {
-      const decoded = decodeJsonText(utf8.decode(data));
-      if (!decoded.ok) throw new SyntaxError(decoded.error.message);
-      return decoded.value;
-    } };
-}
+export type FilesystemFetch = typeof globalThis.fetch;
 
 function filesystemError(code: string, message: string, cause?: unknown) {
   return Object.assign(new Error(message, { cause }), { code });
@@ -99,9 +79,6 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
   if (!base.pathname.endsWith("/")) base.pathname += "/";
   const url = new URL("v1/filesystem", base);
   const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
-  const handles = new Set<() => Promise<void>>();
-  const opening = new Set<Promise<unknown>>();
-  let closed = false;
 
   async function request(op: string, args: readonly unknown[], transfer?: "read" | Uint8Array<ArrayBuffer>): Promise<unknown> {
     // A cancelled job must stop pending I/O, while cleanup can still release
@@ -130,8 +107,7 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
         await response.body?.cancel().catch(() => {});
         throw filesystemError("EPROTO", "Invalid filesystem byte response headers");
       }
-      const bytes = "data" in response ? response.data
-        : await response.arrayBuffer().then(buffer => new Uint8Array(buffer), () => undefined);
+      const bytes = await response.arrayBuffer().then(buffer => new Uint8Array(buffer), () => undefined);
       if (cancelled()) throw filesystemError("ECANCELED", "Filesystem operation was cancelled", lifetime?.reason);
       if (!bytes || declared !== String(bytes.byteLength)) {
         throw filesystemError(signal.aborted ? "ETIMEDOUT" : "EPROTO", "Invalid filesystem byte response length");
@@ -154,6 +130,16 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
     }
     return body.result;
   }
+
+  return filesystemFromOperations(request, lifetime);
+}
+
+export type FilesystemOperation = (op: string, args: readonly unknown[], transfer?: "read" | Uint8Array<ArrayBuffer>) => Promise<unknown>;
+
+export function filesystemFromOperations(request: FilesystemOperation, lifetime?: AbortSignal) {
+  const handles = new Set<() => Promise<void>>();
+  const opening = new Set<Promise<unknown>>();
+  let closed = false;
 
   function checkOpen() {
     if (closed) throw filesystemError("EBADF", "Filesystem is closed");
@@ -236,72 +222,4 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
       if (failed) throw failed.reason;
     },
   } satisfies Fs;
-}
-
-export interface SharedFilesystemOptions {
-  readonly export: ExportName;
-  readonly mode: MountGrant["mode"];
-  readonly job: JobId;
-  readonly exporter: ProviderId;
-  readonly url: string;
-  readonly fetch: FilesystemFetch;
-  readonly signal?: AbortSignal;
-}
-
-export function openSharedFilesystem(value: unknown, expected: SharedFilesystemOptions) {
-  const grant = parseMountGrant(value);
-  if (!grant.ok) throw filesystemError("EINVAL", grant.error.message);
-  const { url, token, expiresAt } = grant.value;
-  if (grant.value.export !== expected.export || grant.value.mode !== expected.mode || grant.value.job !== expected.job ||
-      grant.value.exporter !== expected.exporter || url !== expected.url) {
-    throw filesystemError("EACCES", "Mount grant does not match the approved export and job");
-  }
-  if (expiresAt <= Date.now()) throw filesystemError("EACCES", "Mount grant has expired");
-  const endpoint = new URL(url);
-  if (endpoint.protocol !== "https:" && !(endpoint.protocol === "http:" && endpoint.hostname === "127.0.0.1")) {
-    throw new TypeError("A remote filesystem share requires HTTPS");
-  }
-  if (typeof expected.fetch !== "function") throw new TypeError("A share mount needs an authenticated job adapter");
-  return guardShare(openFilesystem(endpoint, { token, fetch: expected.fetch, ...(expected.signal && { signal: expected.signal }) }), grant.value.mode, expiresAt);
-}
-
-function guardShare(fs: Fs, mode: MountGrant["mode"], expiresAt: number): Fs {
-  const expired = () => {
-    if (expiresAt <= Date.now()) throw filesystemError("EACCES", "Mount grant has expired");
-  };
-  const writing = () => {
-    expired();
-    if (mode === "ro") throw filesystemError("EROFS", "Mount grant is read-only");
-  };
-  const present = <T>(value: T | undefined, name: string): T => {
-    if (value === undefined) throw filesystemError("EIO", `The filesystem does not implement ${name}`);
-    return value;
-  };
-  return {
-    getattr: async path => { expired(); return fs.getattr(path); },
-    readdir: async path => { expired(); return fs.readdir(path); },
-    readlink: async path => { expired(); return present(fs.readlink, "readlink")(path); },
-    statfs: async () => { expired(); return present(fs.statfs, "statfs")(); },
-    open: async (path, flags) => {
-      if (flags.write || flags.append || flags.truncate) writing();
-      else expired();
-      const file = await fs.open(path, flags);
-      return {
-        read: async (offset, length) => { expired(); return file.read(offset, length); },
-        ...(file.getattr && { getattr: async () => { expired(); return file.getattr!(); } }),
-        ...(file.setattr && { setattr: async attrs => { writing(); return file.setattr!(attrs); } }),
-        ...(file.write && { write: async (offset, bytes) => { writing(); return file.write!(offset, bytes); } }),
-        ...(file.fsync && { fsync: async () => { writing(); return file.fsync!(); } }),
-        ...(file.close && { close: async () => { expired(); return file.close!(); } }),
-      };
-    },
-    create: async (path, fileMode) => { writing(); return present(fs.create, "create")(path, fileMode); },
-    mkdir: async (path, fileMode) => { writing(); return present(fs.mkdir, "mkdir")(path, fileMode); },
-    symlink: async (path, target) => { writing(); return present(fs.symlink, "symlink")(path, target); },
-    remove: async (path, dir) => { writing(); return present(fs.remove, "remove")(path, dir); },
-    rename: async (from, to) => { writing(); return present(fs.rename, "rename")(from, to); },
-    link: async (target, path) => { writing(); return present(fs.link, "link")(target, path); },
-    setattr: async (path, attrs) => { writing(); return present(fs.setattr, "setattr")(path, attrs); },
-    close: async () => fs.close?.(),
-  };
 }

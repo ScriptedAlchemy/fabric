@@ -3,14 +3,15 @@ import { mkdtemp, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { bytesPerMiB, minimumMemoryMiB } from "@fabric/bench/speed";
 import { parseExportName, parseJobId } from "@fabric/contract";
-import { memberFetch, requestFileGrant } from "@fabric/client/file-grants";
-import { openSharedFilesystem } from "@fabric/client/filesystem-client";
-import type { FilesystemFetch } from "@fabric/client/filesystem-client";
+import { requestFileGrant } from "@fabric/client/file-grants";
+import { openPeerMount } from "@fabric/client/peer-mount";
 import type { ProviderAddress } from "@fabric/contract/membership";
-import { rootRdmaHelper } from "@fabric/guest/rdma";
+import { hostLinks } from "@fabric/contract/transports";
+import { probeTransports, rootRdmaHelper } from "@fabric/guest/rdma";
+import { PeerSessions } from "@fabric/peer";
 import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity";
 import { nodeAssetBase } from "./build-dir.ts";
-import { openMountChannel } from "./mounted-rdma.ts";
+import { nativePeer } from "./peer.ts";
 import { shareCommand } from "./share.ts";
 
 export const pageWork = [
@@ -42,22 +43,18 @@ export async function useSpeedFiles(target: ProviderAddress, name: string, sizeM
   const nameValue = exportName.value;
 
   const helper = rdma ? await rootRdmaHelper(nodeAssetBase, signal) : undefined;
+  const engine = helper ? await nativePeer(signal) : undefined;
   const bound = helper?.interfaces.filter(link => link.address === local);
-  if (rdma && !bound?.length) return { reason: "needs RDMA: Fabric helper or active RoCEv2 interface unavailable" };
+  if (rdma && (!bound?.length || !engine)) return { reason: "needs RDMA: Fabric peer engine or active RoCEv2 interface unavailable" };
+  const sessions = new PeerSessions({ key, localLinks: bound ?? hostLinks().filter(link => link.address === local),
+    handle: async () => { throw new Error("Unexpected inbound speed request"); }, admit: async () => false,
+    ...(engine && { native: engine, probe: probeTransports(helper, minimumMemoryMiB) }) });
 
   async function openLane() {
     const job = parseJobId(randomUUID());
     if (!job.ok) throw new Error(job.error.message);
     const grant = await requestFileGrant(target, key, { audience: key.id, job: job.value, export: nameValue, mode: "ro" }, signal);
-    const channel = helper && await openMountChannel(target, key, grant, helper, minimumMemoryMiB, signal, bound);
-    if (rdma && !channel) throw new Error("needs RDMA: could not open the selected Fabric RoCEv2 channel");
-    const fetch = memberFetch(target, key);
-    const data: FilesystemFetch = channel?.bind(grant, signal) ?? ((url, init) => {
-      const path = new URL(String(url)).pathname;
-      return fetch(new URL(path, target.url), init);
-    });
-    const fs = openSharedFilesystem(grant, { job: job.value, export: nameValue, mode: "ro",
-      url: grant.url, exporter: grant.exporter, fetch: data, signal });
+    const fs = await openPeerMount(sessions, target, grant, { job: job.value, export: nameValue, mode: "ro" }, signal);
     try {
       const file = await fs.open("/source", { read: true, write: false, truncate: false, append: false });
       return {
@@ -69,14 +66,11 @@ export async function useSpeedFiles(target: ProviderAddress, name: string, sizeM
             total += payload.length;
           }
         },
-        async close() {
-          try { await fs.close?.(); }
-          finally { fetch.close(); await channel?.close(); }
-        },
+        transfer: () => fs.transfer("/"),
+        close: () => fs.close(),
       };
     } catch (error) {
-      fetch.close();
-      await channel?.close();
+      await fs.close();
       throw error;
     }
   }
@@ -99,9 +93,14 @@ export async function useSpeedFiles(target: ProviderAddress, name: string, sizeM
     }
     const start = performance.now();
     await first.read(0, bytes);
+    const transfer = first.transfer();
+    if (rdma && transfer?.protocol !== "rdma") return { reason: "needs RDMA: peer session did not carry file bytes over RoCEv2" };
     return { bytes, ms: performance.now() - start, samples };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("needs RDMA")) return { reason: error.message };
     throw error;
-  } finally { await Promise.all(lanes.map(lane => lane.close())); }
+  } finally {
+    try { await Promise.all(lanes.map(lane => lane.close())); }
+    finally { sessions.close(); }
+  }
 }

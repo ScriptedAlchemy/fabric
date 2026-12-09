@@ -3,6 +3,7 @@ export const peerHeaderBytes = 88;
 export const peerTagOffset = 72;
 export const peerSmallBytes = 64 * 1024;
 export const peerBulkBytes = 1024 * 1024;
+export const peerFileErrors = ["EIO", "EACCES", "EROFS", "EBADF", "EINVAL", "ENOENT", "ENOSPC", "ETIMEDOUT", "ECANCELED"] as const;
 
 export const peerOperation = { read: 1, echo: 2, close: 3, truncate: 4, write: 5,
   mount: 16, filesystem: 17, unmount: 18, reset: 19 } as const;

@@ -25,7 +25,7 @@ test("cancelling during a pending mount stops the guest and waits for worker tea
     async exec() { execs++; throw new Error("must not execute after a cancelled mount"); },
     async stop() { stops++; await stopped.promise; },
   };
-  const running = runMountedGuest({ boot: async () => vm }, new Uint8Array(), {}, job(), {
+  const running = runMountedGuest({ boot: async () => vm }, new Uint8Array(), async () => ({ async close() {} }), job(), {
     signal: controller.signal, onEvent() {},
   });
   const rejected = assert.rejects(running, error => error === reason).then(() => { settled = true; });
@@ -45,7 +45,7 @@ test("a guest returned after cancellation is stopped before mounting or running 
   const controller = new AbortController();
   const reason = new Error("cancel during boot");
   let stops = 0;
-  const running = runMountedGuest({ boot: () => booted.promise }, new Uint8Array(), {}, job(), {
+  const running = runMountedGuest({ boot: () => booted.promise }, new Uint8Array(), async () => ({ async close() {} }), job(), {
     signal: controller.signal, onEvent() {},
   });
   const rejected = assert.rejects(running, error => error === reason);

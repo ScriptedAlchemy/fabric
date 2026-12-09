@@ -1,33 +1,39 @@
 import { Buffer } from "node:buffer";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { lstat, realpath } from "node:fs/promises";
+import { constants, fchmod, fstat, fsync, ftruncate, futimes } from "node:fs";
+import type { BigIntStats } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ServerOptions as TlsOptions } from "node:https";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { isAbsolute, parse, resolve } from "node:path";
+import { promisify } from "node:util";
 import type { Fs, FsAttr, FsFile, FsSetAttr } from "@fabric/guest/filesystem";
 import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
 import { field, isRecord } from "@fabric/contract/wire";
-
-interface ScopedAccess {
-  route: string;
-  credentialHeaders?: readonly string[];
-  authorize(request: IncomingMessage): Promise<FilesystemAccess | undefined>;
-}
 
 export interface FilesystemAccess {
   readonly scope: string;
   readonly mode: "ro" | "rw";
   readonly expiresAt: number;
-  readonly channel?: symbol;
+  readonly check?: () => void;
+  readonly nextHandle?: () => number;
+  readonly native?: NativeHandles;
+}
+
+export interface NativeHandles {
+  register(handle: number, fd: number, writable: boolean): void;
+  use<T>(handle: number, operation: (fd: number) => Promise<T>): Promise<T>;
+  close(handle: number): Promise<void>;
 }
 
 export type FilesystemServerOptions = {
   root: string;
   allowOrigins?: readonly string[];
   tls?: TlsOptions;
-} & ({ token: string; access?: never } | { token?: never; access: ScopedAccess });
+  token: string;
+};
 
 type NodeFilesystem = Fs & Required<Pick<Fs, "create" | "mkdir" | "symlink" | "readlink" | "remove" | "rename" | "link" | "setattr" | "statfs">>;
 type NodeFile = FsFile & Required<Pick<FsFile, "getattr" | "setattr" | "fsync" | "close">>;
@@ -46,6 +52,13 @@ const readOnlyOperations = new Set(["getattr", "readdir", "open", "readlink", "s
 const maxBodyBytes = 192 * 1024;
 const handleTtlMs = 30 * 60 * 1000;
 const maxHandles = 1024;
+const descriptorStat = (fd: number) => new Promise<BigIntStats>((resolve, reject) => {
+  fstat(fd, { bigint: true }, (error, stat) => error ? reject(error) : resolve(stat));
+});
+const descriptorSync = promisify(fsync);
+const descriptorChmod = promisify(fchmod);
+const descriptorTruncate = promisify(ftruncate);
+const descriptorTimes = promisify(futimes);
 
 class RequestError extends Error {
   declare code: string;
@@ -156,6 +169,36 @@ function cacheAttributes(attr: FsAttr) {
   return { ...attr, version };
 }
 
+function nativeFile(native: NativeHandles, id: number, writable: boolean): NodeFile {
+  const use = <T>(operation: (fd: number) => Promise<T>) => native.use(id, operation);
+  const refuseData = async () => { throw new RequestError("EINVAL", "Open file data requires the native lane"); };
+  return {
+    read: refuseData,
+    ...(writable && { write: refuseData }),
+    close: () => native.close(id),
+    fsync: () => use(descriptorSync),
+    getattr: () => use(async fd => {
+      const stat = await descriptorStat(fd);
+      const ms = (ns: bigint) => Number(ns / 1_000_000n) + Number(ns % 1_000_000n) / 1_000_000;
+      return { type: "file", dev: stat.dev, ino: stat.ino, mode: Number(stat.mode & 0o7777n), size: Number(stat.size),
+        uid: Number(stat.uid), gid: Number(stat.gid), nlink: Number(stat.nlink), atimeMs: ms(stat.atimeNs),
+        mtimeMs: ms(stat.mtimeNs), ctimeMs: ms(stat.ctimeNs) };
+    }),
+    setattr: attr => use(async fd => {
+      if (attr.size !== undefined) {
+        if (!writable) throw new RequestError("EBADF", "Handle is read-only");
+        await descriptorTruncate(fd, attr.size);
+      }
+      if (attr.mode !== undefined) await descriptorChmod(fd, attr.mode);
+      if (attr.atimeMs !== undefined || attr.mtimeMs !== undefined) {
+        const stat = await descriptorStat(fd);
+        await descriptorTimes(fd, attr.atimeMs === undefined ? Number(stat.atimeNs) / 1e9 : attr.atimeMs / 1e3,
+          attr.mtimeMs === undefined ? Number(stat.mtimeNs) / 1e9 : attr.mtimeMs / 1e3);
+      }
+    }),
+  };
+}
+
 function digest(value: string) {
   return createHash("sha256").update(value).digest();
 }
@@ -164,8 +207,7 @@ export function filesystemAccessError(status: number, message: string) {
   return Object.assign(new Error(message), { status, code: "EACCES" });
 }
 
-export async function createFilesystemServer({ root, token, access, allowOrigins = [], tls }: FilesystemServerOptions) {
-  if (!access && (typeof token !== "string" || token.length < 16)) throw new TypeError("A filesystem provider needs a bearer token of at least 16 characters");
+export async function createFilesystemOperations(root: string) {
   if (typeof root !== "string" || !isAbsolute(root)) throw new TypeError("A filesystem provider needs an absolute directory");
   const directory = await realpath(root);
   const identity = await lstat(directory, { bigint: true });
@@ -173,10 +215,6 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
   // The concrete Node filesystem implements these methods, which the generic Fs interface makes optional.
   const { nodeFs } = await import(/* webpackIgnore: true */ "@fabric/guest/filesystem");
   const fs = nodeFs(directory) as NodeFilesystem;
-  const authorization = access ? undefined : digest(`Bearer ${token}`);
-  const route = access?.route ?? "/v1/filesystem";
-  const allowedHeaders = ["authorization", "content-type", filesystemWriteHeader, ...(access?.credentialHeaders ?? [])].join(", ");
-  const origins = new Set(allowOrigins);
   const handles = new Map<string, OpenHandle>();
   let stopping = false;
   let opening = 0;
@@ -227,8 +265,9 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
     opening++;
     try {
       // Handles from nodeFs always implement metadata, sync and close.
+      const id = permission?.nextHandle?.();
       const file = await open() as NodeFile;
-      const handle = randomUUID();
+      const handle = id === undefined ? randomUUID() : String(id);
       handles.set(handle, { file, lastUsed: Date.now(), tail: Promise.resolve(), access: permission });
       return { handle, writable: !!file.write };
     } finally {
@@ -306,6 +345,7 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
   function checkAccess(permission: FilesystemAccess | undefined, op: string) {
     if (stopping) throw new RequestError("ESHUTDOWN", "The filesystem provider is shutting down", 503);
     if (!permission) return;
+    permission.check?.();
     if (permission.expiresAt <= Date.now()) throw new RequestError("EACCES", "Mount grant has expired", 403);
     if (permission.mode === "ro" && !readOnlyOperations.has(op)) throw new RequestError("EROFS", "Mount grant is read-only", 403);
   }
@@ -319,6 +359,32 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
         await checkRoot();
         const path = await checkPath(args[0], { child: true });
         checkAccess(permission, op);
+        if (permission?.native && permission.nextHandle) {
+          if (handles.size + opening >= maxHandles) throw new RequestError("EMFILE", "Too many open filesystem handles", 503);
+          const native = permission.native;
+          const id = permission.nextHandle();
+          const create = op === "create";
+          const flags = create ? { read: true, write: true, truncate: false, append: false } : openFlags(args[1]);
+          if (permission.mode === "ro" && (flags.write || flags.truncate || flags.append)) throw new RequestError("EROFS", "Mount grant is read-only", 403);
+          const { O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_TRUNC, O_NOFOLLOW, O_NONBLOCK } = constants;
+          const access = flags.write ? flags.read ? O_RDWR : O_WRONLY : O_RDONLY;
+          const options = access | O_NOFOLLOW | O_NONBLOCK | (create ? O_CREAT | O_EXCL : flags.truncate ? O_TRUNC : 0);
+          opening++;
+          try {
+            const descriptor = await open(resolve(directory, `.${path}`), options, create ? mode(args[1]) : undefined);
+            try {
+              checkAccess(permission, op);
+              native.register(id, descriptor.fd, flags.write);
+            } finally {
+              await descriptor.close();
+            }
+            const handle = String(id);
+            handles.set(handle, { file: nativeFile(native, id, flags.write), lastUsed: Date.now(), tail: Promise.resolve(), access: permission });
+            return { handle, writable: flags.write };
+          } finally {
+            opening--;
+          }
+        }
         if (op === "create") return openHandle(() => fs.create(path, mode(args[1])), permission);
         const flags = openFlags(args[1]);
         if (permission?.mode === "ro" && (flags.write || flags.truncate || flags.append)) {
@@ -353,45 +419,6 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
     throw new RequestError("EINVAL", "Invalid filesystem operation or arguments");
   }
 
-  async function execute(body: Buffer, writeArgs: string | undefined, permission: FilesystemAccess | undefined) {
-    const result = await dispatch(parseRequest(body, writeArgs), permission);
-    if (Buffer.isBuffer(result)) return { status: 200, binary: true, body: result };
-    return json(200, { result: result ?? null });
-  }
-
-  async function handle(request: IncomingMessage, response: ServerResponse) {
-    response.setHeader("vary", "origin");
-    const origin = request.headers.origin;
-    if (origin && (origins.has("*") || origins.has(origin))) {
-      response.setHeader("access-control-allow-origin", origin);
-      response.setHeader("access-control-allow-headers", allowedHeaders);
-      response.setHeader("access-control-allow-methods", "POST");
-      response.setHeader("access-control-max-age", "600");
-    }
-    let reply;
-    try {
-      if (request.url !== route) throw new RequestError("ENOENT", "Unknown filesystem route", 404);
-      if (request.method === "OPTIONS") return response.writeHead(204).end();
-      if (request.method !== "POST") throw new RequestError("EINVAL", "Expected POST", 405);
-      const permission = await access?.authorize(request);
-      if (access ? !permission : !authorization || !timingSafeEqual(digest(request.headers.authorization ?? ""), authorization)) {
-        throw new RequestError("EACCES", access ? "A valid mount grant and job credential are required" : "A valid filesystem bearer token is required", 401);
-      }
-      const binaryWrite = request.headers["content-type"] === filesystemBytesType;
-      const header = request.headers[filesystemWriteHeader];
-      const writeArgs = binaryWrite ? (typeof header === "string" ? header : "null") : undefined;
-      reply = await execute(await readBody(request, binaryWrite ? filesystemChunkBytes : maxBodyBytes),
-        writeArgs, permission);
-    } catch (error) {
-      reply = filesystemFailure(error);
-    }
-    if (reply.status === 413) response.setHeader("connection", "close");
-    response.writeHead(reply.status, { "cache-control": "no-store", "content-type": reply.binary ? filesystemBytesType : "application/json",
-      ...(reply.binary && { "content-length": reply.body.length }) });
-    response.end(reply.body);
-  }
-
-  const server = tls ? createHttpsServer(tls, handle) : createHttpServer(handle);
   const timer = setInterval(() => {
     const cutoff = Date.now() - handleTtlMs;
     for (const [handle, entry] of handles) {
@@ -410,20 +437,61 @@ export async function createFilesystemServer({ root, token, access, allowOrigins
       await Promise.allSettled([...handles.keys()].map(closeFile));
     });
   }
-  server.once("close", () => { void disposeFiles(); });
+  return {
+    execute: dispatch,
+    async closeScope(scope: string) {
+      await Promise.allSettled([...handles].flatMap(([handle, entry]) => entry.access?.scope === scope ? [closeFile(handle)] : []));
+    },
+    close: disposeFiles,
+  };
+}
+
+export async function createFilesystemServer({ root, token, allowOrigins = [], tls }: FilesystemServerOptions) {
+  if (typeof token !== "string" || token.length < 16) throw new TypeError("A filesystem provider needs a bearer token of at least 16 characters");
+  const files = await createFilesystemOperations(root);
+  const authorization = digest(`Bearer ${token}`);
+  const origins = new Set(allowOrigins);
+  const allowedHeaders = ["authorization", "content-type", filesystemWriteHeader].join(", ");
+  async function handle(request: IncomingMessage, response: ServerResponse) {
+    response.setHeader("vary", "origin");
+    const origin = request.headers.origin;
+    if (origin && (origins.has("*") || origins.has(origin))) {
+      response.setHeader("access-control-allow-origin", origin);
+      response.setHeader("access-control-allow-headers", allowedHeaders);
+      response.setHeader("access-control-allow-methods", "POST");
+      response.setHeader("access-control-max-age", "600");
+    }
+    let reply;
+    try {
+      if (request.url !== "/v1/filesystem") throw new RequestError("ENOENT", "Unknown filesystem route", 404);
+      if (request.method === "OPTIONS") return response.writeHead(204).end();
+      if (request.method !== "POST") throw new RequestError("EINVAL", "Expected POST", 405);
+      if (!timingSafeEqual(digest(request.headers.authorization ?? ""), authorization)) {
+        throw new RequestError("EACCES", "A valid filesystem bearer token is required", 401);
+      }
+      const binaryWrite = request.headers["content-type"] === filesystemBytesType;
+      const header = request.headers[filesystemWriteHeader];
+      const writeArgs = binaryWrite ? (typeof header === "string" ? header : "null") : undefined;
+      const body = parseRequest(await readBody(request, binaryWrite ? filesystemChunkBytes : maxBodyBytes), writeArgs);
+      const result = await files.execute(body, undefined);
+      reply = Buffer.isBuffer(result) ? { status: 200, binary: true, body: result } : json(200, { result: result ?? null });
+    } catch (error) {
+      reply = filesystemFailure(error);
+    }
+    if (reply.status === 413) response.setHeader("connection", "close");
+    response.writeHead(reply.status, { "cache-control": "no-store", "content-type": reply.binary ? filesystemBytesType : "application/json",
+      ...(reply.binary && { "content-length": reply.body.length }) });
+    response.end(reply.body);
+  }
+
+  const server = tls ? createHttpsServer(tls, handle) : createHttpServer(handle);
+  server.once("close", () => { void files.close(); });
   const disposeServer = server[Symbol.asyncDispose].bind(server);
   let closed: Promise<void> | undefined;
   return Object.assign(server, {
-    execute,
-    async closeChannel(owner: symbol) {
-      await Promise.allSettled([...handles].flatMap(([handle, entry]) => entry.access?.channel === owner ? [closeFile(handle)] : []));
-    },
+    async handleRequest(request: IncomingMessage, response: ServerResponse) { await handle(request, response); },
     [Symbol.asyncDispose]() {
-      // Exports embed this handler in their provider's server and never listen on this server itself.
-      return closed ??= Promise.all([disposeFiles(), ...(server.listening ? [disposeServer()] : [])]).then(() => {});
-    },
-    handleRequest(request: IncomingMessage, response: ServerResponse) {
-      return handle(request, response);
+      return closed ??= Promise.all([files.close(), ...(server.listening ? [disposeServer()] : [])]).then(() => {});
     },
   });
 }

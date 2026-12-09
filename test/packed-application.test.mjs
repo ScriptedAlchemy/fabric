@@ -21,7 +21,7 @@ async function installedApplicationSmoke() {
   const { createDemoHost } = await import("./host.mjs");
   const { Counter, Summary } = await import("./api.mjs");
   const config = JSON.parse(readFileSync(new URL("./config.json", import.meta.url), "utf8"));
-  for (const name of ["application", "client", "contract"]) {
+  for (const name of ["application", "client", "contract", "peer"]) {
     assert.equal(fileURLToPath(import.meta.resolve(`@fabric/${name}`)), join(process.cwd(), "node_modules", "@fabric", name, "dist/src/index.js"));
   }
 
@@ -91,11 +91,11 @@ test("packed application packages run compiled local, worker and HTTP services w
 
   // A fresh checkout can prove this path without building either guest kernel.
   execFileSync(join(root, "node_modules/.bin/tsc"), ["-b", "packages/application"], { cwd: root, encoding: "utf8", timeout: 30_000 });
-  execFileSync(join(root, "node_modules/.bin/rslib"), ["build", "--lib", "application", "--lib", "client", "--lib", "contract"], {
+  execFileSync(join(root, "node_modules/.bin/rslib"), ["build", "--lib", "application", "--lib", "client", "--lib", "contract", "--lib", "peer"], {
     cwd: root, encoding: "utf8", timeout: 30_000,
   });
   const tarballs = packPackages(join(directory, "tarballs"), { packages: ["application"], buildDir: missingBuild });
-  assert.deepEqual(tarballs.map(item => item.name), ["@fabric/contract", "@fabric/client", "@fabric/application"]);
+  assert.deepEqual(tarballs.map(item => item.name), ["@fabric/contract", "@fabric/peer", "@fabric/client", "@fabric/application"]);
   const modules = join(directory, "node_modules");
   for (const tarball of tarballs) {
     const files = tarball.files.map(item => item.path);

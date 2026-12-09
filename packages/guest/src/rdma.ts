@@ -1,6 +1,5 @@
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { hostLinks, tcpRoundTrip } from "@fabric/contract/transports";
@@ -9,12 +8,8 @@ import type { LinkInterface, TransportProbe } from "@fabric/contract/transports"
 import { resolveNative } from "./native.ts";
 
 const execute = promisify(execFile);
-const require = createRequire(import.meta.url);
-
-export type ChannelMemory = (bytes: number) => { fd: number; bytes: ArrayBuffer };
-
 export type RdmaInterface = LinkInterface & { readonly roce: string };
-type RdmaHelper = { path: string; interfaces: readonly RdmaInterface[]; allocate?: ChannelMemory | undefined };
+type RdmaHelper = { path: string; interfaces: readonly RdmaInterface[] };
 
 export async function detectRdma(base: URL, signal?: AbortSignal): Promise<{ helper: RdmaHelper; reason?: never } | { helper?: never; reason: string }> {
   if (process.platform !== "linux" || process.arch !== "arm64") return { reason: "This platform has no RoCEv2 helper" };
@@ -34,15 +29,7 @@ export async function detectRdma(base: URL, signal?: AbortSignal): Promise<{ hel
       const roce = active.get(link.address);
       return roce ? [{ ...link, roce }] : [];
     });
-    if (interfaces.length) {
-      const memory = await resolveNative("fabric-rdma-memory", { base, signal });
-      let allocate: ChannelMemory | undefined;
-      if (memory.path) {
-        try { allocate = require(memory.path); }
-        catch {}
-      }
-      return { helper: { path: found.path, interfaces, allocate } };
-    }
+    if (interfaces.length) return { helper: { path: found.path, interfaces } };
   } catch (error) {
     signal?.throwIfAborted();
     if (error instanceof Error && Reflect.get(error, "code") !== 75) return { reason: `The RoCEv2 helper could not run. ${error.message}` };

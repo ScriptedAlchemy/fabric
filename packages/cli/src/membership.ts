@@ -8,7 +8,8 @@ import type { Server } from "node:net";
 import { availableParallelism, hostname, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { guestRootBuilder, parseJobId, parseProviderCapabilities, parseSha256 } from "@fabric/contract";
+import { guestRootBuilder, parseJobId, parseMountGrant, parseProviderCapabilities, parseSha256 } from "@fabric/contract";
+import type { ProviderId } from "@fabric/contract";
 import { FabricUnavailableError } from "@fabric/guest/errors";
 import type { GuestExecutionContext, GuestExecutionJob, GuestExecutionResult } from "@fabric/provider/job-server";
 import { maxProviderLinks, membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
@@ -20,6 +21,8 @@ import { announceProvider, browseProviders } from "@fabric/client/discovery-anno
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { EnrolledProviderPool } from "@fabric/client/provider-pool";
+import { openPeerMount } from "@fabric/client/peer-mount";
+import { PeerSessions } from "@fabric/peer";
 import { createFileExports } from "@fabric/provider/file-exports";
 import { computeMembership, membershipResponse, requestDocument } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
@@ -34,7 +37,7 @@ import { listenRdmaProbes, probeTransports, rootRdmaHelper } from "@fabric/guest
 import { nativeOptions, nodeAssetBase, nodeBuildDir } from "./build-dir.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
-import type { MountedRdma } from "./mounted-guest.ts";
+import { nativePeer } from "./peer.ts";
 import { providerFlagOptions } from "./provider-options.ts";
 
 type Launch = { command: "up" | "join"; args: string[]; home: string };
@@ -176,21 +179,21 @@ async function launch({ command, args, home }: Launch) {
   let authority: MemberStore | undefined;
   let localScopes: LocalMemberScopes | undefined;
   let client: ReturnType<typeof membershipClient> | undefined;
-  let rdma: MountedRdma | undefined;
+  let rdma: { helper: NonNullable<Awaited<ReturnType<typeof rootRdmaHelper>>>; floorMiB: number } | undefined;
   let localLinks: readonly LinkInterface[] = links;
   let probes: ReadonlyMap<string, RoceProbe> | undefined;
+  async function liveMembers(signal?: AbortSignal): Promise<ReadonlySet<ProviderId>> {
+    if (authority) return new Set([id, ...authority.providers().map(provider => provider.id)]);
+    if (!client) throw new MembershipError(503, "The provider is joining");
+    return new Set((await client.providers(signal)).map(provider => provider.id));
+  }
   const files = createFileExports({
     exporter: id,
     origin() {
       if (address === undefined) throw new MembershipError(503, "The provider is not listening");
       return address.url;
     },
-    async accepted() {
-      if (authority) return new Set([id, ...authority.providers().map(provider => provider.id)]);
-      if (!client) throw new MembershipError(503, "The provider is joining");
-      return new Set((await client.providers()).map(provider => provider.id));
-    },
-    rdma: () => rdma,
+    liveMembers,
     signal: stop.signal,
   });
   const control = createServer(async (request, response) => {
@@ -243,11 +246,13 @@ async function launch({ command, args, home }: Launch) {
   await listenControl(control, localPath);
 
   let server: Awaited<ReturnType<typeof createWorkspaceServer>> | undefined;
+  let peers: PeerSessions | undefined;
   let roots: Awaited<ReturnType<typeof openGuestRoots>> | undefined;
   let stopAnnouncing: (() => void) | undefined;
   const close = async () => {
     stopAnnouncing?.();
     server?.cancelJobs();
+    peers?.close();
     try {
       if (server?.listening) await server[Symbol.asyncDispose]();
       await files.close();
@@ -264,11 +269,12 @@ async function launch({ command, args, home }: Launch) {
   try {
     if (command === "up") authority = await MemberStore.open(authorityPath, id, name, values["fabric-name"] === undefined ? undefined : membershipName(values["fabric-name"]));
     else localScopes = await LocalMemberScopes.open(join(home, savedState.localScopes.file));
-    const [{ machine, kernel, cpus: maxJobCpus, wasmKernel }, manifest, native, helper] = await Promise.all([
+    const [{ machine, kernel, cpus: maxJobCpus, wasmKernel }, manifest, native, helper, engine] = await Promise.all([
       prepareWasm(),
       readFile(join(nodeBuildDir, "mf-manifest.json")),
       checkNative(),
       rootRdmaHelper(nodeAssetBase, stop.signal),
+      nativePeer(stop.signal),
     ]);
     const active = new Map(helper?.interfaces.map(link => [link.address, link.roce]));
     localLinks = links.map(link => {
@@ -280,6 +286,10 @@ async function launch({ command, args, home }: Launch) {
       rdma = { helper: { ...helper, interfaces }, floorMiB: memoryFloorMiB ?? defaultMemoryFloorMiB() };
       probes = await listenRdmaProbes(rdma.helper, rdma.floorMiB, stop.signal);
     }
+    const sessions = new PeerSessions({ key: identity, localLinks, handle: files.handlePeer,
+      admit: async (peer, signal) => (await liveMembers(signal)).has(peer),
+      ...(rdma && engine && { native: engine, probe: probeTransports(rdma.helper, rdma.floorMiB) }) });
+    peers = sessions;
     const artifactManifest = createHash("sha256").update(manifest).digest("hex");
     // A native VM guest may take the whole guest-RAM budget. Without one, every guest is a Wasm guest.
     const maxMemoryMiB = native.available ? memoryBudgetMiB : Math.min(memoryBudgetMiB, wasmGuestMaximumMiB);
@@ -317,8 +327,14 @@ async function launch({ command, args, home }: Launch) {
         }
       }
       const result = job.mounts?.length
-        ? await runMountedGuest(machine, kernel, identity, job, context, async () =>
-          authority ? [address, ...authority.providers()] : await client?.providers().catch(() => []) ?? [], rdma, localLinks)
+        ? await runMountedGuest(machine, kernel, async (mount, signal) => {
+          const grant = parseMountGrant(mount.grant);
+          if (!grant.ok) throw new Error(grant.error.message);
+          const current = authority ? [address, ...authority.providers()] : await client?.providers(signal).catch(() => []) ?? [];
+          const url = new URL(grant.value.url).origin;
+          const target = current.find(provider => provider.id === grant.value.exporter && provider.url === url) ?? { id: grant.value.exporter, url };
+          return openPeerMount(sessions, target, grant.value, { export: grant.value.export, mode: mount.mode, job: context.id }, signal);
+        }, job, context)
         : await machine.run(job.command, job.args, {
           kernel, cpus: job.cpus, memoryMiB: job.memoryMiB, signal: context.signal, onEvent: context.onEvent,
           input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input,
@@ -348,6 +364,7 @@ async function launch({ command, args, home }: Launch) {
       ...(memoryFloorMiB !== undefined && { memoryFloorMiB }),
       tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
     });
+    server.on("upgrade", (request, socket, head) => { void sessions.accept(request, socket, head); });
     if (stop.signal.aborted) return 0;
     // Members pin the seed's address, so a provider asked for any port keeps the one it had across restarts.
     const portPath = join(home, "port");

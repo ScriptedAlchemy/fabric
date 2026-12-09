@@ -338,6 +338,24 @@ static napi_value metadata(napi_env env, napi_callback_info info)
     return status ? throw_error(env, status) : number(env, fd);
 }
 
+static napi_value retire(napi_env env, napi_callback_info info)
+{
+    napi_value args[2];
+    struct session *s = session(env, info, 2, args);
+    if (!s) return NULL;
+    uint32_t scope, id;
+    if (!integer(env, args[0], 1, UINT32_MAX, &scope) || !integer(env, args[1], 1, UINT32_MAX, &id)) return throw_error(env, EINVAL);
+    struct engine *e = &s->engine;
+    pthread_mutex_lock(&e->lock);
+    struct handle *handle = link_handle(e, scope, id);
+    bool active = handle && handle->fd >= 0;
+    if (active && atomic_exchange(&handle->expires, 0)) link_wake(e);
+    pthread_mutex_unlock(&e->lock);
+    napi_value result;
+    napi_get_boolean(env, active, &result);
+    return result;
+}
+
 static napi_value stats(napi_env env, napi_callback_info info)
 {
     struct session *s = session(env, info, 0, NULL);
@@ -441,6 +459,7 @@ static napi_value start(napi_env env, napi_callback_info info)
         { .utf8name = "register", .method = register_handle },
         { .utf8name = "renew", .method = renew },
         { .utf8name = "metadata", .method = metadata },
+        { .utf8name = "retire", .method = retire },
         { .utf8name = "stats", .method = stats },
         { .utf8name = "stop", .method = stop }
     };

@@ -13,7 +13,7 @@ async function exportsFixture(t: test.TestContext) {
   const files = createFileExports({
     exporter: exporter.value,
     origin: () => "https://127.0.0.1:7700",
-    accepted: async () => new Set([exporter.value]),
+    liveMembers: async () => new Set([exporter.value]),
   });
   t.after(async () => {
     await files.close();

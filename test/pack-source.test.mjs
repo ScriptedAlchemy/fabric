@@ -7,8 +7,8 @@ import test from "node:test";
 import { copyCompiled, publishedManifest, selectedPackages } from "../scripts/pack.mjs";
 
 test("application packages include their workspace dependencies without a guest or kernel build", () => {
-  assert.deepEqual(selectedPackages(["application"]), ["contract", "client", "application"]);
-  assert.deepEqual(selectedPackages(["@fabric/application", "client"]), ["contract", "client", "application"]);
+  assert.deepEqual(selectedPackages(["application"]), ["contract", "peer", "client", "application"]);
+  assert.deepEqual(selectedPackages(["@fabric/application", "client"]), ["contract", "peer", "client", "application"]);
   assert.throws(() => selectedPackages([]), /at least one/);
   assert.throws(() => selectedPackages(["not-a-package"]), /Unknown Fabric package/);
 });

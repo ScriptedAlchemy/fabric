@@ -77,8 +77,8 @@ export function membershipClient(enrollment: Enrollment, locate: (seed: Provider
 
   return {
     seedAddress() { return seed; },
-    async providers() {
-      const snapshot = await send("providers", membershipWire.snapshot);
+    async providers(signal?: AbortSignal) {
+      const snapshot = await send("providers", membershipWire.snapshot, undefined, signal);
       if (snapshot.fabricName !== enrollment.fabricName || snapshot.self.id !== seed.id) throw new Error("Fabric authority returned a different identity or fabric");
       if (seed.url !== snapshot.self.url || JSON.stringify(seed.links) !== JSON.stringify(snapshot.self.links)) seed = snapshot.self;
       return [seed, ...snapshot.providers];

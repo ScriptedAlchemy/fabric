@@ -6,6 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
+import { PeerSessions } from "@fabric/peer";
+import { openPeerMount } from "@fabric/client/peer-mount";
 import { createFileExports } from "@fabric/provider/file-exports";
 import { computeMembership } from "@fabric/provider/membership-service";
 import { MemberStore } from "@fabric/provider/membership-store";
@@ -31,7 +33,7 @@ async function openFabric(t) {
   const files = createFileExports({
     exporter: seedKey.id,
     origin: () => address.url,
-    accepted: async () => new Set([seedKey.id, ...authority.providers().map(provider => provider.id)]),
+    liveMembers: async () => new Set([seedKey.id, ...authority.providers().map(provider => provider.id)]),
   });
   const hash = "b".repeat(64);
   const membership = computeMembership({
@@ -50,7 +52,12 @@ async function openFabric(t) {
     tls: { cert: seedKey.cert, key: seedKey.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
     startGuest: () => { throw new Error("This test does not run guests"); },
   });
+  const accepting = new PeerSessions({ key: seedKey, localLinks: [], handle: files.handlePeer, admit: async () => true });
+  const senders = new Map();
+  server.on("upgrade", (request, socket, head) => { void accepting.accept(request, socket, head); });
   t.after(async () => {
+    accepting.close();
+    for (const sender of senders.values()) sender.close();
     await files.close();
     if (server.listening) await server[Symbol.asyncDispose]();
   });
@@ -70,11 +77,15 @@ async function openFabric(t) {
     }, key).then(document);
   }
 
-  return { root, files, seedKey, authority, enroll, post };
-}
-
-function readFileGrant(fabric, key, name, token) {
-  return fabric.post(key, `/v1/files/${name}/v1/filesystem`, { op: "getattr", args: ["/hello"] }, { authorization: `Bearer ${token}` });
+  async function mount(key, grant) {
+    let sender = senders.get(key.id);
+    if (!sender) {
+      sender = new PeerSessions({ key, localLinks: [], admit: async () => false, handle: async () => ({}) });
+      senders.set(key.id, sender);
+    }
+    return openPeerMount(sender, address, grant, grant, t.signal);
+  }
+  return { root, files, seedKey, authority, enroll, post, mount };
 }
 
 test("a sharing provider issues a job grant and serves the file to that recipient", async t => {
@@ -88,10 +99,12 @@ test("a sharing provider issues a job grant and serves the file to that recipien
   assert.equal(grant.body.job, job);
   assert.equal(grant.body.exporter, fabric.seedKey.id);
   assert.equal(grant.body.token.length, 64);
-  const read = await readFileGrant(fabric, member, "fixtures", grant.body.token);
-  assert.equal(read.status, 200, JSON.stringify(read.body));
-  assert.equal(read.body.result.type, "file");
-  assert.equal(read.body.result.size, 5);
+  const fs = await fabric.mount(member, grant.body);
+  try {
+    const attr = await fs.getattr("/hello");
+    assert.equal(attr.type, "file");
+    assert.equal(attr.size, 5);
+  } finally { await fs.close(); }
 });
 
 test("file grants name the refusal for an unknown export, the wrong mode, the wrong recipient, expiry, and revocation", async t => {
@@ -115,23 +128,17 @@ test("file grants name the refusal for an unknown export, the wrong mode, the wr
 
   const issued = await fabric.post(allowed, "/v1/files/grants", { export: "fixtures", audience: allowed.id, job, mode: "ro" });
   assert.equal(issued.status, 200);
-  const presented = await readFileGrant(fabric, other, "fixtures", issued.body.token);
-  assert.equal(presented.status, 403);
-  assert.equal(presented.body.error.message, "wrong recipient");
+  await assert.rejects(fabric.mount(other, issued.body), /wrong recipient/);
 
   const expiring = await fabric.post(allowed, "/v1/files/grants", { export: "brief", audience: allowed.id, job, mode: "rw" });
   assert.equal(expiring.status, 200);
   await delay(40);
-  const expired = await readFileGrant(fabric, allowed, "brief", expiring.body.token);
-  assert.equal(expired.status, 403);
-  assert.equal(expired.body.error.message, "expired grant");
+  await assert.rejects(fabric.mount(allowed, expiring.body), { code: "EACCES" });
 
   const alive = await fabric.post(allowed, "/v1/files/grants", { export: "fixtures", audience: allowed.id, job: "job-two", mode: "ro" });
   assert.equal(alive.status, 200);
   assert.equal(await fabric.authority.revoke(allowed.id), true);
-  const revokedUse = await readFileGrant(fabric, allowed, "fixtures", alive.body.token);
-  assert.equal(revokedUse.status, 403);
-  assert.equal(revokedUse.body.error.message, "revoked member");
+  await assert.rejects(fabric.mount(allowed, alive.body), /Mount member revoked/);
   const revokedRequest = await fabric.post(allowed, "/v1/files/grants", { export: "fixtures", audience: allowed.id, job: "job-three", mode: "ro" });
   assert.equal(revokedRequest.status, 403);
   assert.equal(revokedRequest.body.error, "revoked member");

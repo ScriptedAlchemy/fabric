@@ -25,10 +25,6 @@
       "types": "./dist/src/membership-tls.d.ts",
       "import": "./src/membership-tls.ts"
     },
-    "./filesystem-rdma": {
-      "types": "./dist/src/filesystem-rdma.d.ts",
-      "import": "./src/filesystem-rdma.ts"
-    },
     "./peer": {
       "types": "./dist/src/peer.d.ts",
       "import": "./src/peer.ts"

@@ -478,6 +478,7 @@ The Node remote selects the memory64 kernel above 4 GiB and banked Wasm memory a
 | Workspace | Owns |
 | --- | --- |
 | `@fabric/contract` | Wire types and their parsers |
+| `@fabric/peer` | Node peer sessions and mount membership leases |
 | `@fabric/guest` | One local Wasm guest or native VM, CPU bring-up, snapshots and guest assets |
 | `@fabric/provider` | Job admission, workspace, filesystem and membership servers, and release hosting |
 | `@fabric/client` | Enrolled fleet scheduling, workspace and filesystem clients, verified releases and remote loading |

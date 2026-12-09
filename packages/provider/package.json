@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@fabric/contract": "0.0.0",
+    "@fabric/peer": "0.0.0",
     "@fabric/guest": "0.0.0"
   },
   "files": [

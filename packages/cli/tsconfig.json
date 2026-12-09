@@ -11,7 +11,7 @@
   "references": [
     { "path": "../bench/tsconfig.json" },
     { "path": "../client/tsconfig.json" },
-    { "path": "../contract/tsconfig.json" },
+    { "path": "../peer/tsconfig.json" }, { "path": "../contract/tsconfig.json" },
     { "path": "../guest/tsconfig.json" },
     { "path": "../provider/tsconfig.json" }
   ],

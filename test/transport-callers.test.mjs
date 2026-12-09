@@ -5,7 +5,6 @@ import test from "node:test";
 const callers = [
   ["packages/contract/src/membership-tls.ts", "connectProvider", "tcp"],
   ["packages/cli/src/fleet.ts", "scheduleFleetGuest", "rocev2"],
-  ["packages/cli/src/mounted-rdma.ts", "openMountChannel", "rocev2"],
 ];
 
 test("TLS, fleet roots and mounts get their transport order from the shared selector", () => {
@@ -18,4 +17,6 @@ test("TLS, fleet roots and mounts get their transport order from the shared sele
     assert.match(body, new RegExp(`await selectTransports\\([^;]+kind: "${kind}"`), path);
     assert.doesNotMatch(body, /\.sort\(|sharesIpv4Subnet\(|transportCandidates\(/, path);
   }
+  const peer = readFileSync(new URL("../packages/peer/src/index.ts", import.meta.url), "utf8");
+  assert.match(peer, /async #connect\(peer:[^\n]+\n\s+const routes = await selectTransports\(/);
 });

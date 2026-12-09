@@ -34,7 +34,7 @@ test("shared tree shaking is enabled only for side-effect-free packages that do 
   assert.equal(Object.hasOwn(shared.absent, "treeShaking"), false);
 });
 
-const packageNames = ["contract", "client", "guest", "application"];
+const packageNames = ["contract", "peer", "client", "guest", "application"];
 
 function ensureCompiled() {
   execFileSync(join(root, "node_modules/typescript/bin/tsc"), ["-b", ...packageNames.map(name => `packages/${name}`), "--pretty", "false"], {
