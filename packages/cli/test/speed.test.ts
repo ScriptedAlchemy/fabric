@@ -10,7 +10,7 @@ import { validateRecord } from "@fabric/bench";
 import { formatSpeedReport, minimumFreeMiB, minimumMemoryMiB } from "@fabric/bench/speed";
 import type { SpeedRecord, SpeedRow } from "@fabric/bench/speed";
 import { mainModule } from "../src/build-dir.ts";
-import { measureSpeedHost, resourceRefusal, unmeasured } from "../src/speed-host.ts";
+import { diskWriteMiB, measureSpeedHost, resourceRefusal, unmeasured } from "../src/speed-host.ts";
 import { unixSocketUnavailable } from "./support/unix-socket.ts";
 
 const exec = promisify(execFile);
@@ -58,6 +58,16 @@ test("speed preflight refuses unsafe memory and disk, including before scratch c
     await assert.rejects(measureSpeedHost(id, 1, AbortSignal.abort(), dir), /AbortError|Needs 20 GiB|Needs 50 GiB/);
     assert.deepEqual(await readdir(dir), []);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a disk write is sized from a probe so a busy disk gives a lower rate and not a failed row", () => {
+  // A quiet disk at 1,900 MiB/s writes the full size.
+  assert.equal(diskWriteMiB(2048, 64, 64 / 1900 * 1000), 2048);
+  // Measured on 2026-12-08: the Acer's disk under other work wrote under 34 MiB/s, and 2 GiB ran past 60 seconds.
+  assert.equal(diskWriteMiB(2048, 64, 64 / 30 * 1000), 576);
+  // A disk slower than one probe in the budget still writes one probe.
+  assert.equal(diskWriteMiB(2048, 64, 60_000), 64);
+  assert.equal(diskWriteMiB(1, 1, 5), 1);
 });
 
 test("tiny speed mode records enrolled Wasm and transport work, and removes its loopback providers", {
