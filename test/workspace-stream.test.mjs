@@ -79,11 +79,12 @@ async function workspace(t) {
 }
 
 /** A provider whose job calls `script` answers. */
-async function scripted(t, script) {
+async function scripted(t, script, { cancel = () => ({}) } = {}) {
   const { identity } = await identityIn(t);
   const server = createServer({ cert: identity.cert, key: identity.key, requestCert: true, rejectUnauthorized: false });
   const connection = await listen(t, server, identity, async (session, frame, body) => {
-    if (frame.operation !== peerOperation.job || frame.handle !== peerJobControl.start) return {};
+    if (frame.operation !== peerOperation.job) return {};
+    if (frame.handle === peerJobControl.cancel) return cancel();
     const start = parsePeerJobStart(body);
     assert.ok(start.ok);
     const raw = body => session.frames.exchange({ operation: peerOperation.jobEvent, stream: session.frames.newStream(),
@@ -298,6 +299,61 @@ test("a submission the provider has not answered leaves other jobs on its sessio
   assert.equal((await healthy).status, "done");
   controller.abort(new Error("done waiting"));
   await assert.rejects(slow, /done waiting/);
+});
+
+test("excess records before admission cancel only their submission", { timeout }, async t => {
+  const finishHealthy = Promise.withResolvers();
+  const lateReply = Promise.withResolvers();
+  const { run, calls, jobs, target } = await scripted(t, async ({ start, send, session }) => {
+    if (start.job.command === "healthy") {
+      const outcome = parseJobOutcome({ ...doneOutcome, receipt: { ...processReceipt, job: start.id, cwd: "/workspace/project",
+        provider: { id: session.peer, name: "peer" } } }).value;
+      finishHealthy.resolve(() => send([{ kind: "outcome", outcome }]));
+      return { body: encodePeerJobReply({ admitted: true }) };
+    }
+    for (let i = 0; i < 9; i++) await send([{ kind: "output", stream: "stdout", data: Buffer.from("early") }]);
+    return lateReply.promise;
+  });
+  const healthy = run(job("healthy"));
+  const sendOutcome = await finishHealthy.promise;
+  const session = await jobs.sessions.connect(target, t.signal);
+  const events = [];
+  const failed = await run(job("early"), { onEvent: event => events.push(event) });
+  assert.equal(failed.status, "unknown");
+  assert.match(failed.reason, /records without admitting/);
+  assert.deepEqual(events, []);
+  await until(t, () => calls.includes("cancel"));
+  lateReply.resolve({ body: encodePeerJobReply({ admitted: true }) });
+  await sendOutcome();
+  assert.equal((await healthy).status, "done");
+  assert.equal(session.frames.signal.aborted, false);
+});
+
+test("a refusal discards early records without delivering events", { timeout }, async t => {
+  const { run, calls } = await scripted(t, async ({ send }) => {
+    await send([{ kind: "output", stream: "stdout", data: Buffer.from("early") }]);
+    return { body: encodePeerJobReply({ refused: { status: 409, name: "Busy", message: "busy", host: "peer" } }) };
+  });
+  const events = [];
+  await assert.rejects(run(job("unused"), { onEvent: event => events.push(event) }), { status: 409 });
+  assert.deepEqual(events, []);
+  assert.deepEqual(calls, ["start"]);
+});
+
+test("unanswered start and cancellation calls release the client's idle session", { timeout }, async t => {
+  const started = Promise.withResolvers();
+  const { run, calls, jobs, target } = await scripted(t, () => {
+    started.resolve();
+    return new Promise(() => {});
+  }, { cancel: () => new Promise(() => {}) });
+  const controller = new AbortController();
+  const result = run(job("unused"), { signal: controller.signal });
+  await started.promise;
+  const session = await jobs.sessions.connect(target, t.signal);
+  controller.abort();
+  await assert.rejects(result, { name: "AbortError" });
+  await until(t, () => calls.includes("cancel"));
+  assert.equal(session.frames.idle, true);
 });
 
 test("records written before the admission reply reach the caller after it, and a cancel from them wins", { timeout }, async t => {

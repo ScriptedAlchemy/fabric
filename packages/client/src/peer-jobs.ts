@@ -102,16 +102,20 @@ export class PeerJobClient {
     };
     // Records can be read before the admission reply's continuation runs; they wait for it. A provider sends
     // them only after its reply, so a few at most can arrive first.
+    const admission = new AbortController();
     let early: Buffer[] | undefined = [];
     streams.set(stream, body => {
       if (!early) deliver(body);
-      else if (early.push(body) > 8) session.frames.close(new Error("Provider sent job records without admitting the job"));
+      else if (early.length === 8) {
+        streams.delete(stream);
+        admission.abort(new Error("Provider sent job records without admitting the job"));
+      } else early.push(body);
     });
     const closed = () => finished.reject(session.frames.signal.reason);
     session.frames.signal.addEventListener("abort", closed, { once: true });
     const stopJob = () => {
       if (session.frames.signal.aborted) return;
-      void session.frames.exchange({ operation: peerOperation.job, stream, handle: peerJobControl.cancel }, session.frames.signal)
+      void session.frames.exchange({ operation: peerOperation.job, stream, handle: peerJobControl.cancel }, session.frames.signal, { unref: true })
         .catch(() => {});
     };
     const cancel = () => {
@@ -121,7 +125,9 @@ export class PeerJobClient {
     try {
       let reply: Buffer;
       try {
-        reply = await session.frames.exchange({ operation: peerOperation.job, stream, handle: peerJobControl.start, body }, signal);
+        reply = await session.frames.exchange({ operation: peerOperation.job, stream, handle: peerJobControl.start, body },
+          AbortSignal.any([signal, admission.signal]));
+        admission.signal.throwIfAborted();
       } catch (error) {
         // A job admitted after this call was abandoned still belongs to this stream until cancelled.
         stopJob();

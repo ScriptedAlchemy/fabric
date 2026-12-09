@@ -49,8 +49,8 @@ export class PeerFrames {
   readonly #incoming = new Map<number, { count: number; lifetime: AbortController }>();
   readonly #outgoing = new Map<number, number>();
   readonly #idle = new Set<PromiseWithResolvers<void>>();
-  /** Calls whose callers gave up. Their replies still settle credit, but they do not keep the session in use. */
-  readonly #abandoned = new Set<bigint>();
+  /** These replies still settle credit, but nobody is waiting on them to keep the session in use. */
+  readonly #unreferenced = new Set<bigint>();
   readonly #keepalive: NodeJS.Timeout;
   #heard = performance.now();
   #pinging = false;
@@ -95,7 +95,7 @@ export class PeerFrames {
     }, keepaliveMs / 3).unref();
   }
 
-  get idle() { return this.#retained === 0 && this.#pending.size === this.#abandoned.size && this.#activeFrames === 0; }
+  get idle() { return this.#retained === 0 && this.#pending.size === this.#unreferenced.size && this.#activeFrames === 0; }
 
   retain() {
     this.signal.throwIfAborted();
@@ -144,7 +144,7 @@ export class PeerFrames {
     }
   }
 
-  async exchange(call: PeerCall, signal: AbortSignal) {
+  async exchange(call: PeerCall, signal: AbortSignal, { unref = false } = {}) {
     signal.throwIfAborted();
     const lifetime = AbortSignal.any([this.signal, signal]);
     if (!call.stream || ((call.stream >= 0x80000000) !== this.#localHigh) || call.operation === peerOperation.reset) {
@@ -161,14 +161,14 @@ export class PeerFrames {
       error: 0, serviceNs: 0n, readNs: 0n, verifyNs: 0n, tag };
     const reply = Promise.withResolvers<Buffer>();
     this.#pending.set(sequence, { frame, reply });
+    if (unref) this.#unreferenced.add(sequence);
     this.#activity();
     this.#outgoing.set(call.stream, (this.#outgoing.get(call.stream) ?? 0) + 1);
     const abort = () => {
+      if (!this.#pending.has(sequence)) return;
       // Keep the charged slot until the peer replies or the socket closes.
       reply.reject(signal.reason);
-      // A reply read earlier in this turn already settled the call; nothing is left to abandon.
-      if (!this.#pending.has(sequence)) return;
-      this.#abandoned.add(sequence);
+      this.#unreferenced.add(sequence);
       this.#activity();
       if (this.signal.aborted) return;
       const next = ++this.#sent;
@@ -221,7 +221,7 @@ export class PeerFrames {
       throw new Error("Peer reply does not match its call");
     }
     this.#pending.delete(frame.request);
-    this.#abandoned.delete(frame.request);
+    this.#unreferenced.delete(frame.request);
     this.#activity();
     const count = this.#outgoing.get(frame.stream);
     if (count === 1) this.#outgoing.delete(frame.stream);
@@ -275,7 +275,7 @@ export class PeerFrames {
     const error = new PeerDispatchError(reason);
     for (const pending of this.#pending.values()) pending.reply.reject(error);
     this.#pending.clear();
-    this.#abandoned.clear();
+    this.#unreferenced.clear();
     this.#outgoing.clear();
     for (const waiting of this.#idle) waiting.reject(reason);
   }

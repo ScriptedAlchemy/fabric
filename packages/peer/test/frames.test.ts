@@ -89,3 +89,16 @@ test("aborting a call whose reply was read in the same turn leaves nothing aband
   await delay(10);
   assert.equal(frames.idle, true);
 });
+
+test("aborting after the reply releases credit leaves the session idle", async t => {
+  const [left, right] = duplexPair();
+  const caller = new AbortController();
+  const remote = new PeerFrames(right, false, answer);
+  const local = new PeerFrames(left, true, answer, () => {
+    if (local.idle) caller.abort();
+  });
+  t.after(() => { local.close(); remote.close(); });
+  await local.exchange({ operation: peerOperation.job, stream: local.newStream() }, caller.signal);
+  assert.equal(caller.signal.aborted, true);
+  assert.equal(local.idle, true);
+});
