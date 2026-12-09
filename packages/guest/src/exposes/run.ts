@@ -3,7 +3,7 @@ import { run } from "./machine.ts";
 
 export const descriptor = {
   id: "fabric.run",
-  contracts: [1],
+  contract: 1,
   verbs: [{
     name: "run",
     description: "Run a command in a one-CPU Linux guest with 256 MiB of memory.",

@@ -14,7 +14,7 @@ const remoteConfig = join(root, "demos/consumer/release/rsbuild.remote.mjs");
 export const publisher = `SHA256:${createHash("sha256").update("fabric-release-publisher").digest("hex")}`;
 
 // lazy adds `./lazy`, which loads a second chunk on first call and uses a shared module.
-export async function buildRelease(out, { label = "L", snapshots = false, lazy = false, noShared = false, contracts = [1] } = {}) {
+export async function buildRelease(out, { label = "L", snapshots = false, lazy = false, noShared = false } = {}) {
   await promisify(execFile)(process.execPath, [rsbuild, "build", "-c", remoteConfig], {
     cwd: root,
     env: {
@@ -29,14 +29,14 @@ export async function buildRelease(out, { label = "L", snapshots = false, lazy =
   });
   const marker = Buffer.from(`fabric-marker-${label}\n`);
   await writeFile(join(out, "marker.bin"), marker);
-  return reseal(out, label, contracts);
+  return reseal(out, label);
 }
 
 // Seals a built release again. A different label gives the same code a new digest.
-export function reseal(directory, label, contracts = [1]) {
+export function reseal(directory, label) {
   return sealRelease(directory, {
     publisher,
-    capabilities: { "fabric.run": { expose: "./run", contracts } },
+    capabilities: { "fabric.run": { expose: "./run", contract: 1 } },
     kernels: [createHash("sha256").update(`fabric-marker-${label}\n`).digest("hex")],
   });
 }

@@ -22,7 +22,7 @@ const publisher = `SHA256:${createHash("sha256").update("fabric-release-publishe
 const otherPublisher = `SHA256:${createHash("sha256").update("fabric-release-other").digest("hex")}`;
 const rsbuild = join(root, "node_modules/@rsbuild/core/bin/rsbuild.js");
 const guestResult = { exitCode: 0, signal: null, stdout: "Linux aarch64\n", stderr: "" };
-const runCapability = { expose: "./run", contracts: [1] };
+const runCapability = { expose: "./run", contract: 1 };
 const consumerConfig = join(root, "demos/consumer/release/rsbuild.consumer.mjs");
 
 function bootCount() {
@@ -49,7 +49,7 @@ async function buildRemote(out, label, snapshots) {
     publisher,
     capabilities: {
       "fabric.run": runCapability,
-      ...(snapshots ? { "acme.snapshots": { expose: "./snapshots", contracts: [1] } } : {}),
+      ...(snapshots ? { "acme.snapshots": { expose: "./snapshots", contract: 1 } } : {}),
     },
     kernels: [createHash("sha256").update(kernel).digest("hex")],
   });
@@ -156,7 +156,7 @@ try {
   await cp(builtA, unsupportedDir, { recursive: true });
   const unsupportedSeal = await sealRelease(unsupportedDir, {
     publisher,
-    capabilities: { "fabric.run": { expose: "./run", contracts: [9] } },
+    capabilities: { "fabric.run": { expose: "./run", contract: 9 } },
     kernels: sealedA.manifest.kernels,
   });
   const unsupportedGate = fabricRemotes({

@@ -8,7 +8,7 @@ import { ReleaseRefused } from "./refusal.ts";
 
 export interface SealRequest {
   readonly publisher: string;
-  readonly capabilities: Readonly<Record<string, { readonly expose: string; readonly contracts: readonly number[] }>>;
+  readonly capabilities: Readonly<Record<string, { readonly expose: string; readonly contract: number }>>;
   readonly kernels: readonly string[];
 }
 
@@ -20,11 +20,11 @@ export interface SealedRelease {
 }
 
 function manifestText(request: SealRequest, files: readonly { path: string; sha256: string; bytes: number }[]): string {
-  const capabilities: Record<string, { expose: string; contracts: readonly number[] }> = {};
+  const capabilities: Record<string, { expose: string; contract: number }> = {};
   for (const id of Object.keys(request.capabilities).sort()) {
     const capability = request.capabilities[id];
     if (capability === undefined) continue;
-    capabilities[id] = { expose: capability.expose, contracts: [...capability.contracts] };
+    capabilities[id] = { expose: capability.expose, contract: capability.contract };
   }
   return JSON.stringify({
     schema: 1,

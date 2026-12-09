@@ -12,7 +12,7 @@ export function createHost(data: unknown = null) {
     async load(request, context) {
       let value = typeof context.configuration === "number" ? context.configuration : 0;
       const descriptor: CapabilityDescriptor = {
-        id: request.capability, contracts: [1], verbs: [
+        id: request.capability, contract: 1, verbs: [
           { name: "add", description: "Adds a number", input: { type: "number" }, output: { type: "number" } },
           { name: "get", description: "Reads state", input: { type: "object" }, output: { type: "number" } },
           { name: "wait", description: "Records one start and waits for cancellation", input: { type: "object" }, output: { type: "number" } },

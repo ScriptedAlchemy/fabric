@@ -51,24 +51,6 @@ function capabilityIdAt(value: unknown, path: string): ParseResult<string> {
   return id;
 }
 
-export function parseContractVersionsAt(value: unknown, path: string): ParseResult<readonly number[]> {
-  const array = arrayAt(value, path);
-  if (!array.ok) return array;
-  if (array.value.length === 0) return fail(path, "invalid-value", "At least one contract version is required.");
-  if (array.value.length > 64) return fail(path, "invalid-value", "At most 64 contract versions are allowed.");
-  const versions: number[] = [];
-  const seen = new Set<number>();
-  for (const [index, item] of array.value.entries()) {
-    const itemPath = child(path, index);
-    const version = numberAt(item, itemPath, { integer: true, minimum: 1 });
-    if (!version.ok) return version;
-    if (seen.has(version.value)) return fail(itemPath, "invalid-value", "Contract versions must be unique.");
-    seen.add(version.value);
-    versions.push(version.value);
-  }
-  return ok(versions);
-}
-
 function parseUnavailable(value: unknown, path: string): ParseResult<ProviderCapabilities["unavailable"]> {
   const array = arrayAt(value, path);
   if (!array.ok) return array;
@@ -460,18 +442,16 @@ export function parseCapabilityDescriptor(value: unknown): ParseResult<Capabilit
   if (!data.ok) return data;
   const record = recordAt(data.value, path);
   if (!record.ok) return record;
-  const unexpected = onlyFields(record.value, ["id", "contracts", "verbs"], path);
+  const unexpected = onlyFields(record.value, ["id", "contract", "verbs"], path);
   if (unexpected) return unexpected;
   const idField = fieldAt(record.value, "id", path);
   if (!idField.ok) return idField;
   const id = capabilityIdAt(idField.value, child(path, "id"));
   if (!id.ok) return id;
-  const contractsField = fieldAt(record.value, "contracts", path);
-  if (!contractsField.ok) return contractsField;
-  const contractsData = checkJsonData(contractsField.value, child(path, "contracts"));
-  if (!contractsData.ok) return contractsData;
-  const contracts = parseContractVersionsAt(contractsData.value, child(path, "contracts"));
-  if (!contracts.ok) return contracts;
+  const contractField = fieldAt(record.value, "contract", path);
+  if (!contractField.ok) return contractField;
+  const contract = numberAt(contractField.value, child(path, "contract"), { integer: true, minimum: 1 });
+  if (!contract.ok) return contract;
   const verbsField = fieldAt(record.value, "verbs", path);
   if (!verbsField.ok) return verbsField;
   const verbsPath = child(path, "verbs");
@@ -517,7 +497,7 @@ export function parseCapabilityDescriptor(value: unknown): ParseResult<Capabilit
   const first = verbs[0];
   if (first === undefined) return fail(verbsPath, "invalid-value", "At least one verb is required.");
   if (!strictData.ok) return strictData;
-  return ok({ id: id.value, contracts: contracts.value, verbs: [first, ...verbs.slice(1)] });
+  return ok({ id: id.value, contract: contract.value, verbs: [first, ...verbs.slice(1)] });
 }
 
 function validateValueAt(schema: JsonSchema, value: unknown, path: string): ParseResult<JsonValue> {
@@ -667,7 +647,7 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
     if (!parsedId.ok) return parsedId;
     const capability = recordAt(capabilitiesRecord.value[id], capabilityPath);
     if (!capability.ok) return capability;
-    const unexpectedCapability = onlyFields(capability.value, ["expose", "contracts"], capabilityPath);
+    const unexpectedCapability = onlyFields(capability.value, ["expose", "contract"], capabilityPath);
     if (unexpectedCapability) return unexpectedCapability;
     const exposeField = fieldAt(capability.value, "expose", capabilityPath);
     if (!exposeField.ok) return exposeField;
@@ -680,11 +660,11 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
     ) {
       return fail(child(capabilityPath, "expose"), "invalid-value", "Expected a normalized Module Federation expose name.");
     }
-    const contractsField = fieldAt(capability.value, "contracts", capabilityPath);
-    if (!contractsField.ok) return contractsField;
-    const contracts = parseContractVersionsAt(contractsField.value, child(capabilityPath, "contracts"));
-    if (!contracts.ok) return contracts;
-    capabilities.push([id, nullPrototype({ expose: expose.value, contracts: contracts.value })]);
+    const contractField = fieldAt(capability.value, "contract", capabilityPath);
+    if (!contractField.ok) return contractField;
+    const contract = numberAt(contractField.value, child(capabilityPath, "contract"), { integer: true, minimum: 1 });
+    if (!contract.ok) return contract;
+    capabilities.push([id, nullPrototype({ expose: expose.value, contract: contract.value })]);
   }
 
   const kernelsField = fieldAt(record.value, "kernels", path);

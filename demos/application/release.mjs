@@ -17,8 +17,8 @@ export async function buildApplicationRelease(out, label = "first") {
   return sealRelease(out, {
     publisher,
     capabilities: {
-      "demo.counter": { expose: "./counter", contracts: [1] },
-      "demo.summary": { expose: "./summary", contracts: [1] },
+      "demo.counter": { expose: "./counter", contract: 1 },
+      "demo.summary": { expose: "./summary", contract: 1 },
     },
     kernels: [],
   });

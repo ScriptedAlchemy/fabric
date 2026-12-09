@@ -49,7 +49,7 @@ export async function typedSummary(summary: TypedServiceHandle<typeof Summary>):
 test("capability compiles one descriptor version and rejects schemas outside the dialect", () => {
   assert.equal(Counter.accepts({
     id: "demo.counter",
-    contracts: [1],
+    contract: 1,
     verbs: [
       { name: "add", description: "Add to the persistent counter", input: { type: "integer" }, output: { type: "integer" } },
       { name: "read", description: "Read the persistent counter", input: { type: "object", nullable: true }, output: { type: "integer" } },
@@ -57,7 +57,7 @@ test("capability compiles one descriptor version and rejects schemas outside the
   }), true);
   assert.equal(Summary.accepts({
     id: "demo.summary",
-    contracts: [1],
+    contract: 1,
     verbs: [{
       name: "read",
       description: "Read through the bound counter dependency",
@@ -72,7 +72,7 @@ test("capability compiles one descriptor version and rejects schemas outside the
   assert.equal(capability("demo.echo", 1, { add: unary(Int, Int) }).descriptor.verbs[0]?.description, "add");
   assert.equal(Counter.accepts(Counter.descriptor), true);
   assert.equal(Counter.accepts({ ...Counter.descriptor, verbs: [...Counter.descriptor.verbs].reverse() }), false);
-  assert.equal(Counter.accepts({ id: "demo.counter", contracts: [1], verbs: [] }), false);
+  assert.equal(Counter.accepts({ id: "demo.counter", contract: 1, verbs: [] }), false);
   assert.equal(validateAgainstSchema(Null.schema, {}).ok, true);
   assert.throws(() => Null.decode({}, "invalid-input"), /null/);
   assert.deepEqual(array(nullable(Int)).decode([1, null], "invalid-output"), [1, null]);
@@ -210,7 +210,7 @@ test("a mismatched contract closes the instance it confirmed", async () => {
   const load: ApplicationModuleLoader = async () => ({
     release, contractVersion: 1,
     descriptor: {
-      id: "demo.counter", contracts: [1],
+      id: "demo.counter", contract: 1,
       verbs: [{ name: "add", description: "Different.", input: { type: "integer" }, output: { type: "integer" } }],
     },
     instance: { async close() { closed += 1; } },

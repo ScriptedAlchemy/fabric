@@ -95,12 +95,6 @@ test("finding 2: every open-key dictionary has a null prototype", () => {
   }
 });
 
-test("finding 5: descriptors bound their contract versions", () => {
-  const versions = Array.from({ length: 64 }, (_, index) => index + 1);
-  assert.equal(parseCapabilityDescriptor({ ...capabilityDescriptor, contracts: versions }).ok, true);
-  rejected(parseCapabilityDescriptor({ ...capabilityDescriptor, contracts: versions.concat(65) }), "$.contracts");
-});
-
 test("finding 6: descriptor schemas are complete and errors follow field order", () => {
   rejected(parseCapabilityDescriptor(descriptorWith({ type: 4, required: 17 }, false)), "$.verbs[0].input.type");
   rejected(parseCapabilityDescriptor({ ...capabilityDescriptor, verbs: [] }), "$.verbs");

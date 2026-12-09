@@ -53,7 +53,7 @@ async function seal(directory) {
   const marker = await readFile(join(directory, "marker.bin"));
   return sealRelease(directory, {
     publisher,
-    capabilities: { "fabric.run": { expose: "./run", contracts: [1] } },
+    capabilities: { "fabric.run": { expose: "./run", contract: 1 } },
     kernels: [createHash("sha256").update(marker).digest("hex")],
   });
 }
@@ -163,7 +163,7 @@ test("adopting without a capability still refuses a release that does not declar
   const { directory } = await tree(t);
   const sealed = await sealRelease(directory, {
     publisher,
-    capabilities: { "fabric.run": { expose: "./run", contracts: [9] } },
+    capabilities: { "fabric.run": { expose: "./run", contract: 9 } },
     kernels: ["e".repeat(64)],
   });
   const cache = await mkdtemp(join(tmpdir(), "fabric-contract-"));

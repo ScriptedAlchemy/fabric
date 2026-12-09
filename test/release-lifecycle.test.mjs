@@ -28,16 +28,16 @@ async function fixture(t, options = {}) {
     shared: [],
     exposes: [{ path: "./service", assets: { js: { sync: ["remoteEntry.js"], async: [] } } }],
   }));
-  const versions = options.contracts ?? [1];
+  const version = options.contract ?? 1;
   const sealed = await sealRelease(root, {
     publisher,
-    capabilities: { [capability]: { expose: "./service", contracts: versions } },
+    capabilities: { [capability]: { expose: "./service", contract: version } },
     kernels: [createHash("sha256").update("fixture").digest("hex")],
   });
   const state = { loads: 0, opens: 0, invokes: 0, closes: 0, contexts: [], instances: [] };
   const module = {
     descriptor: {
-      id: capability, contracts: versions,
+      id: capability, contract: version,
       verbs: [{ name: "run", description: "One request.",
         input: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
         output: { type: "object", required: ["id", "version"], properties: { id: { type: "string" }, version: { type: "integer" } } },
@@ -78,7 +78,7 @@ async function fixture(t, options = {}) {
 }
 
 test("adoption and dispatch open the one version the consumer names", async t => {
-  const { gate, directory, state } = await fixture(t, { contracts: [2], consumerContract: 2 });
+  const { gate, directory, state } = await fixture(t, { contract: 2, consumerContract: 2 });
   await gate.adopt(directory, { capability, contractVersion: 2 });
   const first = await gate.submit({ ...job, contractVersion: 2 });
   assert.equal(first.value.version, 2);
@@ -90,17 +90,17 @@ test("adoption and dispatch open the one version the consumer names", async t =>
 });
 
 test("a version the release does not declare is refused before loading code", async t => {
-  const { gate, directory, state } = await fixture(t, { contracts: [2], consumerContract: 2 });
+  const { gate, directory, state } = await fixture(t, { contract: 2, consumerContract: 2 });
   await gate.adopt(directory);
   await assert.rejects(gate.submit({ ...job, contractVersion: 1 }), refused("unsupported-contract"));
   await assert.rejects(gate.open({ capability, contractVersion: 3 }), refused("unsupported-contract"));
   assert.equal(state.loads, 0);
-  await assert.rejects(fixture(t, { contracts: [2] }).then(other => other.gate.adopt(other.directory)), refused("unsupported-contract"));
+  await assert.rejects(fixture(t, { contract: 2 }).then(other => other.gate.adopt(other.directory)), refused("unsupported-contract"));
 });
 
 test("a loaded descriptor that does not declare the named version is refused before open", async t => {
   const { gate, directory, state } = await fixture(t, {
-    load(module) { module.descriptor.contracts = [2]; return module; },
+    load(module) { module.descriptor.contract = 2; return module; },
   });
   await gate.adopt(directory);
   await assert.rejects(gate.open({ capability }), refused("unsupported-contract"));

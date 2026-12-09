@@ -2,7 +2,7 @@ import "./boot.js";
 
 export const descriptor = {
   id: "fabric.run",
-  contracts: [1],
+  contract: 1,
   verbs: [{
     name: "run",
     description: "Run one job in this release.",

@@ -126,15 +126,15 @@ const invalidReceipt: Receipt = processWithPlacement;
 
 declare const manifest: ArtifactManifest;
 // @ts-expect-error Open dictionaries may not contain a requested key.
-manifest.capabilities["absent"].contracts;
+manifest.capabilities["absent"].contract;
 
 type MissingKeyIsVisible<T extends Dictionary<unknown>> =
   T extends Record<string, NonNullable<T[string]>> ? never : true;
 const capabilitiesOmitMissingKeys: MissingKeyIsVisible<ArtifactManifest["capabilities"]> = true;
 const envOmitsMissingKeys: MissingKeyIsVisible<NonNullable<GuestJob["env"]>> = true;
-const requiredIndex: Record<string, { readonly contracts: readonly number[] }> = {};
+const requiredIndex: Record<string, { readonly contract: number }> = {};
 // @ts-expect-error noUncheckedIndexedAccess includes undefined for a required index signature.
-requiredIndex["absent"].contracts;
+requiredIndex["absent"].contract;
 
 const invalidFilesystem: GuestFilesystem = {
   // @ts-expect-error The guest package alone can create an opaque filesystem handle.

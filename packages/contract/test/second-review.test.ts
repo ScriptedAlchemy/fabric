@@ -30,14 +30,14 @@ test("outcomes accept 1 MiB of output per stream and report truncation", () => {
 test("artifact exposes use the Module Federation name grammar", () => {
   for (const expose of ["run", "./", "./a//b", "./a/../b", "./with space", "./run\n"]) {
     rejects(contract.parseArtifactManifest({
-      ...artifactManifest, capabilities: { "fabric.run": { expose, contracts: [1] } },
+      ...artifactManifest, capabilities: { "fabric.run": { expose, contract: 1 } },
     }), "$.capabilities.fabric.run.expose");
   }
 });
 
 test("manifest capability IDs use the descriptor grammar", () => {
   rejects(contract.parseArtifactManifest({
-    ...artifactManifest, capabilities: { "9bad": { expose: "./run", contracts: [1] } },
+    ...artifactManifest, capabilities: { "9bad": { expose: "./run", contract: 1 } },
   }), "$.capabilities.9bad");
 });
 

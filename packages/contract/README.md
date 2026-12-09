@@ -94,7 +94,7 @@ parseOffer({ provider, freeCores: 12, freeSlots: 2, freeMemoryMiB: 4096, at: Dat
 
 parseCapabilityDescriptor({
   id: "acme.snapshots",
-  contracts: [1],
+  contract: 1,
   verbs: [{ name: "create", description: "Create a snapshot.", input: { type: "object" }, output: { type: "object" } }],
 });
 
@@ -161,7 +161,7 @@ A schema has one of these forms:
 - `{ type: "array", items, nullable }` describes an array with one item schema.
 - `{ enum: ["one", "two"], nullable }` describes a closed set of strings.
 
-All other keywords are invalid. Descriptors contain at least one verb and between 1 and 64 distinct positive safe-integer contract versions.
+All other keywords are invalid. Descriptors contain at least one verb and one contract version, a positive safe integer.
 
 Use `validateAgainstSchema(schema, value)` before a generic `invoke` call. It revalidates the schema and returns a `ParseResult` with the first invalid path. Invalid schema objects and input values never cause this function to throw. The schema arms are mutually exclusive in the TypeScript types.
 
@@ -171,7 +171,7 @@ Use `validateAgainstSchema(schema, value)` before a generic `invoke` call. It re
 
 ## Release identity
 
-`parseArtifactManifest` accepts schema version 1, a publisher, files, capabilities, and kernel digests. Each file has a normalized relative POSIX path, a SHA-256 digest, and a byte length. Paths are unique, and no file path can be a parent directory of another file path. A segment trie checks conflicts in linear total path space without storing cumulative prefixes. Zero-length files are allowed. Each capability uses the descriptor's ID grammar and maps to an expose name and contract versions. An expose starts with `./` and contains slash-separated segments of letters, digits, dots, dashes, and underscores. Dot and parent-directory segments are invalid. No other fields are accepted.
+`parseArtifactManifest` accepts schema version 1, a publisher, files, capabilities, and kernel digests. Each file has a normalized relative POSIX path, a SHA-256 digest, and a byte length. Paths are unique, and no file path can be a parent directory of another file path. A segment trie checks conflicts in linear total path space without storing cumulative prefixes. Zero-length files are allowed. Each capability uses the descriptor's ID grammar and maps to an expose name and one contract version. An expose starts with `./` and contains slash-separated segments of letters, digits, dots, dashes, and underscores. Dot and parent-directory segments are invalid. No other fields are accepted.
 
 The manifest digest is the release identity because the manifest lists the digest of every file. `releaseNameFor(manifestDigest)` formats that identity as `fabric_<digest>`. A loader must refuse a known release name when the supplied manifest has a different digest.
 

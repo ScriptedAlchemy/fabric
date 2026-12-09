@@ -127,18 +127,18 @@ test("parseOffer requires live headroom and the declared guest budget", () => {
   errorAt(parseOffer({ provider: offer.provider, freeCores: 1, freeSlots: 1, at: 1 }), "$.freeMemoryMiB");
 });
 
-test("parseCapabilityDescriptor preserves schema data and versions", () => {
+test("parseCapabilityDescriptor preserves schema data and its contract version", () => {
   const result = parseCapabilityDescriptor(capabilityDescriptor);
   assert.equal(result.ok, true);
   if (result.ok) {
-    assert.deepEqual(result.value.contracts, [1, 3, 4]);
+    assert.equal(result.value.contract, 3);
     const input = result.value.verbs[0]?.input;
     assert.equal(input?.type, "object");
     if (input?.type === "object") assert.deepEqual(input.required, ["name"]);
   }
 });
 
-test("parseCapabilityDescriptor rejects non-data and duplicate verbs", () => {
+test("parseCapabilityDescriptor rejects non-data, duplicate verbs and a contract that is not a positive integer", () => {
   const badSchema = copy(capabilityDescriptor);
   (badSchema.verbs[0]!.input as Record<string, unknown>).validate = () => true;
   errorAt(parseCapabilityDescriptor(badSchema), "$.verbs[0].input.validate");
@@ -147,9 +147,9 @@ test("parseCapabilityDescriptor rejects non-data and duplicate verbs", () => {
   duplicate.verbs.push(copy(duplicate.verbs[0]!));
   errorAt(parseCapabilityDescriptor(duplicate), "$.verbs[1].name");
 
-  const duplicateVersion = copy(capabilityDescriptor);
-  duplicateVersion.contracts = [1, 1];
-  errorAt(parseCapabilityDescriptor(duplicateVersion), "$.contracts[1]");
+  for (const contract of [0, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    errorAt(parseCapabilityDescriptor({ ...capabilityDescriptor, contract }), "$.contract");
+  }
 });
 
 test("parseReceipt separates guest and process observations", () => {

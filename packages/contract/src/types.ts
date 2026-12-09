@@ -327,7 +327,7 @@ export interface CapabilityVerb {
 
 export interface CapabilityDescriptor {
   readonly id: string;
-  readonly contracts: readonly number[];
+  readonly contract: number;
   readonly verbs: readonly [CapabilityVerb, ...CapabilityVerb[]];
 }
 
@@ -339,7 +339,7 @@ export interface ArtifactFile {
 
 export interface ArtifactCapability {
   readonly expose: string;
-  readonly contracts: readonly number[];
+  readonly contract: number;
 }
 
 export interface ArtifactManifest {

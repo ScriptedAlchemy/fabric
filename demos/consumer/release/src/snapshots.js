@@ -2,7 +2,7 @@ import "./boot.js";
 
 export const descriptor = {
   id: "acme.snapshots",
-  contracts: [1],
+  contract: 1,
   verbs: [{
     name: "create",
     description: "Create a snapshot.",

@@ -160,7 +160,7 @@ export function parseApplicationServiceInfo(value: unknown): ParseResult<Applica
   if (!version.ok) return version;
   const descriptor = parseCapabilityDescriptor(record.value.descriptor);
   if (!descriptor.ok) return descriptor;
-  if (descriptor.value.id !== capability.value || !descriptor.value.contracts.includes(version.value)) {
+  if (descriptor.value.id !== capability.value || descriptor.value.contract !== version.value) {
     return fail("$.descriptor", "invalid-value", "The descriptor must match the service capability and contract version.");
   }
   return ok({ host: host.value, name: name.value, capability: capability.value, release: release.value,

@@ -4,7 +4,7 @@ import * as application from "../src/application.ts";
 import type { ParseResult } from "../src/types.ts";
 
 const reference = { host: "host-1", name: "counter" };
-const descriptor = { id: "counter", contracts: [1], verbs: [{ name: "add", description: "Adds a number", input: { type: "number" }, output: { type: "number" } }] };
+const descriptor = { id: "counter", contract: 1, verbs: [{ name: "add", description: "Adds a number", input: { type: "number" }, output: { type: "number" } }] };
 const service = { ...reference, capability: "counter", release: "a".repeat(64), contractVersion: 1, descriptor };
 const request = { name: "counter", capability: "counter", contractVersion: 1, resources: { store: "database" }, dependencies: { base: reference }, configuration: { initial: 0 } };
 

@@ -69,7 +69,7 @@ export const offer = {
 
 export const capabilityDescriptor = {
   id: "acme.snapshots",
-  contracts: [1, 3, 4],
+  contract: 3,
   verbs: [
     {
       name: "create",
@@ -115,6 +115,6 @@ export const artifactManifest = {
   schema: 1,
   publisher: publisherId,
   files: [{ path: "dist/run.js", sha256: digest, bytes: 1024 }],
-  capabilities: { "fabric.run": { expose: "./run", contracts: [1, 2] } },
+  capabilities: { "fabric.run": { expose: "./run", contract: 2 } },
   kernels: [digest],
 };

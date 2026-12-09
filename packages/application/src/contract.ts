@@ -45,7 +45,7 @@ function invalid(code: SchemaFailure | "invalid-contract" | "unsupported-schema"
 function compiledSchema(schema: JsonSchema): JsonSchema {
   const parsed = parseCapabilityDescriptor({
     id: "schema.check",
-    contracts: [1],
+    contract: 1,
     verbs: [{ name: "value", description: "Schema check.", input: schema, output: { type: "boolean" } }],
   });
   if (!parsed.ok) invalid("invalid-contract", `${parsed.error.path}: ${parsed.error.message}`);
@@ -228,7 +228,7 @@ export function capability<const Id extends string, const Version extends number
     const description = verb.description ?? name;
     return { name, description, input: verb.input.schema, output: verb.output.schema };
   });
-  const parsed = parseCapabilityDescriptor({ id, contracts: [version], verbs: listed });
+  const parsed = parseCapabilityDescriptor({ id, contract: version, verbs: listed });
   if (!parsed.ok) invalid("invalid-contract", `${parsed.error.path}: ${parsed.error.message}`);
   freezeWire(parsed.value);
   Object.freeze(verbs);
