@@ -1,4 +1,3 @@
-/// <reference path="./machine.d.ts" />
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";

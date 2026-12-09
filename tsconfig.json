@@ -8,7 +8,6 @@
     { "path": "packages/contract/tsconfig.json" },
     { "path": "packages/guest/tsconfig.json" },
     { "path": "packages/peer/tsconfig.json" },
-    { "path": "packages/provider/tsconfig.json" },
-    { "path": "test/rstest/tsconfig.json" }
+    { "path": "packages/provider/tsconfig.json" }
   ]
 }

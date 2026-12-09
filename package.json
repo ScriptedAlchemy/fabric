@@ -35,6 +35,7 @@
     "unkernel": "0.3.0-261130-3ef745b"
   },
   "devDependencies": {
+    "@module-federation/dts-plugin": "2.9.7",
     "@module-federation/enhanced": "2.9.7",
     "@module-federation/rsbuild-plugin": "2.9.7",
     "@module-federation/rstest": "2.9.7",

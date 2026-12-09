@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { consumeTypes } from "@module-federation/dts-plugin/core";
 import { test } from "@rstest/core";
 import { skipReason } from "../capability-test.ts";
 import { builtNativeAddons, kernelMissing, remoteBuild } from "./build.ts";
@@ -27,5 +30,40 @@ test.skipIf(Boolean(kernelMissing))("bundles the public exposes and places addon
   ] as const) {
     const manifest = JSON.parse(await readFile(join(path, target, "mf-manifest.json"), "utf8"));
     assert.deepEqual(manifest.exposes.map((expose: { path: string }) => expose.path).sort(), exposes);
+  }
+});
+
+test.skipIf(Boolean(kernelMissing))("type-checks the Federation tests against the built Node remote", skipReason(kernelMissing), async () => {
+  const root = process.cwd();
+  const cache = join(root, "node_modules/.cache");
+  await mkdir(cache, { recursive: true });
+  const directory = await mkdtemp(join(cache, "fabric-rstest-types-"));
+  try {
+    const { path, http, requests } = remoteBuild();
+    const { metaData, exposes } = JSON.parse(await readFile(join(path, "node/mf-manifest.json"), "utf8"));
+    const zip = new URL(metaData.types.zip, http);
+    const api = new URL(metaData.types.api, http);
+    await consumeTypes({ host: {
+      context: directory,
+      moduleFederationConfig: { name: "fabric_rstest" },
+      remoteTypeUrls: { unkernel_remote: { alias: "unkernel_remote", zip: zip.href, api: api.href } },
+      consumeAPITypes: true,
+    } });
+    const fetched = await requests();
+    assert.ok(fetched.includes(zip.pathname));
+    assert.ok(fetched.includes(api.pathname));
+    for (const { path: expose } of exposes) {
+      const declaration = await readFile(join(directory, "@mf-types/unkernel_remote", expose + ".d.ts"), "utf8");
+      assert.match(declaration, /export \* from /);
+    }
+    const project = join(directory, "tsconfig.json");
+    await writeFile(project, JSON.stringify({
+      extends: join(root, "test/rstest/tsconfig.json"),
+      compilerOptions: { paths: { "unkernel_remote/*": ["./@mf-types/unkernel_remote/*"] } },
+    }));
+    const tsc = fileURLToPath(new URL("bin/tsc", import.meta.resolve("typescript/package.json")));
+    execFileSync(process.execPath, [tsc, "-p", project], { stdio: "inherit" });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });

@@ -6,8 +6,7 @@
     "moduleResolution": "Bundler",
     "emitDeclarationOnly": false,
     "noEmit": true,
-    "skipLibCheck": true,
-    "tsBuildInfoFile": "../../node_modules/.cache/fabric-rstest.tsbuildinfo"
+    "skipLibCheck": true
   },
   "include": ["**/*.ts"]
 }

@@ -5,7 +5,9 @@ import { gzipSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
+import { ModuleFederationPlugin } from "@module-federation/enhanced/rspack";
 import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
+import { createSSRMFConfig, patchSSRRspackConfig } from "@module-federation/rsbuild-plugin/utils";
 import { defineConfig } from "@rsbuild/core";
 import { productionShared } from "./scripts/production-shared.mjs";
 
@@ -60,16 +62,17 @@ const nodeAliases = {
   "#unkernel-platform": join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/node.mjs"),
 };
 
-function remote(environment, target, exposes, extra = {}) {
-  return pluginModuleFederation({
-    name: process.env.UNKERNEL_REMOTE_NAME ?? "unkernel_remote",
+function remote(exposes, extra = {}) {
+  const name = process.env.UNKERNEL_REMOTE_NAME ?? "unkernel_remote";
+  return {
+    name,
     filename: "remoteEntry.js",
     ...extra,
     exposes: {
       "./machine": "./packages/guest/src/exposes/machine.ts",
       "./filesystem": "./packages/client/src/filesystem-client.ts",
       ...(stateFile && { "./state": "./packages/guest/src/saved-machine.ts" }),
-      ...(startupFile && { "./startup": startupFile }),
+      ...(startupFile && { "./startup": startupFile + "?exclude-mf-dts=true" }),
       ...exposes,
     },
     // Shared at its exact version and bundled as the eager fallback. A container
@@ -79,9 +82,13 @@ function remote(environment, target, exposes, extra = {}) {
     shared: productionShared({
       unkernel: { singleton: true, version: unkernelVersion, requiredVersion: unkernelVersion, treeShaking: false },
     }),
-    dts: false,
+    dts: name === "unkernel_remote" && {
+      tsConfigPath: "./tsconfig.federation.json",
+      consumeTypes: false,
+      generateTypes: { abortOnError: true, deleteTypesFolder: true },
+    },
     manifest: true,
-  }, { environment, target });
+  };
 }
 
 export const fabricConfig = ({ nodeExposes = {}, define = {} } = {}) => defineConfig({
@@ -91,19 +98,26 @@ export const fabricConfig = ({ nodeExposes = {}, define = {} } = {}) => defineCo
   environments: {
     node: {
       resolve: { alias: { ...nodeAliases, "#unkernel-fabric": resolve("packages/guest/src/node.ts") } },
-      plugins: [remote("node", "node", {
-        "./run": "./packages/guest/src/exposes/run.ts",
-        "./sharedMemory": "./packages/guest/src/shared-memory.ts",
-        ...nodeExposes,
-      })],
       output: { target: "node", module: false, copy: kernelAssets, distPath: { root: join(dist, "node") } },
+      tools: {
+        rspack(config) {
+          // The Rsbuild Node preset disables DTS. Keep its Node defaults and enable DTS.
+          const nodeRemote = remote({
+            "./run": "./packages/guest/src/exposes/run.ts",
+            "./sharedMemory": "./packages/guest/src/shared-memory.ts",
+            ...nodeExposes,
+          });
+          const options = { ...createSSRMFConfig(nodeRemote), dts: nodeRemote.dts };
+          patchSSRRspackConfig(config, options, "", "rsbuild", false, false);
+          config.plugins.push(new ModuleFederationPlugin(options));
+        },
+      },
     },
     web: {
       resolve: { alias: { ...stateAlias, "#unkernel-sdk": join(sdkDist, "web.mjs"), "#unkernel-fabric": resolve("packages/guest/src/web.ts") } },
       // An ES module container: standard consumers import() it and preload its
       // module chunks with modulepreload, each resolved from the entry's URL.
-      plugins: [remote("web", "web", {},
-        { library: { type: "module" } })],
+      plugins: [pluginModuleFederation(remote({}, { library: { type: "module" } }), { environment: "web" })],
       // Minify stays off so this ES module container keeps import.meta.url kernel
       // locations. Production still tree-shakes; see tools.rspack below.
       output: { target: "web", module: true, minify: false, assetPrefix: "auto", copy: kernelAssets, distPath: { root: join(dist, "web") } },
