@@ -15,6 +15,10 @@ const out = join(dist, "node/native", key);
 const manifestPath = join(dist, "node/native/manifest.json");
 // `npm test` passes --when-built, so a clone with no federation build still runs its source tests.
 const whenBuilt = process.argv.includes("--when-built");
+const peerSanitizer = process.env.FABRIC_PEER_SANITIZER;
+if (peerSanitizer !== undefined && !["address,undefined", "thread"].includes(peerSanitizer)) {
+  throw new Error("FABRIC_PEER_SANITIZER must be address,undefined or thread");
+}
 if (!existsSync(join(dist, "node/mf-manifest.json"))) {
   if (whenBuilt) process.exit(0);
   throw new Error(`Build the federation remote into ${dist} first`);
@@ -37,7 +41,8 @@ const targets = {
       join(root, "native/rdma/fabric-rdma.c"), ...rdma.stdout.trim().split(/\s+/)],
   }, ...(existsSync(join(nodeHeaders, "node_api.h")) ? [{
     name: "fabric-peer-link", file: "fabric-peer-link.node",
-    command: ["cc", "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-shared", "-fPIC", "-I", nodeHeaders,
+    command: [peerSanitizer ? "gcc" : "cc", "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-shared", "-fPIC", "-I", nodeHeaders,
+      ...(peerSanitizer ? ["-g", "-fno-omit-frame-pointer", `-fsanitize=${peerSanitizer}`] : []),
       ...["engine.c", "addon.c", "path.c"].map(file => join(root, "native/peer-link", file)), ...rdma.stdout.trim().split(/\s+/)],
   }] : [])] : [],
   darwin: [
@@ -48,6 +53,9 @@ const targets = {
     }] : []),
   ],
 }[process.platform] ?? [];
+if (peerSanitizer && !targets.some(target => target.name === "fabric-peer-link")) {
+  throw new Error("The peer sanitizer build needs Linux ARM64, Node headers and RDMA development files");
+}
 
 const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) : {};
 manifest[key] = {};
