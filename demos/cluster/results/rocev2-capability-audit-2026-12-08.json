@@ -1,0 +1,5546 @@
+{
+  "schema": 1,
+  "mode": "rocev2-capability-audit",
+  "network": "hardware",
+  "hardwareRunDate": "2026-12-08",
+  "scope": "Acer node-gamma and node-beta. Fabric cross-host operations, current transport receipts, and warm filesystem request phases over the 10.203.12 cable. All hardware probes addressed only these two hosts.",
+  "method": [
+    "Confirm getconf PAGESIZE is 4096 on both hosts. Check at least 20 GiB available memory and 50 GiB free disk before running. Use Node 24.23.0.",
+    "Use installed repo28 services for the baseline and repo29 services for post-change verification. Use direct peer identities or a disposable two-member fabric for CLI commands that refresh all enrolled providers.",
+    "Send a 48 KiB stdin and return 16 MiB stdout plus 1 MiB stderr. Verify the complete output digest and count the HTTP bodies. Repeat three times per guest and workspace stream.",
+    "Verify a cold archive's digest after RoCEv2 and a forced TLS comparison. Verify a locally prepared disk upload and a warm remote cache hit. Submit a named export to Wasm and native fleet jobs and check the file written by the Wasm guest.",
+    "Load the built remote in Chromium on the Acer through a temporary HTTPS server on GX10. Copy a 512 KiB file with a direct read and verify the digest in the guest and on the exporter.",
+    "Measure an uncached Module Federation Node remote, a native Image URL, and twenty application HTTP calls against temporary GX10 listeners. Copy a sealed release and a saved 256 MiB Wasm checkpoint with scp. Verify the pinned release and the restored digest.",
+    "Start a temporary exporter with the production filesystem handler and a temporary authority listener using the production membership handler. Keep TLS pins and current membership checks. Warm one file handle and run alternating baseline and current transfers on the same cable. Read 256 sequential 4 KiB payloads or 64 full 1 MiB payloads and verify each sweep's digest. Run two rounds.",
+    "Observe phases with a temporary source loader. Take per-host monotonic intervals around grant authorization, the filesystem operation and the file read. Time the requester through completed data. Count requests and successful handshakes in the seed process after warm-up.",
+    "Sample voluntary and involuntary scheduler context switches in each Node and native-helper thread with Linux procfs before and after the window. Confirm mapped frames were active. Each mapped frame sends a single 4-byte size notification in each of the four one-way Node-to-helper or helper-to-Node steps.",
+    "Run the raw helper with a 4 KiB response on the same cable in both directions. Report the uncovered request interval as a residual. Timing instrumentation does not isolate scheduler delay from helper work and wire time."
+  ],
+  "kernels": {
+    "wasm": "86f468b1be0ea5b72687f0aec99a988efe8a086908cb579b35d6b33334c82ea6",
+    "nativeImage": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270",
+    "nativeKernelFile": "9fba9c98099a2164325340a96c32793fc7bd3177e7ff1446a7a0db5489389184"
+  },
+  "hosts": [
+    {
+      "name": "node-gamma",
+      "provider": "acer",
+      "role": "seed",
+      "pageBytes": 4096,
+      "identity": "d61a5a12b74640c8457354fbafebfd2c3440bf229a6de5989594a2f454c46e4a"
+    },
+    {
+      "name": "node-beta",
+      "provider": "node-beta",
+      "role": "joined",
+      "pageBytes": 4096,
+      "identity": "a9e70b004656a69658f33a155563ac8762f97b771239e20fd1a22cfa987e36af"
+    }
+  ],
+  "builds": {
+    "baseline": {
+      "commit": "0604cbf2",
+      "directory": "~/fabric-hw/repo28"
+    },
+    "current": {
+      "commit": "474e01c",
+      "directory": "~/fabric-hw/repo29"
+    }
+  },
+  "historical4KiB": {
+    "joinedExporter": {
+      "rdmaMs": 3.35358051953125,
+      "tlsMs": 3.5268629140625,
+      "rawRdmaMs": 0.006718171875
+    },
+    "seedExporter": {
+      "rdmaMs": 0.8725510078125001,
+      "tlsMs": 0.5523074570312501
+    },
+    "doesNotShow": "The earlier record has no per-step timings."
+  },
+  "phaseAccounting": "The listed phases partition requester elapsed time. File read times include the awaited filesystem read on a warm file. The Node outside exchange and the exchange remainder are differences of measured intervals. The RoCEv2 remainder includes the helpers, pipes, link, scheduler and uninstrumented Node work. The TLS remainder includes its socket path and uninstrumented Node work.",
+  "phaseSummary": [
+    {
+      "sizeBytes": 4096,
+      "direction": "joined-exporter",
+      "protocol": "rdma",
+      "checkout": "baseline",
+      "meanMs": {
+        "total": 4.753505,
+        "enrollmentRead": 3.497889,
+        "authorizationOther": 0.00623,
+        "fileRead": 0.21522,
+        "exporterNodeExcludingAuthorizationAndRead": 0.065883,
+        "requesterNodeOutsideTimedExchange": 0.26968,
+        "exchangeRemainder": 0.698602
+      },
+      "loadAverages": [
+        {
+          "requester": [
+            16.58,
+            21.37,
+            26.17
+          ],
+          "exporter": [
+            2,
+            1.61,
+            1.18
+          ],
+          "seed": [
+            16.58,
+            21.37,
+            26.17
+          ]
+        },
+        {
+          "requester": [
+            16.78,
+            21.33,
+            26.13
+          ],
+          "exporter": [
+            2.07,
+            1.64,
+            1.19
+          ],
+          "seed": [
+            16.78,
+            21.33,
+            26.13
+          ]
+        }
+      ],
+      "doesNotShow": "These means describe two instrumented runs. The saved individual runs give their spread and the timed boundaries."
+    },
+    {
+      "sizeBytes": 4096,
+      "direction": "joined-exporter",
+      "protocol": "rdma",
+      "checkout": "current",
+      "meanMs": {
+        "total": 1.790373,
+        "enrollmentRead": 0.707295,
+        "authorizationOther": 0.006327,
+        "fileRead": 0.213209,
+        "exporterNodeExcludingAuthorizationAndRead": 0.062518,
+        "requesterNodeOutsideTimedExchange": 0.190155,
+        "exchangeRemainder": 0.610868
+      },
+      "loadAverages": [
+        {
+          "requester": [
+            16.58,
+            21.37,
+            26.17
+          ],
+          "exporter": [
+            2,
+            1.61,
+            1.18
+          ],
+          "seed": [
+            16.58,
+            21.37,
+            26.17
+          ]
+        },
+        {
+          "requester": [
+            16.78,
+            21.33,
+            26.13
+          ],
+          "exporter": [
+            2.07,
+            1.64,
+            1.19
+          ],
+          "seed": [
+            16.78,
+            21.33,
+            26.13
+          ]
+        }
+      ],
+      "doesNotShow": "These means describe two instrumented runs. The saved individual runs give their spread and the timed boundaries."
+    },
+    {
+      "sizeBytes": 4096,
+      "direction": "joined-exporter",
+      "protocol": "tls",
+      "checkout": "baseline",
+      "meanMs": {
+        "total": 4.255425,
+        "enrollmentRead": 3.064691,
+        "authorizationOther": 0.017583,
+        "fileRead": 0.187998,
+        "exporterNodeExcludingAuthorizationAndRead": 0.110827,
+        "requesterNodeOutsideTimedExchange": 0.067333,
+        "exchangeRemainder": 0.806993
+      },
+      "loadAverages": [
+        {
+          "requester": [
+            16.58,
+            21.37,
+            26.17
+          ],
+          "exporter": [
+            2.08,
+            1.63,
+            1.19
+          ],
+          "seed": [
+            16.58,
+            21.37,
+            26.17
+          ]
+        },
+        {
+          "requester": [
+            16.87,
+            21.27,
+            26.08
+          ],
+          "exporter": [
+            2.07,
+            1.64,
+            1.19
+          ],
+          "seed": [
+            16.87,
+            21.27,
+            26.08
+          ]
+        }
+      ],
+      "doesNotShow": "These means describe two instrumented runs. The saved individual runs give their spread and the timed boundaries."
+    },
+    {
+      "sizeBytes": 4096,
+      "direction": "joined-exporter",
+      "protocol": "tls",
+      "checkout": "current",
+      "meanMs": {
+        "total": 2.239585,
+        "enrollmentRead": 0.86777,
+        "authorizationOther": 0.024833,
+        "fileRead": 0.242833,
+        "exporterNodeExcludingAuthorizationAndRead": 0.137066,
+        "requesterNodeOutsideTimedExchange": 0.066426,
+        "exchangeRemainder": 0.900658
+      },
+      "loadAverages": [
+        {
+          "requester": [
+            16.58,
+            21.37,
+            26.17
+          ],
+          "exporter": [
+            2.08,
+            1.63,
+            1.19
+          ],
+          "seed": [
+            16.58,
+            21.37,
+            26.17
+          ]
+        },
+        {
+          "requester": [
+            16.87,
+            21.27,
+            26.08
+          ],
+          "exporter": [
+            2.07,
+            1.64,
+            1.19
+          ],
+          "seed": [
+            16.87,
+            21.27,
+            26.08
+          ]
+        }
+      ],
+      "doesNotShow": "These means describe two instrumented runs. The saved individual runs give their spread and the timed boundaries."
+    },
+    {
+      "sizeBytes": 4096,
+      "direction": "seed-exporter",
+      "protocol": "rdma",
+      "checkout": "current",
+      "meanMs": {
+        "total": 0.710612,
+        "enrollmentRead": 0.00383,
+        "authorizationOther": 0.006222,
+        "fileRead": 0.082466,
+        "exporterNodeExcludingAuthorizationAndRead": 0.08281,
+        "requesterNodeOutsideTimedExchange": 0.105519,
+        "exchangeRemainder": 0.429766
+      },
+      "loadAverages": [
+        {
+          "requester": [
+            2.08,
+            1.63,
+            1.19
+          ],
+          "exporter": [
+            16.78,
+            21.33,
+            26.13
+          ],
+          "seed": [
+            16.78,
+            21.33,
+            26.13
+          ]
+        },
+        {
+          "requester": [
+            1.99,
+            1.63,
+            1.19
+          ],
+          "exporter": [
+            16.87,
+            21.27,
+            26.08
+          ],
+          "seed": [
+            16.87,
+            21.27,
+            26.08
+          ]
+        }
+      ],
+      "doesNotShow": "These means describe two instrumented runs. The saved individual runs give their spread and the timed boundaries."
+    },
+    {
+      "sizeBytes": 4096,
+      "direction": "seed-exporter",
+      "protocol": "tls",
+      "checkout": "current",
+      "meanMs": {
+        "total": 0.74385,
+        "enrollmentRead": 0.003201,
+        "authorizationOther": 0.033025,
+        "fileRead": 0.104007,
+        "exporterNodeExcludingAuthorizationAndRead": 0.164076,
+        "requesterNodeOutsideTimedExchange": 0.022082,
+        "exchangeRemainder": 0.417458
+      },
+      "loadAverages": [
+        {
+          "requester": [
+            2.08,
+            1.63,
+            1.19
+          ],
+          "exporter": [
+            16.78,
+            21.33,
+            26.13
+          ],
+          "seed": [
+            16.78,
+            21.33,
+            26.13
+          ]
+        },
+        {
+          "requester": [
+            1.99,
+            1.63,
+            1.19
+          ],
+          "exporter": [
+            16.87,
+            21.27,
+            26.08
+          ],
+          "seed": [
+            16.87,
+            21.27,
+            26.08
+          ]
+        }
+      ],
+      "doesNotShow": "These means describe two instrumented runs. The saved individual runs give their spread and the timed boundaries."
+    },
+    {
+      "sizeBytes": 1048576,
+      "direction": "joined-exporter",
+      "protocol": "rdma",
+      "checkout": "baseline",
+      "meanMs": {
+        "total": 6.518696,
+        "enrollmentRead": 3.769707,
+        "authorizationOther": 0.011287,
+        "fileRead": 0.460523,
+        "exporterNodeExcludingAuthorizationAndRead": 0.112039,
+        "requesterNodeOutsideTimedExchange": 0.76358,
+        "exchangeRemainder": 1.401561
+      },
+      "loadAverages": [
+        {
+          "requester": [
+            16.8,
+            21.66,
+            26.34
+          ],
+          "exporter": [
+            1.9,
+            1.58,
+            1.16
+          ],
+          "seed": [
+            16.8,
+            21.66,
+            26.34
+          ]
+        },
+        {
+          "requester": [
+            16.58,
+            21.53,
+            26.27
+          ],
+          "exporter": [
+            1.91,
+            1.59,
+            1.17
+          ],
+          "seed": [
+            16.58,
+            21.53,
+            26.27
+          ]
+        }
+      ],
+      "doesNotShow": "These means describe two instrumented runs. The saved individual runs give their spread and the timed boundaries."
+    },
+    {
+      "sizeBytes": 1048576,
+      "direction": "joined-exporter",
+      "protocol": "rdma",
+      "checkout": "current",
+      "meanMs": {
+        "total": 4.527485,
+        "enrollmentRead": 1.09519,
+        "authorizationOther": 0.012952,
+        "fileRead": 0.697934,
+        "exporterNodeExcludingAuthorizationAndRead": 0.137721,
+        "requesterNodeOutsideTimedExchange": 0.809966,
+        "exchangeRemainder": 1.773723
+      },
+      "loadAverages": [
+        {
+          "requester": [
+            16.8,
+            21.66,
+            26.34
+          ],
+          "exporter": [
+            1.9,
+            1.58,
+            1.16
+          ],
+          "seed": [
+            16.8,
+            21.66,
+            26.34
+          ]
+        },
+        {
+          "requester": [
+            16.58,
+            21.53,
+            26.27
+          ],
+          "exporter": [
+            1.91,
+            1.59,
+            1.17
+          ],
+          "seed": [
+            16.58,
+            21.53,
+            26.27
+          ]
+        }
+      ],
+      "doesNotShow": "These means describe two instrumented runs. The saved individual runs give their spread and the timed boundaries."
+    },
+    {
+      "sizeBytes": 1048576,
+      "direction": "joined-exporter",
+      "protocol": "tls",
+      "checkout": "baseline",
+      "meanMs": {
+        "total": 8.427088,
+        "enrollmentRead": 3.704588,
+        "authorizationOther": 0.025032,
+        "fileRead": 0.287504,
+        "exporterNodeExcludingAuthorizationAndRead": 0.805168,
+        "requesterNodeOutsideTimedExchange": 0.614215,
+        "exchangeRemainder": 2.990582
+      },
+      "loadAverages": [
+        {
+          "requester": [
+            16.58,
+            21.53,
+            26.27
+          ],
+          "exporter": [
+            1.9,
+            1.58,
+            1.16
+          ],
+          "seed": [
+            16.58,
+            21.53,
+            26.27
+          ]
+        },
+        {
+          "requester": [
+            16.37,
+            21.41,
+            26.21
+          ],
+          "exporter": [
+            1.91,
+            1.59,
+            1.17
+          ],
+          "seed": [
+            16.37,
+            21.41,
+            26.21
+          ]
+        }
+      ],
+      "doesNotShow": "These means describe two instrumented runs. The saved individual runs give their spread and the timed boundaries."
+    },
+    {
+      "sizeBytes": 1048576,
+      "direction": "joined-exporter",
+      "protocol": "tls",
+      "checkout": "current",
+      "meanMs": {
+        "total": 5.363085,
+        "enrollmentRead": 1.000577,
+        "authorizationOther": 0.032566,
+        "fileRead": 0.423755,
+        "exporterNodeExcludingAuthorizationAndRead": 0.674788,
+        "requesterNodeOutsideTimedExchange": 0.560241,
+        "exchangeRemainder": 2.671157
+      },
+      "loadAverages": [
+        {
+          "requester": [
+            16.58,
+            21.53,
+            26.27
+          ],
+          "exporter": [
+            1.9,
+            1.58,
+            1.16
+          ],
+          "seed": [
+            16.58,
+            21.53,
+            26.27
+          ]
+        },
+        {
+          "requester": [
+            16.37,
+            21.41,
+            26.21
+          ],
+          "exporter": [
+            1.91,
+            1.59,
+            1.17
+          ],
+          "seed": [
+            16.37,
+            21.41,
+            26.21
+          ]
+        }
+      ],
+      "doesNotShow": "These means describe two instrumented runs. The saved individual runs give their spread and the timed boundaries."
+    },
+    {
+      "sizeBytes": 1048576,
+      "direction": "seed-exporter",
+      "protocol": "rdma",
+      "checkout": "current",
+      "meanMs": {
+        "total": 2.857381,
+        "enrollmentRead": 0.007224,
+        "authorizationOther": 0.010725,
+        "fileRead": 0.500955,
+        "exporterNodeExcludingAuthorizationAndRead": 0.196307,
+        "requesterNodeOutsideTimedExchange": 0.596143,
+        "exchangeRemainder": 1.546026
+      },
+      "loadAverages": [
+        {
+          "requester": [
+            1.9,
+            1.58,
+            1.16
+          ],
+          "exporter": [
+            16.58,
+            21.53,
+            26.27
+          ],
+          "seed": [
+            16.58,
+            21.53,
+            26.27
+          ]
+        },
+        {
+          "requester": [
+            2,
+            1.61,
+            1.18
+          ],
+          "exporter": [
+            16.37,
+            21.41,
+            26.21
+          ],
+          "seed": [
+            16.37,
+            21.41,
+            26.21
+          ]
+        }
+      ],
+      "doesNotShow": "These means describe two instrumented runs. The saved individual runs give their spread and the timed boundaries."
+    },
+    {
+      "sizeBytes": 1048576,
+      "direction": "seed-exporter",
+      "protocol": "tls",
+      "checkout": "current",
+      "meanMs": {
+        "total": 3.938798,
+        "enrollmentRead": 0.008113,
+        "authorizationOther": 0.078793,
+        "fileRead": 0.261341,
+        "exporterNodeExcludingAuthorizationAndRead": 1.226403,
+        "requesterNodeOutsideTimedExchange": 0.502922,
+        "exchangeRemainder": 1.861225
+      },
+      "loadAverages": [
+        {
+          "requester": [
+            1.91,
+            1.59,
+            1.17
+          ],
+          "exporter": [
+            16.58,
+            21.53,
+            26.27
+          ],
+          "seed": [
+            16.58,
+            21.53,
+            26.27
+          ]
+        },
+        {
+          "requester": [
+            2,
+            1.61,
+            1.18
+          ],
+          "exporter": [
+            16.37,
+            21.41,
+            26.21
+          ],
+          "seed": [
+            16.37,
+            21.41,
+            26.21
+          ]
+        }
+      ],
+      "doesNotShow": "These means describe two instrumented runs. The saved individual runs give their spread and the timed boundaries."
+    }
+  ],
+  "phaseRuns": [
+    {
+      "sizeBytes": 4096,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "rdma",
+      "checkout": "baseline",
+      "round": 0,
+      "operations": 256,
+      "loadAverage": {
+        "requester": [
+          16.58,
+          21.37,
+          26.17
+        ],
+        "exporter": [
+          2,
+          1.61,
+          1.18
+        ],
+        "seed": [
+          16.58,
+          21.37,
+          26.17
+        ]
+      },
+      "meanMs": {
+        "total": 5.20128,
+        "enrollmentRead": 3.91305,
+        "authorizationOther": 0.006877,
+        "fileRead": 0.2321,
+        "exporterNodeExcludingAuthorizationAndRead": 0.072649,
+        "requesterNodeOutsideTimedExchange": 0.300824,
+        "exchangeRemainder": 0.67578
+      },
+      "seedRequests": 256,
+      "seedHandshakes": 256,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 603,
+            "involuntary": 128
+          },
+          "helper": {
+            "voluntary": 511,
+            "involuntary": 17
+          },
+          "shared": true
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 2174,
+            "involuntary": 12
+          },
+          "helper": {
+            "voluntary": 512,
+            "involuntary": 0
+          },
+          "shared": true
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "pipeNotificationsPerRead": {
+        "requesterToHelper": 1,
+        "exporterHelperToNode": 1,
+        "exporterToHelper": 1,
+        "requesterHelperToNode": 1,
+        "bytesPerNotification": 4
+      },
+      "enrollmentBreakdownMs": {
+        "TCPandTLSsetup": 2.093765,
+        "certificatePin": 0.194577,
+        "linkSelection": 0.007679
+      }
+    },
+    {
+      "sizeBytes": 4096,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "rdma",
+      "checkout": "current",
+      "round": 0,
+      "operations": 256,
+      "loadAverage": {
+        "requester": [
+          16.58,
+          21.37,
+          26.17
+        ],
+        "exporter": [
+          2,
+          1.61,
+          1.18
+        ],
+        "seed": [
+          16.58,
+          21.37,
+          26.17
+        ]
+      },
+      "meanMs": {
+        "total": 1.704669,
+        "enrollmentRead": 0.658848,
+        "authorizationOther": 0.006692,
+        "fileRead": 0.209383,
+        "exporterNodeExcludingAuthorizationAndRead": 0.062236,
+        "requesterNodeOutsideTimedExchange": 0.19628,
+        "exchangeRemainder": 0.57123
+      },
+      "seedRequests": 256,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 584,
+            "involuntary": 40
+          },
+          "helper": {
+            "voluntary": 512,
+            "involuntary": 3
+          },
+          "shared": true
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 1531,
+            "involuntary": 4
+          },
+          "helper": {
+            "voluntary": 512,
+            "involuntary": 0
+          },
+          "shared": true
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "pipeNotificationsPerRead": {
+        "requesterToHelper": 1,
+        "exporterHelperToNode": 1,
+        "exporterToHelper": 1,
+        "requesterHelperToNode": 1,
+        "bytesPerNotification": 4
+      }
+    },
+    {
+      "sizeBytes": 4096,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "tls",
+      "checkout": "baseline",
+      "round": 0,
+      "operations": 256,
+      "loadAverage": {
+        "requester": [
+          16.58,
+          21.37,
+          26.17
+        ],
+        "exporter": [
+          2.08,
+          1.63,
+          1.19
+        ],
+        "seed": [
+          16.58,
+          21.37,
+          26.17
+        ]
+      },
+      "meanMs": {
+        "total": 4.234541,
+        "enrollmentRead": 3.044527,
+        "authorizationOther": 0.01798,
+        "fileRead": 0.192746,
+        "exporterNodeExcludingAuthorizationAndRead": 0.110727,
+        "requesterNodeOutsideTimedExchange": 0.068107,
+        "exchangeRemainder": 0.800454
+      },
+      "seedRequests": 256,
+      "seedHandshakes": 256,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 664,
+            "involuntary": 75
+          }
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 2129,
+            "involuntary": 16
+          }
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "enrollmentBreakdownMs": {
+        "TCPandTLSsetup": 1.664031,
+        "certificatePin": 0.161651,
+        "linkSelection": 0.013377
+      }
+    },
+    {
+      "sizeBytes": 4096,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "tls",
+      "checkout": "current",
+      "round": 0,
+      "operations": 256,
+      "loadAverage": {
+        "requester": [
+          16.58,
+          21.37,
+          26.17
+        ],
+        "exporter": [
+          2.08,
+          1.63,
+          1.19
+        ],
+        "seed": [
+          16.58,
+          21.37,
+          26.17
+        ]
+      },
+      "meanMs": {
+        "total": 2.104526,
+        "enrollmentRead": 0.796158,
+        "authorizationOther": 0.025158,
+        "fileRead": 0.231924,
+        "exporterNodeExcludingAuthorizationAndRead": 0.143388,
+        "requesterNodeOutsideTimedExchange": 0.058358,
+        "exchangeRemainder": 0.849541
+      },
+      "seedRequests": 256,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 624,
+            "involuntary": 75
+          }
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 1509,
+            "involuntary": 6
+          }
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups."
+    },
+    {
+      "sizeBytes": 4096,
+      "requester": "10.203.12.1",
+      "exporter": "10.203.12.2",
+      "direction": "seed-exporter",
+      "protocol": "rdma",
+      "checkout": "current",
+      "round": 0,
+      "operations": 256,
+      "loadAverage": {
+        "requester": [
+          2.08,
+          1.63,
+          1.19
+        ],
+        "exporter": [
+          16.78,
+          21.33,
+          26.13
+        ],
+        "seed": [
+          16.78,
+          21.33,
+          26.13
+        ]
+      },
+      "meanMs": {
+        "total": 0.889547,
+        "enrollmentRead": 0.004155,
+        "authorizationOther": 0.006287,
+        "fileRead": 0.088395,
+        "exporterNodeExcludingAuthorizationAndRead": 0.083,
+        "requesterNodeOutsideTimedExchange": 0.108112,
+        "exchangeRemainder": 0.599597
+      },
+      "seedRequests": 0,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 580,
+            "involuntary": 1
+          },
+          "helper": {
+            "voluntary": 512,
+            "involuntary": 0
+          },
+          "shared": true
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 990,
+            "involuntary": 9
+          },
+          "helper": {
+            "voluntary": 512,
+            "involuntary": 0
+          },
+          "shared": true
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "pipeNotificationsPerRead": {
+        "requesterToHelper": 1,
+        "exporterHelperToNode": 1,
+        "exporterToHelper": 1,
+        "requesterHelperToNode": 1,
+        "bytesPerNotification": 4
+      }
+    },
+    {
+      "sizeBytes": 4096,
+      "requester": "10.203.12.1",
+      "exporter": "10.203.12.2",
+      "direction": "seed-exporter",
+      "protocol": "tls",
+      "checkout": "current",
+      "round": 0,
+      "operations": 256,
+      "loadAverage": {
+        "requester": [
+          2.08,
+          1.63,
+          1.19
+        ],
+        "exporter": [
+          16.78,
+          21.33,
+          26.13
+        ],
+        "seed": [
+          16.78,
+          21.33,
+          26.13
+        ]
+      },
+      "meanMs": {
+        "total": 0.663382,
+        "enrollmentRead": 0.002146,
+        "authorizationOther": 0.020902,
+        "fileRead": 0.114204,
+        "exporterNodeExcludingAuthorizationAndRead": 0.116711,
+        "requesterNodeOutsideTimedExchange": 0.019004,
+        "exchangeRemainder": 0.390415
+      },
+      "seedRequests": 0,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 567,
+            "involuntary": 3
+          }
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 1090,
+            "involuntary": 143
+          }
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups."
+    },
+    {
+      "sizeBytes": 4096,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "rdma",
+      "checkout": "baseline",
+      "round": 1,
+      "operations": 256,
+      "loadAverage": {
+        "requester": [
+          16.78,
+          21.33,
+          26.13
+        ],
+        "exporter": [
+          2.07,
+          1.64,
+          1.19
+        ],
+        "seed": [
+          16.78,
+          21.33,
+          26.13
+        ]
+      },
+      "meanMs": {
+        "total": 4.305729,
+        "enrollmentRead": 3.082727,
+        "authorizationOther": 0.005584,
+        "fileRead": 0.19834,
+        "exporterNodeExcludingAuthorizationAndRead": 0.059118,
+        "requesterNodeOutsideTimedExchange": 0.238537,
+        "exchangeRemainder": 0.721423
+      },
+      "seedRequests": 256,
+      "seedHandshakes": 256,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 608,
+            "involuntary": 86
+          },
+          "helper": {
+            "voluntary": 512,
+            "involuntary": 5
+          },
+          "shared": true
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 2236,
+            "involuntary": 11
+          },
+          "helper": {
+            "voluntary": 512,
+            "involuntary": 0
+          },
+          "shared": true
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "pipeNotificationsPerRead": {
+        "requesterToHelper": 1,
+        "exporterHelperToNode": 1,
+        "exporterToHelper": 1,
+        "requesterHelperToNode": 1,
+        "bytesPerNotification": 4
+      },
+      "enrollmentBreakdownMs": {
+        "TCPandTLSsetup": 1.694207,
+        "certificatePin": 0.161448,
+        "linkSelection": 0.006242
+      }
+    },
+    {
+      "sizeBytes": 4096,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "rdma",
+      "checkout": "current",
+      "round": 1,
+      "operations": 256,
+      "loadAverage": {
+        "requester": [
+          16.78,
+          21.33,
+          26.13
+        ],
+        "exporter": [
+          2.07,
+          1.64,
+          1.19
+        ],
+        "seed": [
+          16.78,
+          21.33,
+          26.13
+        ]
+      },
+      "meanMs": {
+        "total": 1.876076,
+        "enrollmentRead": 0.755742,
+        "authorizationOther": 0.005962,
+        "fileRead": 0.217036,
+        "exporterNodeExcludingAuthorizationAndRead": 0.062799,
+        "requesterNodeOutsideTimedExchange": 0.18403,
+        "exchangeRemainder": 0.650506
+      },
+      "seedRequests": 256,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 595,
+            "involuntary": 30
+          },
+          "helper": {
+            "voluntary": 512,
+            "involuntary": 2
+          },
+          "shared": true
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 1518,
+            "involuntary": 2
+          },
+          "helper": {
+            "voluntary": 512,
+            "involuntary": 0
+          },
+          "shared": true
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "pipeNotificationsPerRead": {
+        "requesterToHelper": 1,
+        "exporterHelperToNode": 1,
+        "exporterToHelper": 1,
+        "requesterHelperToNode": 1,
+        "bytesPerNotification": 4
+      }
+    },
+    {
+      "sizeBytes": 4096,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "tls",
+      "checkout": "baseline",
+      "round": 1,
+      "operations": 256,
+      "loadAverage": {
+        "requester": [
+          16.87,
+          21.27,
+          26.08
+        ],
+        "exporter": [
+          2.07,
+          1.64,
+          1.19
+        ],
+        "seed": [
+          16.87,
+          21.27,
+          26.08
+        ]
+      },
+      "meanMs": {
+        "total": 4.276308,
+        "enrollmentRead": 3.084855,
+        "authorizationOther": 0.017185,
+        "fileRead": 0.18325,
+        "exporterNodeExcludingAuthorizationAndRead": 0.110927,
+        "requesterNodeOutsideTimedExchange": 0.066559,
+        "exchangeRemainder": 0.813532
+      },
+      "seedRequests": 256,
+      "seedHandshakes": 256,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 671,
+            "involuntary": 69
+          }
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 2068,
+            "involuntary": 9
+          }
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "enrollmentBreakdownMs": {
+        "TCPandTLSsetup": 1.705817,
+        "certificatePin": 0.161039,
+        "linkSelection": 0.01347
+      }
+    },
+    {
+      "sizeBytes": 4096,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "tls",
+      "checkout": "current",
+      "round": 1,
+      "operations": 256,
+      "loadAverage": {
+        "requester": [
+          16.87,
+          21.27,
+          26.08
+        ],
+        "exporter": [
+          2.07,
+          1.64,
+          1.19
+        ],
+        "seed": [
+          16.87,
+          21.27,
+          26.08
+        ]
+      },
+      "meanMs": {
+        "total": 2.374644,
+        "enrollmentRead": 0.939382,
+        "authorizationOther": 0.024507,
+        "fileRead": 0.253742,
+        "exporterNodeExcludingAuthorizationAndRead": 0.130744,
+        "requesterNodeOutsideTimedExchange": 0.074494,
+        "exchangeRemainder": 0.951775
+      },
+      "seedRequests": 256,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 673,
+            "involuntary": 48
+          }
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 1522,
+            "involuntary": 2
+          }
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups."
+    },
+    {
+      "sizeBytes": 4096,
+      "requester": "10.203.12.1",
+      "exporter": "10.203.12.2",
+      "direction": "seed-exporter",
+      "protocol": "rdma",
+      "checkout": "current",
+      "round": 1,
+      "operations": 256,
+      "loadAverage": {
+        "requester": [
+          1.99,
+          1.63,
+          1.19
+        ],
+        "exporter": [
+          16.87,
+          21.27,
+          26.08
+        ],
+        "seed": [
+          16.87,
+          21.27,
+          26.08
+        ]
+      },
+      "meanMs": {
+        "total": 0.531678,
+        "enrollmentRead": 0.003504,
+        "authorizationOther": 0.006157,
+        "fileRead": 0.076538,
+        "exporterNodeExcludingAuthorizationAndRead": 0.082619,
+        "requesterNodeOutsideTimedExchange": 0.102926,
+        "exchangeRemainder": 0.259934
+      },
+      "seedRequests": 0,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 594,
+            "involuntary": 2
+          },
+          "helper": {
+            "voluntary": 512,
+            "involuntary": 0
+          },
+          "shared": true
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 971,
+            "involuntary": 3
+          },
+          "helper": {
+            "voluntary": 512,
+            "involuntary": 0
+          },
+          "shared": true
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "pipeNotificationsPerRead": {
+        "requesterToHelper": 1,
+        "exporterHelperToNode": 1,
+        "exporterToHelper": 1,
+        "requesterHelperToNode": 1,
+        "bytesPerNotification": 4
+      }
+    },
+    {
+      "sizeBytes": 4096,
+      "requester": "10.203.12.1",
+      "exporter": "10.203.12.2",
+      "direction": "seed-exporter",
+      "protocol": "tls",
+      "checkout": "current",
+      "round": 1,
+      "operations": 256,
+      "loadAverage": {
+        "requester": [
+          1.99,
+          1.63,
+          1.19
+        ],
+        "exporter": [
+          16.87,
+          21.27,
+          26.08
+        ],
+        "seed": [
+          16.87,
+          21.27,
+          26.08
+        ]
+      },
+      "meanMs": {
+        "total": 0.824317,
+        "enrollmentRead": 0.004255,
+        "authorizationOther": 0.045148,
+        "fileRead": 0.09381,
+        "exporterNodeExcludingAuthorizationAndRead": 0.211442,
+        "requesterNodeOutsideTimedExchange": 0.025161,
+        "exchangeRemainder": 0.444501
+      },
+      "seedRequests": 0,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 543,
+            "involuntary": 7
+          }
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 1015,
+            "involuntary": 15
+          }
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups."
+    },
+    {
+      "sizeBytes": 1048576,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "rdma",
+      "checkout": "baseline",
+      "round": 0,
+      "operations": 64,
+      "loadAverage": {
+        "requester": [
+          16.8,
+          21.66,
+          26.34
+        ],
+        "exporter": [
+          1.9,
+          1.58,
+          1.16
+        ],
+        "seed": [
+          16.8,
+          21.66,
+          26.34
+        ]
+      },
+      "meanMs": {
+        "total": 7.006464,
+        "enrollmentRead": 4.138794,
+        "authorizationOther": 0.010927,
+        "fileRead": 0.394945,
+        "exporterNodeExcludingAuthorizationAndRead": 0.129046,
+        "requesterNodeOutsideTimedExchange": 0.809656,
+        "exchangeRemainder": 1.523097
+      },
+      "seedRequests": 64,
+      "seedHandshakes": 64,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 296,
+            "involuntary": 25
+          },
+          "helper": {
+            "voluntary": 128,
+            "involuntary": 3
+          },
+          "shared": true
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 724,
+            "involuntary": 2
+          },
+          "helper": {
+            "voluntary": 128,
+            "involuntary": 0
+          },
+          "shared": true
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "pipeNotificationsPerRead": {
+        "requesterToHelper": 1,
+        "exporterHelperToNode": 1,
+        "exporterToHelper": 1,
+        "requesterHelperToNode": 1,
+        "bytesPerNotification": 4
+      },
+      "enrollmentBreakdownMs": {
+        "TCPandTLSsetup": 2.183599,
+        "certificatePin": 0.214721,
+        "linkSelection": 0.009559
+      }
+    },
+    {
+      "sizeBytes": 1048576,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "rdma",
+      "checkout": "current",
+      "round": 0,
+      "operations": 64,
+      "loadAverage": {
+        "requester": [
+          16.8,
+          21.66,
+          26.34
+        ],
+        "exporter": [
+          1.9,
+          1.58,
+          1.16
+        ],
+        "seed": [
+          16.8,
+          21.66,
+          26.34
+        ]
+      },
+      "meanMs": {
+        "total": 4.917308,
+        "enrollmentRead": 1.21406,
+        "authorizationOther": 0.019154,
+        "fileRead": 0.690796,
+        "exporterNodeExcludingAuthorizationAndRead": 0.150237,
+        "requesterNodeOutsideTimedExchange": 0.836256,
+        "exchangeRemainder": 2.006806
+      },
+      "seedRequests": 64,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 322,
+            "involuntary": 34
+          },
+          "helper": {
+            "voluntary": 128,
+            "involuntary": 4
+          },
+          "shared": true
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 490,
+            "involuntary": 0
+          },
+          "helper": {
+            "voluntary": 128,
+            "involuntary": 0
+          },
+          "shared": true
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "pipeNotificationsPerRead": {
+        "requesterToHelper": 1,
+        "exporterHelperToNode": 1,
+        "exporterToHelper": 1,
+        "requesterHelperToNode": 1,
+        "bytesPerNotification": 4
+      }
+    },
+    {
+      "sizeBytes": 1048576,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "tls",
+      "checkout": "baseline",
+      "round": 0,
+      "operations": 64,
+      "loadAverage": {
+        "requester": [
+          16.58,
+          21.53,
+          26.27
+        ],
+        "exporter": [
+          1.9,
+          1.58,
+          1.16
+        ],
+        "seed": [
+          16.58,
+          21.53,
+          26.27
+        ]
+      },
+      "meanMs": {
+        "total": 8.369148,
+        "enrollmentRead": 3.640858,
+        "authorizationOther": 0.023,
+        "fileRead": 0.323393,
+        "exporterNodeExcludingAuthorizationAndRead": 0.692062,
+        "requesterNodeOutsideTimedExchange": 0.612196,
+        "exchangeRemainder": 3.07764
+      },
+      "seedRequests": 64,
+      "seedHandshakes": 64,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 804,
+            "involuntary": 53
+          }
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 702,
+            "involuntary": 7
+          }
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "enrollmentBreakdownMs": {
+        "TCPandTLSsetup": 1.969357,
+        "certificatePin": 0.160968,
+        "linkSelection": 0.015998
+      }
+    },
+    {
+      "sizeBytes": 1048576,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "tls",
+      "checkout": "current",
+      "round": 0,
+      "operations": 64,
+      "loadAverage": {
+        "requester": [
+          16.58,
+          21.53,
+          26.27
+        ],
+        "exporter": [
+          1.9,
+          1.58,
+          1.16
+        ],
+        "seed": [
+          16.58,
+          21.53,
+          26.27
+        ]
+      },
+      "meanMs": {
+        "total": 4.858051,
+        "enrollmentRead": 0.911983,
+        "authorizationOther": 0.036728,
+        "fileRead": 0.49015,
+        "exporterNodeExcludingAuthorizationAndRead": 0.591595,
+        "requesterNodeOutsideTimedExchange": 0.546475,
+        "exchangeRemainder": 2.28112
+      },
+      "seedRequests": 64,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 782,
+            "involuntary": 104
+          }
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 495,
+            "involuntary": 1
+          }
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups."
+    },
+    {
+      "sizeBytes": 1048576,
+      "requester": "10.203.12.1",
+      "exporter": "10.203.12.2",
+      "direction": "seed-exporter",
+      "protocol": "rdma",
+      "checkout": "current",
+      "round": 0,
+      "operations": 64,
+      "loadAverage": {
+        "requester": [
+          1.9,
+          1.58,
+          1.16
+        ],
+        "exporter": [
+          16.58,
+          21.53,
+          26.27
+        ],
+        "seed": [
+          16.58,
+          21.53,
+          26.27
+        ]
+      },
+      "meanMs": {
+        "total": 2.816892,
+        "enrollmentRead": 0.005992,
+        "authorizationOther": 0.009858,
+        "fileRead": 0.497648,
+        "exporterNodeExcludingAuthorizationAndRead": 0.185266,
+        "requesterNodeOutsideTimedExchange": 0.543198,
+        "exchangeRemainder": 1.574929
+      },
+      "seedRequests": 0,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 232,
+            "involuntary": 1
+          },
+          "helper": {
+            "voluntary": 128,
+            "involuntary": 0
+          },
+          "shared": true
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 407,
+            "involuntary": 37
+          },
+          "helper": {
+            "voluntary": 128,
+            "involuntary": 6
+          },
+          "shared": true
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "pipeNotificationsPerRead": {
+        "requesterToHelper": 1,
+        "exporterHelperToNode": 1,
+        "exporterToHelper": 1,
+        "requesterHelperToNode": 1,
+        "bytesPerNotification": 4
+      }
+    },
+    {
+      "sizeBytes": 1048576,
+      "requester": "10.203.12.1",
+      "exporter": "10.203.12.2",
+      "direction": "seed-exporter",
+      "protocol": "tls",
+      "checkout": "current",
+      "round": 0,
+      "operations": 64,
+      "loadAverage": {
+        "requester": [
+          1.91,
+          1.59,
+          1.17
+        ],
+        "exporter": [
+          16.58,
+          21.53,
+          26.27
+        ],
+        "seed": [
+          16.58,
+          21.53,
+          26.27
+        ]
+      },
+      "meanMs": {
+        "total": 2.919639,
+        "enrollmentRead": 0.006413,
+        "authorizationOther": 0.062928,
+        "fileRead": 0.218292,
+        "exporterNodeExcludingAuthorizationAndRead": 0.980266,
+        "requesterNodeOutsideTimedExchange": 0.456573,
+        "exchangeRemainder": 1.195166
+      },
+      "seedRequests": 0,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 411,
+            "involuntary": 3
+          }
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 462,
+            "involuntary": 39
+          }
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups."
+    },
+    {
+      "sizeBytes": 1048576,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "rdma",
+      "checkout": "baseline",
+      "round": 1,
+      "operations": 64,
+      "loadAverage": {
+        "requester": [
+          16.58,
+          21.53,
+          26.27
+        ],
+        "exporter": [
+          1.91,
+          1.59,
+          1.17
+        ],
+        "seed": [
+          16.58,
+          21.53,
+          26.27
+        ]
+      },
+      "meanMs": {
+        "total": 6.030928,
+        "enrollmentRead": 3.40062,
+        "authorizationOther": 0.011647,
+        "fileRead": 0.5261,
+        "exporterNodeExcludingAuthorizationAndRead": 0.095032,
+        "requesterNodeOutsideTimedExchange": 0.717504,
+        "exchangeRemainder": 1.280025
+      },
+      "seedRequests": 64,
+      "seedHandshakes": 64,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 323,
+            "involuntary": 22
+          },
+          "helper": {
+            "voluntary": 128,
+            "involuntary": 2
+          },
+          "shared": true
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 710,
+            "involuntary": 3
+          },
+          "helper": {
+            "voluntary": 128,
+            "involuntary": 0
+          },
+          "shared": true
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "pipeNotificationsPerRead": {
+        "requesterToHelper": 1,
+        "exporterHelperToNode": 1,
+        "exporterToHelper": 1,
+        "requesterHelperToNode": 1,
+        "bytesPerNotification": 4
+      },
+      "enrollmentBreakdownMs": {
+        "TCPandTLSsetup": 1.93621,
+        "certificatePin": 0.127406,
+        "linkSelection": 0.006364
+      }
+    },
+    {
+      "sizeBytes": 1048576,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "rdma",
+      "checkout": "current",
+      "round": 1,
+      "operations": 64,
+      "loadAverage": {
+        "requester": [
+          16.58,
+          21.53,
+          26.27
+        ],
+        "exporter": [
+          1.91,
+          1.59,
+          1.17
+        ],
+        "seed": [
+          16.58,
+          21.53,
+          26.27
+        ]
+      },
+      "meanMs": {
+        "total": 4.137662,
+        "enrollmentRead": 0.976319,
+        "authorizationOther": 0.00675,
+        "fileRead": 0.705073,
+        "exporterNodeExcludingAuthorizationAndRead": 0.125205,
+        "requesterNodeOutsideTimedExchange": 0.783675,
+        "exchangeRemainder": 1.54064
+      },
+      "seedRequests": 64,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 300,
+            "involuntary": 31
+          },
+          "helper": {
+            "voluntary": 128,
+            "involuntary": 3
+          },
+          "shared": true
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 575,
+            "involuntary": 0
+          },
+          "helper": {
+            "voluntary": 128,
+            "involuntary": 0
+          },
+          "shared": true
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "pipeNotificationsPerRead": {
+        "requesterToHelper": 1,
+        "exporterHelperToNode": 1,
+        "exporterToHelper": 1,
+        "requesterHelperToNode": 1,
+        "bytesPerNotification": 4
+      }
+    },
+    {
+      "sizeBytes": 1048576,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "tls",
+      "checkout": "baseline",
+      "round": 1,
+      "operations": 64,
+      "loadAverage": {
+        "requester": [
+          16.37,
+          21.41,
+          26.21
+        ],
+        "exporter": [
+          1.91,
+          1.59,
+          1.17
+        ],
+        "seed": [
+          16.37,
+          21.41,
+          26.21
+        ]
+      },
+      "meanMs": {
+        "total": 8.485029,
+        "enrollmentRead": 3.768319,
+        "authorizationOther": 0.027064,
+        "fileRead": 0.251615,
+        "exporterNodeExcludingAuthorizationAndRead": 0.918274,
+        "requesterNodeOutsideTimedExchange": 0.616234,
+        "exchangeRemainder": 2.903524
+      },
+      "seedRequests": 64,
+      "seedHandshakes": 64,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 857,
+            "involuntary": 82
+          }
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 680,
+            "involuntary": 5
+          }
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "enrollmentBreakdownMs": {
+        "TCPandTLSsetup": 2.025765,
+        "certificatePin": 0.207884,
+        "linkSelection": 0.019668
+      }
+    },
+    {
+      "sizeBytes": 1048576,
+      "requester": "10.203.12.2",
+      "exporter": "10.203.12.1",
+      "direction": "joined-exporter",
+      "protocol": "tls",
+      "checkout": "current",
+      "round": 1,
+      "operations": 64,
+      "loadAverage": {
+        "requester": [
+          16.37,
+          21.41,
+          26.21
+        ],
+        "exporter": [
+          1.91,
+          1.59,
+          1.17
+        ],
+        "seed": [
+          16.37,
+          21.41,
+          26.21
+        ]
+      },
+      "meanMs": {
+        "total": 5.868119,
+        "enrollmentRead": 1.089172,
+        "authorizationOther": 0.028405,
+        "fileRead": 0.357361,
+        "exporterNodeExcludingAuthorizationAndRead": 0.757981,
+        "requesterNodeOutsideTimedExchange": 0.574006,
+        "exchangeRemainder": 3.061194
+      },
+      "seedRequests": 64,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 689,
+            "involuntary": 104
+          }
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 519,
+            "involuntary": 5
+          }
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups."
+    },
+    {
+      "sizeBytes": 1048576,
+      "requester": "10.203.12.1",
+      "exporter": "10.203.12.2",
+      "direction": "seed-exporter",
+      "protocol": "rdma",
+      "checkout": "current",
+      "round": 1,
+      "operations": 64,
+      "loadAverage": {
+        "requester": [
+          2,
+          1.61,
+          1.18
+        ],
+        "exporter": [
+          16.37,
+          21.41,
+          26.21
+        ],
+        "seed": [
+          16.37,
+          21.41,
+          26.21
+        ]
+      },
+      "meanMs": {
+        "total": 2.89787,
+        "enrollmentRead": 0.008455,
+        "authorizationOther": 0.011593,
+        "fileRead": 0.504262,
+        "exporterNodeExcludingAuthorizationAndRead": 0.207349,
+        "requesterNodeOutsideTimedExchange": 0.649088,
+        "exchangeRemainder": 1.517122
+      },
+      "seedRequests": 0,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 232,
+            "involuntary": 0
+          },
+          "helper": {
+            "voluntary": 128,
+            "involuntary": 0
+          },
+          "shared": true
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 405,
+            "involuntary": 144
+          },
+          "helper": {
+            "voluntary": 128,
+            "involuntary": 5
+          },
+          "shared": true
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups.",
+      "pipeNotificationsPerRead": {
+        "requesterToHelper": 1,
+        "exporterHelperToNode": 1,
+        "exporterToHelper": 1,
+        "requesterHelperToNode": 1,
+        "bytesPerNotification": 4
+      }
+    },
+    {
+      "sizeBytes": 1048576,
+      "requester": "10.203.12.1",
+      "exporter": "10.203.12.2",
+      "direction": "seed-exporter",
+      "protocol": "tls",
+      "checkout": "current",
+      "round": 1,
+      "operations": 64,
+      "loadAverage": {
+        "requester": [
+          2,
+          1.61,
+          1.18
+        ],
+        "exporter": [
+          16.37,
+          21.41,
+          26.21
+        ],
+        "seed": [
+          16.37,
+          21.41,
+          26.21
+        ]
+      },
+      "meanMs": {
+        "total": 4.957958,
+        "enrollmentRead": 0.009813,
+        "authorizationOther": 0.094659,
+        "fileRead": 0.30439,
+        "exporterNodeExcludingAuthorizationAndRead": 1.472541,
+        "requesterNodeOutsideTimedExchange": 0.54927,
+        "exchangeRemainder": 2.527285
+      },
+      "seedRequests": 0,
+      "seedHandshakes": 0,
+      "processContextSwitches": {
+        "requester": {
+          "node": {
+            "voluntary": 425,
+            "involuntary": 1
+          }
+        },
+        "exporter": {
+          "node": {
+            "voluntary": 418,
+            "involuntary": 66
+          }
+        }
+      },
+      "doesNotShow": "Cold disk, guest 9p or concurrent requesters. The exchange remainder includes scheduling, wire, and uninstrumented work. Context switches do not count scheduler wakeups."
+    }
+  ],
+  "earlierSeedExporter4KiB": [
+    {
+      "round": 0,
+      "protocol": "rdma",
+      "ms": 0.843816,
+      "loadAverage": {
+        "requester": [
+          1.42,
+          1.16,
+          0.89
+        ],
+        "exporter": [
+          20.64,
+          27.4,
+          29.37
+        ],
+        "seed": [
+          20.64,
+          27.4,
+          29.37
+        ]
+      },
+      "seedRequests": 0,
+      "doesNotShow": "A stable RoCEv2 penalty. The later alternating pairs overlap."
+    },
+    {
+      "round": 0,
+      "protocol": "tls",
+      "ms": 0.6587,
+      "loadAverage": {
+        "requester": [
+          1.42,
+          1.16,
+          0.89
+        ],
+        "exporter": [
+          20.64,
+          27.4,
+          29.37
+        ],
+        "seed": [
+          20.64,
+          27.4,
+          29.37
+        ]
+      },
+      "seedRequests": 0,
+      "doesNotShow": "A stable RoCEv2 penalty. The later alternating pairs overlap."
+    },
+    {
+      "round": 1,
+      "protocol": "rdma",
+      "ms": 1.146367,
+      "loadAverage": {
+        "requester": [
+          1.62,
+          1.21,
+          0.91
+        ],
+        "exporter": [
+          19.56,
+          26.94,
+          29.2
+        ],
+        "seed": [
+          19.56,
+          26.94,
+          29.2
+        ]
+      },
+      "seedRequests": 0,
+      "doesNotShow": "A stable RoCEv2 penalty. The later alternating pairs overlap."
+    },
+    {
+      "round": 1,
+      "protocol": "tls",
+      "ms": 0.555795,
+      "loadAverage": {
+        "requester": [
+          1.62,
+          1.21,
+          0.91
+        ],
+        "exporter": [
+          19.56,
+          26.94,
+          29.2
+        ],
+        "seed": [
+          19.56,
+          26.94,
+          29.2
+        ]
+      },
+      "seedRequests": 0,
+      "doesNotShow": "A stable RoCEv2 penalty. The later alternating pairs overlap."
+    }
+  ],
+  "raw4KiB": [
+    {
+      "round": 0,
+      "sender": "10.203.12.2",
+      "receiver": "10.203.12.1",
+      "load": [
+        19.56,
+        26.94,
+        29.2
+      ],
+      "size": 4096,
+      "requesters": 1,
+      "reads": 256,
+      "ms": 2.259743,
+      "meanMs": 0.008827,
+      "doesNotShow": "Fabric authentication, IPC, filesystem operations and Node scheduling."
+    },
+    {
+      "round": 0,
+      "sender": "10.203.12.1",
+      "receiver": "10.203.12.2",
+      "load": [
+        19.56,
+        26.94,
+        29.2
+      ],
+      "size": 4096,
+      "requesters": 1,
+      "reads": 256,
+      "ms": 2.348562,
+      "meanMs": 0.009174,
+      "doesNotShow": "Fabric authentication, IPC, filesystem operations and Node scheduling."
+    },
+    {
+      "round": 1,
+      "sender": "10.203.12.2",
+      "receiver": "10.203.12.1",
+      "load": [
+        19.56,
+        26.94,
+        29.2
+      ],
+      "size": 4096,
+      "requesters": 1,
+      "reads": 256,
+      "ms": 2.441327,
+      "meanMs": 0.009536,
+      "doesNotShow": "Fabric authentication, IPC, filesystem operations and Node scheduling."
+    },
+    {
+      "round": 1,
+      "sender": "10.203.12.1",
+      "receiver": "10.203.12.2",
+      "load": [
+        19.56,
+        26.94,
+        29.2
+      ],
+      "size": 4096,
+      "requesters": 1,
+      "reads": 256,
+      "ms": 2.359778,
+      "meanMs": 0.009218,
+      "doesNotShow": "Fabric authentication, IPC, filesystem operations and Node scheduling."
+    },
+    {
+      "round": 2,
+      "sender": "10.203.12.2",
+      "receiver": "10.203.12.1",
+      "load": [
+        19.56,
+        26.94,
+        29.2
+      ],
+      "size": 4096,
+      "requesters": 1,
+      "reads": 256,
+      "ms": 2.284399,
+      "meanMs": 0.008923,
+      "doesNotShow": "Fabric authentication, IPC, filesystem operations and Node scheduling."
+    },
+    {
+      "round": 2,
+      "sender": "10.203.12.1",
+      "receiver": "10.203.12.2",
+      "load": [
+        19.56,
+        26.94,
+        29.2
+      ],
+      "size": 4096,
+      "requesters": 1,
+      "reads": 256,
+      "ms": 1.860962,
+      "meanMs": 0.007269,
+      "doesNotShow": "Fabric authentication, IPC, filesystem operations and Node scheduling."
+    }
+  ],
+  "installedFileRuns": [
+    {
+      "key": "filesystem-rdma",
+      "load": [
+        21.43,
+        26.41,
+        27.62
+      ],
+      "value": {
+        "bytes": 1048576,
+        "ms": 7.639764000000014,
+        "samples": [
+          {
+            "size": 4096,
+            "requesters": 1,
+            "reads": 256,
+            "ms": 1163.1655509999998
+          },
+          {
+            "size": 4096,
+            "requesters": 4,
+            "reads": 64,
+            "ms": 482.92736300000024
+          },
+          {
+            "size": 2097152,
+            "requesters": 1,
+            "reads": 4,
+            "ms": 61.51170699999966
+          },
+          {
+            "size": 2097152,
+            "requesters": 4,
+            "reads": 4,
+            "ms": 76.22208099999989
+          }
+        ]
+      },
+      "doesNotShow": "These measurements use the installed services. They include current enrollment checks and exclude guest I/O."
+    },
+    {
+      "key": "filesystem-tls",
+      "load": [
+        21.43,
+        26.41,
+        27.62
+      ],
+      "value": {
+        "bytes": 1048576,
+        "ms": 6.580082999999831,
+        "samples": [
+          {
+            "size": 4096,
+            "requesters": 1,
+            "reads": 256,
+            "ms": 1216.0849150000004
+          },
+          {
+            "size": 4096,
+            "requesters": 4,
+            "reads": 64,
+            "ms": 429.33548399999927
+          },
+          {
+            "size": 2097152,
+            "requesters": 1,
+            "reads": 4,
+            "ms": 54.16376700000001
+          },
+          {
+            "size": 2097152,
+            "requesters": 4,
+            "reads": 4,
+            "ms": 108.98944000000029
+          }
+        ]
+      },
+      "doesNotShow": "These measurements use the installed services. They include current enrollment checks and exclude guest I/O."
+    },
+    {
+      "key": "filesystem-rdma",
+      "load": [
+        22.27,
+        26.51,
+        27.64
+      ],
+      "value": {
+        "bytes": 1048576,
+        "ms": 5.552563000000191,
+        "samples": [
+          {
+            "size": 4096,
+            "requesters": 1,
+            "reads": 256,
+            "ms": 1258.4442750000007
+          },
+          {
+            "size": 4096,
+            "requesters": 4,
+            "reads": 64,
+            "ms": 457.7651589999996
+          },
+          {
+            "size": 2097152,
+            "requesters": 1,
+            "reads": 4,
+            "ms": 73.82731200000035
+          },
+          {
+            "size": 2097152,
+            "requesters": 4,
+            "reads": 4,
+            "ms": 123.25330099999974
+          }
+        ]
+      },
+      "doesNotShow": "These measurements use the installed services. They include current enrollment checks and exclude guest I/O."
+    },
+    {
+      "key": "filesystem-tls",
+      "load": [
+        22.27,
+        26.51,
+        27.64
+      ],
+      "value": {
+        "bytes": 1048576,
+        "ms": 7.188050999999177,
+        "samples": [
+          {
+            "size": 4096,
+            "requesters": 1,
+            "reads": 256,
+            "ms": 1285.2239330000002
+          },
+          {
+            "size": 4096,
+            "requesters": 4,
+            "reads": 64,
+            "ms": 422.16298199999983
+          },
+          {
+            "size": 2097152,
+            "requesters": 1,
+            "reads": 4,
+            "ms": 69.57268599999952
+          },
+          {
+            "size": 2097152,
+            "requesters": 4,
+            "reads": 4,
+            "ms": 117.66205099999934
+          }
+        ]
+      },
+      "doesNotShow": "These measurements use the installed services. They include current enrollment checks and exclude guest I/O."
+    },
+    {
+      "key": "filesystem-rdma",
+      "load": [
+        23.61,
+        26.71,
+        27.7
+      ],
+      "value": {
+        "bytes": 1048576,
+        "ms": 8.159874999999374,
+        "samples": [
+          {
+            "size": 4096,
+            "requesters": 1,
+            "reads": 256,
+            "ms": 1244.543192000001
+          },
+          {
+            "size": 4096,
+            "requesters": 4,
+            "reads": 64,
+            "ms": 410.924880999999
+          },
+          {
+            "size": 2097152,
+            "requesters": 1,
+            "reads": 4,
+            "ms": 51.15608599999905
+          },
+          {
+            "size": 2097152,
+            "requesters": 4,
+            "reads": 4,
+            "ms": 62.67988299999888
+          }
+        ]
+      },
+      "doesNotShow": "These measurements use the installed services. They include current enrollment checks and exclude guest I/O."
+    },
+    {
+      "key": "filesystem-tls",
+      "load": [
+        23.61,
+        26.71,
+        27.7
+      ],
+      "value": {
+        "bytes": 1048576,
+        "ms": 6.612113999999565,
+        "samples": [
+          {
+            "size": 4096,
+            "requesters": 1,
+            "reads": 256,
+            "ms": 1183.6728440000006
+          },
+          {
+            "size": 4096,
+            "requesters": 4,
+            "reads": 64,
+            "ms": 360.76426699999865
+          },
+          {
+            "size": 2097152,
+            "requesters": 1,
+            "reads": 4,
+            "ms": 57.94845700000042
+          },
+          {
+            "size": 2097152,
+            "requesters": 4,
+            "reads": 4,
+            "ms": 90.82383100000152
+          }
+        ]
+      },
+      "doesNotShow": "These measurements use the installed services. They include current enrollment checks and exclude guest I/O."
+    },
+    {
+      "key": "filesystem-rdma",
+      "load": [
+        45.58,
+        37.74,
+        31.86
+      ],
+      "value": {
+        "bytes": 1048576,
+        "ms": 3.534204999999929,
+        "samples": [
+          {
+            "size": 4096,
+            "requesters": 1,
+            "reads": 256,
+            "ms": 453.7928089999999
+          },
+          {
+            "size": 4096,
+            "requesters": 4,
+            "reads": 64,
+            "ms": 188.12003900000013
+          },
+          {
+            "size": 2097152,
+            "requesters": 1,
+            "reads": 4,
+            "ms": 36.14846299999999
+          },
+          {
+            "size": 2097152,
+            "requesters": 4,
+            "reads": 4,
+            "ms": 39.18841300000008
+          }
+        ]
+      },
+      "doesNotShow": "These measurements use the installed services. They include current enrollment checks and exclude guest I/O."
+    },
+    {
+      "key": "filesystem-tls",
+      "load": [
+        45.58,
+        37.74,
+        31.86
+      ],
+      "value": {
+        "bytes": 1048576,
+        "ms": 2.5117260000001806,
+        "samples": [
+          {
+            "size": 4096,
+            "requesters": 1,
+            "reads": 256,
+            "ms": 438.5520549999999
+          },
+          {
+            "size": 4096,
+            "requesters": 4,
+            "reads": 64,
+            "ms": 106.38643199999979
+          },
+          {
+            "size": 2097152,
+            "requesters": 1,
+            "reads": 4,
+            "ms": 23.01306799999975
+          },
+          {
+            "size": 2097152,
+            "requesters": 4,
+            "reads": 4,
+            "ms": 45.442263000000366
+          }
+        ]
+      },
+      "doesNotShow": "These measurements use the installed services. They include current enrollment checks and exclude guest I/O."
+    },
+    {
+      "key": "filesystem-rdma",
+      "load": [
+        45.58,
+        37.74,
+        31.86
+      ],
+      "value": {
+        "bytes": 1048576,
+        "ms": 2.259164999999939,
+        "samples": [
+          {
+            "size": 4096,
+            "requesters": 1,
+            "reads": 256,
+            "ms": 411.3977910000003
+          },
+          {
+            "size": 4096,
+            "requesters": 4,
+            "reads": 64,
+            "ms": 102.11221299999988
+          },
+          {
+            "size": 2097152,
+            "requesters": 1,
+            "reads": 4,
+            "ms": 16.5771850000001
+          },
+          {
+            "size": 2097152,
+            "requesters": 4,
+            "reads": 4,
+            "ms": 28.633782999999767
+          }
+        ]
+      },
+      "doesNotShow": "These measurements use the installed services. They include current enrollment checks and exclude guest I/O."
+    },
+    {
+      "key": "filesystem-tls",
+      "load": [
+        45.58,
+        37.74,
+        31.86
+      ],
+      "value": {
+        "bytes": 1048576,
+        "ms": 2.8653410000001713,
+        "samples": [
+          {
+            "size": 4096,
+            "requesters": 1,
+            "reads": 256,
+            "ms": 315.742342
+          },
+          {
+            "size": 4096,
+            "requesters": 4,
+            "reads": 64,
+            "ms": 118.53674199999978
+          },
+          {
+            "size": 2097152,
+            "requesters": 1,
+            "reads": 4,
+            "ms": 35.41942399999971
+          },
+          {
+            "size": 2097152,
+            "requesters": 4,
+            "reads": 4,
+            "ms": 68.88901100000021
+          }
+        ]
+      },
+      "doesNotShow": "These measurements use the installed services. They include current enrollment checks and exclude guest I/O."
+    },
+    {
+      "key": "filesystem-rdma",
+      "load": [
+        45.58,
+        37.74,
+        31.86
+      ],
+      "value": {
+        "bytes": 1048576,
+        "ms": 7.093512999999803,
+        "samples": [
+          {
+            "size": 4096,
+            "requesters": 1,
+            "reads": 256,
+            "ms": 326.6096440000001
+          },
+          {
+            "size": 4096,
+            "requesters": 4,
+            "reads": 64,
+            "ms": 154.8668860000007
+          },
+          {
+            "size": 2097152,
+            "requesters": 1,
+            "reads": 4,
+            "ms": 30.604212999999618
+          },
+          {
+            "size": 2097152,
+            "requesters": 4,
+            "reads": 4,
+            "ms": 43.74066500000026
+          }
+        ]
+      },
+      "doesNotShow": "These measurements use the installed services. They include current enrollment checks and exclude guest I/O."
+    },
+    {
+      "key": "filesystem-tls",
+      "load": [
+        45.58,
+        37.74,
+        31.86
+      ],
+      "value": {
+        "bytes": 1048576,
+        "ms": 3.805819999999585,
+        "samples": [
+          {
+            "size": 4096,
+            "requesters": 1,
+            "reads": 256,
+            "ms": 516.709331
+          },
+          {
+            "size": 4096,
+            "requesters": 4,
+            "reads": 64,
+            "ms": 113.94053900000017
+          },
+          {
+            "size": 2097152,
+            "requesters": 1,
+            "reads": 4,
+            "ms": 34.24033700000018
+          },
+          {
+            "size": 2097152,
+            "requesters": 4,
+            "reads": 4,
+            "ms": 51.382754999999634
+          }
+        ]
+      },
+      "doesNotShow": "These measurements use the installed services. They include current enrollment checks and exclude guest I/O."
+    }
+  ],
+  "capabilities": [
+    {
+      "capability": "fabric join",
+      "transport": "pinned TLS over TCP",
+      "evidence": "A disposable member redeemed an invite and advertised its link.",
+      "doesNotShow": "Time starts when Node dispatched HTTP. It excludes provider startup, TLS setup and persistent service installation.",
+      "links": [
+        {
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": [
+        {
+          "bytesSent": 331,
+          "bytesReceived": 139,
+          "ms": 7.423223,
+          "loadAverage": [
+            1.5,
+            1.35,
+            1
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        }
+      ]
+    },
+    {
+      "capability": "fabric ls and fabric route",
+      "transport": "pinned TLS for membership and offers. TCP and RoCEv2 probes for route selection.",
+      "evidence": "The commands listed exactly two providers and selected the direct cable.",
+      "doesNotShow": "Probe traffic does not carry membership documents or jobs.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        },
+        {
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": {
+        "selected": {
+          "kind": "rocev2",
+          "local": "10.203.12.2",
+          "remote": "10.203.12.1",
+          "device": "rocep1s0f1",
+          "mbps": 200000
+        },
+        "control": [
+          {
+            "bytesSent": 0,
+            "bytesReceived": 667,
+            "ms": 1.894801,
+            "loadAverage": [
+              1.5,
+              1.35,
+              1
+            ],
+            "sender": "10.203.12.1",
+            "receiver": "10.203.12.2"
+          },
+          {
+            "bytesSent": 0,
+            "bytesReceived": 1254,
+            "ms": 4.211967,
+            "loadAverage": [
+              20.85,
+              25.29,
+              28.38
+            ],
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "bytesSent": 0,
+            "bytesReceived": 1254,
+            "ms": 4.167166,
+            "loadAverage": [
+              20.85,
+              25.29,
+              28.38
+            ],
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "bytesSent": 0,
+            "bytesReceived": 1254,
+            "ms": 2.112111,
+            "loadAverage": [
+              20.85,
+              25.29,
+              28.38
+            ],
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "bytesSent": 0,
+            "bytesReceived": 1254,
+            "ms": 4.398495,
+            "loadAverage": [
+              20.85,
+              25.29,
+              28.38
+            ],
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "bytesSent": 0,
+            "bytesReceived": 1254,
+            "ms": 2.080719,
+            "loadAverage": [
+              20.85,
+              25.29,
+              28.38
+            ],
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "bytesSent": 0,
+            "bytesReceived": 1254,
+            "ms": 1.817983,
+            "loadAverage": [
+              20.85,
+              25.29,
+              28.38
+            ],
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "bytesSent": 0,
+            "bytesReceived": 1254,
+            "ms": 4.548591,
+            "loadAverage": [
+              20.85,
+              25.29,
+              28.38
+            ],
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "bytesSent": 0,
+            "bytesReceived": 1320,
+            "ms": 4.16643,
+            "loadAverage": [
+              20.85,
+              25.29,
+              28.38
+            ],
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "bytesSent": 0,
+            "bytesReceived": 1387,
+            "ms": 3.21979,
+            "loadAverage": [
+              20.85,
+              25.29,
+              28.38
+            ],
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          }
+        ]
+      }
+    },
+    {
+      "capability": "Enrolled provider grant verification",
+      "transport": "pinned TLS over TCP",
+      "evidence": "The joined provider verified workspace and guest job grants with its seed.",
+      "doesNotShow": "Timed HTTP exchange. The grant is checked against current membership on every request.",
+      "links": [
+        {
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": [
+        {
+          "bytesSent": 75,
+          "bytesReceived": 80,
+          "ms": 1.244337,
+          "loadAverage": [
+            1.5,
+            1.35,
+            1
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 75,
+          "bytesReceived": 80,
+          "ms": 1.912929,
+          "loadAverage": [
+            1.5,
+            1.35,
+            1
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 75,
+          "bytesReceived": 80,
+          "ms": 1.071025,
+          "loadAverage": [
+            1.5,
+            1.35,
+            1
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 75,
+          "bytesReceived": 80,
+          "ms": 2.313634,
+          "loadAverage": [
+            1.5,
+            1.35,
+            1
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 75,
+          "bytesReceived": 80,
+          "ms": 1.299858,
+          "loadAverage": [
+            1.5,
+            1.35,
+            1
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 76,
+          "bytesReceived": 80,
+          "ms": 1.331169,
+          "loadAverage": [
+            1.5,
+            1.35,
+            1
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 76,
+          "bytesReceived": 80,
+          "ms": 1.119329,
+          "loadAverage": [
+            1.5,
+            1.35,
+            1
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 75,
+          "bytesReceived": 80,
+          "ms": 0.734993,
+          "loadAverage": [
+            1.5,
+            1.35,
+            1
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 76,
+          "bytesReceived": 80,
+          "ms": 3.441907,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 76,
+          "bytesReceived": 80,
+          "ms": 0.835089,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 76,
+          "bytesReceived": 80,
+          "ms": 0.65256,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 76,
+          "bytesReceived": 80,
+          "ms": 1.203073,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 75,
+          "bytesReceived": 80,
+          "ms": 2.338946,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 76,
+          "bytesReceived": 80,
+          "ms": 0.730241,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 76,
+          "bytesReceived": 80,
+          "ms": 0.990609,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 76,
+          "bytesReceived": 80,
+          "ms": 0.400736,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 75,
+          "bytesReceived": 80,
+          "ms": 1.235569,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 76,
+          "bytesReceived": 80,
+          "ms": 1.672722,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 76,
+          "bytesReceived": 80,
+          "ms": 1.023553,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 76,
+          "bytesReceived": 80,
+          "ms": 0.834816,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 75,
+          "bytesReceived": 80,
+          "ms": 1.037697,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 76,
+          "bytesReceived": 80,
+          "ms": 1.136001,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 76,
+          "bytesReceived": 80,
+          "ms": 1.179538,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        },
+        {
+          "bytesSent": 76,
+          "bytesReceived": 80,
+          "ms": 0.960145,
+          "loadAverage": [
+            1.62,
+            1.37,
+            1.01
+          ],
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2"
+        }
+      ]
+    },
+    {
+      "capability": "Sample an enrolled provider host",
+      "transport": "pinned TLS over TCP",
+      "evidence": "The enrolled destination returned a parsed response.",
+      "doesNotShow": "Times include TLS setup and the response body. An empty export listing has fewer bytes than a populated listing.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": [
+        {
+          "loadAverage": [
+            44.09,
+            37.56,
+            31.83
+          ],
+          "ms": 15.539203,
+          "bytesSent": 0,
+          "bytesReceived": 193
+        },
+        {
+          "loadAverage": [
+            44.09,
+            37.56,
+            31.83
+          ],
+          "ms": 5.754698,
+          "bytesSent": 0,
+          "bytesReceived": 193
+        },
+        {
+          "loadAverage": [
+            44.09,
+            37.56,
+            31.83
+          ],
+          "ms": 5.22462,
+          "bytesSent": 0,
+          "bytesReceived": 193
+        }
+      ]
+    },
+    {
+      "capability": "List a provider's file exports",
+      "transport": "pinned TLS over TCP",
+      "evidence": "The enrolled destination returned a parsed response.",
+      "doesNotShow": "Times include TLS setup and the response body. An empty export listing has fewer bytes than a populated listing.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": [
+        {
+          "loadAverage": [
+            44.09,
+            37.56,
+            31.83
+          ],
+          "ms": 3.197629,
+          "bytesSent": 0,
+          "bytesReceived": 14
+        },
+        {
+          "loadAverage": [
+            44.09,
+            37.56,
+            31.83
+          ],
+          "ms": 3.043133,
+          "bytesSent": 0,
+          "bytesReceived": 14
+        },
+        {
+          "loadAverage": [
+            44.09,
+            37.56,
+            31.83
+          ],
+          "ms": 3.146541,
+          "bytesSent": 0,
+          "bytesReceived": 14
+        }
+      ]
+    },
+    {
+      "capability": "Issue an enrolled filesystem mount grant",
+      "transport": "pinned TLS over TCP",
+      "evidence": "A serving provider issued a per-job grant for each filesystem lane.",
+      "doesNotShow": "These HTTP body counts exclude TLS setup and headers. The measured loads and intervals apply to setup, before filesystem data moved.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": [
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 3.716751,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 3.811935,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 2.858783,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 2.470575,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 2.252015,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 1.399648,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 1.74224,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 1.983135,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 1.788303,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 2.157359,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 1.699456,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 1.903359,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 1.783055,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 2.362735,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 2.131088,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 2.298927,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 2.247519,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 2.948911,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 1.687935,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 1.658352,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 1.999775,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 1.340416,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 0.963456,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        },
+        {
+          "bytesSent": 179,
+          "bytesReceived": 350,
+          "ms": 1.232911,
+          "loadAverage": [
+            20.83,
+            21.75,
+            25.6
+          ],
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1"
+        }
+      ]
+    },
+    {
+      "capability": "Cancel an accepted guest or workspace job",
+      "transport": "pinned TLS over TCP",
+      "evidence": "GX10 acknowledged each cancellation. The workspace command ended killed and the guest stream ended lost during boot.",
+      "doesNotShow": "The DELETE and acknowledgement carry zero HTTP body bytes. Their headers and TLS still carry control data. Settlement time depends on when the cancellation reaches the job.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": [
+        {
+          "loadAverage": [
+            20.82,
+            21.76,
+            25.62
+          ],
+          "kind": "cancel guest-jobs",
+          "ms": 28.574377,
+          "settledMs": 28.942025,
+          "tx": 0,
+          "rx": 0,
+          "http": 204,
+          "link": [
+            "10.203.12.2",
+            "10.203.12.1"
+          ],
+          "outcome": "lost"
+        },
+        {
+          "loadAverage": [
+            20.82,
+            21.76,
+            25.62
+          ],
+          "kind": "cancel jobs",
+          "ms": 4.494447000000008,
+          "settledMs": 5.359534999999994,
+          "tx": 0,
+          "rx": 0,
+          "http": 204,
+          "link": [
+            "10.203.12.2",
+            "10.203.12.1"
+          ],
+          "outcome": "killed"
+        }
+      ]
+    },
+    {
+      "capability": "Fleet guest stdin and output via fabric run and fabric batch",
+      "transport": "pinned TLS over TCP",
+      "evidence": "The stream test verified 48 KiB stdin submission and 17 MiB of guest or workspace output by SHA-256. The CLI also ran against a disposable cohort.",
+      "doesNotShow": "HTTP body bytes exclude TCP and TLS framing. Elapsed time includes request setup, execution and any guest boot. It includes a capped captured copy of the output.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": [
+        {
+          "loadAverage": [
+            44.09,
+            37.56,
+            31.83
+          ],
+          "ms": 334.531912,
+          "bytesSent": 65868,
+          "bytesReceived": 25982917,
+          "outputBytes": 17825792,
+          "digest": "e1daf63c98f7d1197f4bfe1fa06ce6e9037db2428e7cd628e0fa86056b10a155"
+        },
+        {
+          "loadAverage": [
+            44.09,
+            37.56,
+            31.83
+          ],
+          "ms": 399.532399,
+          "bytesSent": 65868,
+          "bytesReceived": 25951670,
+          "outputBytes": 17825792,
+          "digest": "e1daf63c98f7d1197f4bfe1fa06ce6e9037db2428e7cd628e0fa86056b10a155"
+        },
+        {
+          "loadAverage": [
+            44.09,
+            37.56,
+            31.83
+          ],
+          "ms": 375.293716,
+          "bytesSent": 65868,
+          "bytesReceived": 25993879,
+          "outputBytes": 17825792,
+          "digest": "e1daf63c98f7d1197f4bfe1fa06ce6e9037db2428e7cd628e0fa86056b10a155"
+        }
+      ]
+    },
+    {
+      "capability": "Workspace stdin and output via fabric shell",
+      "transport": "pinned TLS over TCP",
+      "evidence": "The stream test verified 48 KiB stdin submission and 17 MiB of guest or workspace output by SHA-256. The CLI also ran against a disposable cohort.",
+      "doesNotShow": "HTTP body bytes exclude TCP and TLS framing. Elapsed time includes request setup, execution and any guest boot. It includes a capped captured copy of the output.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": [
+        {
+          "loadAverage": [
+            44.09,
+            37.56,
+            31.83
+          ],
+          "ms": 149.25566,
+          "bytesSent": 65789,
+          "bytesReceived": 25898359,
+          "outputBytes": 17825792,
+          "digest": "e1daf63c98f7d1197f4bfe1fa06ce6e9037db2428e7cd628e0fa86056b10a155"
+        },
+        {
+          "loadAverage": [
+            44.09,
+            37.56,
+            31.83
+          ],
+          "ms": 174.318214,
+          "bytesSent": 65789,
+          "bytesReceived": 25895770,
+          "outputBytes": 17825792,
+          "digest": "e1daf63c98f7d1197f4bfe1fa06ce6e9037db2428e7cd628e0fa86056b10a155"
+        },
+        {
+          "loadAverage": [
+            44.09,
+            37.56,
+            31.83
+          ],
+          "ms": 171.148457,
+          "bytesSent": 65789,
+          "bytesReceived": 25897804,
+          "outputBytes": 17825792,
+          "digest": "e1daf63c98f7d1197f4bfe1fa06ce6e9037db2428e7cd628e0fa86056b10a155"
+        }
+      ]
+    },
+    {
+      "capability": "Fleet cold root archive",
+      "transport": "RoCEv2 for archive bytes. Pinned TLS for admission and the job stream.",
+      "evidence": "The receiver verified the archive and the guest's digest. A forced TCP comparison verified the same workload size.",
+      "doesNotShow": "One archive per arm. The root transfer time excludes image building and guest execution; the total includes both.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        },
+        {
+          "sender": "10.203.14.2",
+          "receiver": "10.203.14.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": [
+        {
+          "loadAverage": [
+            44.09,
+            37.56,
+            31.83
+          ],
+          "bytes": 10373120,
+          "transferMs": 1.97683,
+          "buildMs": 251,
+          "totalMs": 592.814626,
+          "transport": {
+            "transferMs": 1.97683,
+            "buildMs": 251,
+            "protocol": "rdma",
+            "links": [
+              {
+                "sender": "10.203.12.2",
+                "receiver": "10.203.12.1"
+              }
+            ],
+            "kind": "archive",
+            "bytes": 10373120
+          },
+          "verified": true,
+          "receipt": {
+            "job": "14e43782-dfc2-43db-8584-28184be86d4b",
+            "provider": {
+              "id": "SHA256:786af75b9ade7448f949959cc64a295667c6245c38e23383d7ea37d0b4c9aa13",
+              "name": "node-beta"
+            },
+            "timings": {
+              "queuedMs": 0,
+              "bootMs": 140.05839399999968,
+              "execMs": 33.566,
+              "stopMs": 7.454215000005206
+            },
+            "decided": {
+              "provider": "pinned",
+              "backend": "pinned"
+            },
+            "transfers": [
+              {
+                "kind": "job",
+                "protocol": "tls",
+                "links": [
+                  {
+                    "sender": "10.203.14.2",
+                    "receiver": "10.203.14.1"
+                  }
+                ]
+              },
+              {
+                "kind": "root",
+                "protocol": "rdma",
+                "links": [
+                  {
+                    "sender": "10.203.12.2",
+                    "receiver": "10.203.12.1"
+                  }
+                ]
+              }
+            ],
+            "kind": "guest",
+            "backend": {
+              "kind": "native-vm",
+              "cost": "native",
+              "hypervisor": "kvm",
+              "nativeLinuxImage": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270"
+            },
+            "placement": {
+              "onlineCpus": 1,
+              "cpuList": "0",
+              "memoryMiB": 234
+            },
+            "root": {
+              "sha256": "3e923e47d81da171760b175bdb4037448909c1e648bce064a4c21ecbe5b0b3f5",
+              "cache": "miss",
+              "buildMs": 251
+            }
+          }
+        },
+        {
+          "loadAverage": [
+            44.09,
+            37.56,
+            31.83
+          ],
+          "bytes": 10373120,
+          "transferMs": 29,
+          "buildMs": 263,
+          "totalMs": 531.441209,
+          "transport": {
+            "transferMs": 29,
+            "buildMs": 263,
+            "bytes": 10373120,
+            "protocol": "tls",
+            "links": [
+              {
+                "sender": "10.203.12.2",
+                "receiver": "10.203.12.1"
+              }
+            ],
+            "kind": "archive"
+          },
+          "verified": true,
+          "receipt": {
+            "job": "80722d5f-e50f-4d89-bc44-fd865ce400ce",
+            "provider": {
+              "id": "SHA256:786af75b9ade7448f949959cc64a295667c6245c38e23383d7ea37d0b4c9aa13",
+              "name": "node-beta"
+            },
+            "timings": {
+              "queuedMs": 0,
+              "bootMs": 115.10305700000026,
+              "execMs": 28.488,
+              "stopMs": 5.131876999999804
+            },
+            "decided": {
+              "provider": "pinned",
+              "backend": "pinned"
+            },
+            "transfers": [
+              {
+                "kind": "job",
+                "protocol": "tls",
+                "links": [
+                  {
+                    "sender": "10.203.14.2",
+                    "receiver": "10.203.14.1"
+                  }
+                ]
+              },
+              {
+                "kind": "root",
+                "protocol": "tls",
+                "links": [
+                  {
+                    "sender": "10.203.12.2",
+                    "receiver": "10.203.12.1"
+                  }
+                ]
+              }
+            ],
+            "kind": "guest",
+            "backend": {
+              "kind": "native-vm",
+              "cost": "native",
+              "hypervisor": "kvm",
+              "nativeLinuxImage": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270"
+            },
+            "placement": {
+              "onlineCpus": 1,
+              "cpuList": "0",
+              "memoryMiB": 234
+            },
+            "root": {
+              "sha256": "71418875302333f370a2615c76da2e3d17ebed72249136b616dc91cca04f4588",
+              "cache": "miss",
+              "buildMs": 263
+            }
+          }
+        }
+      ]
+    },
+    {
+      "capability": "Fleet ready-built root and warm root reuse",
+      "transport": "RoCEv2 for the prepared disk. Pinned TLS for the job stream.",
+      "evidence": "The CLI ran the prepared image with zero provider build time. The next run reused the digest and transferred zero root bytes.",
+      "doesNotShow": "Single prepared-disk run. The upload rate uses the raw staged image size and says nothing about a cold sender.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": {
+        "cold": {
+          "bytes": 270540800,
+          "transferMs": 20.398,
+          "loadAverage": [
+            20.85,
+            25.29,
+            28.38
+          ],
+          "receipt": {
+            "job": "e66dfc38-3258-408a-b715-bc5401075d73",
+            "provider": {
+              "id": "SHA256:42175d57fa425dc712b682a00fbb8a1c8e2f49f4281a22a228846d6a1384f65a",
+              "name": "audit-peer"
+            },
+            "timings": {
+              "queuedMs": 0,
+              "bootMs": 197.54027399999995,
+              "execMs": 3.792,
+              "stopMs": 6.670182000000295
+            },
+            "decided": {
+              "provider": "first-fit",
+              "backend": "pinned"
+            },
+            "transfers": [
+              {
+                "kind": "job",
+                "protocol": "tls",
+                "links": [
+                  {
+                    "sender": "10.203.12.2",
+                    "receiver": "10.203.12.1"
+                  }
+                ]
+              },
+              {
+                "kind": "root",
+                "protocol": "rdma",
+                "links": [
+                  {
+                    "sender": "10.203.12.2",
+                    "receiver": "10.203.12.1"
+                  }
+                ]
+              }
+            ],
+            "kind": "guest",
+            "backend": {
+              "kind": "native-vm",
+              "cost": "native",
+              "hypervisor": "kvm",
+              "nativeLinuxImage": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270"
+            },
+            "placement": {
+              "onlineCpus": 1,
+              "cpuList": "0",
+              "memoryMiB": 234
+            },
+            "root": {
+              "sha256": "6b2513caa38b73b434a3795ef1036593144fdf990ef3222160e3a74818e24b50",
+              "cache": "miss",
+              "buildMs": 0
+            }
+          }
+        },
+        "warm": {
+          "bytes": 0,
+          "receipt": {
+            "job": "7c18a9d0-bd06-4229-b003-722f6911979c",
+            "provider": {
+              "id": "SHA256:42175d57fa425dc712b682a00fbb8a1c8e2f49f4281a22a228846d6a1384f65a",
+              "name": "audit-peer"
+            },
+            "timings": {
+              "queuedMs": 0,
+              "bootMs": 130.48320499999954,
+              "execMs": 7.227,
+              "stopMs": 5.5966929999995045
+            },
+            "decided": {
+              "provider": "first-fit",
+              "backend": "pinned"
+            },
+            "transfers": [
+              {
+                "kind": "job",
+                "protocol": "tls",
+                "links": [
+                  {
+                    "sender": "10.203.12.2",
+                    "receiver": "10.203.12.1"
+                  }
+                ]
+              }
+            ],
+            "kind": "guest",
+            "backend": {
+              "kind": "native-vm",
+              "cost": "native",
+              "hypervisor": "kvm",
+              "nativeLinuxImage": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270"
+            },
+            "placement": {
+              "onlineCpus": 1,
+              "cpuList": "0",
+              "memoryMiB": 234
+            },
+            "root": {
+              "sha256": "6b2513caa38b73b434a3795ef1036593144fdf990ef3222160e3a74818e24b50",
+              "cache": "hit"
+            }
+          }
+        }
+      }
+    },
+    {
+      "capability": "Fleet Docker image root",
+      "transport": "RoCEv2 for the exported archive. Pinned TLS for admission and the job stream.",
+      "evidence": "The fleet CLI exported a local Alpine image and ran its uname on the joined provider.",
+      "doesNotShow": "One local image. The transfer time excludes Docker export and native guest boot.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": {
+        "bytes": 8943616,
+        "transferMs": 1.719,
+        "loadAverage": [
+          20.85,
+          25.29,
+          28.38
+        ],
+        "receipt": {
+          "job": "1753f53c-23d7-45df-86c9-a57cf4591385",
+          "provider": {
+            "id": "SHA256:42175d57fa425dc712b682a00fbb8a1c8e2f49f4281a22a228846d6a1384f65a",
+            "name": "audit-peer"
+          },
+          "timings": {
+            "queuedMs": 0,
+            "bootMs": 141.89150299999983,
+            "execMs": 2.071,
+            "stopMs": 5.500612999999703
+          },
+          "decided": {
+            "provider": "first-fit",
+            "backend": "pinned"
+          },
+          "transfers": [
+            {
+              "kind": "job",
+              "protocol": "tls",
+              "links": [
+                {
+                  "sender": "10.203.12.2",
+                  "receiver": "10.203.12.1"
+                }
+              ]
+            },
+            {
+              "kind": "root",
+              "protocol": "rdma",
+              "links": [
+                {
+                  "sender": "10.203.12.2",
+                  "receiver": "10.203.12.1"
+                }
+              ]
+            }
+          ],
+          "kind": "guest",
+          "backend": {
+            "kind": "native-vm",
+            "cost": "native",
+            "hypervisor": "kvm",
+            "nativeLinuxImage": "ca3a57ae1026e704dbb96ad3f365434f87714d5207ba12ecfb3935c855251270"
+          },
+          "placement": {
+            "onlineCpus": 1,
+            "cpuList": "0",
+            "memoryMiB": 234
+          },
+          "root": {
+            "sha256": "689cbac9bed40ccd244835857d8c483e23986becd44eacfac214b5356c1b7709",
+            "cache": "miss",
+            "buildMs": 286,
+            "image": {
+              "reference": "alpine:latest",
+              "identity": "sha256:1c3ba173e3fb1617630b113a9388a568220cb505b52e5b356d637105925ea999"
+            }
+          }
+        }
+      }
+    },
+    {
+      "capability": "Node Wasm fleet export reads and writes",
+      "transport": "RoCEv2 for mount data. Pinned TLS for submission, grants and setup.",
+      "evidence": "The Wasm guest checked and copied a 4 MiB file and checked its copy. The exporter verified the written bytes.",
+      "doesNotShow": "The 12 MiB counts logical guest reads and writes. It does not count metadata, protocol framing or reads satisfied in a guest cache.",
+      "links": [
+        {
+          "sender": "10.203.12.1",
+          "receiver": "10.203.12.2",
+          "advertisedMbps": 200000
+        },
+        {
+          "sender": "10.203.14.2",
+          "receiver": "10.203.14.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": {
+        "loadAverage": [
+          44.09,
+          37.56,
+          31.83
+        ],
+        "logicalBytes": 12582912,
+        "totalMs": 641.599333,
+        "receipt": {
+          "job": "984afacc-a30c-4c34-b631-fd9c064f6f32",
+          "provider": {
+            "id": "SHA256:786af75b9ade7448f949959cc64a295667c6245c38e23383d7ea37d0b4c9aa13",
+            "name": "node-beta"
+          },
+          "timings": {
+            "queuedMs": 0,
+            "bootMs": 269,
+            "execMs": 337,
+            "stopMs": 8
+          },
+          "decided": {
+            "provider": "pinned",
+            "backend": "pinned"
+          },
+          "transfers": [
+            {
+              "kind": "job",
+              "protocol": "tls",
+              "links": [
+                {
+                  "sender": "10.203.14.2",
+                  "receiver": "10.203.14.1"
+                }
+              ]
+            },
+            {
+              "kind": "mount",
+              "at": "/work",
+              "protocol": "rdma",
+              "links": [
+                {
+                  "sender": "10.203.12.1",
+                  "receiver": "10.203.12.2"
+                }
+              ]
+            }
+          ],
+          "kind": "guest",
+          "backend": {
+            "kind": "wasm",
+            "cost": "emulated",
+            "wasmKernel": "aca823efd53f63252b9574a17e5f2f04d200117bcf2f9bf1f6f6a12f644a141e",
+            "jit": false
+          },
+          "placement": {
+            "onlineCpus": 1,
+            "cpuList": "0",
+            "memoryMiB": 232
+          }
+        }
+      }
+    },
+    {
+      "capability": "Native VM fleet export mount",
+      "transport": "refused before mount data moved",
+      "evidence": "The same export and provider rejected a job pinned to native-vm.",
+      "doesNotShow": "The refusal says nothing about native local directory mounts.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": {
+        "loadAverage": [
+          44.09,
+          37.56,
+          31.83
+        ],
+        "bytes": 0,
+        "ms": 13.598484,
+        "reason": {
+          "kind": "no-fit",
+          "providers": [
+            {
+              "name": "node-beta",
+              "state": "ready",
+              "why": "A native-vm guest cannot mount a Fabric export yet. Use the wasm backend"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "capability": "Chromium Wasm browser mount",
+      "transport": "HTTPS over TCP",
+      "evidence": "A browser on the Acer directly mounted a GX10 filesystem and verified a 512 KiB direct copy three times.",
+      "doesNotShow": "The guest command time includes guest hashing and file metadata. The exporter times start after request headers and exclude some transfer time.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": {
+        "requesterLoadAverage": [
+          26.44,
+          29.66,
+          30.19
+        ],
+        "exporterLoadAverage": [
+          0.97,
+          1.07,
+          0.85
+        ],
+        "logicalBytesPerCopy": 1048576,
+        "guestCommandMs": [
+          131.25,
+          114.88,
+          97.515
+        ],
+        "exporterBulkOperations": [
+          {
+            "path": "/fs",
+            "tx": 70,
+            "rx": 524288,
+            "ms": 1.2628329999997732,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "path": "/fs",
+            "tx": 524288,
+            "rx": 0,
+            "ms": 1.3451370000002498,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "path": "/fs",
+            "tx": 70,
+            "rx": 524288,
+            "ms": 1.1848810000001322,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "path": "/fs",
+            "tx": 524288,
+            "rx": 0,
+            "ms": 2.2976340000000164,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "path": "/fs",
+            "tx": 70,
+            "rx": 524288,
+            "ms": 0.841041000000132,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "path": "/fs",
+            "tx": 524288,
+            "rx": 0,
+            "ms": 1.5255700000002435,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          }
+        ],
+        "digest": "5f7a26e1d78cd171b1aab0208da133e996c75285b94aa8ef06c6578ea0b26903"
+      }
+    },
+    {
+      "capability": "Chromium Module Federation and Wasm assets",
+      "transport": "HTTPS over TCP",
+      "evidence": "The Acer browser loaded the gateway page and remote Wasm assets from node-beta.",
+      "doesNotShow": "The asset fetch time at the exporter excludes browser compilation. The page-to-result time includes three guest commands.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": {
+        "requesterLoadAverage": [
+          26.44,
+          29.66,
+          30.19
+        ],
+        "exporterLoadAverage": [
+          0.97,
+          1.07,
+          0.85
+        ],
+        "responseBytes": 16386191,
+        "pageToThreeCommandsMs": 2397.07155,
+        "guestBootMs": 993.02,
+        "files": [
+          {
+            "path": "/web/mf-manifest.json",
+            "tx": 0,
+            "rx": 2026,
+            "ms": 1.1393459999999322,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "path": "/web/remoteEntry.js",
+            "tx": 0,
+            "rx": 305297,
+            "ms": 0.9185130000000754,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "path": "/web/static/js/async/__federation_expose_machine.573c534a4d.js",
+            "tx": 0,
+            "rx": 23160,
+            "ms": 0.5807530000001861,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "path": "/web/static/js/async/c.61012286b1.js",
+            "tx": 0,
+            "rx": 1770301,
+            "ms": 2.8289300000001276,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "path": "/web/static/js/async/__federation_expose_filesystem.4e9a83aa1b.js",
+            "tx": 0,
+            "rx": 74832,
+            "ms": 1.8755220000002737,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "path": "/web/static/js/async/j.597cee7524.js",
+            "tx": 0,
+            "rx": 2173623,
+            "ms": 13.984157999999752,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "path": "/web/unkernel.wasm",
+            "tx": 0,
+            "rx": 12036952,
+            "ms": 127.90169300000025,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          }
+        ]
+      }
+    },
+    {
+      "capability": "Node HTTP Module Federation",
+      "transport": "HTTP over TCP",
+      "evidence": "The Acer loaded the remote and ran uname in its own guest.",
+      "doesNotShow": "One cold process. Load time covers Module Federation initialization. Total time also includes kernel fetch, compilation and guest boot.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": {
+        "loadAverage": [
+          21.54,
+          25.82,
+          28.63
+        ],
+        "bytesReceived": 16193805,
+        "assetRequests": [
+          {
+            "kind": "node",
+            "name": "mf-manifest.json",
+            "rx": 2824,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "node",
+            "name": "remoteEntry.js",
+            "rx": 313230,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "node",
+            "name": "vunkernel_remote.js",
+            "rx": 4279,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "node",
+            "name": "0unkernel_remote.js",
+            "rx": 503,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "node",
+            "name": "__federation_expose_machineunkernel_remote.js",
+            "rx": 1078,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "node",
+            "name": "cunkernel_remote.js",
+            "rx": 68567,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "node",
+            "name": "1unkernel_remote.js",
+            "rx": 1679281,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "node",
+            "name": "hunkernel_remote.js",
+            "rx": 2087091,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "node",
+            "name": "unkernel.wasm",
+            "rx": 12036952,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          }
+        ],
+        "loadMs": 93.7550510000001,
+        "ms": 413.793866,
+        "output": "Linux aarch64"
+      }
+    },
+    {
+      "capability": "native Linux image URL",
+      "transport": "HTTP over TCP",
+      "evidence": "The URL-based native boot reached the init console marker using a GX10 kernel and initramfs.",
+      "doesNotShow": "One cold process. Time includes staging the files on the Acer and KVM boot.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": {
+        "loadAverage": [
+          21.54,
+          25.82,
+          28.63
+        ],
+        "bytesReceived": 19391018,
+        "assetRequests": [
+          {
+            "kind": "native",
+            "name": "Image",
+            "rx": 17428992,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "native",
+            "name": "initramfs.cpio.gz",
+            "rx": 1962026,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          }
+        ],
+        "ms": 227.00936500000012,
+        "backend": "kvm"
+      }
+    },
+    {
+      "capability": "Persistent application service RPC",
+      "transport": "HTTPS over TCP",
+      "evidence": "The Acer opened a counter on GX10, verified twenty calls in order and closed it.",
+      "doesNotShow": "Small JSON calls. Call timings include Node and service dispatch. Request and response bytes exclude headers.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": {
+        "loadAverage": [
+          21.54,
+          25.82,
+          28.63
+        ],
+        "exporterLoadAverage": [
+          1.7,
+          1.37,
+          1
+        ],
+        "requestAndResponseBodies": [
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 51,
+            "rx": 104,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 198,
+            "rx": 546,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 77,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 77,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 77,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 77,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 77,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 77,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 77,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 77,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 77,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 78,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 78,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 78,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 78,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 78,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 78,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 78,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 78,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 78,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 78,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 117,
+            "rx": 78,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 121,
+            "rx": 78,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          },
+          {
+            "kind": "application",
+            "status": 200,
+            "tx": 93,
+            "rx": 80,
+            "sender": "10.203.12.2",
+            "receiver": "10.203.12.1"
+          }
+        ],
+        "invokeMs": [
+          1.915376,
+          0.782543,
+          1.214016,
+          1.034175,
+          0.863872,
+          0.746192,
+          0.756559,
+          0.854672,
+          0.519648,
+          0.625264,
+          0.468975,
+          1.359584,
+          0.775568,
+          0.922079,
+          0.666768,
+          0.6568,
+          0.699727,
+          1.190816,
+          0.78936,
+          1.063647
+        ],
+        "createMs": 18.025448,
+        "verifiedCounter": 20
+      }
+    },
+    {
+      "capability": "Copy and adopt a sealed release",
+      "transport": "SCP over SSH on TCP, then local verification",
+      "evidence": "The Acer copied the sealed counter release from GX10 and adopted it with the pinned digest.",
+      "doesNotShow": "The time includes SSH setup. Adoption reads local files after the copy. It does not use the release URL as an HTTP source.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": {
+        "loadAverage": [
+          21.54,
+          25.82,
+          28.63
+        ],
+        "bytes": 384147,
+        "copiedMs": 333.55648999999994,
+        "ms": 349.2843069999999,
+        "digest": "ec4ad1fe1bb8ea411b3002bbaa6b9e66b0f009bc5068a8a854660d792910f682"
+      }
+    },
+    {
+      "capability": "Copy a checkpoint and resume on another machine",
+      "transport": "SCP over SSH on TCP",
+      "evidence": "The checkpoint demo moved a paused Wasm guest to GX10 and matched the uninterrupted digest.",
+      "doesNotShow": "One 256 MiB guest with sparse memory. Copy time includes SSH setup. Completion time includes restore and the remaining work.",
+      "links": [
+        {
+          "sender": "10.203.12.2",
+          "receiver": "10.203.12.1",
+          "advertisedMbps": 200000
+        }
+      ],
+      "runs": {
+        "loadAverage": [
+          37.96,
+          31.48,
+          28.99
+        ],
+        "receiverLoadAverage": [
+          1.09,
+          0.81,
+          0.58
+        ],
+        "bytes": 19203685,
+        "copyMs": 420.664697,
+        "pauseToDigestMs": 2017.333222,
+        "digest": "0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012"
+      }
+    }
+  ],
+  "rankedTransportOpportunities": {
+    "measuredBulkCeilingsMiBPerSecond": {
+      "tcp": 3162.881993424168,
+      "tls": 1883.0565674164923,
+      "rawRdma": 13331.148969028303
+    },
+    "model": "Subtract ideal transmission time at the historical raw RoCEv2 ceiling from transmission time for identical bytes at the matching historical TCP or TLS ceiling. Rank by this inferred difference at the operation sizes tested.",
+    "rows": [
+      {
+        "capability": "Fleet guest stream",
+        "bytesPerOperation": 26048785,
+        "observedOperationMs": 375.293716,
+        "inferredBulkTransmissionDifferenceMs": 11.328952,
+        "loadAverage": [
+          [
+            44.09,
+            37.56,
+            31.83
+          ],
+          [
+            44.09,
+            37.56,
+            31.83
+          ],
+          [
+            44.09,
+            37.56,
+            31.83
+          ]
+        ],
+        "baseline": "TLS",
+        "doesNotShow": "An expected wall-time saving. Fixed costs, flow control, encoding, boot and application work remain. Historical bulk ceilings are from a separate session."
+      },
+      {
+        "capability": "Workspace stream",
+        "bytesPerOperation": 25963593,
+        "observedOperationMs": 171.148457,
+        "inferredBulkTransmissionDifferenceMs": 11.291901,
+        "loadAverage": [
+          [
+            44.09,
+            37.56,
+            31.83
+          ],
+          [
+            44.09,
+            37.56,
+            31.83
+          ],
+          [
+            44.09,
+            37.56,
+            31.83
+          ]
+        ],
+        "baseline": "TLS",
+        "doesNotShow": "An expected wall-time saving. Fixed costs, flow control, encoding, boot and application work remain. Historical bulk ceilings are from a separate session."
+      },
+      {
+        "capability": "Chromium Module Federation assets",
+        "bytesPerOperation": 16386191,
+        "observedOperationMs": 2397.07155,
+        "inferredBulkTransmissionDifferenceMs": 7.126565,
+        "loadAverage": [
+          26.44,
+          29.66,
+          30.19
+        ],
+        "baseline": "TLS",
+        "doesNotShow": "An expected wall-time saving. Fixed costs, flow control, encoding, boot and application work remain. Historical bulk ceilings are from a separate session."
+      },
+      {
+        "capability": "native Linux image URL",
+        "bytesPerOperation": 19391018,
+        "observedOperationMs": 227.009365,
+        "inferredBulkTransmissionDifferenceMs": 4.459612,
+        "loadAverage": [
+          21.54,
+          25.82,
+          28.63
+        ],
+        "baseline": "TCP",
+        "doesNotShow": "An expected wall-time saving. Fixed costs, flow control, encoding, boot and application work remain. Historical bulk ceilings are from a separate session."
+      },
+      {
+        "capability": "Node HTTP Module Federation",
+        "bytesPerOperation": 16193805,
+        "observedOperationMs": 413.793866,
+        "inferredBulkTransmissionDifferenceMs": 3.724306,
+        "loadAverage": [
+          21.54,
+          25.82,
+          28.63
+        ],
+        "baseline": "TCP",
+        "doesNotShow": "An expected wall-time saving. Fixed costs, flow control, encoding, boot and application work remain. Historical bulk ceilings are from a separate session."
+      },
+      {
+        "capability": "Chromium direct copy",
+        "bytesPerOperation": 1048576,
+        "observedOperationMs": 114.88,
+        "inferredBulkTransmissionDifferenceMs": 0.456039,
+        "loadAverage": [
+          26.44,
+          29.66,
+          30.19
+        ],
+        "baseline": "TLS",
+        "doesNotShow": "An expected wall-time saving. Fixed costs, flow control, encoding, boot and application work remain. Historical bulk ceilings are from a separate session."
+      },
+      {
+        "capability": "Provider discovery and offers",
+        "bytesPerOperation": 1387,
+        "observedOperationMs": 4.16643,
+        "inferredBulkTransmissionDifferenceMs": 0.000603,
+        "loadAverage": [
+          [
+            20.85,
+            25.29,
+            28.38
+          ],
+          [
+            20.85,
+            25.29,
+            28.38
+          ],
+          [
+            20.85,
+            25.29,
+            28.38
+          ],
+          [
+            20.85,
+            25.29,
+            28.38
+          ],
+          [
+            20.85,
+            25.29,
+            28.38
+          ],
+          [
+            20.85,
+            25.29,
+            28.38
+          ],
+          [
+            20.85,
+            25.29,
+            28.38
+          ],
+          [
+            20.85,
+            25.29,
+            28.38
+          ],
+          [
+            20.85,
+            25.29,
+            28.38
+          ]
+        ],
+        "baseline": "TLS",
+        "doesNotShow": "An expected wall-time saving. Fixed costs, flow control, encoding, boot and application work remain. Historical bulk ceilings are from a separate session."
+      },
+      {
+        "capability": "Issue a file grant",
+        "bytesPerOperation": 529,
+        "observedOperationMs": 1.991455,
+        "inferredBulkTransmissionDifferenceMs": 0.00023,
+        "loadAverage": [
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ],
+          [
+            20.83,
+            21.75,
+            25.6
+          ]
+        ],
+        "baseline": "TLS",
+        "doesNotShow": "An expected wall-time saving. Fixed costs, flow control, encoding, boot and application work remain. Historical bulk ceilings are from a separate session."
+      },
+      {
+        "capability": "Enrollment redemption",
+        "bytesPerOperation": 470,
+        "observedOperationMs": 7.423223,
+        "inferredBulkTransmissionDifferenceMs": 0.000204,
+        "loadAverage": [
+          1.5,
+          1.35,
+          1
+        ],
+        "baseline": "TLS",
+        "doesNotShow": "An expected wall-time saving. Fixed costs, flow control, encoding, boot and application work remain. Historical bulk ceilings are from a separate session."
+      },
+      {
+        "capability": "Persistent application invocation",
+        "bytesPerOperation": 195,
+        "observedOperationMs": 0.785952,
+        "inferredBulkTransmissionDifferenceMs": 8.5e-05,
+        "loadAverage": [
+          21.54,
+          25.82,
+          28.63
+        ],
+        "baseline": "TLS",
+        "doesNotShow": "An expected wall-time saving. Fixed costs, flow control, encoding, boot and application work remain. Historical bulk ceilings are from a separate session."
+      },
+      {
+        "capability": "Enrolled host sample",
+        "bytesPerOperation": 193,
+        "observedOperationMs": 5.754698,
+        "inferredBulkTransmissionDifferenceMs": 8.4e-05,
+        "loadAverage": [
+          [
+            44.09,
+            37.56,
+            31.83
+          ],
+          [
+            44.09,
+            37.56,
+            31.83
+          ],
+          [
+            44.09,
+            37.56,
+            31.83
+          ]
+        ],
+        "baseline": "TLS",
+        "doesNotShow": "An expected wall-time saving. Fixed costs, flow control, encoding, boot and application work remain. Historical bulk ceilings are from a separate session."
+      },
+      {
+        "capability": "Enrolled provider grant verification",
+        "bytesPerOperation": 156,
+        "observedOperationMs": 1.127665,
+        "inferredBulkTransmissionDifferenceMs": 6.8e-05,
+        "loadAverage": [
+          [
+            1.5,
+            1.35,
+            1
+          ],
+          [
+            1.5,
+            1.35,
+            1
+          ],
+          [
+            1.5,
+            1.35,
+            1
+          ],
+          [
+            1.5,
+            1.35,
+            1
+          ],
+          [
+            1.5,
+            1.35,
+            1
+          ],
+          [
+            1.5,
+            1.35,
+            1
+          ],
+          [
+            1.5,
+            1.35,
+            1
+          ],
+          [
+            1.5,
+            1.35,
+            1
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ],
+          [
+            1.62,
+            1.37,
+            1.01
+          ]
+        ],
+        "baseline": "TLS",
+        "doesNotShow": "An expected wall-time saving. Fixed costs, flow control, encoding, boot and application work remain. Historical bulk ceilings are from a separate session."
+      },
+      {
+        "capability": "Export listing",
+        "bytesPerOperation": 14,
+        "observedOperationMs": 3.146541,
+        "inferredBulkTransmissionDifferenceMs": 6e-06,
+        "loadAverage": [
+          [
+            44.09,
+            37.56,
+            31.83
+          ],
+          [
+            44.09,
+            37.56,
+            31.83
+          ],
+          [
+            44.09,
+            37.56,
+            31.83
+          ]
+        ],
+        "baseline": "TLS",
+        "doesNotShow": "An expected wall-time saving. Fixed costs, flow control, encoding, boot and application work remain. Historical bulk ceilings are from a separate session."
+      },
+      {
+        "capability": "cancel guest-jobs",
+        "bytesPerOperation": 0,
+        "observedOperationMs": 28.574377,
+        "inferredBulkTransmissionDifferenceMs": 0.0,
+        "loadAverage": [
+          20.82,
+          21.76,
+          25.62
+        ],
+        "baseline": "TLS",
+        "doesNotShow": "An expected wall-time saving. Fixed costs, flow control, encoding, boot and application work remain. Historical bulk ceilings are from a separate session."
+      },
+      {
+        "capability": "cancel jobs",
+        "bytesPerOperation": 0,
+        "observedOperationMs": 4.494447,
+        "inferredBulkTransmissionDifferenceMs": 0.0,
+        "loadAverage": [
+          20.82,
+          21.76,
+          25.62
+        ],
+        "baseline": "TLS",
+        "doesNotShow": "An expected wall-time saving. Fixed costs, flow control, encoding, boot and application work remain. Historical bulk ceilings are from a separate session."
+      }
+    ],
+    "doesNotShow": "SSH snapshot and release copies use external tools. Their measured copy times are in the capability rows. No bulk estimate captures the potential value of removing small-message setup or service overhead."
+  },
+  "receiptCoverage": {
+    "implemented": [
+      "Enrolled guest submission and output stream",
+      "Enrolled workspace submission and output stream",
+      "Fleet root bytes and cache hit",
+      "Enrolled export data"
+    ],
+    "gaps": [
+      "Membership queries and filesystem grant setup return documents without per-request transfer receipts.",
+      "Application RPC and HTTP Federation or image fetches return values or bytes without Fabric link receipts.",
+      "External SSH copies use their own transport and checkpoints do not carry a Fabric network receipt.",
+      "Lost jobs can omit transfer history when no final receipt arrives."
+    ]
+  },
+  "verification": {
+    "tests": 549,
+    "pass": 546,
+    "fail": 0,
+    "skip": 3,
+    "doesNotShow": "The test suite runs over local sockets. The hardware runs in this record checked the two installed services separately."
+  }
+}
