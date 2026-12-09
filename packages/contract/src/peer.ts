@@ -394,6 +394,8 @@ export function peerJobRecordReader() {
         continue;
       }
       if (code === recordCodes.outcomePart || (code === recordCodes.outcome && parts.length)) {
+        // The encoder fills every piece but the last, so a short leading piece is not a split outcome.
+        if (code === recordCodes.outcomePart && body.byteLength !== pieceBytes) return fail(path, "invalid-value", "A partial peer job outcome must fill its piece.");
         partBytes += body.byteLength;
         if (partBytes > outcomeBytes) return fail(path, "invalid-value", "A peer job outcome exceeds its size limit.");
         parts.push(body.slice());

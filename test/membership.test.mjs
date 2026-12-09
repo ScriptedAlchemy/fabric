@@ -814,5 +814,11 @@ test("fleet scheduling refuses a job too large for one peer frame before placing
   const { seed, reader } = await enrollment(t);
   const big = guest("fixture", undefined, { args: Array.from({ length: 20 }, () => "a".repeat(60_000)) });
   await assert.rejects(pool(reader).schedule([guest(), big], { deadlineMs: 5_000 }), /Job 2: .*at most 1 MiB/);
+  // Placement adds cpus and memoryMiB after validation, so a job that fits only without them is refused too.
+  const full = Array.from({ length: 17 }, () => "a".repeat(60_000));
+  const encoded = last => Buffer.byteLength(JSON.stringify({ kind: "guest", id: "00000000-0000-4000-8000-000000000000",
+    grant: "x".repeat(43), job: { ...guest("fixture", undefined, { args: [...full, last] }), cpus: 9999, memoryMiB: 99_999_999 }, mountGrants: [] }));
+  const edge = [...full, "a".repeat(1_048_576 - encoded("") + 1)];
+  await assert.rejects(pool(reader).schedule([guest(), guest("fixture", undefined, { args: edge })], { deadlineMs: 5_000 }), /Job 2: .*at most 1 MiB/);
   assert.deepEqual(seed.runs, []);
 });

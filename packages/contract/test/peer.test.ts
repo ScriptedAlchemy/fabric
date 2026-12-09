@@ -98,4 +98,5 @@ test("an outcome larger than one frame spans several job calls and is read whole
   for (const body of bodies.slice(0, -1)) assert.deepEqual(read(body), { ok: true, value: [] });
   assert.deepEqual(read(bodies.at(-1)!), { ok: true, value: [{ kind: "outcome", outcome: outcome.value }] });
   assert.equal(decodePeerJobRecords(bodies.at(-1)!).ok, false, "the last piece alone is not an outcome");
+  assert.equal(decodePeerJobRecords(Uint8Array.of(5, 0, 0, 0, 0)).ok, false, "an empty leading piece is refused");
 });

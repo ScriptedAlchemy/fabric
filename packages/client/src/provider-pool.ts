@@ -21,7 +21,7 @@ import { stageGuestRoot } from "./guest-root-upload.ts";
 import type { RdmaRootSource } from "./guest-root-upload.ts";
 import type { RootRdmaOffer } from "@fabric/contract";
 import { PeerJobClient } from "./peer-jobs.ts";
-import { encodePeerJobStart } from "@fabric/contract/peer";
+import { encodePeerJobStart, peerBulkBytes } from "@fabric/contract/peer";
 import { listFileExports, requestFileGrant } from "./file-grants.ts";
 
 interface Reservation {
@@ -157,6 +157,8 @@ export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderVi
 const placeholder = parseJobId("00000000-0000-4000-8000-000000000000");
 if (!placeholder.ok) throw new Error(placeholder.error.message);
 const placeholderJob = placeholder.value;
+/** Room left in a submission for each mount's grant. A grant's URL and token are far shorter. */
+const mountGrantAllowance = 4096;
 
 export class EnrolledProviderPool {
   readonly registry: ProviderRegistry;
@@ -265,9 +267,15 @@ export class EnrolledProviderPool {
         throw new TypeError(`Job ${index + 1} needs fleet guest placement and at least 64 MiB of RAM`);
       }
       if (value.root && !rootArchive) throw new TypeError(`Job ${index + 1} needs an archive source for its fleet root`);
-      // A submission larger than one peer frame is refused by every provider, so it is refused here.
-      try { encodePeerJobStart({ kind: "guest", id: placeholderJob, grant: "x".repeat(43), job: value, mountGrants: [] }); }
+      // A submission larger than one peer frame is refused by every provider, so it is refused here. Placement
+      // sets cpus and memoryMiB and adds one grant per mount, so the check counts their largest size.
+      const sized = { ...value, cpus: 9999, memoryMiB: 99_999_999 };
+      let bytes;
+      try { bytes = encodePeerJobStart({ kind: "guest", id: placeholderJob, grant: "x".repeat(43), job: sized, mountGrants: [] }).byteLength; }
       catch (error) { throw new TypeError(`Job ${index + 1}: ${error instanceof Error ? error.message : String(error)}`); }
+      if (bytes + (value.mounts?.length ?? 0) * mountGrantAllowance > peerBulkBytes) {
+        throw new TypeError(`Job ${index + 1}: A peer job submission takes at most 1 MiB with its mount grants`);
+      }
       return [index, { index, job: value, refusals: new Map<string, FleetDiagnostic>(), retryAt: new Map<ProviderId, number>(),
         mountable: undefined as ReadonlySet<ProviderId> | undefined }];
     }));
