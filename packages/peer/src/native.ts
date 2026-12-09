@@ -7,6 +7,8 @@ export interface PeerEngine {
   readonly closed: Promise<unknown>;
   invoke(op: PeerOperation, stream: number, handle: number, offset: bigint, bytes: number, spin: number,
     buffer: Buffer, timings: Buffer): number | Promise<number>;
+  invoke(op: 1, stream: number, handle: number, offset: bigint, bytes: number, spin: number,
+    buffer: undefined, timings: Buffer): Buffer<ArrayBuffer> | Promise<Buffer<ArrayBuffer>>;
   register(handle: number, stream: number, fd: number, writable: boolean, deadline: bigint, gate: boolean): number;
   renew(handle: number, deadline: bigint): boolean;
   metadata(stream: number, handle: number, acquire: boolean): number;

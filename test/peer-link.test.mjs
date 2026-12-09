@@ -93,7 +93,17 @@ test("the native build publishes a verified peer engine", {
       const bulk = Buffer.alloc(1024 * 1024, 0xaa);
       await write(33, 3, 0, bulk);
       assert.deepEqual(await readFile(outputPath), bulk);
+      const ownedRead = (handle, scope) => client.invoke(peerOperation.read, scope, handle, 0n, bulk.length, 0, undefined, Buffer.alloc(80));
+      const original = await ownedRead(3, 33);
+      const view = original.subarray(0, 4096);
+      const short = await ownedRead(1, 11);
+      assert.deepEqual(short, contents);
+      assert.equal(short.buffer.byteLength, contents.length);
       await write(33, 3, 4096, outputs[0]);
+      const latest = await ownedRead(3, 33);
+      assert.deepEqual(latest.subarray(4096, 8192), outputs[0]);
+      assert.deepEqual(original, bulk);
+      assert.deepEqual(view, bulk.subarray(0, 4096));
       assert.equal(await client.invoke(peerOperation.truncate, 33, 3, 8192n, 0, 0, Buffer.alloc(0), Buffer.alloc(80)), 0);
       const fd = server.metadata(33, 3, true);
       const closing = client.invoke(peerOperation.close, 33, 3, 0n, 0, 0, Buffer.alloc(0), Buffer.alloc(80));

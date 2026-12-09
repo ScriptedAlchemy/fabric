@@ -1,6 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 import { getSystemErrorName } from "node:util";
-import { decodeJsonText, parseMountGrant } from "@fabric/contract";
+import { decodeJsonText, filesystemChunkBytes, parseMountGrant } from "@fabric/contract";
 import type { JobTransfer, MountGrant } from "@fabric/contract";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { peerFileErrors, peerOperation } from "@fabric/contract/peer";
@@ -57,24 +57,22 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
   let closed: Promise<void> | undefined;
   let dispatched = false;
   const native = session.native;
-  const pending = new Set<Promise<number>>();
+  const pending = new Set<Promise<unknown>>();
   const sample = Buffer.alloc(80);
 
-  async function runNative(op: typeof peerOperation.read | typeof peerOperation.write, handle: number, offset: bigint,
-    bytes: Buffer, deadline: AbortSignal) {
-    if (!native) throw new Error("Missing native peer lane");
-    let call: number | Promise<number>;
+  async function runNative<T>(invoke: () => T | Promise<T>, deadline: AbortSignal): Promise<T> {
+    let call: T | Promise<T>;
     for (;;) {
       deadline.throwIfAborted();
       try {
-        call = native.invoke(op, stream, handle, offset, bytes.length, 25, bytes, sample);
+        call = invoke();
         break;
       } catch (error) {
         if (field(error, "errno") !== 11) throw error;
         await setImmediate(undefined, { signal: deadline });
       }
     }
-    if (typeof call === "number") return call;
+    if (!(call instanceof Promise)) return call;
     pending.add(call);
     return untilAbort(() => call.finally(() => pending.delete(call)), deadline);
   }
@@ -89,11 +87,15 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
         const operation = read ? peerOperation.read : peerOperation.write;
         const handle = handleId(args[0]);
         const offset = fileOffset(args[1], length);
+        if (native && read && length === filesystemChunkBytes) {
+          dispatched = true;
+          return await runNative(() => native.invoke(peerOperation.read, stream, handle, offset, length, 25, undefined, sample), deadline);
+        }
         const data = read ? Buffer.allocUnsafe(length) : transfer instanceof Uint8Array
           ? Buffer.from(transfer.buffer, transfer.byteOffset, transfer.byteLength) : Buffer.alloc(0);
         if (native) {
           dispatched = true;
-          const count = await runNative(operation, handle, offset, data, deadline);
+          const count = await runNative(() => native.invoke(operation, stream, handle, offset, length, 25, data, sample), deadline);
           return read ? data.subarray(0, count) : length;
         }
         const bytes = await session.frames.exchange({ operation, stream, handle, offset, requested: length, ...(!read && { body: data }) }, deadline);

@@ -19,6 +19,7 @@ struct pending {
     uint64_t id, sent, arrived, wakes;
     struct frame call;
     struct timings timings;
+    void *destination;
     int error;
     unsigned size, receive_slot;
     bool sent_done, received, consumed, waiting;
@@ -82,7 +83,7 @@ void *link_progress(void *opaque);
 void link_wake(struct engine *e);
 void link_stop(struct engine *e);
 void link_release(struct engine *e);
-int link_post(struct engine *e, unsigned lane, struct frame call, const void *data, unsigned *slot);
+int link_post(struct engine *e, unsigned lane, struct frame call, const void *data, void *destination, unsigned *slot);
 int link_take(struct engine *e, unsigned lane, unsigned slot, void *bytes, struct timings *timings, bool spin, int *length);
 void link_poll_locked(struct engine *e);
 struct handle *link_handle(struct engine *e, uint32_t scope, uint32_t id);

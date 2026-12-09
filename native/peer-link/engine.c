@@ -272,7 +272,7 @@ static bool send_slot(struct engine *e, unsigned index, unsigned slot)
     return true;
 }
 
-int link_post(struct engine *e, unsigned index, struct frame request, const void *data, unsigned *slot)
+int link_post(struct engine *e, unsigned index, struct frame request, const void *data, void *destination, unsigned *slot)
 {
     struct lane *lane = &e->lanes[index];
     if (atomic_load(&e->stopping) || !e->ready) return ENOTCONN;
@@ -283,7 +283,7 @@ int link_post(struct engine *e, unsigned index, struct frame request, const void
         request.id = lane->sent_seq + 1;
         *lane->send[i].message = request;
         if (request.length) memcpy(lane->send[i].message + 1, data, request.length);
-        *pending = (struct pending){ .id = request.id, .sent = start, .wakes = lane->wakes, .call = request };
+        *pending = (struct pending){ .id = request.id, .sent = start, .wakes = lane->wakes, .call = request, .destination = destination };
         if (!send_slot(e, index, i)) {
             pending->id = 0;
             fail(e, EIO);
@@ -309,13 +309,15 @@ int link_take(struct engine *e, unsigned index, unsigned slot, void *bytes, stru
     if (!pending->received) return EINPROGRESS;
     uint64_t copy = now();
     pending->timings.completion_ns = copy - pending->arrived;
-    if (pending->size) memcpy(bytes, lane->receive[pending->receive_slot].message + 1, pending->size);
-    pending->timings.copy_ns = now() - copy;
+    if (!pending->destination) {
+        if (pending->size) memcpy(bytes, lane->receive[pending->receive_slot].message + 1, pending->size);
+        pending->timings.copy_ns = now() - copy;
+    }
     pending->timings.spin_hit = spin;
     memcpy(timings, &pending->timings, sizeof(*timings));
     *length = pending->size;
     int error = pending->error;
-    if (!repost(lane, pending->receive_slot)) {
+    if (!pending->destination && !repost(lane, pending->receive_slot)) {
         fail(e, EIO);
         return EIO;
     }
@@ -594,6 +596,12 @@ static bool receive_frame(struct engine *e, unsigned index, unsigned slot, uint3
         pending->timings.verify_ns = verified - arrived;
         pending->timings.remote_verify_ns = frame->verify_ns;
         pending->timings.requester_wakes = lane->wakes - pending->wakes;
+        if (pending->destination) {
+            if (frame->length) memcpy(pending->destination, frame + 1, frame->length);
+            pending->arrived = now();
+            pending->timings.copy_ns = pending->arrived - verified;
+            if (!repost(lane, slot)) return false;
+        }
         if (pending->waiting) e->notify(e);
         return true;
     }
