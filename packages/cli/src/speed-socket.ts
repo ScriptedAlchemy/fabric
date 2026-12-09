@@ -49,12 +49,14 @@ export async function serveSpeedSocket(options: { local: string; peer: string; t
       const send = async () => {
         try {
           socket.write(Buffer.of(1));
-          const request = await once(socket, "data", { signal });
-          if (!Buffer.isBuffer(request[0]) || request[0].length !== 1 || request[0][0] !== 1) throw new Error("Missing stream request");
-          // The receiver sends a stop byte when its time is spent. The stream then ends on a whole chunk.
-          let stopped = false;
+          const [request] = await once(socket, "data", { signal });
+          if (!Buffer.isBuffer(request) || request[0] !== 1) throw new Error("Missing stream request");
+          // The receiver sends a stop byte when its time is spent, and the stream then ends on a whole chunk.
+          // A stop can arrive in the same chunk as the request.
+          let stopped = request.subarray(1).includes(streamStop);
           socket.on("data", (data: Buffer) => { if (data.includes(streamStop)) stopped = true; });
-          for (let sent = 0; sent < bytes && !stopped; sent += chunk.length) {
+          // A stream carries at least one chunk, so a stop that came with the request still yields a rate.
+          for (let sent = 0; sent < bytes && (sent === 0 || !stopped); sent += chunk.length) {
             signal.throwIfAborted();
             if (!socket.write(chunk.subarray(0, Math.min(chunk.length, bytes - sent)))) await once(socket, "drain", { signal });
           }

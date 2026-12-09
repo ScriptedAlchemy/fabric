@@ -82,6 +82,7 @@ test("a socket stream stops at its size or when the receiver's time is spent, an
   assert.equal(wholeStream(65 * mib, 64 * mib), false);
 
   // With no time at all, the receiver asks the sender to stop at once. The stream ends on a whole chunk.
+  // The request and the stop then often arrive as one chunk, which the sender has to read as a request and a stop.
   const controller = new AbortController();
   const ready = Promise.withResolvers<{ port: number; secret: string }>();
   const bytes = 256 * mib;
