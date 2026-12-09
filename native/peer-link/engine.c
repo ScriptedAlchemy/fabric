@@ -70,7 +70,7 @@ static bool setup_lane(struct engine *e, unsigned index)
 {
     struct lane *lane = &e->lanes[index];
     struct rdma_cm_id *id = lane->id;
-    lane->capacity = index ? bulk_bytes : small_bytes;
+    lane->capacity = index == lane_bulk ? bulk_bytes : small_bytes;
     lane->stride = (sizeof(struct frame) + lane->capacity + 4095) & ~(size_t)4095;
     lane->bytes = 2 * lane_slots * lane->stride;
     if (!reserve_memory(lane->bytes)) { errno = ENOMEM; return false; }
@@ -184,7 +184,7 @@ struct proof { uint8_t lane, mac[key_bytes]; };
 
 static bool lane_proof(struct engine *e, unsigned lane, struct proof *proof)
 {
-    const uint8_t label[] = { 'p', 'e', 'e', 'r', '-', 'l', 'i', 'n', 'k', lane, e->authenticate_body };
+    const uint8_t label[] = { 'p', 'e', 'e', 'r', '-', 'l', 'i', 'n', 'k', lane };
     proof->lane = lane;
     return HMAC(EVP_sha256(), e->key, key_bytes, label, sizeof(label), proof->mac, NULL) != NULL;
 }
@@ -249,7 +249,7 @@ static bool tag(struct engine *e, unsigned index, struct frame *frame, uint8_t r
     int written;
     return EVP_EncryptInit_ex(cipher, EVP_aes_256_gcm(), NULL, e->key, nonce) &&
         EVP_EncryptUpdate(cipher, NULL, &written, (const uint8_t *)frame, offsetof(struct frame, tag)) &&
-        (!e->authenticate_body || !frame->length ||
+        (index == lane_bulk || !frame->length ||
             EVP_EncryptUpdate(cipher, NULL, &written, (const uint8_t *)(frame + 1), frame->length)) &&
         EVP_EncryptFinal_ex(cipher, unused, &written) && EVP_CIPHER_CTX_ctrl(cipher, EVP_CTRL_GCM_GET_TAG, 16, result);
 }
@@ -657,7 +657,7 @@ void *link_progress(void *opaque)
     pthread_mutex_lock(&e->lock);
     e->tid = syscall(SYS_gettid);
     pthread_mutex_unlock(&e->lock);
-    bool attached = e->server ? accept_lanes(e) : connect_lane(e, 0) && connect_lane(e, 1);
+    bool attached = e->server ? accept_lanes(e) : connect_lane(e, lane_small) && connect_lane(e, lane_bulk);
     int error = errno;
     pthread_mutex_lock(&e->lock);
     if (attached && e->server) {

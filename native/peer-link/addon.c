@@ -199,7 +199,7 @@ static napi_value invoke(napi_env env, napi_callback_info info)
         return throw_error(env, EINVAL);
     }
     struct engine *e = &s->engine;
-    unsigned lane = bytes > small_bytes, slot;
+    unsigned lane = bytes > small_bytes ? lane_bulk : lane_small, slot;
     struct frame request = { .op = op, .scope = scope, .handle = handle, .offset = offset, .requested = bytes };
     pthread_mutex_lock(&e->lock);
     int status = link_post(e, lane, request, &slot);
@@ -355,11 +355,9 @@ static napi_value start(napi_env env, napi_callback_info info)
     uint32_t port;
     void *key;
     size_t key_size;
-    bool auth;
-    if (argc != 5 || !address(env, args[0], &local) || !address(env, args[1], &remote) ||
+    if (argc != 4 || !address(env, args[0], &local) || !address(env, args[1], &remote) ||
         !integer(env, args[2], 0, UINT16_MAX, &port) ||
-        napi_get_buffer_info(env, args[3], &key, &key_size) != napi_ok || key_size != key_bytes ||
-        napi_get_value_bool(env, args[4], &auth) != napi_ok) return throw_error(env, EINVAL);
+        napi_get_buffer_info(env, args[3], &key, &key_size) != napi_ok || key_size != key_bytes) return throw_error(env, EINVAL);
     struct session *s = calloc(1, sizeof(*s));
     if (!s) return throw_error(env, ENOMEM);
     struct engine *e = &s->engine;
@@ -367,7 +365,6 @@ static napi_value start(napi_env env, napi_callback_info info)
     e->remote = remote;
     e->remote.sin_port = htons(port);
     e->server = !port;
-    e->authenticate_body = auth;
     e->notify = notify;
     memcpy(e->key, key, sizeof(e->key));
     for (unsigned i = 0; i < max_handles; i++) e->handles[i].fd = -1;

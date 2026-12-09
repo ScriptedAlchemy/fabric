@@ -66,7 +66,7 @@ async function addHandle(link, path, id, scope, writable, durationMs, gate = fal
 async function admit(body, caller) {
   const mount = typeof body.token === "string" && grants.get(body.token);
   if (!mount || mount.caller !== caller || mount.expires <= Date.now() || !allowed.has(caller) ||
-      typeof body.auth !== "boolean" || body.sender !== settings.peerAddress || body.receiver !== settings.local) {
+      body.sender !== settings.peerAddress || body.receiver !== settings.local) {
     throw new Error("Session does not match the mount grant and cable");
   }
   if (active) throw new Error("One benchmark session can hold registered memory");
@@ -75,7 +75,7 @@ async function admit(body, caller) {
   if (active) throw new Error("One benchmark session can hold registered memory");
   const id = randomBytes(16).toString("hex");
   const key = randomBytes(32);
-  const link = binding.start(settings.local, settings.peerAddress, 0, key, body.auth);
+  const link = binding.start(settings.local, settings.peerAddress, 0, key);
   const reservation = { id, link, caller, reserved: true };
   active = reservation;
   let refresh;

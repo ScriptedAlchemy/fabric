@@ -36,7 +36,7 @@ function readOn(link, handle, size, spin, offset = 0n, operation = op.read) {
   return Promise.resolve(result).then(length => ({ length, output, timings }));
 }
 
-async function openNative({ auth, checks = false, wrongProof = false }) {
+async function openNative({ checks = false, wrongProof = false } = {}) {
   const local = [localLink(settings)];
   const selected = await selectTransports(local, settings.peer, { kind: "rocev2" });
   const lane = selected.candidates[0];
@@ -45,7 +45,7 @@ async function openNative({ auth, checks = false, wrongProof = false }) {
   assert.equal(lane.remote, settings.peerAddress);
   const { token } = await remote("grant", { checks });
   assert.match(token, /^[0-9a-f]{64}$/);
-  const { id, port, key: secret, mounts } = await remote("admit", { token, auth, sender: lane.local, receiver: lane.remote });
+  const { id, port, key: secret, mounts } = await remote("admit", { token, sender: lane.local, receiver: lane.remote });
   assert.match(id, /^[0-9a-f]{32}$/);
   assert.match(secret, /^[0-9a-f]{64}$/);
   assert.ok(Number.isSafeInteger(port) && port > 0 && port <= 65535);
@@ -54,7 +54,7 @@ async function openNative({ auth, checks = false, wrongProof = false }) {
     assert.ok(Number.isSafeInteger(id) && id > 0 && id <= 16 && Number.isSafeInteger(scope) && scope > 0 && scope <= 0xffffffff);
   }
   const laneKey = Buffer.from(secret, "hex");
-  const start = credential => binding.start(lane.local, lane.remote, port, credential, auth);
+  const start = credential => binding.start(lane.local, lane.remote, port, credential);
   let bad;
   if (wrongProof) {
     const wrong = Buffer.from(laneKey);
@@ -133,9 +133,8 @@ function verify(length, output, size, byte = 0x53) {
   assert.equal(output[length - 1], byte);
 }
 
-async function arm({ mode, size, depth, idle, auth, spin }) {
-  const options = { auth };
-  const native = mode === "installed" ? undefined : await openNative(options);
+async function arm({ mode, size, depth, idle, spin }) {
+  const native = mode === "installed" ? undefined : await openNative();
   const installed = mode === "installed" ? await openBaseline(depth) : undefined;
   const { id, link, mounts } = native ?? {};
   const handle = mode === "echo" ? { scope: 0, id: 0 } : mounts?.[0];
@@ -143,7 +142,7 @@ async function arm({ mode, size, depth, idle, auth, spin }) {
   const timing = output.map(() => Buffer.alloc(timingFields.length * 8));
   const operation = mode === "echo" ? op.echo : op.read;
   const outputs = { apiUs: [], syntheticGapUs: [], wireAndPollUs: [] };
-  const row = { mode, size, depth, idle, auth, spin, warmups, samples, sender: settings.local, receiver: settings.peerAddress };
+  const row = { mode, size, depth, idle, spin, warmups, samples, sender: settings.local, receiver: settings.peerAddress };
   for (const field of timingFields) outputs[field] = [];
   let previous;
   function read(index, measured) {
@@ -217,7 +216,7 @@ async function arm({ mode, size, depth, idle, auth, spin }) {
 }
 
 async function strongerCheck() {
-  const { id, link, mounts: [source, writable, expiring, blocked], bad } = await openNative({ auth: true, checks: true, wrongProof: true });
+  const { id, link, mounts: [source, writable, expiring, blocked], bad } = await openNative({ checks: true, wrongProof: true });
   const results = { wrongLaneCredential: bad };
   const data = (handle, size = 4096) => readOn(link, handle, size, 0);
   const control = (operation, handle, offset = 0n) => readOn(link, handle, 0, 0, offset, operation);
@@ -306,7 +305,7 @@ async function wasm() {
   try {
     const installed = await guest.exec("sh", ["-ec", "cat >/tmp/peer-link-read; chmod 700 /tmp/peer-link-read"], { input: program });
     assert.equal(installed.exitCode, 0, installed.stderr);
-    native = await openNative({ auth: true });
+    native = await openNative();
     const { id, link, mounts: [handle] } = native;
     const callbackUs = [], hostApiUs = [];
     const bytes = Buffer.alloc(4096), timings = Buffer.alloc(timingFields.length * 8);
@@ -362,17 +361,13 @@ if (selection === "check") {
   console.log(JSON.stringify(await wasm()));
 } else if (selection === "quick") {
   for (const mode of ["native", "installed", "echo"]) {
-    console.log(JSON.stringify(await arm({ mode, size: 4096, depth: 1, idle: false, auth: true, spin: true })));
+    console.log(JSON.stringify(await arm({ mode, size: 4096, depth: 1, idle: false, spin: true })));
   }
 } else if (selection === "matrix") {
   for (const size of [4096, mib]) {
     for (const idle of [false, true]) {
       for (const depth of [1, 4]) {
-        for (const [auth, spin] of [[true, true], [false, false], [true, false], [false, true]]) {
-          console.log(JSON.stringify(await arm({ mode: "native", size, depth, idle, auth, spin })));
-          if (auth === spin) console.log(JSON.stringify(await arm({ mode: "installed", size, depth, idle })));
-        }
-        console.log(JSON.stringify(await arm({ mode: "echo", size, depth, idle, auth: false, spin: true })));
+        console.log(JSON.stringify(await arm({ mode: "native", size, depth, idle, spin: true })));
       }
     }
   }

@@ -59,7 +59,7 @@ struct engine {
     struct handle handles[max_handles];
     struct read_work work;
     uint8_t key[key_bytes];
-    bool server, authenticate_body;
+    bool server;
     atomic_bool stopping;
     pthread_t thread, disk_thread;
     pthread_mutex_t lock;

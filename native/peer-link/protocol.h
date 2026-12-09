@@ -2,8 +2,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+enum lane_class { lane_small, lane_bulk, lane_count };
+
 enum {
-    lane_count = 2,
     lane_slots = 8,
     small_bytes = 64 * 1024,
     bulk_bytes = 1024 * 1024,

@@ -2,6 +2,8 @@
 
 This experiment measures open-handle reads over RoCEv2. It builds an addon separately from Fabric's public build. Two scratch providers use pinned TLS to bind one small queue pair and one bulk queue pair to the peer. Each queue pair has eight request credits. The engine owns each registered descriptor and orders reads, truncation and close. Its progress thread polls for a 200 µs tail. The requester can poll for up to 25 µs before using a promise.
 
+Both queue pair classes authenticate headers. The small class also authenticates bodies. The direct RoCEv2 bulk class carries bodies without a tag.
+
 Build with the Node installation that runs the benchmark.
 
 ```sh

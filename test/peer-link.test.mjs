@@ -23,10 +23,15 @@ test("the phase zero addon builds apart from the public packages and loads in No
   t.after(() => rm(directory, { recursive: true, force: true }));
   const build = fileURLToPath(new URL("../experiments/peer-link/build.mjs", import.meta.url));
   const artifact = join(directory, "engine.node");
-  await run(process.execPath, [build, artifact]);
+  const frameTest = join(directory, "frames");
+  await run(process.execPath, [build, artifact, frameTest]);
   const engine = require(artifact);
   assert.ok(engine.now() > 0n);
-  assert.throws(() => engine.start("0.0.0.0", "invalid", 0, Buffer.alloc(32), false), { errno: 22 });
+  assert.throws(() => engine.start("0.0.0.0", "invalid", 0, Buffer.alloc(32)), { errno: 22 });
+
+  await t.test("the small class authenticates the body and the bulk class authenticates the header", async () => {
+    await run(frameTest);
+  });
 
   const helper = await rootRdmaHelper(new URL("../dist/node/", import.meta.url));
   await t.test("the local RoCEv2 engine matches four reads and closes its scoped handles", {
@@ -38,14 +43,14 @@ test("the phase zero addon builds apart from the public packages and loads in No
     for (const [i, byte] of [5, 7, 11, 13].entries()) contents.fill(byte, i * 4096, (i + 1) * 4096);
     await writeFile(fixture, contents);
     const key = Buffer.alloc(32, 0x65);
-    const server = engine.start(address, address, 0, key, true);
+    const server = engine.start(address, address, 0, key);
     void server.ready.catch(() => {});
     let client;
     try {
       const file = await open(fixture, "r");
       try { server.register(1, 11, file.fd, false, engine.now() + 60_000_000_000n, false); }
       finally { await file.close(); }
-      client = engine.start(address, address, server.port, key, true);
+      client = engine.start(address, address, server.port, key);
       await Promise.all([server.ready, client.ready]);
       const invoke = (op, scope, offset, output) =>
         client.invoke(op, scope, 1, BigInt(offset), output.length, 0, output, Buffer.alloc(80));
