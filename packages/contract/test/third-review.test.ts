@@ -310,9 +310,9 @@ test("bounded parser work class: every JSON parser handles a frame at its byte l
     const text = encoded + " ".repeat(contract.MAX_JSON_BYTES - encoded.length);
     const started = cpuMs();
     const result = parse(text);
-    const elapsed = cpuMs() - started;
+    const cpu = cpuMs() - started;
     assert.equal(result.ok, true);
-    assert.ok(elapsed < 1000, `near-limit parse took ${elapsed.toFixed(1)}ms of CPU for ${encoded.slice(0, 40)}`);
+    assert.ok(cpu < 1000, `near-limit parse took ${cpu.toFixed(1)}ms of CPU for ${encoded.slice(0, 40)}`);
   }
 });
 
