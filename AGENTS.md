@@ -99,6 +99,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | A ready-built image skips the fleet builder only when the sender and receiver have compatible root builders. The image is available after chunk verification, and its disk cache entry is published only after the copy completes. | `test/root-rdma.test.mjs` covers incompatible images, archive verification and durable reuse. |
 | The native peer engine matches concurrent reads by request ID and orders writes, truncate and close on a scoped handle. Peer teardown releases its registered memory and descriptors. | `test/peer-link.test.mjs` loads the addon through the build manifest and checks the local RoCEv2 path when a device is available. |
 | The TypeScript codec and the native peer engine use the same frame header layout and reject invalid headers. | `packages/contract/test/peer.test.ts` and `test/peer-link.test.mjs` read the same vectors. |
+| The Node peer package depends only on the contract. A pinned TLS session caps outstanding exchanges per stream and fails a dispatched call once when the connection closes. | `test/package-direction.test.mjs` and `test/peer-session.test.mjs`. |
 
 Judgment calls, which nothing enforces:
 

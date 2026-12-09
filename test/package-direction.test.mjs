@@ -9,6 +9,7 @@ const dependencies = {
   application: ["client"],
   client: [],
   guest: [],
+  peer: [],
   provider: ["guest"],
 };
 const compositionRoots = [

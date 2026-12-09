@@ -1,0 +1,25 @@
+{
+  "name": "@fabric/peer",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./src/index.ts"
+    },
+    "./frames": {
+      "types": "./dist/src/frames.d.ts",
+      "import": "./src/frames.ts"
+    },
+    "./lease": {
+      "types": "./dist/src/lease.d.ts",
+      "import": "./src/lease.ts"
+    }
+  },
+  "dependencies": { "@fabric/contract": "0.0.0" },
+  "files": ["dist/src", "src"],
+  "engines": { "node": ">=24.20" },
+  "scripts": { "typecheck": "tsc -b" }
+}

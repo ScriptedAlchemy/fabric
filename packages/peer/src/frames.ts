@@ -1,0 +1,217 @@
+import type { Duplex } from "node:stream";
+import { decodePeerHeader, encodePeerHeader, peerBulkBytes, peerHeaderBytes, peerOperation } from "@fabric/contract/peer";
+import type { PeerHeader, PeerOperation } from "@fabric/contract/peer";
+
+const credit = 32;
+const streamCredit = 8;
+const empty = Buffer.alloc(0);
+const tag = Buffer.alloc(16);
+
+export interface PeerCall {
+  readonly operation: PeerOperation;
+  readonly stream: number;
+  readonly handle?: number;
+  readonly offset?: bigint;
+  readonly requested?: number;
+  readonly body?: Uint8Array;
+}
+
+export type PeerReply = { readonly body?: Uint8Array; readonly error?: number };
+type Pending = { frame: PeerHeader; reply: PromiseWithResolvers<Buffer> };
+type Handler = (frame: PeerHeader, body: Buffer, signal: AbortSignal) => Promise<PeerReply>;
+
+export class PeerDispatchError extends Error {
+  constructor(cause: unknown) {
+    super("Peer exchange was dispatched", { cause });
+  }
+}
+
+export class PeerReplyError extends Error {
+  readonly errno: number;
+
+  constructor(errno: number) {
+    super(`Peer operation failed with errno ${errno}`);
+    this.errno = errno;
+  }
+}
+
+/** One ordered frame stream on an authenticated TLS socket. */
+export class PeerFrames {
+  readonly #socket: Duplex;
+  readonly #handler: Handler;
+  readonly #lifetime = new AbortController();
+  readonly signal: AbortSignal = this.#lifetime.signal;
+  readonly #pending = new Map<bigint, Pending>();
+  readonly #incoming = new Map<number, { count: number; lifetime: AbortController }>();
+  readonly #outgoing = new Map<number, number>();
+  readonly #idle = new Set<PromiseWithResolvers<void>>();
+  #sent = 0n;
+  #received = 0n;
+  #activeFrames = 0;
+  #nextStream: number;
+  readonly #localHigh: boolean;
+  #header: PeerHeader | undefined;
+
+  constructor(socket: Duplex, initiator: boolean, handler: Handler) {
+    this.#socket = socket;
+    this.#handler = handler;
+    this.#localHigh = !initiator;
+    this.#nextStream = initiator ? 1 : 0x80000001;
+    socket.on("readable", () => this.#read());
+    socket.on("error", error => this.close(error));
+    socket.once("end", () => this.close(new Error("Peer ended the frame stream")));
+    socket.once("close", () => this.close(new Error("Peer closed the frame stream")));
+  }
+
+  newStream() {
+    this.signal.throwIfAborted();
+    if ((this.#nextStream >= 0x80000000) !== this.#localHigh || this.#nextStream >= 0xffffffff) {
+      throw new Error("Peer exhausted its stream IDs");
+    }
+    return this.#nextStream++;
+  }
+
+  #write(frame: PeerHeader, body: Uint8Array) {
+    const header = encodePeerHeader(frame);
+    if (this.#socket.destroyed) throw new Error("Peer frame socket closed");
+    if (this.#socket.writableLength + body.byteLength + peerHeaderBytes > (credit * 2 + 1) * (peerBulkBytes + peerHeaderBytes)) {
+      throw new Error("Peer exhausted TLS send capacity");
+    }
+    this.#socket.cork();
+    this.#socket.write(header);
+    if (body.byteLength) this.#socket.write(body);
+    this.#socket.uncork();
+  }
+
+  async #waitForCredit(signal: AbortSignal) {
+    const waiting = Promise.withResolvers<void>();
+    const abort = () => waiting.reject(signal.reason);
+    signal.throwIfAborted();
+    signal.addEventListener("abort", abort, { once: true });
+    this.#idle.add(waiting);
+    try {
+      await waiting.promise;
+    } finally {
+      signal.removeEventListener("abort", abort);
+      this.#idle.delete(waiting);
+    }
+  }
+
+  async exchange(call: PeerCall, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const lifetime = AbortSignal.any([this.signal, signal]);
+    if (!call.stream || ((call.stream >= 0x80000000) !== this.#localHigh) || call.operation === peerOperation.reset) {
+      throw new TypeError("Invalid local peer stream operation");
+    }
+    while (this.#pending.size >= credit || (this.#outgoing.get(call.stream) ?? 0) >= streamCredit) {
+      await this.#waitForCredit(lifetime);
+    }
+    lifetime.throwIfAborted();
+    const body = call.body ?? empty;
+    const sequence = ++this.#sent;
+    const frame: PeerHeader = { sequence, request: sequence, direction: 0, operation: call.operation, stream: call.stream,
+      handle: call.handle ?? 0, offset: call.offset ?? 0n, requested: call.requested ?? 0, length: body.byteLength,
+      error: 0, serviceNs: 0n, readNs: 0n, verifyNs: 0n, tag };
+    const reply = Promise.withResolvers<Buffer>();
+    this.#pending.set(sequence, { frame, reply });
+    this.#outgoing.set(call.stream, (this.#outgoing.get(call.stream) ?? 0) + 1);
+    const abort = () => {
+      // Keep the charged slot until the peer replies or the socket closes.
+      reply.reject(signal.reason);
+      if (this.signal.aborted) return;
+      const next = ++this.#sent;
+      try { this.#write({ ...frame, sequence: next, request: next, operation: peerOperation.reset, length: 0 }, empty); }
+      catch (error) { this.close(error); }
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      try { this.#write(frame, body); }
+      catch (error) { this.close(error); }
+      return await reply.promise;
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  }
+
+  #read() {
+    try {
+      while (!this.signal.aborted) {
+        if (this.#header === undefined) {
+          const bytes: unknown = this.#socket.read(peerHeaderBytes);
+          if (bytes === null) break;
+          if (!Buffer.isBuffer(bytes)) throw new Error("Peer frame header is not binary");
+          const frame = decodePeerHeader(bytes);
+          if (frame.sequence !== ++this.#received || !frame.stream || frame.tag.some(value => value !== 0)) {
+            throw new Error("Invalid peer TLS sequence, stream or tag");
+          }
+          this.#header = frame;
+        }
+        const frame = this.#header;
+        const body: unknown = frame.length ? this.#socket.read(frame.length) : empty;
+        if (body === null) break;
+        if (!Buffer.isBuffer(body) || body.length !== frame.length) throw new Error("Truncated peer frame");
+        this.#header = undefined;
+        if (frame.direction === 1) this.#acceptReply(frame, body);
+        else this.#acceptCall(frame, body);
+      }
+    } catch (error) {
+      this.close(error);
+    }
+  }
+
+  #acceptReply(frame: PeerHeader, body: Buffer) {
+    const pending = this.#pending.get(frame.request);
+    if (!pending || pending.frame.stream !== frame.stream || pending.frame.operation !== frame.operation ||
+        pending.frame.handle !== frame.handle || pending.frame.offset !== frame.offset || pending.frame.requested !== frame.requested ||
+        (frame.operation === peerOperation.read && frame.length > frame.requested) || (frame.error && body.length)) {
+      throw new Error("Peer reply does not match its call");
+    }
+    this.#pending.delete(frame.request);
+    const count = this.#outgoing.get(frame.stream);
+    if (count === 1) this.#outgoing.delete(frame.stream);
+    else if (count) this.#outgoing.set(frame.stream, count - 1);
+    if (frame.error) pending.reply.reject(new PeerReplyError(frame.error));
+    else pending.reply.resolve(body);
+    for (const waiting of this.#idle) waiting.resolve();
+  }
+
+  #acceptCall(frame: PeerHeader, body: Buffer) {
+    if ((frame.stream >= 0x80000000) === this.#localHigh || frame.sequence !== frame.request || frame.error) {
+      throw new Error("Invalid remote peer stream operation");
+    }
+    const current = this.#incoming.get(frame.stream);
+    if (frame.operation === peerOperation.reset) {
+      if (body.length) throw new Error("Peer reset carries a body");
+      current?.lifetime.abort(new Error("Peer cancelled the stream"));
+      void this.#handler(frame, empty, this.signal).catch(error => this.close(error));
+      return;
+    }
+    const entry = current ?? { count: 0, lifetime: new AbortController() };
+    if (this.#activeFrames >= credit || entry.count >= streamCredit) throw new Error("Peer exceeded frame credit");
+    this.#activeFrames++;
+    entry.count++;
+    this.#incoming.set(frame.stream, entry);
+    const signal = AbortSignal.any([this.signal, entry.lifetime.signal]);
+    void Promise.resolve().then(() => this.#handler(frame, body, signal)).then(result => {
+      if (this.signal.aborted) return;
+      const response = result.body ?? empty;
+      if (response.byteLength > peerBulkBytes) throw new Error("Peer reply exceeds frame capacity");
+      this.#write({ ...frame, sequence: ++this.#sent, direction: 1, error: result.error ?? 0,
+        length: response.byteLength }, response);
+    }).catch(error => this.close(error)).finally(() => {
+      this.#activeFrames--;
+      if (--entry.count === 0) this.#incoming.delete(frame.stream);
+    });
+  }
+
+  close(reason: unknown = new Error("Peer session closed")) {
+    if (this.signal.aborted) return;
+    this.#lifetime.abort(reason);
+    this.#socket.destroy();
+    const error = new PeerDispatchError(reason);
+    for (const pending of this.#pending.values()) pending.reply.reject(error);
+    this.#pending.clear();
+    this.#outgoing.clear();
+    for (const waiting of this.#idle) waiting.reject(reason);
+  }
+}

@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 
 export const root = fileURLToPath(new URL("../", import.meta.url));
 // Dependency order: each package depends only on packages before it.
-export const published = ["contract", "guest", "client", "application", "provider", "bench", "cli"];
+export const published = ["contract", "guest", "peer", "client", "application", "provider", "bench", "cli"];
 
 /** Include the selected workspaces and their transitive workspace dependencies. */
 export function selectedPackages(requested = published) {
