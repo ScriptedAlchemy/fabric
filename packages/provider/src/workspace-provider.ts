@@ -8,7 +8,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { captureOutput } from "@fabric/contract";
 import type { ProcessJob, ProcessReceipt } from "@fabric/contract";
 import type { JobServerOptions } from "./job-server.ts";
-import { createJobServer } from "./job-server.ts";
+import { createJobServer, jobOutputChunkBytes } from "./job-server.ts";
 
 import { field } from "@fabric/contract/wire";
 
@@ -149,9 +149,8 @@ export async function createWorkspaceServer({ membership, startGuest, providerId
           },
           output: { async send(stream, data) {
             output.append(stream, data);
-            const chunkBytes = 48 * 1024;
-            for (let offset = 0; offset < data.length; offset += chunkBytes) {
-              await send({ type: "output", stream, chunk: { base64: data.subarray(offset, offset + chunkBytes).toString("base64") } });
+            for (let offset = 0; offset < data.length; offset += jobOutputChunkBytes) {
+              await send({ type: "output", stream, data: data.subarray(offset, offset + jobOutputChunkBytes) });
             }
           } },
         });

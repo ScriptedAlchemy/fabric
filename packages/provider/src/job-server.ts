@@ -10,7 +10,7 @@ import { socketTransferLink, tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
 import { captureOutput, guestRootBuilder, guestRootHeader, parseGuestRootJson, parseJobId, parseJobJson, parseMountGrant,
   parseProviderId, parseReceipt, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
-import type { GuestJob, JobTransfer, Mount, MountGrant } from "@fabric/contract";
+import type { GuestJob, Job, JobTransfer, Mount, MountGrant } from "@fabric/contract";
 import { guestWorkingSetMiB, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
 import { RootArchiveError } from "@fabric/guest/root-image";
@@ -83,7 +83,13 @@ export interface ProviderLimits {
   heartbeatMs?: number;
 }
 
-type SendJobEvent = (event: ContractEvent) => void | Promise<void>;
+type JobExecutionEvent = Exclude<ContractEvent, { type: "output" }> |
+  { type: "output"; stream: "stdout" | "stderr"; data: Buffer };
+
+type SendJobEvent = (event: JobExecutionEvent) => void | Promise<void>;
+
+type ExecuteJob = (cpus: number, context: Omit<GuestExecutionContext, "onEvent">, send: SendJobEvent,
+  member: ProviderId) => Promise<ContractOutcome>;
 
 interface WorkspaceStream {
   prepare(job: ProcessJob, id: JobId, provider: ProviderId, transfer: JobTransfer): Promise<
@@ -94,6 +100,8 @@ export interface JobMembership {
   route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean>;
   authorize(request: IncomingMessage, scope: JobScope): ProviderId | Promise<ProviderId>;
 }
+
+export const jobOutputChunkBytes = 48 * 1024;
 
 export interface JobServerOptions {
   membership: JobMembership;
@@ -270,10 +278,10 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     response.end(JSON.stringify(body));
   }
 
-  function admit(request: IncomingMessage, response: ServerResponse, id: JobId, scope: JobScope, member: ProviderId,
-    requestedCpus: number | undefined, memoryMiB: number, requestedTimeout?: number) {
+  function admit(id: JobId, scope: JobScope, member: ProviderId, cancelProof: Buffer,
+    requestedCpus: number | undefined, memoryMiB: number, requestedTimeout: number | undefined, retry: () => void) {
     if (busy()) {
-      response.setHeader("retry-after", "5");
+      retry();
       throw failure(429, "Busy", `This provider runs ${config.concurrency} job(s) at a time`);
     }
 
@@ -282,14 +290,14 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     if (cpus < 1 || cpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
     const memory = freeGuestBudgetMiB();
     if (memoryMiB > memory) {
-      response.setHeader("retry-after", "5");
+      retry();
       throw failure(429, "Busy", `This provider has ${memory} MiB of unreserved guest memory in its ${config.memoryBudgetMiB} MiB budget; the guest requires ${memoryMiB} MiB`);
     }
     if (scope === "guest-jobs") {
       const { availableMiB, startingMiB, headroomMiB } = liveMemory();
       const workingSetMiB = guestWorkingSetMiB(memoryMiB);
       if (headroomMiB < workingSetMiB) {
-        response.setHeader("retry-after", "5");
+        retry();
         const hostAvailable = availableMiB === undefined ? "Unknown available host memory" : `${availableMiB} MiB available host memory`;
         throw failure(429, "Busy", `${hostAvailable}, ${memoryFloorMiB} MiB floor, ${startingMiB} MiB reserved for starting guests; this guest needs ${workingSetMiB} MiB of live headroom`);
       }
@@ -300,7 +308,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     const timer = setTimeout(() => controller.abort(new DOMException(`Job exceeded ${timeoutMs / 1000} s`, "TimeoutError")), timeoutMs);
     // No await separates the resource checks from this reservation. A second
     // admission sees RAM held until execute finishes, including cancellation.
-    active.set(id, { cpus, memoryMiB, controller, scope, member, cancelProof: cancellationProof(request, scope) });
+    active.set(id, { cpus, memoryMiB, controller, scope, member, cancelProof });
     return { cpus, controller, release: () => { clearTimeout(timer); active.delete(id); } };
   }
 
@@ -336,7 +344,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     if (maxJobCpus < guestRootBuilder.cpus || config.maxMemoryMiB < guestRootBuilder.memoryMiB) {
       throw failure(409, "RootBuilderUnavailable", "A root image builder needs two vCPUs and 2048 MiB");
     }
-    const { controller, release } = admit(request, response, id, "guest-jobs", member, guestRootBuilder.cpus, guestRootBuilder.memoryMiB);
+    const { controller, release } = admit(id, "guest-jobs", member, cancellationProof(request, "guest-jobs"),
+      guestRootBuilder.cpus, guestRootBuilder.memoryMiB, undefined, () => response.setHeader("retry-after", "5"));
     const { signal } = controller;
     cancelOnDisconnect(response, controller);
     try {
@@ -368,79 +377,34 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     }
   }
 
-  async function handle(request: IncomingMessage, response: ServerResponse) {
-    cors(request, response);
-    if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
-    const { pathname } = new URL(String(request.url), "http://provider");
-    if (files && await files.route(request, response, pathname)) return;
-    if (await membership.route(request, response, pathname)) return;
-    const upload = /^\/v1\/guest-roots\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
-    const uploadId = upload && upload[1] === self ? parseJobId(upload[2]) : undefined;
-    if ((request.method === "PUT" || request.method === "POST") && uploadId?.ok) return stageRoot(request, response, uploadId.value);
-    const typedPath = /^\/v1\/(jobs|guest-jobs)\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
-    const typedId = typedPath && parseJobId(typedPath[3]);
-    const target = typedId && typedId.ok && typedPath?.[2] === self
-      ? { id: typedId.value, provider: self } : undefined;
-    const workspace = target && typedPath?.[1] === "jobs" && workspaceStream
-      ? { ...target, prepare: workspaceStream.prepare } : undefined;
-    const guest = target && typedPath?.[1] === "guest-jobs" && startGuest && guestBackends && guestBackend
-      ? { ...target, backends: guestBackends, backend: guestBackend } : undefined;
-    const cancellationId = workspace?.id ?? guest?.id;
-    const scope: JobScope = workspace ? "workspace-commands" : "guest-jobs";
-    if (request.method === "DELETE" && cancellationId) {
-      const job = active.get(cancellationId);
-      const matchesAdmission = job?.scope === scope && job.cancelProof &&
-        timingSafeEqual(job.cancelProof, cancellationProof(request, scope));
-      if (!matchesAdmission) {
-        const member = await membership.authorize(request, scope);
-        if (job && (job.member !== member || job.scope !== scope)) {
-          throw failure(403, "Forbidden", "This grant does not own the job");
-        }
-      }
-      job?.controller.abort(new DOMException("The client cancelled the job", "AbortError"));
-      response.writeHead(204).end();
-      return;
-    }
-    if (request.method !== "POST" || (!workspace && !guest)) {
-      throw failure(404, "NotFound", `${request.method} ${pathname} is not an endpoint`);
-    }
-
-    const transfer: JobTransfer = { kind: "job", protocol: "tls", links: [socketTransferLink(request.socket, "receiver")] };
-    let member = await membership.authorize(request, scope);
-    const body = await readBody(request);
-    let run: { id: JobId; cpus: number | undefined; memoryMiB: number; timeoutMs?: number;
-      execute(cpus: number, context: Omit<GuestExecutionContext, "onEvent">, send: SendJobEvent): Promise<ContractOutcome> };
-    let source;
-    try { source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body); }
-    catch { throw bad("Expected UTF-8 JSON"); }
-    const parsed = parseJobJson(source);
-    if (!parsed.ok) throw bad(`${parsed.error.path}: ${parsed.error.message}`);
-    const job = parsed.value;
+  async function prepareRun(job: Job, id: JobId, scope: JobScope, transfer: JobTransfer, grants: string | undefined) {
     if (job.cpus !== undefined && job.cpus > maxJobCpus) throw bad(`cpus must be 1 to ${maxJobCpus}`);
-    run = { id: (workspace ?? guest)!.id, cpus: job.cpus,
-      memoryMiB: job.isolation === "guest" ? job.memoryMiB ?? Math.min(2048, config.maxMemoryMiB) : 0,
-      ...(job.timeoutMs !== undefined && { timeoutMs: job.timeoutMs }),
-      execute: workspace ? await prepareWorkspace() : prepareGuest() };
+    const execute = scope === "workspace-commands" ? await prepareWorkspace() : prepareGuest();
+    return { cpus: job.cpus, timeoutMs: job.timeoutMs, execute,
+      memoryMiB: job.isolation === "guest" ? job.memoryMiB ?? Math.min(2048, config.maxMemoryMiB) : 0 };
 
-    async function prepareWorkspace(): Promise<typeof run.execute> {
-      if (!workspace || job.isolation !== "process") throw bad("This endpoint supports workspace process jobs");
-      const execute = await workspace.prepare(job, workspace.id, workspace.provider, transfer);
+    async function prepareWorkspace(): Promise<ExecuteJob> {
+      if (!workspaceStream || job.isolation !== "process") throw bad("This endpoint supports workspace process jobs");
+      const execute = await workspaceStream.prepare(job, id, self, transfer);
       return async (cpus, { signal }, send) => {
         const started = Date.now();
-        log(`job ${workspace.id} admitted: ${job.command} cpus=${cpus}`);
+        log(`job ${id} admitted: ${job.command} cpus=${cpus}`);
         const outcome = await execute(signal, send);
-        log(`job ${workspace.id} finished in ${Date.now() - started} ms, status ${outcome.status}`);
+        log(`job ${id} finished in ${Date.now() - started} ms, status ${outcome.status}`);
         return outcome;
       };
     }
 
-    function prepareGuest(): typeof run.execute {
-      if (!guest || job.isolation !== "guest") throw bad("This endpoint supports guest jobs");
-      if (job.where.kind === "here" || (job.where.kind === "provider" && job.where.id !== guest.provider)) {
+    function prepareGuest(): ExecuteJob {
+      if (!startGuest || !guestBackends || !guestBackend || job.isolation !== "guest") throw bad("This endpoint supports guest jobs");
+      const executeGuest = startGuest;
+      const backends = guestBackends;
+      const defaultBackend = guestBackend;
+      if (job.where.kind === "here" || (job.where.kind === "provider" && job.where.id !== self)) {
         throw bad("Guest placement does not match the receiving provider");
       }
       const backend = job.root ? "native-vm" : job.backend;
-      if (backend && !guest.backends.some(candidate => candidate.kind === backend)) {
+      if (backend && !backends.some(candidate => candidate.kind === backend)) {
         throw bad(`This provider has no ${backend} backend`);
       }
       const nativeLimit = backend === "native-vm" ? nativeVmUnsupported(job) : undefined;
@@ -450,39 +414,34 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       const wasmLimit = wasmUnsupported(job);
       if (wasmLimit) {
         if (job.backend === "wasm") throw bad(`${wasmLimit}. Use the native-vm backend`);
-        if (!guest.backends.some(backend => backend.kind === "native-vm")) throw bad(`${wasmLimit}. This provider has no native-vm backend`);
+        if (!backends.some(backend => backend.kind === "native-vm")) throw bad(`${wasmLimit}. This provider has no native-vm backend`);
         const needsWasm = nativeVmUnsupported(job);
         if (needsWasm) throw bad(`${wasmLimit}. ${needsWasm}`);
       }
-      const grants = request.headers["x-fabric-mount-grants"];
       const memoryMiB = job.memoryMiB ?? Math.min(2048, config.maxMemoryMiB);
       if (memoryMiB < 64 || memoryMiB > config.maxMemoryMiB) throw bad(`memoryMiB must be 64 to ${config.maxMemoryMiB}`);
       const requestJob = { command: job.command, args: job.args ?? [], memoryMiB,
         env: executionEnvironment(job.env), input: job.input, cwd: job.cwd, user: job.user };
-      const mounts = job.mounts?.length ? grantedMounts(requestHeader(grants), job.mounts, guest.id) : undefined;
-      return async (cpus, context, send) => {
-        send({ type: "accepted", job: guest.id, provider: guest.provider });
-        await using root = digest ? roots?.acquire(digest, guest.id, member) : undefined;
+      const mounts = job.mounts?.length ? grantedMounts(grants, job.mounts, id) : undefined;
+      return async (cpus, context, send, member) => {
+        send({ type: "accepted", job: id, provider: self });
+        await using root = digest ? roots?.acquire(digest, id, member) : undefined;
         if (digest && !root) throw failure(409, "RootMissing", "The requested root is no longer prepared on this provider");
-        const result = await startGuest!({ ...requestJob, cpus, ...(backend && { backend }), ...(mounts && { mounts }),
+        const result = await executeGuest({ ...requestJob, cpus, ...(backend && { backend }), ...(mounts && { mounts }),
           ...(root && { root: { image: root.image } }) },
           { ...context, onEvent: event => {
             if (event.type === "output" && (event.stream === "stdout" || event.stream === "stderr") && event.data instanceof Uint8Array) {
               const data = Buffer.from(event.data.buffer, event.data.byteOffset, event.data.byteLength);
-              const chunkBytes = 48 * 1024;
-              for (let offset = 0; offset < data.length; offset += chunkBytes) {
-                void send({ type: "output", stream: event.stream, chunk: { base64: data.subarray(offset, offset + chunkBytes).toString("base64") } });
-              }
-              return;
+              return send({ type: "output", stream: event.stream, data });
             }
             if (event.type !== "booted") return;
-            const slot = active.get(guest.id);
+            const slot = active.get(id);
             if (slot) slot.bootedAt ??= performance.now();
-            send({ type: "booted", backend: guest.backends.find(backend => backend.kind === event.backend) ?? guest.backend });
+            send({ type: "booted", backend: backends.find(backend => backend.kind === event.backend) ?? defaultBackend });
           } });
         const observed = result.placement?.guest;
-        const receipt = parseReceipt({ kind: "guest", job: guest.id, provider: { id: guest.provider, name: hostName },
-          backend: result.backend ?? guest.backend, ...(result.fallback && { fallback: result.fallback }), placement: { onlineCpus: observed?.onlineCpus, cpuList: observed?.online,
+        const receipt = parseReceipt({ kind: "guest", job: id, provider: { id: self, name: hostName },
+          backend: result.backend ?? defaultBackend, ...(result.fallback && { fallback: result.fallback }), placement: { onlineCpus: observed?.onlineCpus, cpuList: observed?.online,
             memoryMiB: observed?.linuxMemTotalMiB }, timings: { queuedMs: 0, bootMs: result.timing?.bootMs,
             execMs: result.timing?.execMs, stopMs: result.timing?.stopMs },
           ...(root && { root: root.receipt }),
@@ -500,9 +459,53 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
         return { status: "done", exitCode: result.exitCode, receipt: receipt.value, ...output.finish() };
       };
     }
-    member = await membership.authorize(request, scope);
-    const id = run.id;
-    const { cpus, controller, release } = admit(request, response, id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs);
+  }
+
+  async function handle(request: IncomingMessage, response: ServerResponse) {
+    cors(request, response);
+    if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
+    const { pathname } = new URL(String(request.url), "http://provider");
+    if (files && await files.route(request, response, pathname)) return;
+    if (await membership.route(request, response, pathname)) return;
+    const upload = /^\/v1\/guest-roots\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
+    const uploadId = upload && upload[1] === self ? parseJobId(upload[2]) : undefined;
+    if ((request.method === "PUT" || request.method === "POST") && uploadId?.ok) return stageRoot(request, response, uploadId.value);
+    const typedPath = /^\/v1\/(jobs|guest-jobs)\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
+    const typedId = typedPath?.[2] === self ? parseJobId(typedPath[3]) : undefined;
+    const scope: JobScope = typedPath?.[1] === "jobs" ? "workspace-commands" : "guest-jobs";
+    const enabled = scope === "workspace-commands" ? workspaceStream : startGuest && guestBackends && guestBackend;
+    if (!typedId?.ok || !enabled) throw failure(404, "NotFound", `${request.method} ${pathname} is not an endpoint`);
+    const id = typedId.value;
+    if (request.method === "DELETE") {
+      const job = active.get(id);
+      const matchesAdmission = job?.scope === scope && job.cancelProof &&
+        timingSafeEqual(job.cancelProof, cancellationProof(request, scope));
+      if (!matchesAdmission) {
+        const member = await membership.authorize(request, scope);
+        if (job && (job.member !== member || job.scope !== scope)) {
+          throw failure(403, "Forbidden", "This grant does not own the job");
+        }
+      }
+      job?.controller.abort(new DOMException("The client cancelled the job", "AbortError"));
+      response.writeHead(204).end();
+      return;
+    }
+    if (request.method !== "POST") {
+      throw failure(404, "NotFound", `${request.method} ${pathname} is not an endpoint`);
+    }
+
+    const transfer: JobTransfer = { kind: "job", protocol: "tls", links: [socketTransferLink(request.socket, "receiver")] };
+    await membership.authorize(request, scope);
+    const body = await readBody(request);
+    let source;
+    try { source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body); }
+    catch { throw bad("Expected UTF-8 JSON"); }
+    const parsed = parseJobJson(source);
+    if (!parsed.ok) throw bad(`${parsed.error.path}: ${parsed.error.message}`);
+    const run = await prepareRun(parsed.value, id, scope, transfer, requestHeader(request.headers["x-fabric-mount-grants"]));
+    const member = await membership.authorize(request, scope);
+    const { cpus, controller, release } = admit(id, scope, member, cancellationProof(request, scope),
+      run.cpus, run.memoryMiB, run.timeoutMs, () => response.setHeader("retry-after", "5"));
     const { signal } = controller;
     let heartbeat, outcome;
 
@@ -510,9 +513,16 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     const started = Date.now();
     let streamIncomplete = false;
     let draining: Promise<void> | undefined;
-    const send = (event: ContractEvent) => {
+    const writeEvent = (event: ContractEvent) => response.write(`${JSON.stringify(event)}\n`);
+    const send: SendJobEvent = event => {
       if (streamIncomplete || response.writableEnded || response.destroyed) return;
-      if (response.write(`${JSON.stringify(event)}\n`) || event.type !== "output") return;
+      if (event.type !== "output") { writeEvent(event); return; }
+      let blocked = false;
+      for (let offset = 0; offset < event.data.length; offset += jobOutputChunkBytes) {
+        const base64 = event.data.subarray(offset, offset + jobOutputChunkBytes).toString("base64");
+        if (!writeEvent({ type: "output", stream: event.stream, chunk: { base64 } })) blocked = true;
+      }
+      if (!blocked) return;
       draining ??= once(response, "drain", { signal }).then(() => {}, () => { streamIncomplete = true; })
         .finally(() => { draining = undefined; });
       return draining;
@@ -522,12 +532,12 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       response.setHeader("content-type", "application/x-ndjson");
       response.setHeader("cache-control", "no-store");
       response.setHeader("x-content-type-options", "nosniff");
-      if (guest) heartbeat = setInterval(() => { if (!response.destroyed) response.write("\n"); }, config.heartbeatMs ?? 15_000);
-      outcome = await run.execute(cpus, { id, signal }, send);
+      if (scope === "guest-jobs") heartbeat = setInterval(() => { if (!response.destroyed) response.write("\n"); }, config.heartbeatMs ?? 15_000);
+      outcome = await run.execute(cpus, { id, signal }, send, member);
     } catch (error) {
       if (!response.headersSent) throw error;
-      if (workspace) { response.destroy(); return; }
-      outcome = { status: "lost", provider: guest!.provider, reason: serialize(error).message || "The guest run failed" };
+      if (scope === "workspace-commands") { response.destroy(); return; }
+      outcome = { status: "lost", provider: self, reason: serialize(error).message || "The guest run failed" };
       log(`job ${id} failed after ${Date.now() - started} ms: ${field(error, "name")}: ${field(error, "message")}`);
     } finally {
       clearInterval(heartbeat);
