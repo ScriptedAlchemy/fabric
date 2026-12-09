@@ -81,7 +81,6 @@ const ceilingLimits = {
   "aes-256-gcm": "TLS framing, handshakes or AES decryption.",
 } as const;
 type Ceiling = keyof typeof ceilingLimits;
-export const hostCeilings = Object.keys(ceilingLimits) as Ceiling[];
 
 export async function measureSpeedHost(id: string, sizeMiB: number, signal: AbortSignal, home = fabricHome()): Promise<SpeedRow[]> {
   await guardHost(home);

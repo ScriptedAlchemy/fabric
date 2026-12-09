@@ -362,7 +362,10 @@
     {"name": "@fabric/bench/mount", "pattern": "(?<![\\w-])@fabric/bench/mount(?![\\w./-])", "kind": "export", "commit": "legacy-sweep", "why": "fabric bench mount runs on two loopback providers over enrolled exports. The separate local implementation and its fixture authorizer are gone."},
     {"name": "@fabric/bench/mount-fixture", "pattern": "(?<![\\w-])@fabric/bench/mount-fixture(?![\\w./-])", "kind": "export", "commit": "legacy-sweep", "why": "fabric bench mount runs on two loopback providers over enrolled exports. The separate local implementation and its fixture authorizer are gone."},
     {"name": "demos/browser/demo.mjs", "pattern": "(?<![\\w.-])(?<!lab/)demos/browser/demo\\.mjs(?![\\w.-])", "kind": "script", "commit": "legacy-sweep", "why": "fabric open and fabric bench browser are the only entry points. The direct-run scripts beside them are gone."},
-    {"name": "demos/browser/bench.mjs", "pattern": "(?<![\\w.-])(?<!lab/)demos/browser/bench\\.mjs(?![\\w.-])", "kind": "script", "commit": "legacy-sweep", "why": "fabric open and fabric bench browser are the only entry points. The direct-run scripts beside them are gone."}
+    {"name": "demos/browser/bench.mjs", "pattern": "(?<![\\w.-])(?<!lab/)demos/browser/bench\\.mjs(?![\\w.-])", "kind": "script", "commit": "legacy-sweep", "why": "fabric open and fabric bench browser are the only entry points. The direct-run scripts beside them are gone."},
+    {"name": "demos/fabric/local-guests.mjs", "pattern": "(?<![\\w.-])(?<!lab/)demos/fabric/local-guests\\.mjs(?![\\w.-])", "kind": "script", "commit": "legacy-sweep", "why": "Nothing ran the two-guest layout check, and fabric run covers local guests."},
+    {"name": "test:layouts", "pattern": "(?<![\\w-])test:layouts(?![\\w-])", "kind": "script", "commit": "legacy-sweep", "why": "Nothing ran the two-guest layout check, and fabric run covers local guests."},
+    {"name": "hostCeilings", "pattern": "(?<![\\w-])hostCeilings(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Nothing read the list of host ceilings. The speed benchmark keeps its ceiling table private."}
   ],
   "exceptions": [
     {"path": "packages/cli/package.json", "name": "options.fabric", "reason": "Registers the fabric executable with npm.", "line": "^\\s*\"fabric\": \"\\./dist/cli/main\\.mjs\"$"},
