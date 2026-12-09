@@ -1,0 +1,7102 @@
+{
+  "scope": "Warm 1 MiB host API reads and native echoes on the 10.203.12 RoCEv2 cable. Scratch enrolled providers ran on node-gamma and node-beta.",
+  "method": [
+    "Check that both hosts have 4096-byte pages. Start two scratch Fabric providers on the cable and publish a 2 MiB file on each.",
+    "Use one verified mount grant and one open handle per run. Run 1,000 warmup pairs and 5,000 timed pairs. Alternate the order of the read and echo and alternate read offsets 0 and 1 MiB. Both operations use the bulk lane and the owned requester buffer path.",
+    "Run three passes in each direction at each level. Reverse the first direction in the second pass. Use the hosts at their natural load, then start 20 and 40 CPU-only yes processes on the Acer. Wait 60 seconds after starting the busy loops. End every busy loop before changing the load.",
+    "Read each thread's Linux schedstat counters around each run. Record load and available RAM and disk on each host before and after. Report nearest-rank percentiles and the median of each paired read minus echo difference.",
+    "Fit the nine run medians per requester against the mean of the before and after Acer one-minute load readings. The slope estimates the association per measured Acer load unit."
+  ],
+  "excludedPasses": [
+    {
+      "busyLoopsOnAcer": 20,
+      "pass": 3,
+      "reason": "A scratch correctness smoke overlapped the final direction. Both directions were repeated."
+    },
+    {
+      "busyLoopsOnAcer": 40,
+      "pass": 3,
+      "reason": "The busy-loop watchdog expired during the pass. Both directions were repeated with loop liveness checks."
+    }
+  ],
+  "kernelSha256": "53a3c376a6fe906e70109f3bb7b4fbaa8ac4cf89371eea8093b1e355bf5f3798",
+  "kernelMethod": "Both hosts run Linux 7.0.0-1027-nvidia with 4096-byte pages. The hash comes from the boot image in the matching cached Ubuntu package on each host.",
+  "nativeAddonSha256": "0cc488fd19633e87593a542751089c9d219a7db2a2671a9dee1a476bc2717029",
+  "base": "8191cb5ff4a93a01b297fe822a87731c7aa0a91b",
+  "figureScope": {
+    "api": "Starts in the requester before the product file read or echo and ends when JavaScript resumes. It excludes mount and handle setup.",
+    "beforePost": "API time before the native post begins. It includes JavaScript setup, Node API entry, mutex wait and any preemption in that interval.",
+    "post": "Request preparation and native queue posting. It excludes the preceding JavaScript and lock wait.",
+    "service": "Exporter receive to reply posting preparation. It includes verification and file I/O when present.",
+    "fileRead": "Time around the exporter's preadv2 call. It includes any task preemption in that interval. Echo copies a resident pattern into its reply slot if the last use of that slot invalidated the pattern.",
+    "wireAndPoll": "Exchange minus request post and exporter service. It includes the exporter reply post, network and completion polling. It cannot isolate any one of those.",
+    "copy": "Copy from the received registered slot into the owned requester buffer after verification. It excludes the exporter's file copy.",
+    "completionToJs": "From requester verification and copy completion until JavaScript resumes. It includes engine-to-Node notification, scheduling and product promise handling.",
+    "runnableWait": "The run-queue totals include runnable wait outside individual operations. They cannot attribute a given sample to preemption or a wakeup.",
+    "pairedReadMinusEcho": "The median of per-pair differences. It includes any product path overhead and variation between adjacent calls. Each difference uses adjacent calls from the same session."
+  },
+  "summary": [
+    {
+      "requester": "node-gamma",
+      "busyLoopsOnAcer": 0,
+      "pairs": 15000,
+      "acerOneMinuteLoad": [
+        31.98,
+        34.11
+      ],
+      "gx10OneMinuteLoad": [
+        0.2,
+        0.4
+      ],
+      "readUs": {
+        "api": {
+          "p50": 227.857,
+          "p95": 1210.627,
+          "p99": 2535.797
+        },
+        "post": {
+          "p50": 4.016,
+          "p95": 10.8,
+          "p99": 18.016
+        },
+        "service": {
+          "p50": 25.216,
+          "p95": 74.656,
+          "p99": 174.112
+        },
+        "fileRead": {
+          "p50": 24.624,
+          "p95": 66.976,
+          "p99": 150.672
+        },
+        "wireAndPoll": {
+          "p50": 85.761,
+          "p95": 713.233,
+          "p99": 1199.139
+        },
+        "verify": {
+          "p50": 1.568,
+          "p95": 9.584,
+          "p99": 15.744
+        },
+        "copy": {
+          "p50": 51.296,
+          "p95": 72.512,
+          "p99": 95.168
+        },
+        "completionToJs": {
+          "p50": 32.448,
+          "p95": 318.049,
+          "p99": 1479.187
+        },
+        "exporterVerify": {
+          "p50": 0.528,
+          "p95": 13.456,
+          "p99": 25.648
+        },
+        "beforePost": {
+          "p50": 16.128,
+          "p95": 57.377,
+          "p99": 85.056
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 178.144,
+          "p95": 1041.602,
+          "p99": 2368.725
+        },
+        "post": {
+          "p50": 3.504,
+          "p95": 10.336,
+          "p99": 17.376
+        },
+        "service": {
+          "p50": 8.96,
+          "p95": 23.088,
+          "p99": 79.504
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 85.504,
+          "p95": 674.418,
+          "p99": 1243.203
+        },
+        "verify": {
+          "p50": 1.552,
+          "p95": 9.168,
+          "p99": 14.8
+        },
+        "copy": {
+          "p50": 51.504,
+          "p95": 72.4,
+          "p99": 98.944
+        },
+        "completionToJs": {
+          "p50": 23.12,
+          "p95": 292.241,
+          "p99": 1409.155
+        },
+        "exporterVerify": {
+          "p50": 0.528,
+          "p95": 11.264,
+          "p99": 25.52
+        },
+        "beforePost": {
+          "p50": 1.536,
+          "p95": 5.504,
+          "p99": 9.28
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 42.097,
+        "p95": 573.346,
+        "p99": 1689.203
+      },
+      "runQueueWaitMsPerRun": {
+        "local": {
+          "main": 405.04,
+          "progress": 614.965
+        },
+        "exporter": {
+          "main": 0.0,
+          "progress": 0.443
+        }
+      }
+    },
+    {
+      "requester": "node-gamma",
+      "busyLoopsOnAcer": 20,
+      "pairs": 15000,
+      "acerOneMinuteLoad": [
+        45.29,
+        50.6
+      ],
+      "gx10OneMinuteLoad": [
+        0.17,
+        1.43
+      ],
+      "readUs": {
+        "api": {
+          "p50": 702.272,
+          "p95": 6665.09,
+          "p99": 19017.056
+        },
+        "post": {
+          "p50": 4.848,
+          "p95": 19.2,
+          "p99": 25.216
+        },
+        "service": {
+          "p50": 81.104,
+          "p95": 226.352,
+          "p99": 285.712
+        },
+        "fileRead": {
+          "p50": 76.145,
+          "p95": 201.184,
+          "p99": 253.84
+        },
+        "wireAndPoll": {
+          "p50": 206.399,
+          "p95": 3458.055,
+          "p99": 8591.79
+        },
+        "verify": {
+          "p50": 4.176,
+          "p95": 16.704,
+          "p99": 19.712
+        },
+        "copy": {
+          "p50": 52.656,
+          "p95": 70.224,
+          "p99": 113.12
+        },
+        "completionToJs": {
+          "p50": 239.888,
+          "p95": 3878.897,
+          "p99": 12004.946
+        },
+        "exporterVerify": {
+          "p50": 2.144,
+          "p95": 27.84,
+          "p99": 30.208
+        },
+        "beforePost": {
+          "p50": 32.16,
+          "p95": 68.048,
+          "p99": 94.656
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 527.712,
+          "p95": 5992.523,
+          "p99": 17440.244
+        },
+        "post": {
+          "p50": 4.368,
+          "p95": 18.608,
+          "p99": 22.768
+        },
+        "service": {
+          "p50": 16.832,
+          "p95": 46.32,
+          "p99": 129.984
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 190.304,
+          "p95": 3270.021,
+          "p99": 8851.762
+        },
+        "verify": {
+          "p50": 3.488,
+          "p95": 16.08,
+          "p99": 19.616
+        },
+        "copy": {
+          "p50": 52.432,
+          "p95": 70.304,
+          "p99": 126.72
+        },
+        "completionToJs": {
+          "p50": 226.624,
+          "p95": 3654.293,
+          "p99": 10555.858
+        },
+        "exporterVerify": {
+          "p50": 2.08,
+          "p95": 27.952,
+          "p99": 30.208
+        },
+        "beforePost": {
+          "p50": 2.72,
+          "p95": 7.664,
+          "p99": 11.424
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 116.672,
+        "p95": 4014.96,
+        "p99": 14451.369
+      },
+      "runQueueWaitMsPerRun": {
+        "local": {
+          "main": 8368.789,
+          "progress": 7744.71
+        },
+        "exporter": {
+          "main": 0.037,
+          "progress": 1.748
+        }
+      }
+    },
+    {
+      "requester": "node-gamma",
+      "busyLoopsOnAcer": 40,
+      "pairs": 15000,
+      "acerOneMinuteLoad": [
+        61.97,
+        77.82
+      ],
+      "gx10OneMinuteLoad": [
+        0.19,
+        1.44
+      ],
+      "readUs": {
+        "api": {
+          "p50": 1000.433,
+          "p95": 9402.779,
+          "p99": 25509.028
+        },
+        "post": {
+          "p50": 5.232,
+          "p95": 19.872,
+          "p99": 26.016
+        },
+        "service": {
+          "p50": 91.088,
+          "p95": 257.152,
+          "p99": 299.216
+        },
+        "fileRead": {
+          "p50": 85.232,
+          "p95": 226.881,
+          "p99": 268.08
+        },
+        "wireAndPoll": {
+          "p50": 282.992,
+          "p95": 4352.993,
+          "p99": 11935.087
+        },
+        "verify": {
+          "p50": 4.528,
+          "p95": 17.584,
+          "p99": 20.304
+        },
+        "copy": {
+          "p50": 52.848,
+          "p95": 72.496,
+          "p99": 193.312
+        },
+        "completionToJs": {
+          "p50": 248.609,
+          "p95": 4874.801,
+          "p99": 16192.899
+        },
+        "exporterVerify": {
+          "p50": 5.712,
+          "p95": 29.248,
+          "p99": 31.792
+        },
+        "beforePost": {
+          "p50": 40.064,
+          "p95": 71.36,
+          "p99": 173.584
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 748.241,
+          "p95": 8151.162,
+          "p99": 21815.284
+        },
+        "post": {
+          "p50": 4.768,
+          "p95": 19.584,
+          "p99": 26.416
+        },
+        "service": {
+          "p50": 17.232,
+          "p95": 115.184,
+          "p99": 134.72
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 222.672,
+          "p95": 3878.58,
+          "p99": 10776.107
+        },
+        "verify": {
+          "p50": 3.76,
+          "p95": 17.088,
+          "p99": 19.904
+        },
+        "copy": {
+          "p50": 52.656,
+          "p95": 71.457,
+          "p99": 188.64
+        },
+        "completionToJs": {
+          "p50": 231.664,
+          "p95": 4404.277,
+          "p99": 14368.848
+        },
+        "exporterVerify": {
+          "p50": 5.52,
+          "p95": 29.152,
+          "p99": 31.488
+        },
+        "beforePost": {
+          "p50": 3.216,
+          "p95": 7.872,
+          "p99": 15.552
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 127.824,
+        "p95": 5581.456,
+        "p99": 19353.204
+      },
+      "runQueueWaitMsPerRun": {
+        "local": {
+          "main": 10449.318,
+          "progress": 9778.249
+        },
+        "exporter": {
+          "main": 0.084,
+          "progress": 2.8
+        }
+      }
+    },
+    {
+      "requester": "node-beta",
+      "busyLoopsOnAcer": 0,
+      "pairs": 15000,
+      "acerOneMinuteLoad": [
+        31.98,
+        34.11
+      ],
+      "gx10OneMinuteLoad": [
+        0.18,
+        0.38
+      ],
+      "readUs": {
+        "api": {
+          "p50": 285.408,
+          "p95": 956.256,
+          "p99": 1798.385
+        },
+        "post": {
+          "p50": 0.896,
+          "p95": 10.992,
+          "p99": 14
+        },
+        "service": {
+          "p50": 87.008,
+          "p95": 153.121,
+          "p99": 199.809
+        },
+        "fileRead": {
+          "p50": 85.056,
+          "p95": 146.993,
+          "p99": 194.928
+        },
+        "wireAndPoll": {
+          "p50": 92.928,
+          "p95": 479.552,
+          "p99": 1093.649
+        },
+        "verify": {
+          "p50": 1.872,
+          "p95": 10.608,
+          "p99": 17.312
+        },
+        "copy": {
+          "p50": 47.408,
+          "p95": 54.656,
+          "p99": 70.081
+        },
+        "completionToJs": {
+          "p50": 19.232,
+          "p95": 205.312,
+          "p99": 856.544
+        },
+        "exporterVerify": {
+          "p50": 0.96,
+          "p95": 10.032,
+          "p99": 18.48
+        },
+        "beforePost": {
+          "p50": 8.096,
+          "p95": 43.376,
+          "p99": 55.904
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 165.232,
+          "p95": 695.121,
+          "p99": 1641.44
+        },
+        "post": {
+          "p50": 0.88,
+          "p95": 10.832,
+          "p99": 14.592
+        },
+        "service": {
+          "p50": 8.928,
+          "p95": 31.824,
+          "p99": 47.6
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 85.937,
+          "p95": 370.592,
+          "p99": 1063.969
+        },
+        "verify": {
+          "p50": 1.824,
+          "p95": 9.76,
+          "p99": 14.464
+        },
+        "copy": {
+          "p50": 47.265,
+          "p95": 54.336,
+          "p99": 63.312
+        },
+        "completionToJs": {
+          "p50": 12.288,
+          "p95": 170.976,
+          "p99": 933.345
+        },
+        "exporterVerify": {
+          "p50": 0.976,
+          "p95": 10.416,
+          "p99": 18.753
+        },
+        "beforePost": {
+          "p50": 0.656,
+          "p95": 5.376,
+          "p99": 6.88
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 87.744,
+        "p95": 535.537,
+        "p99": 1356.113
+      },
+      "runQueueWaitMsPerRun": {
+        "local": {
+          "main": 0.209,
+          "progress": 0.68
+        },
+        "exporter": {
+          "main": 3.699,
+          "progress": 326.874
+        }
+      }
+    },
+    {
+      "requester": "node-beta",
+      "busyLoopsOnAcer": 20,
+      "pairs": 15000,
+      "acerOneMinuteLoad": [
+        46.4,
+        48.22
+      ],
+      "gx10OneMinuteLoad": [
+        0.27,
+        1.1
+      ],
+      "readUs": {
+        "api": {
+          "p50": 440.88,
+          "p95": 3877.441,
+          "p99": 7230.579
+        },
+        "post": {
+          "p50": 1.232,
+          "p95": 10.768,
+          "p99": 16.032
+        },
+        "service": {
+          "p50": 101.249,
+          "p95": 163.152,
+          "p99": 3035.045
+        },
+        "fileRead": {
+          "p50": 97.872,
+          "p95": 153.056,
+          "p99": 3033.749
+        },
+        "wireAndPoll": {
+          "p50": 118.08,
+          "p95": 3234.737,
+          "p99": 6375.955
+        },
+        "verify": {
+          "p50": 2.736,
+          "p95": 14.96,
+          "p99": 28.064
+        },
+        "copy": {
+          "p50": 47.856,
+          "p95": 60.768,
+          "p99": 184.88
+        },
+        "completionToJs": {
+          "p50": 23.376,
+          "p95": 227.264,
+          "p99": 469.984
+        },
+        "exporterVerify": {
+          "p50": 1.472,
+          "p95": 13.376,
+          "p99": 19.472
+        },
+        "beforePost": {
+          "p50": 10.88,
+          "p95": 46.832,
+          "p99": 61.36
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 201.2,
+          "p95": 3491.777,
+          "p99": 6652.403
+        },
+        "post": {
+          "p50": 1.312,
+          "p95": 10.88,
+          "p99": 17.136
+        },
+        "service": {
+          "p50": 9.696,
+          "p95": 33.872,
+          "p99": 48.416
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 94.624,
+          "p95": 3188.817,
+          "p99": 6350.563
+        },
+        "verify": {
+          "p50": 2.384,
+          "p95": 13.968,
+          "p99": 27.792
+        },
+        "copy": {
+          "p50": 47.68,
+          "p95": 57.92,
+          "p99": 177.248
+        },
+        "completionToJs": {
+          "p50": 14.048,
+          "p95": 173.008,
+          "p99": 431.473
+        },
+        "exporterVerify": {
+          "p50": 1.6,
+          "p95": 13.184,
+          "p99": 19.584
+        },
+        "beforePost": {
+          "p50": 0.72,
+          "p95": 5.344,
+          "p99": 8.512
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 105.36,
+        "p95": 3199.681,
+        "p99": 6183.331
+      },
+      "runQueueWaitMsPerRun": {
+        "local": {
+          "main": 0.983,
+          "progress": 1.425
+        },
+        "exporter": {
+          "main": 72.527,
+          "progress": 5080.544
+        }
+      }
+    },
+    {
+      "requester": "node-beta",
+      "busyLoopsOnAcer": 40,
+      "pairs": 15000,
+      "acerOneMinuteLoad": [
+        65.87,
+        71.99
+      ],
+      "gx10OneMinuteLoad": [
+        0.33,
+        1.44
+      ],
+      "readUs": {
+        "api": {
+          "p50": 518.688,
+          "p95": 5246.146,
+          "p99": 13561.766
+        },
+        "post": {
+          "p50": 4.576,
+          "p95": 12.064,
+          "p99": 19.648
+        },
+        "service": {
+          "p50": 103.296,
+          "p95": 154.448,
+          "p99": 2076.499
+        },
+        "fileRead": {
+          "p50": 98.944,
+          "p95": 145.6,
+          "p99": 2059.842
+        },
+        "wireAndPoll": {
+          "p50": 203.44,
+          "p95": 4537.282,
+          "p99": 12329.908
+        },
+        "verify": {
+          "p50": 5.568,
+          "p95": 27.024,
+          "p99": 30.976
+        },
+        "copy": {
+          "p50": 47.696,
+          "p95": 161.52,
+          "p99": 205.841
+        },
+        "completionToJs": {
+          "p50": 62.384,
+          "p95": 320.512,
+          "p99": 591.392
+        },
+        "exporterVerify": {
+          "p50": 2.064,
+          "p95": 17.648,
+          "p99": 20.368
+        },
+        "beforePost": {
+          "p50": 26.864,
+          "p95": 52.32,
+          "p99": 77.408
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 312.496,
+          "p95": 4815.618,
+          "p99": 11270.902
+        },
+        "post": {
+          "p50": 4.752,
+          "p95": 12.256,
+          "p99": 23.024
+        },
+        "service": {
+          "p50": 13.744,
+          "p95": 37.696,
+          "p99": 52.304
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 109.616,
+          "p95": 4302.21,
+          "p99": 10932.149
+        },
+        "verify": {
+          "p50": 3.04,
+          "p95": 25.744,
+          "p99": 30.416
+        },
+        "copy": {
+          "p50": 47.632,
+          "p95": 144.032,
+          "p99": 190.752
+        },
+        "completionToJs": {
+          "p50": 33.552,
+          "p95": 277.28,
+          "p99": 593.344
+        },
+        "exporterVerify": {
+          "p50": 2.176,
+          "p95": 17.552,
+          "p99": 20.496
+        },
+        "beforePost": {
+          "p50": 2.24,
+          "p95": 5.792,
+          "p99": 9.888
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 120.112,
+        "p95": 4063.298,
+        "p99": 10457.733
+      },
+      "runQueueWaitMsPerRun": {
+        "local": {
+          "main": 0.511,
+          "progress": 1.822
+        },
+        "exporter": {
+          "main": 289.988,
+          "progress": 9160.086
+        }
+      }
+    }
+  ],
+  "inferredMicrosecondsPerAcerLoadUnit": {
+    "node-gamma": {
+      "read": {
+        "api": 20.3,
+        "post": 0.03,
+        "service": 1.67,
+        "fileRead": 1.54,
+        "wireAndPoll": 5.14,
+        "verify": 0.07,
+        "copy": 0.04,
+        "completionToJs": 5.42,
+        "beforePost": 0.61
+      },
+      "echo": {
+        "api": 14.87,
+        "post": 0.03,
+        "service": 0.21,
+        "fileRead": 0.0,
+        "wireAndPoll": 3.59,
+        "verify": 0.06,
+        "copy": 0.03,
+        "completionToJs": 5.24,
+        "beforePost": 0.04
+      },
+      "pairedReadMinusEcho": 2.19
+    },
+    "node-beta": {
+      "read": {
+        "api": 6.3,
+        "post": 0.08,
+        "service": 0.64,
+        "fileRead": 0.58,
+        "wireAndPoll": 2.63,
+        "verify": 0.1,
+        "copy": 0.01,
+        "completionToJs": 1.84,
+        "beforePost": 0.51
+      },
+      "echo": {
+        "api": 3.75,
+        "post": 0.09,
+        "service": 0.11,
+        "fileRead": 0.0,
+        "wireAndPoll": 0.74,
+        "verify": 0.04,
+        "copy": 0.01,
+        "completionToJs": 1.24,
+        "beforePost": 0.05
+      },
+      "pairedReadMinusEcho": 0.93
+    }
+  },
+  "runs": [
+    {
+      "busyLoopsOnAcer": 0,
+      "run": 1,
+      "link": {
+        "sender": "10.203.12.2",
+        "receiver": "10.203.12.1"
+      },
+      "samples": 5000,
+      "requester": "node-gamma",
+      "requesterBefore": {
+        "host": "node-gamma",
+        "load": [
+          32.2,
+          31.91,
+          31.42
+        ],
+        "availableMiB": 69621.46875,
+        "freeGiB": 487.03061294555664,
+        "observedNs": 336078263984243,
+        "main": {
+          "tid": 247980,
+          "runtimeNs": 773675072,
+          "runnableWaitNs": 91798496,
+          "slices": 2761,
+          "voluntarySwitches": 2497,
+          "involuntarySwitches": 263
+        },
+        "progress": {
+          "tid": 248604,
+          "runtimeNs": 447780928,
+          "runnableWaitNs": 101237328,
+          "slices": 5530,
+          "voluntarySwitches": 5092,
+          "involuntarySwitches": 438
+        },
+        "native": {
+          "tid": 248604,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 865,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-gamma",
+        "load": [
+          34.11,
+          32.31,
+          31.55
+        ],
+        "availableMiB": 68979.10546875,
+        "freeGiB": 486.7646293640137,
+        "observedNs": 336082442220402,
+        "main": {
+          "tid": 247980,
+          "runtimeNs": 2743568288,
+          "runnableWaitNs": 496838848,
+          "slices": 15632,
+          "voluntarySwitches": 14525,
+          "involuntarySwitches": 1106
+        },
+        "progress": {
+          "tid": 248604,
+          "runtimeNs": 2402868080,
+          "runnableWaitNs": 744923264,
+          "slices": 34223,
+          "voluntarySwitches": 30138,
+          "involuntarySwitches": 4085
+        },
+        "native": {
+          "tid": 248604,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 4370,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-beta",
+        "load": [
+          0.22,
+          0.42,
+          0.67
+        ],
+        "availableMiB": 89822.4453125,
+        "freeGiB": 406.694637298584,
+        "main": {
+          "tid": 1641980,
+          "runtimeNs": 275492240,
+          "runnableWaitNs": 59744,
+          "slices": 371,
+          "voluntarySwitches": 368,
+          "involuntarySwitches": 3
+        },
+        "native": {
+          "tid": 1642618,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 563,
+          "requests": 2001,
+          "authNs": 903856,
+          "postNs": 542336,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 104284093979310,
+          "lastAdmissionDeadlineNs": 104284930409825,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1642618,
+          "runtimeNs": 514946592,
+          "runnableWaitNs": 76832,
+          "slices": 615,
+          "voluntarySwitches": 610,
+          "involuntarySwitches": 5
+        }
+      },
+      "exporterAfter": {
+        "host": "node-beta",
+        "load": [
+          0.2,
+          0.41,
+          0.67
+        ],
+        "availableMiB": 89827.92578125,
+        "freeGiB": 406.6943664550781,
+        "main": {
+          "tid": 1641980,
+          "runtimeNs": 308980672,
+          "runnableWaitNs": 61152,
+          "slices": 455,
+          "voluntarySwitches": 452,
+          "involuntarySwitches": 3
+        },
+        "native": {
+          "tid": 1642618,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 2759,
+          "requests": 12001,
+          "authNs": 5619730,
+          "postNs": 3320897,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 104289075368527,
+          "lastAdmissionDeadlineNs": 104289934788413,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1642618,
+          "runtimeNs": 2949651792,
+          "runnableWaitNs": 519984,
+          "slices": 2856,
+          "voluntarySwitches": 2825,
+          "involuntarySwitches": 31
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 243.505,
+          "p95": 1293.842,
+          "p99": 2899.894
+        },
+        "post": {
+          "p50": 4.544,
+          "p95": 11.552,
+          "p99": 18.752
+        },
+        "service": {
+          "p50": 22,
+          "p95": 65.632,
+          "p99": 168.976
+        },
+        "fileRead": {
+          "p50": 21.36,
+          "p95": 52.304,
+          "p99": 143.088
+        },
+        "wireAndPoll": {
+          "p50": 85.856,
+          "p95": 763.17,
+          "p99": 1418.883
+        },
+        "verify": {
+          "p50": 1.904,
+          "p95": 9.776,
+          "p99": 15.84
+        },
+        "copy": {
+          "p50": 54.048,
+          "p95": 73.313,
+          "p99": 103.168
+        },
+        "completionToJs": {
+          "p50": 37.712,
+          "p95": 367.889,
+          "p99": 1653.172
+        },
+        "exporterVerify": {
+          "p50": 0.512,
+          "p95": 13.6,
+          "p99": 25.488
+        },
+        "beforePost": {
+          "p50": 20.384,
+          "p95": 58.336,
+          "p99": 84.193
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 186.352,
+          "p95": 1147.858,
+          "p99": 2972.518
+        },
+        "post": {
+          "p50": 4,
+          "p95": 11.152,
+          "p99": 18.288
+        },
+        "service": {
+          "p50": 8.96,
+          "p95": 23.696,
+          "p99": 84.864
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 85.552,
+          "p95": 763.938,
+          "p99": 1559.7
+        },
+        "verify": {
+          "p50": 1.904,
+          "p95": 9.808,
+          "p99": 15.984
+        },
+        "copy": {
+          "p50": 54.016,
+          "p95": 73.328,
+          "p99": 106.8
+        },
+        "completionToJs": {
+          "p50": 26.752,
+          "p95": 346.545,
+          "p99": 1601.667
+        },
+        "exporterVerify": {
+          "p50": 0.512,
+          "p95": 11.632,
+          "p99": 25.504
+        },
+        "beforePost": {
+          "p50": 1.952,
+          "p95": 5.84,
+          "p99": 11.696
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 46.529,
+        "p95": 626.178,
+        "p99": 2155.7
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 405040352,
+            "runtimeNs": 1969893216,
+            "slices": 12871
+          },
+          "progress": {
+            "runnableWaitNs": 643685936,
+            "runtimeNs": 1955087152,
+            "slices": 28693
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 1408,
+            "runtimeNs": 33488432,
+            "slices": 84
+          },
+          "progress": {
+            "runnableWaitNs": 443152,
+            "runtimeNs": 2434705200,
+            "slices": 2241
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 0,
+      "run": 1,
+      "link": {
+        "sender": "10.203.12.1",
+        "receiver": "10.203.12.2"
+      },
+      "samples": 5000,
+      "requester": "node-beta",
+      "requesterBefore": {
+        "host": "node-beta",
+        "load": [
+          0.18,
+          0.41,
+          0.66
+        ],
+        "availableMiB": 89787.1796875,
+        "freeGiB": 406.6942710876465,
+        "observedNs": 104291783133028,
+        "main": {
+          "tid": 1645662,
+          "runtimeNs": 503718848,
+          "runnableWaitNs": 50720,
+          "slices": 2104,
+          "voluntarySwitches": 2103,
+          "involuntarySwitches": 0
+        },
+        "progress": {
+          "tid": 1645679,
+          "runtimeNs": 465396704,
+          "runnableWaitNs": 176176,
+          "slices": 5552,
+          "voluntarySwitches": 5552,
+          "involuntarySwitches": 0
+        },
+        "native": {
+          "tid": 1645679,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1210,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-beta",
+        "load": [
+          0.18,
+          0.41,
+          0.66
+        ],
+        "availableMiB": 89728.76171875,
+        "freeGiB": 406.69410705566406,
+        "observedNs": 104295219505056,
+        "main": {
+          "tid": 1645662,
+          "runtimeNs": 1842904768,
+          "runnableWaitNs": 245056,
+          "slices": 11277,
+          "voluntarySwitches": 11271,
+          "involuntarySwitches": 5
+        },
+        "progress": {
+          "tid": 1645679,
+          "runtimeNs": 2475995776,
+          "runnableWaitNs": 1481072,
+          "slices": 28183,
+          "voluntarySwitches": 28167,
+          "involuntarySwitches": 16
+        },
+        "native": {
+          "tid": 1645679,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 5659,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-gamma",
+        "load": [
+          34.11,
+          32.31,
+          31.55
+        ],
+        "availableMiB": 68925.33203125,
+        "freeGiB": 486.5953903198242,
+        "main": {
+          "tid": 243647,
+          "runtimeNs": 421807360,
+          "runnableWaitNs": 63709680,
+          "slices": 686,
+          "voluntarySwitches": 384,
+          "involuntarySwitches": 302
+        },
+        "native": {
+          "tid": 260341,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 722,
+          "requests": 2001,
+          "authNs": 2364486,
+          "postNs": 961219,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 336084841207174,
+          "lastAdmissionDeadlineNs": 336085779194228,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 260341,
+          "runtimeNs": 568061632,
+          "runnableWaitNs": 48821664,
+          "slices": 935,
+          "voluntarySwitches": 767,
+          "involuntarySwitches": 168
+        }
+      },
+      "exporterAfter": {
+        "host": "node-gamma",
+        "load": [
+          33.62,
+          32.24,
+          31.53
+        ],
+        "availableMiB": 68853.05859375,
+        "freeGiB": 486.37822341918945,
+        "main": {
+          "tid": 243647,
+          "runtimeNs": 428902416,
+          "runnableWaitNs": 67408496,
+          "slices": 719,
+          "voluntarySwitches": 415,
+          "involuntarySwitches": 304
+        },
+        "native": {
+          "tid": 260341,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 3496,
+          "requests": 12001,
+          "authNs": 13586925,
+          "postNs": 5040078,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 336088584482906,
+          "lastAdmissionDeadlineNs": 336089534397811,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 260341,
+          "runtimeNs": 3092251680,
+          "runnableWaitNs": 375696128,
+          "slices": 4370,
+          "voluntarySwitches": 3549,
+          "involuntarySwitches": 821
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 278.88,
+          "p95": 930.193,
+          "p99": 1763.537
+        },
+        "post": {
+          "p50": 0.832,
+          "p95": 10.144,
+          "p99": 13.984
+        },
+        "service": {
+          "p50": 90.448,
+          "p95": 151.153,
+          "p99": 195.041
+        },
+        "fileRead": {
+          "p50": 88.576,
+          "p95": 145.456,
+          "p99": 189.521
+        },
+        "wireAndPoll": {
+          "p50": 92.32,
+          "p95": 471.84,
+          "p99": 1095.569
+        },
+        "verify": {
+          "p50": 1.936,
+          "p95": 10.736,
+          "p99": 17.088
+        },
+        "copy": {
+          "p50": 47.648,
+          "p95": 55.056,
+          "p99": 68.56
+        },
+        "completionToJs": {
+          "p50": 15.632,
+          "p95": 196.752,
+          "p99": 817.345
+        },
+        "exporterVerify": {
+          "p50": 0.944,
+          "p95": 9.52,
+          "p99": 18.128
+        },
+        "beforePost": {
+          "p50": 6.048,
+          "p95": 43.968,
+          "p99": 57.232
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 164.128,
+          "p95": 709.441,
+          "p99": 1568.448
+        },
+        "post": {
+          "p50": 0.8,
+          "p95": 9.872,
+          "p99": 14.976
+        },
+        "service": {
+          "p50": 8.944,
+          "p95": 31.36,
+          "p99": 45.936
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 85.776,
+          "p95": 353.84,
+          "p99": 1036.049
+        },
+        "verify": {
+          "p50": 1.92,
+          "p95": 9.84,
+          "p99": 14.464
+        },
+        "copy": {
+          "p50": 47.504,
+          "p95": 54.48,
+          "p99": 62.512
+        },
+        "completionToJs": {
+          "p50": 9.904,
+          "p95": 172.544,
+          "p99": 954.176
+        },
+        "exporterVerify": {
+          "p50": 1.024,
+          "p95": 10.048,
+          "p99": 19.216
+        },
+        "beforePost": {
+          "p50": 0.512,
+          "p95": 5.808,
+          "p99": 7.04
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 89.76,
+        "p95": 503.552,
+        "p99": 1356.033
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 194336,
+            "runtimeNs": 1339185920,
+            "slices": 9173
+          },
+          "progress": {
+            "runnableWaitNs": 1304896,
+            "runtimeNs": 2010599072,
+            "slices": 22631
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 3698816,
+            "runtimeNs": 7095056,
+            "slices": 33
+          },
+          "progress": {
+            "runnableWaitNs": 326874464,
+            "runtimeNs": 2524190048,
+            "slices": 3435
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 0,
+      "run": 2,
+      "link": {
+        "sender": "10.203.12.2",
+        "receiver": "10.203.12.1"
+      },
+      "samples": 5000,
+      "requester": "node-gamma",
+      "requesterBefore": {
+        "host": "node-gamma",
+        "load": [
+          32.53,
+          32.05,
+          31.47
+        ],
+        "availableMiB": 68441.08203125,
+        "freeGiB": 486.3776206970215,
+        "observedNs": 336098221389239,
+        "main": {
+          "tid": 280399,
+          "runtimeNs": 801472176,
+          "runnableWaitNs": 414459152,
+          "slices": 4358,
+          "voluntarySwitches": 3331,
+          "involuntarySwitches": 1027
+        },
+        "progress": {
+          "tid": 281047,
+          "runtimeNs": 486638992,
+          "runnableWaitNs": 359671584,
+          "slices": 5522,
+          "voluntarySwitches": 3603,
+          "involuntarySwitches": 1919
+        },
+        "native": {
+          "tid": 281047,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1836,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-gamma",
+        "load": [
+          32.24,
+          32,
+          31.46
+        ],
+        "availableMiB": 70118.35546875,
+        "freeGiB": 486.30292892456055,
+        "observedNs": 336102386321471,
+        "main": {
+          "tid": 280399,
+          "runtimeNs": 2635811792,
+          "runnableWaitNs": 867256416,
+          "slices": 17290,
+          "voluntarySwitches": 15433,
+          "involuntarySwitches": 1856
+        },
+        "progress": {
+          "tid": 281047,
+          "runtimeNs": 2390661248,
+          "runnableWaitNs": 974636496,
+          "slices": 35837,
+          "voluntarySwitches": 29759,
+          "involuntarySwitches": 6078
+        },
+        "native": {
+          "tid": 281047,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 5812,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-beta",
+        "load": [
+          0.38,
+          0.44,
+          0.67
+        ],
+        "availableMiB": 89855.39453125,
+        "freeGiB": 406.69363021850586,
+        "main": {
+          "tid": 1641980,
+          "runtimeNs": 350387296,
+          "runnableWaitNs": 113376,
+          "slices": 550,
+          "voluntarySwitches": 547,
+          "involuntarySwitches": 3
+        },
+        "native": {
+          "tid": 1649248,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1188,
+          "requests": 2001,
+          "authNs": 2579762,
+          "postNs": 1292864,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 104304057408721,
+          "lastAdmissionDeadlineNs": 104305018053951,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1649248,
+          "runtimeNs": 655800080,
+          "runnableWaitNs": 316000,
+          "slices": 1241,
+          "voluntarySwitches": 1232,
+          "involuntarySwitches": 9
+        }
+      },
+      "exporterAfter": {
+        "host": "node-beta",
+        "load": [
+          0.35,
+          0.44,
+          0.67
+        ],
+        "availableMiB": 89866.92578125,
+        "freeGiB": 406.69339752197266,
+        "main": {
+          "tid": 1641980,
+          "runtimeNs": 371084736,
+          "runnableWaitNs": 113376,
+          "slices": 615,
+          "voluntarySwitches": 612,
+          "involuntarySwitches": 3
+        },
+        "native": {
+          "tid": 1649248,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 3705,
+          "requests": 12001,
+          "authNs": 9414356,
+          "postNs": 4713025,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 104309019685688,
+          "lastAdmissionDeadlineNs": 104309769941667,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1649248,
+          "runtimeNs": 3112986064,
+          "runnableWaitNs": 1005568,
+          "slices": 3803,
+          "voluntarySwitches": 3765,
+          "involuntarySwitches": 38
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 233.696,
+          "p95": 1352.515,
+          "p99": 2841.478
+        },
+        "post": {
+          "p50": 4.112,
+          "p95": 11.633,
+          "p99": 19.968
+        },
+        "service": {
+          "p50": 28.368,
+          "p95": 107.36,
+          "p99": 231.12
+        },
+        "fileRead": {
+          "p50": 27.68,
+          "p95": 97.28,
+          "p99": 208.448
+        },
+        "wireAndPoll": {
+          "p50": 86.064,
+          "p95": 754.434,
+          "p99": 1265.859
+        },
+        "verify": {
+          "p50": 1.568,
+          "p95": 10.608,
+          "p99": 17.632
+        },
+        "copy": {
+          "p50": 51.088,
+          "p95": 75.12,
+          "p99": 96.56
+        },
+        "completionToJs": {
+          "p50": 34.128,
+          "p95": 352.864,
+          "p99": 1639.379
+        },
+        "exporterVerify": {
+          "p50": 0.608,
+          "p95": 13.92,
+          "p99": 28.112
+        },
+        "beforePost": {
+          "p50": 16.512,
+          "p95": 64.944,
+          "p99": 98.481
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 180.544,
+          "p95": 1118.339,
+          "p99": 2430.757
+        },
+        "post": {
+          "p50": 3.632,
+          "p95": 10.624,
+          "p99": 18.304
+        },
+        "service": {
+          "p50": 8.96,
+          "p95": 25.344,
+          "p99": 98.368
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 85.632,
+          "p95": 709.362,
+          "p99": 1278.498
+        },
+        "verify": {
+          "p50": 1.52,
+          "p95": 9.616,
+          "p99": 15.392
+        },
+        "copy": {
+          "p50": 51.504,
+          "p95": 76.144,
+          "p99": 105.248
+        },
+        "completionToJs": {
+          "p50": 24.288,
+          "p95": 323.937,
+          "p99": 1523.427
+        },
+        "exporterVerify": {
+          "p50": 0.608,
+          "p95": 13.632,
+          "p99": 26.304
+        },
+        "beforePost": {
+          "p50": 1.616,
+          "p95": 6.224,
+          "p99": 9.584
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 44.896,
+        "p95": 689.985,
+        "p99": 1928.34
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 452797264,
+            "runtimeNs": 1834339616,
+            "slices": 12932
+          },
+          "progress": {
+            "runnableWaitNs": 614964912,
+            "runtimeNs": 1904022256,
+            "slices": 30315
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 0,
+            "runtimeNs": 20697440,
+            "slices": 65
+          },
+          "progress": {
+            "runnableWaitNs": 689568,
+            "runtimeNs": 2457185984,
+            "slices": 2562
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 0,
+      "run": 2,
+      "link": {
+        "sender": "10.203.12.1",
+        "receiver": "10.203.12.2"
+      },
+      "samples": 5000,
+      "requester": "node-beta",
+      "requesterBefore": {
+        "host": "node-beta",
+        "load": [
+          0.33,
+          0.43,
+          0.67
+        ],
+        "availableMiB": 89694.7578125,
+        "freeGiB": 406.69396209716797,
+        "observedNs": 104297630713355,
+        "main": {
+          "tid": 1647407,
+          "runtimeNs": 520807584,
+          "runnableWaitNs": 199344,
+          "slices": 2245,
+          "voluntarySwitches": 2238,
+          "involuntarySwitches": 7
+        },
+        "progress": {
+          "tid": 1647593,
+          "runtimeNs": 480386496,
+          "runnableWaitNs": 171552,
+          "slices": 6423,
+          "voluntarySwitches": 6422,
+          "involuntarySwitches": 1
+        },
+        "native": {
+          "tid": 1647593,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1157,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-beta",
+        "load": [
+          0.38,
+          0.44,
+          0.67
+        ],
+        "availableMiB": 89701.484375,
+        "freeGiB": 406.69377517700195,
+        "observedNs": 104301573528053,
+        "main": {
+          "tid": 1647407,
+          "runtimeNs": 2068320096,
+          "runnableWaitNs": 517328,
+          "slices": 11586,
+          "voluntarySwitches": 11571,
+          "involuntarySwitches": 14
+        },
+        "progress": {
+          "tid": 1647593,
+          "runtimeNs": 2573707728,
+          "runnableWaitNs": 851360,
+          "slices": 33881,
+          "voluntarySwitches": 33866,
+          "involuntarySwitches": 15
+        },
+        "native": {
+          "tid": 1647593,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 6977,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-gamma",
+        "load": [
+          33.62,
+          32.24,
+          31.53
+        ],
+        "availableMiB": 68699.71875,
+        "freeGiB": 486.4442253112793,
+        "main": {
+          "tid": 243647,
+          "runtimeNs": 455049232,
+          "runnableWaitNs": 85199264,
+          "slices": 776,
+          "voluntarySwitches": 453,
+          "involuntarySwitches": 323
+        },
+        "native": {
+          "tid": 269515,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 677,
+          "requests": 2001,
+          "authNs": 3150053,
+          "postNs": 1013574,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 336090583297078,
+          "lastAdmissionDeadlineNs": 336091417911600,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 269515,
+          "runtimeNs": 557807984,
+          "runnableWaitNs": 78546480,
+          "slices": 936,
+          "voluntarySwitches": 716,
+          "involuntarySwitches": 220
+        }
+      },
+      "exporterAfter": {
+        "host": "node-gamma",
+        "load": [
+          33.01,
+          32.13,
+          31.5
+        ],
+        "availableMiB": 68260.4765625,
+        "freeGiB": 486.364200592041,
+        "main": {
+          "tid": 243647,
+          "runtimeNs": 462358048,
+          "runnableWaitNs": 91870432,
+          "slices": 815,
+          "voluntarySwitches": 488,
+          "involuntarySwitches": 327
+        },
+        "native": {
+          "tid": 269515,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 4393,
+          "requests": 12001,
+          "authNs": 14754187,
+          "postNs": 5810419,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 336094938672280,
+          "lastAdmissionDeadlineNs": 336095924261418,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 269515,
+          "runtimeNs": 3311283776,
+          "runnableWaitNs": 464688608,
+          "slices": 5886,
+          "voluntarySwitches": 4439,
+          "involuntarySwitches": 1447
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 370.064,
+          "p95": 1078.721,
+          "p99": 2023.265
+        },
+        "post": {
+          "p50": 4.112,
+          "p95": 12.016,
+          "p99": 14.496
+        },
+        "service": {
+          "p50": 100.225,
+          "p95": 158.272,
+          "p99": 200.097
+        },
+        "fileRead": {
+          "p50": 97.344,
+          "p95": 152.528,
+          "p99": 195.184
+        },
+        "wireAndPoll": {
+          "p50": 106.496,
+          "p95": 581.552,
+          "p99": 1262.672
+        },
+        "verify": {
+          "p50": 1.84,
+          "p95": 11.472,
+          "p99": 21.2
+        },
+        "copy": {
+          "p50": 47.52,
+          "p95": 55.936,
+          "p99": 164.928
+        },
+        "completionToJs": {
+          "p50": 27.504,
+          "p95": 220.864,
+          "p99": 942.705
+        },
+        "exporterVerify": {
+          "p50": 1.216,
+          "p95": 11.488,
+          "p99": 19.312
+        },
+        "beforePost": {
+          "p50": 13.776,
+          "p95": 45.12,
+          "p99": 58.88
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 180.048,
+          "p95": 796.289,
+          "p99": 1806.001
+        },
+        "post": {
+          "p50": 3.376,
+          "p95": 11.584,
+          "p99": 14.944
+        },
+        "service": {
+          "p50": 8.976,
+          "p95": 33.76,
+          "p99": 49.52
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 86.544,
+          "p95": 478.993,
+          "p99": 1184.608
+        },
+        "verify": {
+          "p50": 1.776,
+          "p95": 10.592,
+          "p99": 16.096
+        },
+        "copy": {
+          "p50": 47.392,
+          "p95": 54.944,
+          "p99": 68.352
+        },
+        "completionToJs": {
+          "p50": 16.96,
+          "p95": 182.4,
+          "p99": 1107.857
+        },
+        "exporterVerify": {
+          "p50": 1.168,
+          "p95": 11.456,
+          "p99": 18.88
+        },
+        "beforePost": {
+          "p50": 1.296,
+          "p95": 5.344,
+          "p99": 7.392
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 114.32,
+        "p95": 631.937,
+        "p99": 1544.16
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 317984,
+            "runtimeNs": 1547512512,
+            "slices": 9341
+          },
+          "progress": {
+            "runnableWaitNs": 679808,
+            "runtimeNs": 2093321232,
+            "slices": 27458
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 6671168,
+            "runtimeNs": 7308816,
+            "slices": 39
+          },
+          "progress": {
+            "runnableWaitNs": 386142128,
+            "runtimeNs": 2753475792,
+            "slices": 4950
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 0,
+      "run": 3,
+      "link": {
+        "sender": "10.203.12.2",
+        "receiver": "10.203.12.1"
+      },
+      "samples": 5000,
+      "requester": "node-gamma",
+      "requesterBefore": {
+        "host": "node-gamma",
+        "load": [
+          32.24,
+          32,
+          31.46
+        ],
+        "availableMiB": 69657.61328125,
+        "freeGiB": 486.266056060791,
+        "observedNs": 336105135060267,
+        "main": {
+          "tid": 292159,
+          "runtimeNs": 551991712,
+          "runnableWaitNs": 15321520,
+          "slices": 2291,
+          "voluntarySwitches": 2242,
+          "involuntarySwitches": 50
+        },
+        "progress": {
+          "tid": 292338,
+          "runtimeNs": 424314672,
+          "runnableWaitNs": 22626352,
+          "slices": 5891,
+          "voluntarySwitches": 5793,
+          "involuntarySwitches": 98
+        },
+        "native": {
+          "tid": 292338,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 621,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-gamma",
+        "load": [
+          31.98,
+          31.95,
+          31.45
+        ],
+        "availableMiB": 70243.4296875,
+        "freeGiB": 486.2105484008789,
+        "observedNs": 336108208403888,
+        "main": {
+          "tid": 292159,
+          "runtimeNs": 2133181264,
+          "runnableWaitNs": 97333376,
+          "slices": 12336,
+          "voluntarySwitches": 12114,
+          "involuntarySwitches": 222
+        },
+        "progress": {
+          "tid": 292338,
+          "runtimeNs": 2225215952,
+          "runnableWaitNs": 129504672,
+          "slices": 34776,
+          "voluntarySwitches": 33771,
+          "involuntarySwitches": 1005
+        },
+        "native": {
+          "tid": 292338,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 3151,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-beta",
+        "load": [
+          0.4,
+          0.45,
+          0.67
+        ],
+        "availableMiB": 89873.015625,
+        "freeGiB": 406.69327545166016,
+        "main": {
+          "tid": 1641980,
+          "runtimeNs": 391081600,
+          "runnableWaitNs": 154864,
+          "slices": 658,
+          "voluntarySwitches": 655,
+          "involuntarySwitches": 3
+        },
+        "native": {
+          "tid": 1652161,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 348,
+          "requests": 2001,
+          "authNs": 854752,
+          "postNs": 539328,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 104310968491882,
+          "lastAdmissionDeadlineNs": 104311776624496,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1652161,
+          "runtimeNs": 473876144,
+          "runnableWaitNs": 28304,
+          "slices": 393,
+          "voluntarySwitches": 391,
+          "involuntarySwitches": 2
+        }
+      },
+      "exporterAfter": {
+        "host": "node-beta",
+        "load": [
+          0.4,
+          0.45,
+          0.67
+        ],
+        "availableMiB": 89812.9921875,
+        "freeGiB": 406.69308853149414,
+        "main": {
+          "tid": 1641980,
+          "runtimeNs": 413788432,
+          "runnableWaitNs": 154864,
+          "slices": 720,
+          "voluntarySwitches": 717,
+          "involuntarySwitches": 3
+        },
+        "native": {
+          "tid": 1652161,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1974,
+          "requests": 12001,
+          "authNs": 5120625,
+          "postNs": 2978193,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 104314841857491,
+          "lastAdmissionDeadlineNs": 104315780938806,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1652161,
+          "runtimeNs": 2634068480,
+          "runnableWaitNs": 297552,
+          "slices": 2055,
+          "voluntarySwitches": 2032,
+          "involuntarySwitches": 23
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 208.672,
+          "p95": 1000.914,
+          "p99": 1733.38
+        },
+        "post": {
+          "p50": 3.424,
+          "p95": 9.68,
+          "p99": 14.16
+        },
+        "service": {
+          "p50": 25.168,
+          "p95": 54.976,
+          "p99": 159.072
+        },
+        "fileRead": {
+          "p50": 24.608,
+          "p95": 47.184,
+          "p99": 136.832
+        },
+        "wireAndPoll": {
+          "p50": 85.536,
+          "p95": 566.369,
+          "p99": 1092.994
+        },
+        "verify": {
+          "p50": 1.296,
+          "p95": 7.968,
+          "p99": 13.296
+        },
+        "copy": {
+          "p50": 48.512,
+          "p95": 68.624,
+          "p99": 85.489
+        },
+        "completionToJs": {
+          "p50": 26.416,
+          "p95": 230.336,
+          "p99": 1097.842
+        },
+        "exporterVerify": {
+          "p50": 0.48,
+          "p95": 9.552,
+          "p99": 24.304
+        },
+        "beforePost": {
+          "p50": 11.52,
+          "p95": 40.88,
+          "p99": 60.96
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 166.96,
+          "p95": 864.53,
+          "p99": 1627.907
+        },
+        "post": {
+          "p50": 2.96,
+          "p95": 9.44,
+          "p99": 15.008
+        },
+        "service": {
+          "p50": 8.928,
+          "p95": 18.112,
+          "p99": 28.688
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 85.329,
+          "p95": 542.321,
+          "p99": 1042.274
+        },
+        "verify": {
+          "p50": 1.28,
+          "p95": 8.016,
+          "p99": 13.2
+        },
+        "copy": {
+          "p50": 48.592,
+          "p95": 67.632,
+          "p99": 86.208
+        },
+        "completionToJs": {
+          "p50": 18.608,
+          "p95": 211.425,
+          "p99": 1108.738
+        },
+        "exporterVerify": {
+          "p50": 0.496,
+          "p95": 8.688,
+          "p99": 20.512
+        },
+        "beforePost": {
+          "p50": 1.232,
+          "p95": 4.416,
+          "p99": 7.744
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 35.967,
+        "p95": 377.873,
+        "p99": 1217.33
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 82011856,
+            "runtimeNs": 1581189552,
+            "slices": 10045
+          },
+          "progress": {
+            "runnableWaitNs": 106878320,
+            "runtimeNs": 1800901280,
+            "slices": 28885
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 0,
+            "runtimeNs": 22706832,
+            "slices": 62
+          },
+          "progress": {
+            "runnableWaitNs": 269248,
+            "runtimeNs": 2160192336,
+            "slices": 1662
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 0,
+      "run": 3,
+      "link": {
+        "sender": "10.203.12.1",
+        "receiver": "10.203.12.2"
+      },
+      "samples": 5000,
+      "requester": "node-beta",
+      "requesterBefore": {
+        "host": "node-beta",
+        "load": [
+          0.37,
+          0.44,
+          0.67
+        ],
+        "availableMiB": 89697.546875,
+        "freeGiB": 406.6929931640625,
+        "observedNs": 104317517076601,
+        "main": {
+          "tid": 1654711,
+          "runtimeNs": 456653136,
+          "runnableWaitNs": 98512,
+          "slices": 2058,
+          "voluntarySwitches": 2055,
+          "involuntarySwitches": 3
+        },
+        "progress": {
+          "tid": 1654767,
+          "runtimeNs": 410545280,
+          "runnableWaitNs": 61952,
+          "slices": 5663,
+          "voluntarySwitches": 5663,
+          "involuntarySwitches": 0
+        },
+        "native": {
+          "tid": 1654767,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 650,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-beta",
+        "load": [
+          0.37,
+          0.44,
+          0.67
+        ],
+        "availableMiB": 89708.5703125,
+        "freeGiB": 406.69289779663086,
+        "observedNs": 104320540196131,
+        "main": {
+          "tid": 1654711,
+          "runtimeNs": 1671719840,
+          "runnableWaitNs": 307952,
+          "slices": 11400,
+          "voluntarySwitches": 11391,
+          "involuntarySwitches": 8
+        },
+        "progress": {
+          "tid": 1654767,
+          "runtimeNs": 2297275600,
+          "runnableWaitNs": 708208,
+          "slices": 28669,
+          "voluntarySwitches": 28662,
+          "involuntarySwitches": 7
+        },
+        "native": {
+          "tid": 1654767,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 4132,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-gamma",
+        "load": [
+          31.98,
+          31.95,
+          31.45
+        ],
+        "availableMiB": 70231.43359375,
+        "freeGiB": 486.19033432006836,
+        "main": {
+          "tid": 243647,
+          "runtimeNs": 550918944,
+          "runnableWaitNs": 121550592,
+          "slices": 1004,
+          "voluntarySwitches": 643,
+          "involuntarySwitches": 361
+        },
+        "native": {
+          "tid": 298029,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 536,
+          "requests": 2001,
+          "authNs": 1090996,
+          "postNs": 608929,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 336110708790174,
+          "lastAdmissionDeadlineNs": 336111571572382,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 298029,
+          "runtimeNs": 475669280,
+          "runnableWaitNs": 14775072,
+          "slices": 626,
+          "voluntarySwitches": 575,
+          "involuntarySwitches": 51
+        }
+      },
+      "exporterAfter": {
+        "host": "node-gamma",
+        "load": [
+          32.39,
+          32.03,
+          31.48
+        ],
+        "availableMiB": 67540.4609375,
+        "freeGiB": 486.1293144226074,
+        "main": {
+          "tid": 243647,
+          "runtimeNs": 556388048,
+          "runnableWaitNs": 125023696,
+          "slices": 1032,
+          "voluntarySwitches": 670,
+          "involuntarySwitches": 362
+        },
+        "native": {
+          "tid": 298029,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 2758,
+          "requests": 12001,
+          "authNs": 9481735,
+          "postNs": 4092919,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 336113905436786,
+          "lastAdmissionDeadlineNs": 336114825241924,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 298029,
+          "runtimeNs": 2761113184,
+          "runnableWaitNs": 266730464,
+          "slices": 3680,
+          "voluntarySwitches": 2797,
+          "involuntarySwitches": 883
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 237.504,
+          "p95": 821.504,
+          "p99": 1643.121
+        },
+        "post": {
+          "p50": 0.752,
+          "p95": 8.928,
+          "p99": 13.28
+        },
+        "service": {
+          "p50": 49.296,
+          "p95": 146.912,
+          "p99": 204.977
+        },
+        "fileRead": {
+          "p50": 47.104,
+          "p95": 141.472,
+          "p99": 196.544
+        },
+        "wireAndPoll": {
+          "p50": 86.688,
+          "p95": 389.632,
+          "p99": 873.632
+        },
+        "verify": {
+          "p50": 1.808,
+          "p95": 9.232,
+          "p99": 15.136
+        },
+        "copy": {
+          "p50": 46.992,
+          "p95": 53.072,
+          "p99": 61.008
+        },
+        "completionToJs": {
+          "p50": 9.44,
+          "p95": 205.216,
+          "p99": 842.4
+        },
+        "exporterVerify": {
+          "p50": 0.784,
+          "p95": 8.944,
+          "p99": 18
+        },
+        "beforePost": {
+          "p50": 3.792,
+          "p95": 40.544,
+          "p99": 52.336
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 156.672,
+          "p95": 577.921,
+          "p99": 1389.424
+        },
+        "post": {
+          "p50": 0.736,
+          "p95": 8.672,
+          "p99": 12.704
+        },
+        "service": {
+          "p50": 8.912,
+          "p95": 29.584,
+          "p99": 46.048
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 85.648,
+          "p95": 322.752,
+          "p99": 863.008
+        },
+        "verify": {
+          "p50": 1.776,
+          "p95": 8.384,
+          "p99": 12.368
+        },
+        "copy": {
+          "p50": 46.864,
+          "p95": 53.44,
+          "p99": 61.312
+        },
+        "completionToJs": {
+          "p50": 7.76,
+          "p95": 166.032,
+          "p99": 760.945
+        },
+        "exporterVerify": {
+          "p50": 0.768,
+          "p95": 9.36,
+          "p99": 18.448
+        },
+        "beforePost": {
+          "p50": 0.368,
+          "p95": 4.976,
+          "p99": 6.16
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 58.16,
+        "p95": 474.72,
+        "p99": 1160.72
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 209440,
+            "runtimeNs": 1215066704,
+            "slices": 9342
+          },
+          "progress": {
+            "runnableWaitNs": 646256,
+            "runtimeNs": 1886730320,
+            "slices": 23006
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 3473104,
+            "runtimeNs": 5469104,
+            "slices": 28
+          },
+          "progress": {
+            "runnableWaitNs": 251955392,
+            "runtimeNs": 2285443904,
+            "slices": 3054
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 20,
+      "run": 1,
+      "link": {
+        "sender": "10.203.12.2",
+        "receiver": "10.203.12.1"
+      },
+      "samples": 5000,
+      "requester": "node-gamma",
+      "requesterBefore": {
+        "host": "node-gamma",
+        "load": [
+          45.29,
+          35.91,
+          32.86
+        ],
+        "availableMiB": 68903.7734375,
+        "freeGiB": 485.05713272094727,
+        "observedNs": 336181242866956,
+        "main": {
+          "tid": 382538,
+          "runtimeNs": 970318896,
+          "runnableWaitNs": 2758980816,
+          "slices": 5262,
+          "voluntarySwitches": 3694,
+          "involuntarySwitches": 1567
+        },
+        "progress": {
+          "tid": 383904,
+          "runtimeNs": 496714064,
+          "runnableWaitNs": 1884892272,
+          "slices": 5275,
+          "voluntarySwitches": 2844,
+          "involuntarySwitches": 2431
+        },
+        "native": {
+          "tid": 383904,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 2600,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-gamma",
+        "load": [
+          46.95,
+          36.89,
+          33.25
+        ],
+        "availableMiB": 67119.77734375,
+        "freeGiB": 484.83625411987305,
+        "observedNs": 336198139235251,
+        "main": {
+          "tid": 382538,
+          "runtimeNs": 2902600400,
+          "runnableWaitNs": 10157203120,
+          "slices": 27395,
+          "voluntarySwitches": 22513,
+          "involuntarySwitches": 4882
+        },
+        "progress": {
+          "tid": 383904,
+          "runtimeNs": 2754932624,
+          "runnableWaitNs": 9359780176,
+          "slices": 31566,
+          "voluntarySwitches": 15320,
+          "involuntarySwitches": 16246
+        },
+        "native": {
+          "tid": 383904,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 14419,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-beta",
+        "load": [
+          0.17,
+          0.37,
+          0.62
+        ],
+        "availableMiB": 89908.3359375,
+        "freeGiB": 406.6896324157715,
+        "main": {
+          "tid": 1641980,
+          "runtimeNs": 463433632,
+          "runnableWaitNs": 195856,
+          "slices": 848,
+          "voluntarySwitches": 844,
+          "involuntarySwitches": 4
+        },
+        "native": {
+          "tid": 1673427,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1558,
+          "requests": 2001,
+          "authNs": 3148674,
+          "postNs": 1921441,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 104386721790597,
+          "lastAdmissionDeadlineNs": 104387686807508,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1673427,
+          "runtimeNs": 753852432,
+          "runnableWaitNs": 562832,
+          "slices": 1613,
+          "voluntarySwitches": 1612,
+          "involuntarySwitches": 1
+        }
+      },
+      "exporterAfter": {
+        "host": "node-beta",
+        "load": [
+          0.27,
+          0.38,
+          0.62
+        ],
+        "availableMiB": 89908.0546875,
+        "freeGiB": 406.68873596191406,
+        "main": {
+          "tid": 1641980,
+          "runtimeNs": 535463264,
+          "runnableWaitNs": 232896,
+          "slices": 1080,
+          "voluntarySwitches": 1076,
+          "involuntarySwitches": 4
+        },
+        "native": {
+          "tid": 1673427,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 8277,
+          "requests": 12001,
+          "authNs": 17394406,
+          "postNs": 10054338,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 104404766135668,
+          "lastAdmissionDeadlineNs": 104405697237252,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1673427,
+          "runtimeNs": 4166801248,
+          "runnableWaitNs": 2297376,
+          "slices": 8402,
+          "voluntarySwitches": 8389,
+          "involuntarySwitches": 13
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 725.873,
+          "p95": 5953.706,
+          "p99": 17017.373
+        },
+        "post": {
+          "p50": 4.496,
+          "p95": 18.32,
+          "p99": 21.872
+        },
+        "service": {
+          "p50": 82.528,
+          "p95": 249.12,
+          "p99": 289.344
+        },
+        "fileRead": {
+          "p50": 78.128,
+          "p95": 219.792,
+          "p99": 258.4
+        },
+        "wireAndPoll": {
+          "p50": 201.121,
+          "p95": 3153.014,
+          "p99": 7693.597
+        },
+        "verify": {
+          "p50": 3.92,
+          "p95": 16.096,
+          "p99": 19.408
+        },
+        "copy": {
+          "p50": 51.952,
+          "p95": 69.248,
+          "p99": 99.328
+        },
+        "completionToJs": {
+          "p50": 236.497,
+          "p95": 3703.766,
+          "p99": 9844.561
+        },
+        "exporterVerify": {
+          "p50": 1.92,
+          "p95": 28.752,
+          "p99": 30.8
+        },
+        "beforePost": {
+          "p50": 28.576,
+          "p95": 66.416,
+          "p99": 82.16
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 531.137,
+          "p95": 5735.514,
+          "p99": 15927.995
+        },
+        "post": {
+          "p50": 4.096,
+          "p95": 18.08,
+          "p99": 21.328
+        },
+        "service": {
+          "p50": 16.832,
+          "p95": 106.576,
+          "p99": 134.608
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 189.201,
+          "p95": 3075.382,
+          "p99": 8391.358
+        },
+        "verify": {
+          "p50": 3.312,
+          "p95": 15.76,
+          "p99": 19.216
+        },
+        "copy": {
+          "p50": 51.776,
+          "p95": 67.536,
+          "p99": 103.264
+        },
+        "completionToJs": {
+          "p50": 217.905,
+          "p95": 3602.486,
+          "p99": 9911.952
+        },
+        "exporterVerify": {
+          "p50": 1.936,
+          "p95": 28.752,
+          "p99": 31.408
+        },
+        "beforePost": {
+          "p50": 2.512,
+          "p95": 7.472,
+          "p99": 10.416
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 103.313,
+        "p95": 3815.351,
+        "p99": 12921.797
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 7398222304,
+            "runtimeNs": 1932281504,
+            "slices": 22133
+          },
+          "progress": {
+            "runnableWaitNs": 7474887904,
+            "runtimeNs": 2258218560,
+            "slices": 26291
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 37040,
+            "runtimeNs": 72029632,
+            "slices": 232
+          },
+          "progress": {
+            "runnableWaitNs": 1734544,
+            "runtimeNs": 3412948816,
+            "slices": 6789
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 20,
+      "run": 1,
+      "link": {
+        "sender": "10.203.12.1",
+        "receiver": "10.203.12.2"
+      },
+      "samples": 5000,
+      "requester": "node-beta",
+      "requesterBefore": {
+        "host": "node-beta",
+        "load": [
+          0.27,
+          0.38,
+          0.62
+        ],
+        "availableMiB": 89782.06640625,
+        "freeGiB": 406.6884956359863,
+        "observedNs": 104410275693308,
+        "main": {
+          "tid": 1681304,
+          "runtimeNs": 634112416,
+          "runnableWaitNs": 170736,
+          "slices": 2352,
+          "voluntarySwitches": 2342,
+          "involuntarySwitches": 9
+        },
+        "progress": {
+          "tid": 1681382,
+          "runtimeNs": 521084640,
+          "runnableWaitNs": 368224,
+          "slices": 5760,
+          "voluntarySwitches": 5755,
+          "involuntarySwitches": 5
+        },
+        "native": {
+          "tid": 1681382,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1697,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-beta",
+        "load": [
+          0.46,
+          0.42,
+          0.63
+        ],
+        "availableMiB": 89702.0703125,
+        "freeGiB": 406.68809509277344,
+        "observedNs": 104418939868476,
+        "main": {
+          "tid": 1681304,
+          "runtimeNs": 2196994128,
+          "runnableWaitNs": 1237360,
+          "slices": 12505,
+          "voluntarySwitches": 12459,
+          "involuntarySwitches": 46
+        },
+        "progress": {
+          "tid": 1681382,
+          "runtimeNs": 2762404416,
+          "runnableWaitNs": 1434064,
+          "slices": 28905,
+          "voluntarySwitches": 28884,
+          "involuntarySwitches": 21
+        },
+        "native": {
+          "tid": 1681382,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 7688,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-gamma",
+        "load": [
+          46.95,
+          37.06,
+          33.32
+        ],
+        "availableMiB": 67102.12890625,
+        "freeGiB": 484.73000717163086,
+        "main": {
+          "tid": 243647,
+          "runtimeNs": 652271024,
+          "runnableWaitNs": 627324384,
+          "slices": 1334,
+          "voluntarySwitches": 872,
+          "involuntarySwitches": 462
+        },
+        "native": {
+          "tid": 420201,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1129,
+          "requests": 2001,
+          "authNs": 2540786,
+          "postNs": 1086530,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 336202621592143,
+          "lastAdmissionDeadlineNs": 336203528113844,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 420201,
+          "runtimeNs": 622607088,
+          "runnableWaitNs": 1452922288,
+          "slices": 1369,
+          "voluntarySwitches": 1170,
+          "involuntarySwitches": 199
+        }
+      },
+      "exporterAfter": {
+        "host": "node-gamma",
+        "load": [
+          46.72,
+          37.34,
+          33.45
+        ],
+        "availableMiB": 66917.3515625,
+        "freeGiB": 484.5254898071289,
+        "main": {
+          "tid": 243647,
+          "runtimeNs": 664853456,
+          "runnableWaitNs": 699851616,
+          "slices": 1432,
+          "voluntarySwitches": 946,
+          "involuntarySwitches": 486
+        },
+        "native": {
+          "tid": 420201,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 5173,
+          "requests": 12001,
+          "authNs": 21767498,
+          "postNs": 6122812,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 336212305052647,
+          "lastAdmissionDeadlineNs": 336213063329329,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 420201,
+          "runtimeNs": 3359241376,
+          "runnableWaitNs": 6533466320,
+          "slices": 6639,
+          "voluntarySwitches": 5203,
+          "involuntarySwitches": 1436
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 416.704,
+          "p95": 4001.41,
+          "p99": 7832.484
+        },
+        "post": {
+          "p50": 0.944,
+          "p95": 9.248,
+          "p99": 12.064
+        },
+        "service": {
+          "p50": 99.744,
+          "p95": 154.416,
+          "p99": 3081.381
+        },
+        "fileRead": {
+          "p50": 96.736,
+          "p95": 146.273,
+          "p99": 3080.213
+        },
+        "wireAndPoll": {
+          "p50": 113.552,
+          "p95": 3326.13,
+          "p99": 7225.092
+        },
+        "verify": {
+          "p50": 2.752,
+          "p95": 13.856,
+          "p99": 21.072
+        },
+        "copy": {
+          "p50": 47.824,
+          "p95": 56.4,
+          "p99": 140.096
+        },
+        "completionToJs": {
+          "p50": 22.208,
+          "p95": 178.336,
+          "p99": 433.6
+        },
+        "exporterVerify": {
+          "p50": 1.328,
+          "p95": 14.016,
+          "p99": 19.824
+        },
+        "beforePost": {
+          "p50": 9.392,
+          "p95": 45.792,
+          "p99": 59.408
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 187.056,
+          "p95": 3536.545,
+          "p99": 6602.083
+        },
+        "post": {
+          "p50": 0.96,
+          "p95": 8.896,
+          "p99": 12.224
+        },
+        "service": {
+          "p50": 9.664,
+          "p95": 32.832,
+          "p99": 47.008
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 87.152,
+          "p95": 3256.817,
+          "p99": 6356.243
+        },
+        "verify": {
+          "p50": 2.416,
+          "p95": 13.6,
+          "p99": 19.808
+        },
+        "copy": {
+          "p50": 47.776,
+          "p95": 55.424,
+          "p99": 70.256
+        },
+        "completionToJs": {
+          "p50": 12.896,
+          "p95": 151.152,
+          "p99": 477.873
+        },
+        "exporterVerify": {
+          "p50": 1.392,
+          "p95": 13.696,
+          "p99": 20.08
+        },
+        "beforePost": {
+          "p50": 0.688,
+          "p95": 5.248,
+          "p99": 6.08
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 104.064,
+        "p95": 3369.506,
+        "p99": 6426.243
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 1066624,
+            "runtimeNs": 1562881712,
+            "slices": 10153
+          },
+          "progress": {
+            "runnableWaitNs": 1065840,
+            "runtimeNs": 2241319776,
+            "slices": 23145
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 72527232,
+            "runtimeNs": 12582432,
+            "slices": 98
+          },
+          "progress": {
+            "runnableWaitNs": 5080544032,
+            "runtimeNs": 2736634288,
+            "slices": 5270
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 20,
+      "run": 2,
+      "link": {
+        "sender": "10.203.12.2",
+        "receiver": "10.203.12.1"
+      },
+      "samples": 5000,
+      "requester": "node-gamma",
+      "requesterBefore": {
+        "host": "node-gamma",
+        "load": [
+          48.36,
+          38.16,
+          33.78
+        ],
+        "availableMiB": 67958.6328125,
+        "freeGiB": 483.9940948486328,
+        "observedNs": 336230544619065,
+        "main": {
+          "tid": 453700,
+          "runtimeNs": 795260224,
+          "runnableWaitNs": 1926233824,
+          "slices": 5374,
+          "voluntarySwitches": 4067,
+          "involuntarySwitches": 1309
+        },
+        "progress": {
+          "tid": 455413,
+          "runtimeNs": 464038048,
+          "runnableWaitNs": 972905104,
+          "slices": 5452,
+          "voluntarySwitches": 2452,
+          "involuntarySwitches": 3000
+        },
+        "native": {
+          "tid": 455413,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 2214,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-gamma",
+        "load": [
+          50.6,
+          39.32,
+          34.26
+        ],
+        "availableMiB": 66851.046875,
+        "freeGiB": 483.81289291381836,
+        "observedNs": 336248629280421,
+        "main": {
+          "tid": 453700,
+          "runtimeNs": 2886167088,
+          "runnableWaitNs": 10750411808,
+          "slices": 26008,
+          "voluntarySwitches": 21225,
+          "involuntarySwitches": 4783
+        },
+        "progress": {
+          "tid": 455413,
+          "runtimeNs": 2845169552,
+          "runnableWaitNs": 9013208432,
+          "slices": 30734,
+          "voluntarySwitches": 15955,
+          "involuntarySwitches": 14779
+        },
+        "native": {
+          "tid": 455413,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 15136,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-beta",
+        "load": [
+          0.81,
+          0.5,
+          0.66
+        ],
+        "availableMiB": 89731.22265625,
+        "freeGiB": 406.6870346069336,
+        "main": {
+          "tid": 1641980,
+          "runtimeNs": 569513872,
+          "runnableWaitNs": 242672,
+          "slices": 1193,
+          "voluntarySwitches": 1188,
+          "involuntarySwitches": 5
+        },
+        "native": {
+          "tid": 1701775,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1205,
+          "requests": 2001,
+          "authNs": 2576512,
+          "postNs": 1622417,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 104436228842904,
+          "lastAdmissionDeadlineNs": 104437215737666,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1701775,
+          "runtimeNs": 635683072,
+          "runnableWaitNs": 227200,
+          "slices": 1259,
+          "voluntarySwitches": 1252,
+          "involuntarySwitches": 7
+        }
+      },
+      "exporterAfter": {
+        "host": "node-beta",
+        "load": [
+          0.86,
+          0.54,
+          0.66
+        ],
+        "availableMiB": 89453.125,
+        "freeGiB": 406.6858367919922,
+        "main": {
+          "tid": 1641980,
+          "runtimeNs": 650983168,
+          "runnableWaitNs": 365600,
+          "slices": 1427,
+          "voluntarySwitches": 1422,
+          "involuntarySwitches": 5
+        },
+        "native": {
+          "tid": 1701775,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 8427,
+          "requests": 12001,
+          "authNs": 16385158,
+          "postNs": 15152069,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 104455257998068,
+          "lastAdmissionDeadlineNs": 104456223181028,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1701775,
+          "runtimeNs": 3947401360,
+          "runnableWaitNs": 2068576,
+          "slices": 8588,
+          "voluntarySwitches": 8543,
+          "involuntarySwitches": 45
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 645.233,
+          "p95": 7192.027,
+          "p99": 20272.287
+        },
+        "post": {
+          "p50": 4.896,
+          "p95": 19.168,
+          "p99": 22.416
+        },
+        "service": {
+          "p50": 79.056,
+          "p95": 116.224,
+          "p99": 205.856
+        },
+        "fileRead": {
+          "p50": 73.584,
+          "p95": 106.384,
+          "p99": 180.96
+        },
+        "wireAndPoll": {
+          "p50": 205.504,
+          "p95": 3617.925,
+          "p99": 9381.023
+        },
+        "verify": {
+          "p50": 4.24,
+          "p95": 16.768,
+          "p99": 19.296
+        },
+        "copy": {
+          "p50": 53.089,
+          "p95": 68.944,
+          "p99": 107.36
+        },
+        "completionToJs": {
+          "p50": 241.392,
+          "p95": 4036.982,
+          "p99": 13643.093
+        },
+        "exporterVerify": {
+          "p50": 2.24,
+          "p95": 13.456,
+          "p99": 24.912
+        },
+        "beforePost": {
+          "p50": 32.96,
+          "p95": 68.704,
+          "p99": 109.169
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 510.481,
+          "p95": 6251.418,
+          "p99": 18608.173
+        },
+        "post": {
+          "p50": 4.336,
+          "p95": 18.656,
+          "p99": 21.664
+        },
+        "service": {
+          "p50": 16.672,
+          "p95": 27.856,
+          "p99": 92.88
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 166.497,
+          "p95": 3580.118,
+          "p99": 8894.157
+        },
+        "verify": {
+          "p50": 3.536,
+          "p95": 15.552,
+          "p99": 19.584
+        },
+        "copy": {
+          "p50": 52.896,
+          "p95": 69.584,
+          "p99": 116.88
+        },
+        "completionToJs": {
+          "p50": 227.745,
+          "p95": 3971.766,
+          "p99": 11632.962
+        },
+        "exporterVerify": {
+          "p50": 2.112,
+          "p95": 13.392,
+          "p99": 25.824
+        },
+        "beforePost": {
+          "p50": 2.768,
+          "p95": 7.84,
+          "p99": 10.864
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 117.249,
+        "p95": 4719.638,
+        "p99": 15994.393
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 8824177984,
+            "runtimeNs": 2090906864,
+            "slices": 20634
+          },
+          "progress": {
+            "runnableWaitNs": 8040303328,
+            "runtimeNs": 2381131504,
+            "slices": 25282
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 122928,
+            "runtimeNs": 81469296,
+            "slices": 234
+          },
+          "progress": {
+            "runnableWaitNs": 1841376,
+            "runtimeNs": 3311718288,
+            "slices": 7329
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 20,
+      "run": 2,
+      "link": {
+        "sender": "10.203.12.1",
+        "receiver": "10.203.12.2"
+      },
+      "samples": 5000,
+      "requester": "node-beta",
+      "requesterBefore": {
+        "host": "node-beta",
+        "load": [
+          0.67,
+          0.46,
+          0.65
+        ],
+        "availableMiB": 89697.609375,
+        "freeGiB": 406.68786239624023,
+        "observedNs": 104424082273527,
+        "main": {
+          "tid": 1692002,
+          "runtimeNs": 581236944,
+          "runnableWaitNs": 393152,
+          "slices": 2295,
+          "voluntarySwitches": 2286,
+          "involuntarySwitches": 8
+        },
+        "progress": {
+          "tid": 1692284,
+          "runtimeNs": 485986320,
+          "runnableWaitNs": 1183760,
+          "slices": 5974,
+          "voluntarySwitches": 5970,
+          "involuntarySwitches": 4
+        },
+        "native": {
+          "tid": 1692284,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1408,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-beta",
+        "load": [
+          0.79,
+          0.5,
+          0.65
+        ],
+        "availableMiB": 89546.05859375,
+        "freeGiB": 406.68641662597656,
+        "observedNs": 104431091797807,
+        "main": {
+          "tid": 1692002,
+          "runtimeNs": 2137341952,
+          "runnableWaitNs": 1375968,
+          "slices": 12753,
+          "voluntarySwitches": 12714,
+          "involuntarySwitches": 38
+        },
+        "progress": {
+          "tid": 1692284,
+          "runtimeNs": 2641856832,
+          "runnableWaitNs": 4485648,
+          "slices": 33898,
+          "voluntarySwitches": 33873,
+          "involuntarySwitches": 25
+        },
+        "native": {
+          "tid": 1692284,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 6856,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-gamma",
+        "load": [
+          46.99,
+          37.55,
+          33.54
+        ],
+        "availableMiB": 66207.1953125,
+        "freeGiB": 484.447021484375,
+        "main": {
+          "tid": 243647,
+          "runtimeNs": 681968304,
+          "runnableWaitNs": 876982976,
+          "slices": 1520,
+          "voluntarySwitches": 997,
+          "involuntarySwitches": 523
+        },
+        "native": {
+          "tid": 440534,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 922,
+          "requests": 2001,
+          "authNs": 2468216,
+          "postNs": 4862985,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 336216123658713,
+          "lastAdmissionDeadlineNs": 336216933324024,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 440534,
+          "runtimeNs": 587791808,
+          "runnableWaitNs": 793920304,
+          "slices": 1186,
+          "voluntarySwitches": 963,
+          "involuntarySwitches": 223
+        }
+      },
+      "exporterAfter": {
+        "host": "node-gamma",
+        "load": [
+          47.87,
+          37.89,
+          33.67
+        ],
+        "availableMiB": 67990.140625,
+        "freeGiB": 484.0527877807617,
+        "main": {
+          "tid": 243647,
+          "runtimeNs": 693133152,
+          "runnableWaitNs": 942890208,
+          "slices": 1610,
+          "voluntarySwitches": 1072,
+          "involuntarySwitches": 538
+        },
+        "native": {
+          "tid": 440534,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 4121,
+          "requests": 12001,
+          "authNs": 23423815,
+          "postNs": 15618551,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 336224456621240,
+          "lastAdmissionDeadlineNs": 336225230211523,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 440534,
+          "runtimeNs": 3149767776,
+          "runnableWaitNs": 4642961616,
+          "slices": 6221,
+          "voluntarySwitches": 4169,
+          "involuntarySwitches": 2052
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 313.072,
+          "p95": 3283.969,
+          "p99": 5370.738
+        },
+        "post": {
+          "p50": 1.792,
+          "p95": 13.68,
+          "p99": 18.72
+        },
+        "service": {
+          "p50": 95.313,
+          "p95": 150.496,
+          "p99": 3048.965
+        },
+        "fileRead": {
+          "p50": 92.976,
+          "p95": 142.928,
+          "p99": 3048.037
+        },
+        "wireAndPoll": {
+          "p50": 97.808,
+          "p95": 2782.993,
+          "p99": 4559.986
+        },
+        "verify": {
+          "p50": 2.128,
+          "p95": 12.944,
+          "p99": 22.64
+        },
+        "copy": {
+          "p50": 48.08,
+          "p95": 57.392,
+          "p99": 90.272
+        },
+        "completionToJs": {
+          "p50": 17.664,
+          "p95": 177.152,
+          "p99": 521.088
+        },
+        "exporterVerify": {
+          "p50": 1.088,
+          "p95": 9.472,
+          "p99": 18.656
+        },
+        "beforePost": {
+          "p50": 7.04,
+          "p95": 44.544,
+          "p99": 56.24
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 175.984,
+          "p95": 2935.665,
+          "p99": 5033.554
+        },
+        "post": {
+          "p50": 2.096,
+          "p95": 13.584,
+          "p99": 18.432
+        },
+        "service": {
+          "p50": 9.088,
+          "p95": 28.336,
+          "p99": 43.344
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 86.368,
+          "p95": 2678.065,
+          "p99": 4721.186
+        },
+        "verify": {
+          "p50": 1.984,
+          "p95": 11.76,
+          "p99": 20.32
+        },
+        "copy": {
+          "p50": 47.888,
+          "p95": 56.016,
+          "p99": 97.088
+        },
+        "completionToJs": {
+          "p50": 12.048,
+          "p95": 157.2,
+          "p99": 433.984
+        },
+        "exporterVerify": {
+          "p50": 1.152,
+          "p95": 9.44,
+          "p99": 18.768
+        },
+        "beforePost": {
+          "p50": 0.576,
+          "p95": 5.152,
+          "p99": 6.528
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 94.929,
+        "p95": 2952.032,
+        "p99": 4826.306
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 982816,
+            "runtimeNs": 1556105008,
+            "slices": 10458
+          },
+          "progress": {
+            "runnableWaitNs": 3301888,
+            "runtimeNs": 2155870512,
+            "slices": 27924
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 65907232,
+            "runtimeNs": 11164848,
+            "slices": 90
+          },
+          "progress": {
+            "runnableWaitNs": 3849041312,
+            "runtimeNs": 2561975968,
+            "slices": 5035
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 20,
+      "run": 3,
+      "link": {
+        "sender": "10.203.12.2",
+        "receiver": "10.203.12.1"
+      },
+      "samples": 5000,
+      "requester": "node-gamma",
+      "requesterBefore": {
+        "host": "node-gamma",
+        "load": [
+          47.66,
+          48.21,
+          44.28
+        ],
+        "availableMiB": 71599.12890625,
+        "freeGiB": 503.5300712585449,
+        "observedNs": 337079718980051,
+        "main": {
+          "tid": 1725603,
+          "runtimeNs": 826567040,
+          "runnableWaitNs": 4077741808,
+          "slices": 4863,
+          "voluntarySwitches": 3166,
+          "involuntarySwitches": 1697
+        },
+        "progress": {
+          "tid": 1728079,
+          "runtimeNs": 539766784,
+          "runnableWaitNs": 1728947760,
+          "slices": 4909,
+          "voluntarySwitches": 3252,
+          "involuntarySwitches": 1657
+        },
+        "native": {
+          "tid": 1728079,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 3012,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-gamma",
+        "load": [
+          46.35,
+          47.88,
+          44.26
+        ],
+        "availableMiB": 73773.4765625,
+        "freeGiB": 507.0436363220215,
+        "observedNs": 337098082363123,
+        "main": {
+          "tid": 1725603,
+          "runtimeNs": 2999514016,
+          "runnableWaitNs": 12446530352,
+          "slices": 27427,
+          "voluntarySwitches": 20724,
+          "involuntarySwitches": 6702
+        },
+        "progress": {
+          "tid": 1728079,
+          "runtimeNs": 2889858976,
+          "runnableWaitNs": 9473657808,
+          "slices": 32121,
+          "voluntarySwitches": 16795,
+          "involuntarySwitches": 15326
+        },
+        "native": {
+          "tid": 1728079,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 16006,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-beta",
+        "load": [
+          1.43,
+          2.65,
+          2.03
+        ],
+        "availableMiB": 89903.4921875,
+        "freeGiB": 406.52672958374023,
+        "main": {
+          "tid": 2185977,
+          "runtimeNs": 313302784,
+          "runnableWaitNs": 83600,
+          "slices": 446,
+          "voluntarySwitches": 442,
+          "involuntarySwitches": 4
+        },
+        "native": {
+          "tid": 2204466,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1680,
+          "requests": 2001,
+          "authNs": 3308624,
+          "postNs": 1961536,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 105285113062079,
+          "lastAdmissionDeadlineNs": 105286001705840,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 2204466,
+          "runtimeNs": 765031136,
+          "runnableWaitNs": 522992,
+          "slices": 1744,
+          "voluntarySwitches": 1742,
+          "involuntarySwitches": 2
+        }
+      },
+      "exporterAfter": {
+        "host": "node-beta",
+        "load": [
+          1.19,
+          2.53,
+          2
+        ],
+        "availableMiB": 89876.55859375,
+        "freeGiB": 406.5257987976074,
+        "main": {
+          "tid": 2185977,
+          "runtimeNs": 391469056,
+          "runnableWaitNs": 83600,
+          "slices": 694,
+          "voluntarySwitches": 690,
+          "involuntarySwitches": 4
+        },
+        "native": {
+          "tid": 2204466,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 9085,
+          "requests": 12001,
+          "authNs": 18224500,
+          "postNs": 10113507,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 105304713967820,
+          "lastAdmissionDeadlineNs": 105305514274727,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 2204466,
+          "runtimeNs": 4293414864,
+          "runnableWaitNs": 2271040,
+          "slices": 9231,
+          "voluntarySwitches": 9210,
+          "involuntarySwitches": 21
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 869.36,
+          "p95": 6719.857,
+          "p99": 19916.101
+        },
+        "post": {
+          "p50": 5.12,
+          "p95": 19.824,
+          "p99": 71.056
+        },
+        "service": {
+          "p50": 84.208,
+          "p95": 254.609,
+          "p99": 296.688
+        },
+        "fileRead": {
+          "p50": 79.536,
+          "p95": 224.96,
+          "p99": 268.145
+        },
+        "wireAndPoll": {
+          "p50": 214.192,
+          "p95": 3361.153,
+          "p99": 8665.009
+        },
+        "verify": {
+          "p50": 4.32,
+          "p95": 17.136,
+          "p99": 20.656
+        },
+        "copy": {
+          "p50": 52.784,
+          "p95": 73.168,
+          "p99": 157.568
+        },
+        "completionToJs": {
+          "p50": 241.296,
+          "p95": 3793.761,
+          "p99": 12250.403
+        },
+        "exporterVerify": {
+          "p50": 2.432,
+          "p95": 28.688,
+          "p99": 31.216
+        },
+        "beforePost": {
+          "p50": 34.848,
+          "p95": 69.056,
+          "p99": 113.792
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 593.441,
+          "p95": 5950.13,
+          "p99": 17202.485
+        },
+        "post": {
+          "p50": 4.704,
+          "p95": 19.136,
+          "p99": 39.168
+        },
+        "service": {
+          "p50": 16.96,
+          "p95": 111.504,
+          "p99": 134.736
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 193.728,
+          "p95": 2989.169,
+          "p99": 9102.274
+        },
+        "verify": {
+          "p50": 3.568,
+          "p95": 16.4,
+          "p99": 20.528
+        },
+        "copy": {
+          "p50": 52.528,
+          "p95": 74.48,
+          "p99": 302.64
+        },
+        "completionToJs": {
+          "p50": 227.776,
+          "p95": 3468.369,
+          "p99": 10368.035
+        },
+        "exporterVerify": {
+          "p50": 2.176,
+          "p95": 28.624,
+          "p99": 30.832
+        },
+        "beforePost": {
+          "p50": 2.912,
+          "p95": 7.76,
+          "p99": 13.648
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 125.392,
+        "p95": 3754.528,
+        "p99": 14417.138
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 8368788544,
+            "runtimeNs": 2172946976,
+            "slices": 22564
+          },
+          "progress": {
+            "runnableWaitNs": 7744710048,
+            "runtimeNs": 2350092192,
+            "slices": 27212
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 0,
+            "runtimeNs": 78166272,
+            "slices": 248
+          },
+          "progress": {
+            "runnableWaitNs": 1748048,
+            "runtimeNs": 3528383728,
+            "slices": 7487
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 20,
+      "run": 3,
+      "link": {
+        "sender": "10.203.12.1",
+        "receiver": "10.203.12.2"
+      },
+      "samples": 5000,
+      "requester": "node-beta",
+      "requesterBefore": {
+        "host": "node-beta",
+        "load": [
+          1.1,
+          2.49,
+          1.99
+        ],
+        "availableMiB": 89751.8984375,
+        "freeGiB": 406.525577545166,
+        "observedNs": 105310019136018,
+        "main": {
+          "tid": 2212856,
+          "runtimeNs": 541338048,
+          "runnableWaitNs": 54224,
+          "slices": 2367,
+          "voluntarySwitches": 2364,
+          "involuntarySwitches": 2
+        },
+        "progress": {
+          "tid": 2213000,
+          "runtimeNs": 529022608,
+          "runnableWaitNs": 213360,
+          "slices": 4620,
+          "voluntarySwitches": 4615,
+          "involuntarySwitches": 5
+        },
+        "native": {
+          "tid": 2213000,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1440,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-beta",
+        "load": [
+          0.93,
+          2.41,
+          1.97
+        ],
+        "availableMiB": 89885.6484375,
+        "freeGiB": 406.5250549316406,
+        "observedNs": 105320952392184,
+        "main": {
+          "tid": 2212856,
+          "runtimeNs": 2298039632,
+          "runnableWaitNs": 317296,
+          "slices": 12562,
+          "voluntarySwitches": 12555,
+          "involuntarySwitches": 6
+        },
+        "progress": {
+          "tid": 2213000,
+          "runtimeNs": 3018018240,
+          "runnableWaitNs": 1638128,
+          "slices": 27575,
+          "voluntarySwitches": 27546,
+          "involuntarySwitches": 29
+        },
+        "native": {
+          "tid": 2213000,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 9147,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-gamma",
+        "load": [
+          46.4,
+          47.87,
+          44.27
+        ],
+        "availableMiB": 72935.66796875,
+        "freeGiB": 507.0640640258789,
+        "main": {
+          "tid": 1652461,
+          "runtimeNs": 491648320,
+          "runnableWaitNs": 1012855776,
+          "slices": 921,
+          "voluntarySwitches": 534,
+          "involuntarySwitches": 387
+        },
+        "native": {
+          "tid": 1752783,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 991,
+          "requests": 2001,
+          "authNs": 2622976,
+          "postNs": 1831120,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 337102588301452,
+          "lastAdmissionDeadlineNs": 337103395109343,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1752783,
+          "runtimeNs": 579779504,
+          "runnableWaitNs": 1252232416,
+          "slices": 1328,
+          "voluntarySwitches": 1032,
+          "involuntarySwitches": 296
+        }
+      },
+      "exporterAfter": {
+        "host": "node-gamma",
+        "load": [
+          48.22,
+          48.22,
+          44.43
+        ],
+        "availableMiB": 74493.8359375,
+        "freeGiB": 507.29314041137695,
+        "main": {
+          "tid": 1652461,
+          "runtimeNs": 507465824,
+          "runnableWaitNs": 1104221920,
+          "slices": 1027,
+          "voluntarySwitches": 621,
+          "involuntarySwitches": 406
+        },
+        "native": {
+          "tid": 1752783,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 6487,
+          "requests": 12001,
+          "authNs": 29064585,
+          "postNs": 11447618,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 337114317608673,
+          "lastAdmissionDeadlineNs": 337115195951190,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1752783,
+          "runtimeNs": 3543131440,
+          "runnableWaitNs": 7301955504,
+          "slices": 9423,
+          "voluntarySwitches": 6539,
+          "involuntarySwitches": 2884
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 576.256,
+          "p95": 4303.234,
+          "p99": 8153.86
+        },
+        "post": {
+          "p50": 1.216,
+          "p95": 10.112,
+          "p99": 13.168
+        },
+        "service": {
+          "p50": 108.192,
+          "p95": 225.264,
+          "p99": 2157.104
+        },
+        "fileRead": {
+          "p50": 103.456,
+          "p95": 203.024,
+          "p99": 2156.24
+        },
+        "wireAndPoll": {
+          "p50": 222.832,
+          "p95": 3635.618,
+          "p99": 6985.346
+        },
+        "verify": {
+          "p50": 6.912,
+          "p95": 26.864,
+          "p99": 29.328
+        },
+        "copy": {
+          "p50": 47.648,
+          "p95": 165.968,
+          "p99": 208.224
+        },
+        "completionToJs": {
+          "p50": 70.064,
+          "p95": 304.096,
+          "p99": 504.977
+        },
+        "exporterVerify": {
+          "p50": 2.4,
+          "p95": 15.488,
+          "p99": 19.648
+        },
+        "beforePost": {
+          "p50": 31.168,
+          "p95": 49.344,
+          "p99": 65.936
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 327.392,
+          "p95": 4016.05,
+          "p99": 8081.971
+        },
+        "post": {
+          "p50": 1.76,
+          "p95": 10.08,
+          "p99": 17.872
+        },
+        "service": {
+          "p50": 15.04,
+          "p95": 38.944,
+          "p99": 59.904
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 112.224,
+          "p95": 3672.209,
+          "p99": 7656.9
+        },
+        "verify": {
+          "p50": 3.216,
+          "p95": 24.128,
+          "p99": 28.736
+        },
+        "copy": {
+          "p50": 47.392,
+          "p95": 109.392,
+          "p99": 203.216
+        },
+        "completionToJs": {
+          "p50": 31.968,
+          "p95": 253.28,
+          "p99": 425.92
+        },
+        "exporterVerify": {
+          "p50": 2.384,
+          "p95": 15.824,
+          "p99": 19.6
+        },
+        "beforePost": {
+          "p50": 1.312,
+          "p95": 5.568,
+          "p99": 9.216
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 141.44,
+        "p95": 3522.546,
+        "p99": 7478.644
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 263072,
+            "runtimeNs": 1756701584,
+            "slices": 10195
+          },
+          "progress": {
+            "runnableWaitNs": 1424768,
+            "runtimeNs": 2488995632,
+            "slices": 22955
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 91366144,
+            "runtimeNs": 15817504,
+            "slices": 106
+          },
+          "progress": {
+            "runnableWaitNs": 6049723088,
+            "runtimeNs": 2963351936,
+            "slices": 8095
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 40,
+      "run": 1,
+      "link": {
+        "sender": "10.203.12.2",
+        "receiver": "10.203.12.1"
+      },
+      "samples": 5000,
+      "requester": "node-gamma",
+      "requesterBefore": {
+        "host": "node-gamma",
+        "load": [
+          65.76,
+          47.47,
+          37.69
+        ],
+        "availableMiB": 70644.1171875,
+        "freeGiB": 498.0190086364746,
+        "observedNs": 336353642703433,
+        "main": {
+          "tid": 633961,
+          "runtimeNs": 924580176,
+          "runnableWaitNs": 3713715040,
+          "slices": 4639,
+          "voluntarySwitches": 3151,
+          "involuntarySwitches": 1487
+        },
+        "progress": {
+          "tid": 636523,
+          "runtimeNs": 534582544,
+          "runnableWaitNs": 1961741696,
+          "slices": 4775,
+          "voluntarySwitches": 3165,
+          "involuntarySwitches": 1611
+        },
+        "native": {
+          "tid": 636523,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 2962,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-gamma",
+        "load": [
+          66.89,
+          48.91,
+          38.38
+        ],
+        "availableMiB": 66332.21875,
+        "freeGiB": 493.45945739746094,
+        "observedNs": 336376704560200,
+        "main": {
+          "tid": 633961,
+          "runtimeNs": 3251379680,
+          "runnableWaitNs": 14163032768,
+          "slices": 23401,
+          "voluntarySwitches": 18659,
+          "involuntarySwitches": 4742
+        },
+        "progress": {
+          "tid": 636523,
+          "runtimeNs": 3043160496,
+          "runnableWaitNs": 11739990768,
+          "slices": 28967,
+          "voluntarySwitches": 18005,
+          "involuntarySwitches": 10963
+        },
+        "native": {
+          "tid": 636523,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 17324,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-beta",
+        "load": [
+          1.29,
+          0.82,
+          0.76
+        ],
+        "availableMiB": 89882.9921875,
+        "freeGiB": 406.63893127441406,
+        "main": {
+          "tid": 1641980,
+          "runtimeNs": 791876608,
+          "runnableWaitNs": 778752,
+          "slices": 1839,
+          "voluntarySwitches": 1830,
+          "involuntarySwitches": 9
+        },
+        "native": {
+          "tid": 1789446,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1696,
+          "requests": 2001,
+          "authNs": 3114849,
+          "postNs": 1908449,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 104559147947103,
+          "lastAdmissionDeadlineNs": 104559968435819,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1789446,
+          "runtimeNs": 761958480,
+          "runnableWaitNs": 499552,
+          "slices": 1761,
+          "voluntarySwitches": 1757,
+          "involuntarySwitches": 4
+        }
+      },
+      "exporterAfter": {
+        "host": "node-beta",
+        "load": [
+          1.32,
+          0.87,
+          0.77
+        ],
+        "availableMiB": 89922.22265625,
+        "freeGiB": 406.63777923583984,
+        "main": {
+          "tid": 1641980,
+          "runtimeNs": 893908912,
+          "runnableWaitNs": 823696,
+          "slices": 2141,
+          "voluntarySwitches": 2129,
+          "involuntarySwitches": 12
+        },
+        "native": {
+          "tid": 1789446,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 9753,
+          "requests": 12001,
+          "authNs": 18751561,
+          "postNs": 11293429,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 104583337292081,
+          "lastAdmissionDeadlineNs": 104584230324367,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1789446,
+          "runtimeNs": 4433689664,
+          "runnableWaitNs": 2872352,
+          "slices": 9922,
+          "voluntarySwitches": 9899,
+          "involuntarySwitches": 23
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 949.377,
+          "p95": 8548.986,
+          "p99": 22664.203
+        },
+        "post": {
+          "p50": 5.184,
+          "p95": 19.76,
+          "p99": 22.944
+        },
+        "service": {
+          "p50": 89.04,
+          "p95": 254.368,
+          "p99": 297.632
+        },
+        "fileRead": {
+          "p50": 83.792,
+          "p95": 224.32,
+          "p99": 266.305
+        },
+        "wireAndPoll": {
+          "p50": 259.664,
+          "p95": 4463.349,
+          "p99": 10864.558
+        },
+        "verify": {
+          "p50": 4.432,
+          "p95": 17.504,
+          "p99": 19.744
+        },
+        "copy": {
+          "p50": 53.2,
+          "p95": 69.328,
+          "p99": 106.336
+        },
+        "completionToJs": {
+          "p50": 248.832,
+          "p95": 4660.822,
+          "p99": 14492.817
+        },
+        "exporterVerify": {
+          "p50": 5.696,
+          "p95": 29.072,
+          "p99": 31.376
+        },
+        "beforePost": {
+          "p50": 39.584,
+          "p95": 68.912,
+          "p99": 101.344
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 705.297,
+          "p95": 8137.498,
+          "p99": 23017.355
+        },
+        "post": {
+          "p50": 4.72,
+          "p95": 19.408,
+          "p99": 22.192
+        },
+        "service": {
+          "p50": 17.248,
+          "p95": 115.393,
+          "p99": 134.688
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 218.848,
+          "p95": 4030.293,
+          "p99": 10985.884
+        },
+        "verify": {
+          "p50": 3.712,
+          "p95": 17.328,
+          "p99": 19.264
+        },
+        "copy": {
+          "p50": 53.04,
+          "p95": 68.608,
+          "p99": 104.913
+        },
+        "completionToJs": {
+          "p50": 232.592,
+          "p95": 4198.293,
+          "p99": 14145.409
+        },
+        "exporterVerify": {
+          "p50": 5.616,
+          "p95": 29.072,
+          "p99": 31.408
+        },
+        "beforePost": {
+          "p50": 3.296,
+          "p95": 7.792,
+          "p99": 11.552
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 124.832,
+        "p95": 5474.551,
+        "p99": 16028.787
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 10449317728,
+            "runtimeNs": 2326799504,
+            "slices": 18762
+          },
+          "progress": {
+            "runnableWaitNs": 9778249072,
+            "runtimeNs": 2508577952,
+            "slices": 24192
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 44944,
+            "runtimeNs": 102032304,
+            "slices": 302
+          },
+          "progress": {
+            "runnableWaitNs": 2372800,
+            "runtimeNs": 3671731184,
+            "slices": 8161
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 40,
+      "run": 1,
+      "link": {
+        "sender": "10.203.12.1",
+        "receiver": "10.203.12.2"
+      },
+      "samples": 5000,
+      "requester": "node-beta",
+      "requesterBefore": {
+        "host": "node-beta",
+        "load": [
+          1.3,
+          0.87,
+          0.77
+        ],
+        "availableMiB": 89780.43359375,
+        "freeGiB": 406.6374282836914,
+        "observedNs": 104590792344858,
+        "main": {
+          "tid": 1799588,
+          "runtimeNs": 595682272,
+          "runnableWaitNs": 453264,
+          "slices": 2271,
+          "voluntarySwitches": 2265,
+          "involuntarySwitches": 5
+        },
+        "progress": {
+          "tid": 1799660,
+          "runtimeNs": 507830352,
+          "runnableWaitNs": 256320,
+          "slices": 5358,
+          "voluntarySwitches": 5353,
+          "involuntarySwitches": 5
+        },
+        "native": {
+          "tid": 1799660,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1502,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-beta",
+        "load": [
+          1.23,
+          0.88,
+          0.78
+        ],
+        "availableMiB": 89797.98828125,
+        "freeGiB": 406.63684844970703,
+        "observedNs": 104602061165776,
+        "main": {
+          "tid": 1799588,
+          "runtimeNs": 2320561056,
+          "runnableWaitNs": 963776,
+          "slices": 12371,
+          "voluntarySwitches": 12356,
+          "involuntarySwitches": 14
+        },
+        "progress": {
+          "tid": 1799660,
+          "runtimeNs": 2885524752,
+          "runnableWaitNs": 1797200,
+          "slices": 31256,
+          "voluntarySwitches": 31227,
+          "involuntarySwitches": 29
+        },
+        "native": {
+          "tid": 1799660,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 8534,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-gamma",
+        "load": [
+          67.53,
+          49.64,
+          38.73
+        ],
+        "availableMiB": 66990.2890625,
+        "freeGiB": 492.7285385131836,
+        "main": {
+          "tid": 243647,
+          "runtimeNs": 921022736,
+          "runnableWaitNs": 4516831680,
+          "slices": 2557,
+          "voluntarySwitches": 1700,
+          "involuntarySwitches": 857
+        },
+        "native": {
+          "tid": 678490,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1096,
+          "requests": 2001,
+          "authNs": 2488708,
+          "postNs": 915505,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 336381948845197,
+          "lastAdmissionDeadlineNs": 336382816760806,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 678490,
+          "runtimeNs": 604803728,
+          "runnableWaitNs": 775037584,
+          "slices": 1397,
+          "voluntarySwitches": 1139,
+          "involuntarySwitches": 258
+        }
+      },
+      "exporterAfter": {
+        "host": "node-gamma",
+        "load": [
+          67.05,
+          50.13,
+          39
+        ],
+        "availableMiB": 66924.75,
+        "freeGiB": 492.64090728759766,
+        "main": {
+          "tid": 243647,
+          "runtimeNs": 936092096,
+          "runnableWaitNs": 4694757424,
+          "slices": 2663,
+          "voluntarySwitches": 1790,
+          "involuntarySwitches": 873
+        },
+        "native": {
+          "tid": 678490,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 5925,
+          "requests": 12001,
+          "authNs": 17937593,
+          "postNs": 5958274,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 336395426848663,
+          "lastAdmissionDeadlineNs": 336396177101938,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 678490,
+          "runtimeNs": 3461192672,
+          "runnableWaitNs": 7649809344,
+          "slices": 7040,
+          "voluntarySwitches": 5972,
+          "involuntarySwitches": 1068
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 445.873,
+          "p95": 4596.226,
+          "p99": 11000.373
+        },
+        "post": {
+          "p50": 3.472,
+          "p95": 12.688,
+          "p99": 24.896
+        },
+        "service": {
+          "p50": 100.304,
+          "p95": 143.696,
+          "p99": 1469.106
+        },
+        "fileRead": {
+          "p50": 96.928,
+          "p95": 136.56,
+          "p99": 1462.706
+        },
+        "wireAndPoll": {
+          "p50": 121.696,
+          "p95": 3961.33,
+          "p99": 9170.085
+        },
+        "verify": {
+          "p50": 2.608,
+          "p95": 24.688,
+          "p99": 30.608
+        },
+        "copy": {
+          "p50": 47.728,
+          "p95": 147.024,
+          "p99": 191.872
+        },
+        "completionToJs": {
+          "p50": 34.976,
+          "p95": 338.561,
+          "p99": 631.76
+        },
+        "exporterVerify": {
+          "p50": 1.536,
+          "p95": 13.648,
+          "p99": 18.992
+        },
+        "beforePost": {
+          "p50": 17.808,
+          "p95": 50.656,
+          "p99": 74.576
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 233.136,
+          "p95": 4168.418,
+          "p99": 9904.181
+        },
+        "post": {
+          "p50": 3.296,
+          "p95": 12.832,
+          "p99": 26.32
+        },
+        "service": {
+          "p50": 9.36,
+          "p95": 31.504,
+          "p99": 43.088
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 99.824,
+          "p95": 3793.505,
+          "p99": 9622.133
+        },
+        "verify": {
+          "p50": 2.4,
+          "p95": 24.288,
+          "p99": 29.328
+        },
+        "copy": {
+          "p50": 47.648,
+          "p95": 116.176,
+          "p99": 183.856
+        },
+        "completionToJs": {
+          "p50": 22.24,
+          "p95": 284.768,
+          "p99": 592.992
+        },
+        "exporterVerify": {
+          "p50": 1.648,
+          "p95": 13.424,
+          "p99": 19.248
+        },
+        "beforePost": {
+          "p50": 1.552,
+          "p95": 5.68,
+          "p99": 9.568
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 108.176,
+        "p95": 3640.449,
+        "p99": 8087.364
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 510512,
+            "runtimeNs": 1724878784,
+            "slices": 10100
+          },
+          "progress": {
+            "runnableWaitNs": 1540880,
+            "runtimeNs": 2377694400,
+            "slices": 25898
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 177925744,
+            "runtimeNs": 15069360,
+            "slices": 106
+          },
+          "progress": {
+            "runnableWaitNs": 6874771760,
+            "runtimeNs": 2856388944,
+            "slices": 5643
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 40,
+      "run": 2,
+      "link": {
+        "sender": "10.203.12.2",
+        "receiver": "10.203.12.1"
+      },
+      "samples": 5000,
+      "requester": "node-gamma",
+      "requesterBefore": {
+        "host": "node-gamma",
+        "load": [
+          73.11,
+          53.15,
+          40.36
+        ],
+        "availableMiB": 67649.1875,
+        "freeGiB": 492.5853958129883,
+        "observedNs": 336426892817373,
+        "main": {
+          "tid": 726075,
+          "runtimeNs": 800227136,
+          "runnableWaitNs": 2675250928,
+          "slices": 5255,
+          "voluntarySwitches": 3514,
+          "involuntarySwitches": 1741
+        },
+        "progress": {
+          "tid": 727733,
+          "runtimeNs": 517194784,
+          "runnableWaitNs": 1636027072,
+          "slices": 5070,
+          "voluntarySwitches": 2940,
+          "involuntarySwitches": 2130
+        },
+        "native": {
+          "tid": 727733,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 2774,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-gamma",
+        "load": [
+          77.82,
+          56.23,
+          41.79
+        ],
+        "availableMiB": 66367.44140625,
+        "freeGiB": 492.4143295288086,
+        "observedNs": 336455406560470,
+        "main": {
+          "tid": 726075,
+          "runtimeNs": 3237677408,
+          "runnableWaitNs": 17344529584,
+          "slices": 25352,
+          "voluntarySwitches": 19789,
+          "involuntarySwitches": 5565
+        },
+        "progress": {
+          "tid": 727733,
+          "runtimeNs": 2953860272,
+          "runnableWaitNs": 14083615984,
+          "slices": 29459,
+          "voluntarySwitches": 17081,
+          "involuntarySwitches": 12378
+        },
+        "native": {
+          "tid": 727733,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 16287,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-beta",
+        "load": [
+          1.44,
+          0.97,
+          0.81
+        ],
+        "availableMiB": 89905.5234375,
+        "freeGiB": 406.6352958679199,
+        "main": {
+          "tid": 1641980,
+          "runtimeNs": 941527456,
+          "runnableWaitNs": 823696,
+          "slices": 2292,
+          "voluntarySwitches": 2280,
+          "involuntarySwitches": 12
+        },
+        "native": {
+          "tid": 1811457,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1529,
+          "requests": 2001,
+          "authNs": 3008513,
+          "postNs": 1796560,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 104631567667025,
+          "lastAdmissionDeadlineNs": 104632376208967,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1811457,
+          "runtimeNs": 735555488,
+          "runnableWaitNs": 442496,
+          "slices": 1595,
+          "voluntarySwitches": 1589,
+          "involuntarySwitches": 6
+        }
+      },
+      "exporterAfter": {
+        "host": "node-beta",
+        "load": [
+          1.39,
+          1,
+          0.83
+        ],
+        "availableMiB": 89930.78125,
+        "freeGiB": 406.63385009765625,
+        "main": {
+          "tid": 1641980,
+          "runtimeNs": 1046714576,
+          "runnableWaitNs": 949904,
+          "slices": 2662,
+          "voluntarySwitches": 2649,
+          "involuntarySwitches": 13
+        },
+        "native": {
+          "tid": 1811457,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 9410,
+          "requests": 12001,
+          "authNs": 18608394,
+          "postNs": 11028497,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 104662037408135,
+          "lastAdmissionDeadlineNs": 104662892281155,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1811457,
+          "runtimeNs": 4409883952,
+          "runnableWaitNs": 3242608,
+          "slices": 9601,
+          "voluntarySwitches": 9570,
+          "involuntarySwitches": 31
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 1061.473,
+          "p95": 11839.597,
+          "p99": 33686.035
+        },
+        "post": {
+          "p50": 5.136,
+          "p95": 19.808,
+          "p99": 21.968
+        },
+        "service": {
+          "p50": 92.88,
+          "p95": 256.208,
+          "p99": 299.633
+        },
+        "fileRead": {
+          "p50": 86.577,
+          "p95": 226.176,
+          "p99": 268.769
+        },
+        "wireAndPoll": {
+          "p50": 299.632,
+          "p95": 5112.613,
+          "p99": 13687.63
+        },
+        "verify": {
+          "p50": 4.528,
+          "p95": 17.584,
+          "p99": 19.712
+        },
+        "copy": {
+          "p50": 52.064,
+          "p95": 66.928,
+          "p99": 100.176
+        },
+        "completionToJs": {
+          "p50": 247.377,
+          "p95": 5991.702,
+          "p99": 21979.623
+        },
+        "exporterVerify": {
+          "p50": 5.936,
+          "p95": 29.04,
+          "p99": 31.072
+        },
+        "beforePost": {
+          "p50": 38.64,
+          "p95": 68.768,
+          "p99": 121.537
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 767.12,
+          "p95": 9978.075,
+          "p99": 25206.745
+        },
+        "post": {
+          "p50": 4.688,
+          "p95": 19.6,
+          "p99": 21.776
+        },
+        "service": {
+          "p50": 17.232,
+          "p95": 111.024,
+          "p99": 131.68
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 230.912,
+          "p95": 4673.764,
+          "p99": 12465.645
+        },
+        "verify": {
+          "p50": 3.744,
+          "p95": 17.136,
+          "p99": 19.392
+        },
+        "copy": {
+          "p50": 52.08,
+          "p95": 67.312,
+          "p99": 101.248
+        },
+        "completionToJs": {
+          "p50": 230.56,
+          "p95": 5641.782,
+          "p99": 16532.865
+        },
+        "exporterVerify": {
+          "p50": 5.616,
+          "p95": 29.024,
+          "p99": 30.768
+        },
+        "beforePost": {
+          "p50": 3.184,
+          "p95": 7.792,
+          "p99": 11.36
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 127.249,
+        "p95": 6764.886,
+        "p99": 26299.914
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 14669278656,
+            "runtimeNs": 2437450272,
+            "slices": 20097
+          },
+          "progress": {
+            "runnableWaitNs": 12447588912,
+            "runtimeNs": 2436665488,
+            "slices": 24389
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 126208,
+            "runtimeNs": 105187120,
+            "slices": 370
+          },
+          "progress": {
+            "runnableWaitNs": 2800112,
+            "runtimeNs": 3674328464,
+            "slices": 8006
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 40,
+      "run": 2,
+      "link": {
+        "sender": "10.203.12.1",
+        "receiver": "10.203.12.2"
+      },
+      "samples": 5000,
+      "requester": "node-beta",
+      "requesterBefore": {
+        "host": "node-beta",
+        "load": [
+          1.21,
+          0.88,
+          0.78
+        ],
+        "availableMiB": 89825.71875,
+        "freeGiB": 406.6365165710449,
+        "observedNs": 104609076974667,
+        "main": {
+          "tid": 1804667,
+          "runtimeNs": 681964464,
+          "runnableWaitNs": 348848,
+          "slices": 2380,
+          "voluntarySwitches": 2368,
+          "involuntarySwitches": 11
+        },
+        "progress": {
+          "tid": 1804853,
+          "runtimeNs": 535473584,
+          "runnableWaitNs": 398416,
+          "slices": 6061,
+          "voluntarySwitches": 6058,
+          "involuntarySwitches": 3
+        },
+        "native": {
+          "tid": 1804853,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1792,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-beta",
+        "load": [
+          1.44,
+          0.95,
+          0.81
+        ],
+        "availableMiB": 89780.6015625,
+        "freeGiB": 406.6357231140137,
+        "observedNs": 104623573476299,
+        "main": {
+          "tid": 1804667,
+          "runtimeNs": 2506363344,
+          "runnableWaitNs": 803168,
+          "slices": 12705,
+          "voluntarySwitches": 12685,
+          "involuntarySwitches": 19
+        },
+        "progress": {
+          "tid": 1804853,
+          "runtimeNs": 2997395024,
+          "runnableWaitNs": 2693744,
+          "slices": 30131,
+          "voluntarySwitches": 30110,
+          "involuntarySwitches": 21
+        },
+        "native": {
+          "tid": 1804853,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 9302,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-gamma",
+        "load": [
+          67.67,
+          50.82,
+          39.35
+        ],
+        "availableMiB": 67752.85546875,
+        "freeGiB": 492.68761444091797,
+        "main": {
+          "tid": 243647,
+          "runtimeNs": 956589728,
+          "runnableWaitNs": 4783929056,
+          "slices": 2758,
+          "voluntarySwitches": 1851,
+          "involuntarySwitches": 907
+        },
+        "native": {
+          "tid": 699637,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1337,
+          "requests": 2001,
+          "authNs": 3808915,
+          "postNs": 1137217,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 336400804579531,
+          "lastAdmissionDeadlineNs": 336401792098717,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 699637,
+          "runtimeNs": 643287584,
+          "runnableWaitNs": 2106424112,
+          "slices": 1676,
+          "voluntarySwitches": 1381,
+          "involuntarySwitches": 295
+        }
+      },
+      "exporterAfter": {
+        "host": "node-gamma",
+        "load": [
+          71.99,
+          52.59,
+          40.11
+        ],
+        "availableMiB": 67647.14453125,
+        "freeGiB": 492.621883392334,
+        "main": {
+          "tid": 243647,
+          "runtimeNs": 975343920,
+          "runnableWaitNs": 5469032368,
+          "slices": 2893,
+          "voluntarySwitches": 1979,
+          "involuntarySwitches": 914
+        },
+        "native": {
+          "tid": 699637,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 6893,
+          "requests": 12001,
+          "authNs": 21375301,
+          "postNs": 6466857,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 336416939055486,
+          "lastAdmissionDeadlineNs": 336417767104968,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 699637,
+          "runtimeNs": 3595005456,
+          "runnableWaitNs": 11754107200,
+          "slices": 8334,
+          "voluntarySwitches": 6950,
+          "involuntarySwitches": 1384
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 536.369,
+          "p95": 6018.467,
+          "p99": 14602.359
+        },
+        "post": {
+          "p50": 3.776,
+          "p95": 10.704,
+          "p99": 16.928
+        },
+        "service": {
+          "p50": 101.392,
+          "p95": 146.976,
+          "p99": 2108.755
+        },
+        "fileRead": {
+          "p50": 97.696,
+          "p95": 138.992,
+          "p99": 2093.859
+        },
+        "wireAndPoll": {
+          "p50": 208.528,
+          "p95": 5124.418,
+          "p99": 13797.958
+        },
+        "verify": {
+          "p50": 5.92,
+          "p95": 26.576,
+          "p99": 30.08
+        },
+        "copy": {
+          "p50": 47.728,
+          "p95": 155.472,
+          "p99": 201.712
+        },
+        "completionToJs": {
+          "p50": 84.16,
+          "p95": 308.752,
+          "p99": 569.824
+        },
+        "exporterVerify": {
+          "p50": 2.016,
+          "p95": 16.816,
+          "p99": 20.448
+        },
+        "beforePost": {
+          "p50": 29.968,
+          "p95": 51.792,
+          "p99": 74.176
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 318.544,
+          "p95": 5459.651,
+          "p99": 11884.998
+        },
+        "post": {
+          "p50": 4.576,
+          "p95": 11.04,
+          "p99": 18.528
+        },
+        "service": {
+          "p50": 12.56,
+          "p95": 34.112,
+          "p99": 44.88
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 109.728,
+          "p95": 4912.642,
+          "p99": 11663.862
+        },
+        "verify": {
+          "p50": 3.184,
+          "p95": 25.505,
+          "p99": 29.84
+        },
+        "copy": {
+          "p50": 47.712,
+          "p95": 131.936,
+          "p99": 186.56
+        },
+        "completionToJs": {
+          "p50": 33.76,
+          "p95": 260.96,
+          "p99": 533.328
+        },
+        "exporterVerify": {
+          "p50": 2.096,
+          "p95": 17.216,
+          "p99": 20.176
+        },
+        "beforePost": {
+          "p50": 2.304,
+          "p95": 5.68,
+          "p99": 9.696
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 118.08,
+        "p95": 4587.859,
+        "p99": 12610.406
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 454320,
+            "runtimeNs": 1824398880,
+            "slices": 10325
+          },
+          "progress": {
+            "runnableWaitNs": 2295328,
+            "runtimeNs": 2461921440,
+            "slices": 24070
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 685103312,
+            "runtimeNs": 18754192,
+            "slices": 135
+          },
+          "progress": {
+            "runnableWaitNs": 9647683088,
+            "runtimeNs": 2951717872,
+            "slices": 6658
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 40,
+      "run": 3,
+      "link": {
+        "sender": "10.203.12.2",
+        "receiver": "10.203.12.1"
+      },
+      "samples": 5000,
+      "requester": "node-gamma",
+      "requesterBefore": {
+        "host": "node-gamma",
+        "load": [
+          61.97,
+          52.4,
+          46.16
+        ],
+        "availableMiB": 71146.09765625,
+        "freeGiB": 507.5810356140137,
+        "observedNs": 337185027258433,
+        "main": {
+          "tid": 1835095,
+          "runtimeNs": 978155936,
+          "runnableWaitNs": 3866554128,
+          "slices": 5661,
+          "voluntarySwitches": 3381,
+          "involuntarySwitches": 2282
+        },
+        "progress": {
+          "tid": 1837279,
+          "runtimeNs": 525805600,
+          "runnableWaitNs": 2563126704,
+          "slices": 5240,
+          "voluntarySwitches": 2993,
+          "involuntarySwitches": 2247
+        },
+        "native": {
+          "tid": 1837279,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 2739,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-gamma",
+        "load": [
+          64.98,
+          53.72,
+          46.73
+        ],
+        "availableMiB": 73893.5078125,
+        "freeGiB": 507.5616035461426,
+        "observedNs": 337205110336506,
+        "main": {
+          "tid": 1835095,
+          "runtimeNs": 3269634512,
+          "runnableWaitNs": 12746902304,
+          "slices": 30864,
+          "voluntarySwitches": 19984,
+          "involuntarySwitches": 10882
+        },
+        "progress": {
+          "tid": 1837279,
+          "runtimeNs": 2930879392,
+          "runnableWaitNs": 10147645280,
+          "slices": 34933,
+          "voluntarySwitches": 17114,
+          "involuntarySwitches": 17819
+        },
+        "native": {
+          "tid": 1837279,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 16261,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-beta",
+        "load": [
+          0.26,
+          1.87,
+          1.81
+        ],
+        "availableMiB": 89948.03515625,
+        "freeGiB": 406.52161407470703,
+        "main": {
+          "tid": 2185977,
+          "runtimeNs": 449936464,
+          "runnableWaitNs": 208960,
+          "slices": 848,
+          "voluntarySwitches": 842,
+          "involuntarySwitches": 6
+        },
+        "native": {
+          "tid": 2234908,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1700,
+          "requests": 2001,
+          "authNs": 3483217,
+          "postNs": 2086066,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 105390362947838,
+          "lastAdmissionDeadlineNs": 105391259317298,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 2234908,
+          "runtimeNs": 792395984,
+          "runnableWaitNs": 778368,
+          "slices": 1768,
+          "voluntarySwitches": 1763,
+          "involuntarySwitches": 5
+        }
+      },
+      "exporterAfter": {
+        "host": "node-beta",
+        "load": [
+          0.19,
+          1.75,
+          1.77
+        ],
+        "availableMiB": 89931.46484375,
+        "freeGiB": 406.52060317993164,
+        "main": {
+          "tid": 2185977,
+          "runtimeNs": 552492000,
+          "runnableWaitNs": 293408,
+          "slices": 1183,
+          "voluntarySwitches": 1175,
+          "involuntarySwitches": 8
+        },
+        "native": {
+          "tid": 2234908,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 9485,
+          "requests": 12001,
+          "authNs": 19346662,
+          "postNs": 11179492,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 105411742245083,
+          "lastAdmissionDeadlineNs": 105412538811237,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 2234908,
+          "runtimeNs": 4478054848,
+          "runnableWaitNs": 3696800,
+          "slices": 9637,
+          "voluntarySwitches": 9617,
+          "involuntarySwitches": 20
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 1000.16,
+          "p95": 7505.297,
+          "p99": 22300.149
+        },
+        "post": {
+          "p50": 5.36,
+          "p95": 20.064,
+          "p99": 53.664
+        },
+        "service": {
+          "p50": 90.768,
+          "p95": 259.68,
+          "p99": 301.376
+        },
+        "fileRead": {
+          "p50": 85.392,
+          "p95": 228.48,
+          "p99": 268.48
+        },
+        "wireAndPoll": {
+          "p50": 277.456,
+          "p95": 3599.489,
+          "p99": 9632.594
+        },
+        "verify": {
+          "p50": 4.608,
+          "p95": 17.664,
+          "p99": 28.496
+        },
+        "copy": {
+          "p50": 53.248,
+          "p95": 90.368,
+          "p99": 287.712
+        },
+        "completionToJs": {
+          "p50": 249.36,
+          "p95": 3920.145,
+          "p99": 13822.643
+        },
+        "exporterVerify": {
+          "p50": 5.552,
+          "p95": 29.552,
+          "p99": 32.288
+        },
+        "beforePost": {
+          "p50": 41.44,
+          "p95": 79.136,
+          "p99": 297.264
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 769.552,
+          "p95": 6128.465,
+          "p99": 18865.492
+        },
+        "post": {
+          "p50": 4.928,
+          "p95": 19.696,
+          "p99": 57.344
+        },
+        "service": {
+          "p50": 17.216,
+          "p95": 118.848,
+          "p99": 143.36
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 222.208,
+          "p95": 3205.393,
+          "p99": 8324.13
+        },
+        "verify": {
+          "p50": 3.856,
+          "p95": 16.64,
+          "p99": 27.168
+        },
+        "copy": {
+          "p50": 52.864,
+          "p95": 88.096,
+          "p99": 331.6
+        },
+        "completionToJs": {
+          "p50": 231.92,
+          "p95": 3560.769,
+          "p99": 10935.842
+        },
+        "exporterVerify": {
+          "p50": 5.344,
+          "p95": 29.296,
+          "p99": 31.984
+        },
+        "beforePost": {
+          "p50": 3.168,
+          "p95": 8.144,
+          "p99": 20.832
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 132.992,
+        "p95": 4533.729,
+        "p99": 16292.74
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 8880348176,
+            "runtimeNs": 2291478576,
+            "slices": 25203
+          },
+          "progress": {
+            "runnableWaitNs": 7584518576,
+            "runtimeNs": 2405073792,
+            "slices": 29693
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 84448,
+            "runtimeNs": 102555536,
+            "slices": 335
+          },
+          "progress": {
+            "runnableWaitNs": 2918432,
+            "runtimeNs": 3685658864,
+            "slices": 7869
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    },
+    {
+      "busyLoopsOnAcer": 40,
+      "run": 3,
+      "link": {
+        "sender": "10.203.12.1",
+        "receiver": "10.203.12.2"
+      },
+      "samples": 5000,
+      "requester": "node-beta",
+      "requesterBefore": {
+        "host": "node-beta",
+        "load": [
+          0.33,
+          1.75,
+          1.78
+        ],
+        "availableMiB": 89649.74609375,
+        "freeGiB": 406.5259704589844,
+        "observedNs": 105417525292412,
+        "main": {
+          "tid": 2244288,
+          "runtimeNs": 551686816,
+          "runnableWaitNs": 79360,
+          "slices": 2300,
+          "voluntarySwitches": 2293,
+          "involuntarySwitches": 5
+        },
+        "progress": {
+          "tid": 2244305,
+          "runtimeNs": 496443648,
+          "runnableWaitNs": 336272,
+          "slices": 4795,
+          "voluntarySwitches": 4790,
+          "involuntarySwitches": 5
+        },
+        "native": {
+          "tid": 2244305,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 1327,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "requesterAfter": {
+        "host": "node-beta",
+        "load": [
+          0.33,
+          1.68,
+          1.75
+        ],
+        "availableMiB": 89777.05078125,
+        "freeGiB": 406.51959228515625,
+        "observedNs": 105431902508259,
+        "main": {
+          "tid": 2244288,
+          "runtimeNs": 2519207360,
+          "runnableWaitNs": 889920,
+          "slices": 12493,
+          "voluntarySwitches": 12466,
+          "involuntarySwitches": 27
+        },
+        "progress": {
+          "tid": 2244305,
+          "runtimeNs": 3019666128,
+          "runnableWaitNs": 2157856,
+          "slices": 31607,
+          "voluntarySwitches": 31588,
+          "involuntarySwitches": 19
+        },
+        "native": {
+          "tid": 2244305,
+          "descriptors": 0,
+          "mounts": 0,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 9666,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 0,
+          "admittedOperations": 0,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 0,
+          "lastAdmissionDeadlineNs": 0,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        }
+      },
+      "exporterBefore": {
+        "host": "node-gamma",
+        "load": [
+          65.87,
+          54.09,
+          46.89
+        ],
+        "availableMiB": 74378.07421875,
+        "freeGiB": 507.5765190124512,
+        "main": {
+          "tid": 1652461,
+          "runtimeNs": 615365616,
+          "runnableWaitNs": 2161764608,
+          "slices": 1547,
+          "voluntarySwitches": 847,
+          "involuntarySwitches": 700
+        },
+        "native": {
+          "tid": 1874211,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 843,
+          "requests": 2001,
+          "authNs": 3342897,
+          "postNs": 4114865,
+          "failure": 0,
+          "admittedOperations": 1001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 337209056490789,
+          "lastAdmissionDeadlineNs": 337209820185675,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1874211,
+          "runtimeNs": 557650288,
+          "runnableWaitNs": 733263392,
+          "slices": 1446,
+          "voluntarySwitches": 896,
+          "involuntarySwitches": 550
+        }
+      },
+      "exporterAfter": {
+        "host": "node-gamma",
+        "load": [
+          68.49,
+          55.27,
+          47.39
+        ],
+        "availableMiB": 74540.56640625,
+        "freeGiB": 507.6888999938965,
+        "main": {
+          "tid": 1652461,
+          "runtimeNs": 637183968,
+          "runnableWaitNs": 2451752416,
+          "slices": 1712,
+          "voluntarySwitches": 960,
+          "involuntarySwitches": 752
+        },
+        "native": {
+          "tid": 1874211,
+          "descriptors": 1,
+          "mounts": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 6630,
+          "requests": 12001,
+          "authNs": 48586634,
+          "postNs": 12244852,
+          "failure": 0,
+          "admittedOperations": 6001,
+          "expiredOperations": 0,
+          "lateAdmissions": 0,
+          "lastAdmissionNs": 337225268073138,
+          "lastAdmissionDeadlineNs": 337226205356823,
+          "firstRefusalNs": 0,
+          "firstRefusalDeadlineNs": 0,
+          "busySlots": 0
+        },
+        "progress": {
+          "tid": 1874211,
+          "runtimeNs": 3617913936,
+          "runnableWaitNs": 9893349104,
+          "slices": 10484,
+          "voluntarySwitches": 6685,
+          "involuntarySwitches": 3799
+        }
+      },
+      "readUs": {
+        "api": {
+          "p50": 581.632,
+          "p95": 5402.706,
+          "p99": 13559.59
+        },
+        "post": {
+          "p50": 6.064,
+          "p95": 12.176,
+          "p99": 21.056
+        },
+        "service": {
+          "p50": 108.592,
+          "p95": 211.648,
+          "p99": 2578.096
+        },
+        "fileRead": {
+          "p50": 102.16,
+          "p95": 191.136,
+          "p99": 2446.625
+        },
+        "wireAndPoll": {
+          "p50": 232.896,
+          "p95": 4718.803,
+          "p99": 12537.606
+        },
+        "verify": {
+          "p50": 7.36,
+          "p95": 27.936,
+          "p99": 31.504
+        },
+        "copy": {
+          "p50": 47.648,
+          "p95": 175.648,
+          "p99": 208.944
+        },
+        "completionToJs": {
+          "p50": 123.92,
+          "p95": 318.928,
+          "p99": 547.632
+        },
+        "exporterVerify": {
+          "p50": 3.04,
+          "p95": 18.592,
+          "p99": 21.632
+        },
+        "beforePost": {
+          "p50": 29.264,
+          "p95": 54.464,
+          "p99": 81.84
+        }
+      },
+      "echoUs": {
+        "api": {
+          "p50": 343.569,
+          "p95": 4905.218,
+          "p99": 11543.989
+        },
+        "post": {
+          "p50": 5.888,
+          "p95": 12.496,
+          "p99": 23.376
+        },
+        "service": {
+          "p50": 17.104,
+          "p95": 42.384,
+          "p99": 76.768
+        },
+        "fileRead": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "wireAndPoll": {
+          "p50": 126.064,
+          "p95": 4345.858,
+          "p99": 11176.245
+        },
+        "verify": {
+          "p50": 4.128,
+          "p95": 27.536,
+          "p99": 31.248
+        },
+        "copy": {
+          "p50": 47.52,
+          "p95": 160.144,
+          "p99": 206.848
+        },
+        "completionToJs": {
+          "p50": 108,
+          "p95": 287.856,
+          "p99": 718.352
+        },
+        "exporterVerify": {
+          "p50": 3.024,
+          "p95": 18.4,
+          "p99": 21.632
+        },
+        "beforePost": {
+          "p50": 3.264,
+          "p95": 6.0,
+          "p99": 10.336
+        }
+      },
+      "pairedReadMinusEchoUs": {
+        "p50": 136.848,
+        "p95": 4060.898,
+        "p99": 10134.484
+      },
+      "runnableWait": {
+        "local": {
+          "main": {
+            "runnableWaitNs": 810560,
+            "runtimeNs": 1967520544,
+            "slices": 10193
+          },
+          "progress": {
+            "runnableWaitNs": 1821584,
+            "runtimeNs": 2523222480,
+            "slices": 26812
+          }
+        },
+        "exporter": {
+          "main": {
+            "runnableWaitNs": 289987808,
+            "runtimeNs": 21818352,
+            "slices": 165
+          },
+          "progress": {
+            "runnableWaitNs": 9160085712,
+            "runtimeNs": 3060263648,
+            "slices": 9038
+          }
+        }
+      },
+      "readDiskFallbacks": 0,
+      "doesNotShow": "The runnable wait counts include time outside the sampled requests. Packet transit shares the wire and polling interval with posting and polling. The run covers warm host reads only."
+    }
+  ],
+  "hardware": {
+    "onlineCpusPerHost": 20,
+    "linkMbPerSecond": 200000
+  },
+  "nativeAddonBuildSource": "1d2658f",
+  "percentileMethod": "Summary percentiles pool the three runs at a load level for one requester. The run records retain separate percentiles. A sum of stage medians can differ from the median of the API time."
+}

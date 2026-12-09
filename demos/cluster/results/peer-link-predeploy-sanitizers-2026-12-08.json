@@ -1,0 +1,552 @@
+{
+  "scope": "GCC sanitizers on the Fabric peer engine and Node addon. The local suite ran on node-gamma. Two scratch peers ran on node-gamma and node-beta over the direct 10.203.12 RoCEv2 cable.",
+  "method": [
+    "Build with GCC 13.3.0 on both hosts. Enable address and undefined checks together. Build again with the thread check. Retain debug symbols and frame pointers.",
+    "Run test/peer-link.test.mjs, test/peer-session.test.mjs, packages/peer/test/lease.test.ts and test/share-mount.test.mjs under each build with Node 24.23.0.",
+    "Preload GCC's ASan runtime into Node. Leave ASan leak detection disabled. The stress checks separately count the native resources that belong to each lane.",
+    "Run TSan with a per-process ASLR personality and ignore accesses from uninstrumented modules. Use a scratch PATH wrapper to launch QEMU without the preload.",
+    "On both hosts, use the real TLS admission, product file exports and product mount client. Verify 200 batches of four reads and writes at 4 KiB and 1 MiB and walk 5,000 files in each direction under each sanitizer build.",
+    "Send a native read and truncate or close in order and await them together. Use the engine's pre-syscall gate for expiry, lane loss and SIGKILL. Observe the held read before ending it. Require the interrupted read to reject.",
+    "Cross both real RoCEv2 dials and require one session. Advance the default idle timer for each repetition. Also let the actual idle timer close an otherwise unretained session in each sanitizer build.",
+    "Run 12 concurrent mounts in each direction for 185 seconds. Use short grants to force expiry and open new mounts while other mounts stay active. Count a renewal only when a read succeeds more than one second after binding. Check both ends after session close."
+  ],
+  "kernelSha256": "53a3c376a6fe906e70109f3bb7b4fbaa8ac4cf89371eea8093b1e355bf5f3798",
+  "kernelMethod": "Both hosts run Linux 7.0.0-1027-nvidia with 4096-byte pages. The hash comes from the boot image in the matching cached Ubuntu package on each host.",
+  "nativeAddonSha256": {
+    "node-gamma": {
+      "addressUndefined": "e5b4b298407377d0eb9f27b6465c4101a946ce59d94bbdb6feed27fec90e7417",
+      "thread": "f500eeeb462d73f8927a06d2a64d9922da524d7945275759204b5ba0efa4a28d"
+    },
+    "node-beta": {
+      "addressUndefined": "0d0540801483f0e8d7bfb7af7f9ea503b020b60735405a87047d2fd45451e802",
+      "thread": "c3d9abb6097b8bb8921f1ec80f97a7cf4c4b3a6214c7f0a7f3c1905241e0e6c5"
+    },
+    "localTargetedSuite": {
+      "addressUndefined": "bb838fd534ad9b3508a9632fde5a6ccde1af1cb1ab5fffc510c2dbf48e2fdbfe",
+      "thread": "fac694cbfd3fac4c0cd0656c2b08431c687cb90dcd8a7d38af076597474a9edc"
+    }
+  },
+  "toolchain": {
+    "gcc": "13.3.0",
+    "sanitizerRuntimeUbuntuPackage": "14.2.0-4ubuntu2~24.04.1",
+    "node": "24.23.0"
+  },
+  "engineReports": [],
+  "toolingReports": [
+    {
+      "message": "FATAL: ThreadSanitizer: unexpected memory mapping 0xf1ccc9600000-0xf1ccc9700000",
+      "cause": "The preloaded GCC runtime failed to reserve its shadow before the addon loaded. It also failed for a minimal C binary with ASLR enabled. setarch -R made both probes start."
+    },
+    {
+      "message": "WARNING: ThreadSanitizer: data race\nSUMMARY: ThreadSanitizer: data race ../../../../src/libsanitizer/sanitizer_common/sanitizer_common_interceptors_memintrinsics.inc:87 in memset",
+      "cause": "V8's deserializer wrote to a mapping allocated by a V8Worker. Both stacks came from the uninstrumented Node executable before it loaded the addon. The run excludes accesses from uninstrumented modules."
+    },
+    {
+      "message": "ThreadSanitizer: can't find longjmp buf\nThreadSanitizer: CHECK failed: tsan_interceptors_posix.cpp:579",
+      "cause": "QEMU inherited the preload and switched coroutine stacks through siglongjmp. The child could not complete its native probe until the test runner removed LD_PRELOAD for QEMU."
+    }
+  ],
+  "checks": {
+    "address": {
+      "localTargetedTests": {
+        "passed": 11,
+        "failed": 0,
+        "skipped": 0
+      },
+      "productAndEngineChecks": [
+        {
+          "host": "node-gamma",
+          "loadBefore": [
+            59.29,
+            55.08,
+            42.2
+          ],
+          "loadAfter": [
+            60.72,
+            55.94,
+            43.02
+          ],
+          "closed": {
+            "descriptors": 0,
+            "busySlots": 0,
+            "reservedBytes": 0,
+            "mounts": 0,
+            "lateAdmissions": 0
+          },
+          "minAvailableMiBAtSnapshots": 64817,
+          "minFreeGiBAtSnapshots": 491.8,
+          "depth": 4,
+          "roundsPerSize": 200,
+          "treeFiles": 5000,
+          "truncate": 200,
+          "close": 200,
+          "expiryDuringRead": 200
+        },
+        {
+          "host": "node-beta",
+          "loadBefore": [
+            0.75,
+            0.89,
+            0.8
+          ],
+          "loadAfter": [
+            3.03,
+            1.47,
+            1
+          ],
+          "closed": {
+            "descriptors": 0,
+            "busySlots": 0,
+            "reservedBytes": 0,
+            "mounts": 0,
+            "lateAdmissions": 0
+          },
+          "minAvailableMiBAtSnapshots": 87523,
+          "minFreeGiBAtSnapshots": 406.6,
+          "depth": 4,
+          "roundsPerSize": 200,
+          "treeFiles": 5000,
+          "truncate": 200,
+          "close": 200,
+          "expiryDuringRead": 200
+        }
+      ],
+      "crossedDials": 200,
+      "admissionsObservedPerHostDuringCrossedDials": [
+        200,
+        200
+      ],
+      "idleWithAdvancedTimers": 200,
+      "idleWithRealTimer": [
+        {
+          "host": "node-gamma",
+          "loadBefore": [
+            45.41,
+            49.12,
+            42.8
+          ],
+          "loadAfter": [
+            44.67,
+            48.54,
+            42.81
+          ],
+          "closed": {
+            "descriptors": 0,
+            "busySlots": 0,
+            "reservedBytes": 0,
+            "mounts": 0,
+            "lateAdmissions": 0
+          },
+          "minAvailableMiBAtSnapshots": 66290,
+          "minFreeGiBAtSnapshots": 501.2,
+          "idleSeconds": 30.023969645
+        },
+        {
+          "host": "node-beta",
+          "loadBefore": [
+            3.34,
+            2.71,
+            1.62
+          ],
+          "loadAfter": [
+            4.46,
+            3.07,
+            1.78
+          ],
+          "closed": {
+            "descriptors": 0,
+            "busySlots": 0,
+            "reservedBytes": 0,
+            "mounts": 0,
+            "lateAdmissions": 0
+          },
+          "minAvailableMiBAtSnapshots": 86394,
+          "minFreeGiBAtSnapshots": 406.5,
+          "idleSeconds": 30.018619258999998
+        }
+      ],
+      "laneLoss": {
+        "trials": 200,
+        "closedOnBothEnds": {
+          "descriptors": 0,
+          "busySlots": 0,
+          "reservedBytes": 0,
+          "mounts": 0,
+          "lateAdmissions": 0
+        }
+      },
+      "exporterKilled": {
+        "trialsPerDirection": [
+          100,
+          100
+        ],
+        "requesterClosed": {
+          "descriptors": 0,
+          "busySlots": 0,
+          "reservedBytes": 0,
+          "mounts": 0,
+          "lateAdmissions": 0
+        },
+        "doesNotShow": "The SIGKILL test can inspect only the surviving requester's engine counts."
+      },
+      "stress": [
+        {
+          "host": "node-gamma",
+          "loadBefore": [
+            45.41,
+            49.12,
+            42.8
+          ],
+          "loadAfter": [
+            55.6,
+            51,
+            44.57
+          ],
+          "closed": {
+            "descriptors": 0,
+            "busySlots": 0,
+            "reservedBytes": 0,
+            "mounts": 0,
+            "lateAdmissions": 0
+          },
+          "minAvailableMiBAtSnapshots": 69160,
+          "minFreeGiBAtSnapshots": 501.2,
+          "mounts": 2929,
+          "expired": 473,
+          "renewed": 516,
+          "opens": 91341,
+          "reads": 91172,
+          "elapsedSeconds": 186.279203963,
+          "lastNativeSnapshot": {
+            "tid": 1199970,
+            "descriptors": 0,
+            "mounts": 0,
+            "reservedBytes": 35913728,
+            "rejectedProofs": 0,
+            "fallbacks": 0,
+            "unsupportedNowait": 0,
+            "uncachedNowait": 0,
+            "wakes": 140640,
+            "requests": 380523,
+            "authNs": 3651100737,
+            "postNs": 264127346,
+            "failure": 0,
+            "admittedOperations": 380083,
+            "expiredOperations": 437,
+            "lateAdmissions": 0,
+            "lastAdmissionNs": 336947371992389,
+            "lastAdmissionDeadlineNs": 336947373487330,
+            "firstRefusalNs": 336947376773767,
+            "firstRefusalDeadlineNs": 336947373487330,
+            "busySlots": 0
+          }
+        },
+        {
+          "host": "node-beta",
+          "loadBefore": [
+            3.34,
+            2.71,
+            1.62
+          ],
+          "loadAfter": [
+            3.89,
+            3.6,
+            2.2
+          ],
+          "closed": {
+            "descriptors": 0,
+            "busySlots": 0,
+            "reservedBytes": 0,
+            "mounts": 0,
+            "lateAdmissions": 0
+          },
+          "minAvailableMiBAtSnapshots": 87779,
+          "minFreeGiBAtSnapshots": 406.5,
+          "mounts": 3749,
+          "expired": 471,
+          "renewed": 468,
+          "opens": 126844,
+          "reads": 126697,
+          "elapsedSeconds": 186.172428965,
+          "lastNativeSnapshot": {
+            "tid": 2060287,
+            "descriptors": 0,
+            "mounts": 1,
+            "reservedBytes": 35913728,
+            "rejectedProofs": 0,
+            "fallbacks": 0,
+            "unsupportedNowait": 0,
+            "uncachedNowait": 0,
+            "wakes": 266337,
+            "requests": 273832,
+            "authNs": 1923198066,
+            "postNs": 105952783,
+            "failure": 0,
+            "admittedOperations": 273580,
+            "expiredOperations": 248,
+            "lateAdmissions": 0,
+            "lastAdmissionNs": 105154013376231,
+            "lastAdmissionDeadlineNs": 105154117596624,
+            "firstRefusalNs": 105152601762993,
+            "firstRefusalDeadlineNs": 105152579368428,
+            "busySlots": 0
+          }
+        }
+      ]
+    },
+    "thread": {
+      "localTargetedTests": {
+        "passed": 11,
+        "failed": 0,
+        "skipped": 0
+      },
+      "productAndEngineChecks": [
+        {
+          "host": "node-gamma",
+          "loadBefore": [
+            59.29,
+            55.08,
+            42.2
+          ],
+          "loadAfter": [
+            61.91,
+            56.09,
+            43
+          ],
+          "closed": {
+            "descriptors": 0,
+            "busySlots": 0,
+            "reservedBytes": 0,
+            "mounts": 0,
+            "lateAdmissions": 0
+          },
+          "minAvailableMiBAtSnapshots": 61920,
+          "minFreeGiBAtSnapshots": 489.6,
+          "depth": 4,
+          "roundsPerSize": 200,
+          "treeFiles": 5000,
+          "truncate": 200,
+          "close": 200,
+          "expiryDuringRead": 200
+        },
+        {
+          "host": "node-beta",
+          "loadBefore": [
+            0.75,
+            0.89,
+            0.8
+          ],
+          "loadAfter": [
+            2.77,
+            1.4,
+            0.98
+          ],
+          "closed": {
+            "descriptors": 0,
+            "busySlots": 0,
+            "reservedBytes": 0,
+            "mounts": 0,
+            "lateAdmissions": 0
+          },
+          "minAvailableMiBAtSnapshots": 87903,
+          "minFreeGiBAtSnapshots": 406.6,
+          "depth": 4,
+          "roundsPerSize": 200,
+          "treeFiles": 5000,
+          "truncate": 200,
+          "close": 200,
+          "expiryDuringRead": 200
+        }
+      ],
+      "crossedDials": 200,
+      "admissionsObservedPerHostDuringCrossedDials": [
+        200,
+        200
+      ],
+      "idleWithAdvancedTimers": 200,
+      "idleWithRealTimer": [
+        {
+          "host": "node-gamma",
+          "loadBefore": [
+            45.41,
+            49.12,
+            42.8
+          ],
+          "loadAfter": [
+            44.67,
+            48.54,
+            42.81
+          ],
+          "closed": {
+            "descriptors": 0,
+            "busySlots": 0,
+            "reservedBytes": 0,
+            "mounts": 0,
+            "lateAdmissions": 0
+          },
+          "minAvailableMiBAtSnapshots": 66377,
+          "minFreeGiBAtSnapshots": 501.2,
+          "idleSeconds": 30.034302308999997
+        },
+        {
+          "host": "node-beta",
+          "loadBefore": [
+            3.34,
+            2.71,
+            1.62
+          ],
+          "loadAfter": [
+            4.46,
+            3.07,
+            1.78
+          ],
+          "closed": {
+            "descriptors": 0,
+            "busySlots": 0,
+            "reservedBytes": 0,
+            "mounts": 0,
+            "lateAdmissions": 0
+          },
+          "minAvailableMiBAtSnapshots": 86466,
+          "minFreeGiBAtSnapshots": 406.5,
+          "idleSeconds": 30.007092325000002
+        }
+      ],
+      "laneLoss": {
+        "trials": 200,
+        "closedOnBothEnds": {
+          "descriptors": 0,
+          "busySlots": 0,
+          "reservedBytes": 0,
+          "mounts": 0,
+          "lateAdmissions": 0
+        }
+      },
+      "exporterKilled": {
+        "trialsPerDirection": [
+          100,
+          100
+        ],
+        "requesterClosed": {
+          "descriptors": 0,
+          "busySlots": 0,
+          "reservedBytes": 0,
+          "mounts": 0,
+          "lateAdmissions": 0
+        },
+        "doesNotShow": "The SIGKILL test can inspect only the surviving requester's engine counts."
+      },
+      "stress": [
+        {
+          "host": "node-gamma",
+          "loadBefore": [
+            45.41,
+            49.12,
+            42.8
+          ],
+          "loadAfter": [
+            55.6,
+            51,
+            44.57
+          ],
+          "closed": {
+            "descriptors": 0,
+            "busySlots": 0,
+            "reservedBytes": 0,
+            "mounts": 0,
+            "lateAdmissions": 0
+          },
+          "minAvailableMiBAtSnapshots": 69210,
+          "minFreeGiBAtSnapshots": 501.2,
+          "mounts": 4208,
+          "expired": 474,
+          "renewed": 491,
+          "opens": 161400,
+          "reads": 161237,
+          "elapsedSeconds": 186.46046402399998,
+          "lastNativeSnapshot": {
+            "tid": 1199669,
+            "descriptors": 0,
+            "mounts": 0,
+            "reservedBytes": 35913728,
+            "rejectedProofs": 0,
+            "fallbacks": 0,
+            "unsupportedNowait": 0,
+            "uncachedNowait": 0,
+            "wakes": 76986,
+            "requests": 701729,
+            "authNs": 2298298805,
+            "postNs": 1082914268,
+            "failure": 0,
+            "admittedOperations": 701291,
+            "expiredOperations": 435,
+            "lateAdmissions": 0,
+            "lastAdmissionNs": 336946735253119,
+            "lastAdmissionDeadlineNs": 336946735466060,
+            "firstRefusalNs": 336946735650463,
+            "firstRefusalDeadlineNs": 336946735466060,
+            "busySlots": 0
+          }
+        },
+        {
+          "host": "node-beta",
+          "loadBefore": [
+            3.34,
+            2.71,
+            1.62
+          ],
+          "loadAfter": [
+            3.89,
+            3.6,
+            2.2
+          ],
+          "closed": {
+            "descriptors": 0,
+            "busySlots": 0,
+            "reservedBytes": 0,
+            "mounts": 0,
+            "lateAdmissions": 0
+          },
+          "minAvailableMiBAtSnapshots": 87828,
+          "minFreeGiBAtSnapshots": 406.5,
+          "mounts": 5494,
+          "expired": 472,
+          "renewed": 472,
+          "opens": 233908,
+          "reads": 233763,
+          "elapsedSeconds": 185.641607365,
+          "lastNativeSnapshot": {
+            "tid": 2060221,
+            "descriptors": 0,
+            "mounts": 1,
+            "reservedBytes": 35913728,
+            "rejectedProofs": 0,
+            "fallbacks": 0,
+            "unsupportedNowait": 0,
+            "uncachedNowait": 0,
+            "wakes": 199331,
+            "requests": 482794,
+            "authNs": 1315175637,
+            "postNs": 632319694,
+            "failure": 0,
+            "admittedOperations": 482609,
+            "expiredOperations": 182,
+            "lateAdmissions": 0,
+            "lastAdmissionNs": 105153392027776,
+            "lastAdmissionDeadlineNs": 105154209936548,
+            "firstRefusalNs": 105151810867778,
+            "firstRefusalDeadlineNs": 105151754948357,
+            "busySlots": 0
+          }
+        }
+      ]
+    }
+  },
+  "limitsOfFigures": [
+    "Coverage applies to the tested workloads and schedules.",
+    "The stress figures count verified operations and lane resources. They cannot support a throughput comparison between builds because the two instrumented workloads overlapped.",
+    "Run-queue load, free RAM and free disk readings are samples at the named boundaries. They do not give continuous resource minima.",
+    "ThreadSanitizer coverage includes the instrumented addon and engine code. The installed Node, kernel and verbs implementation were not rebuilt with ThreadSanitizer."
+  ],
+  "nativeAddonBuildSource": "1d2658f"
+}
