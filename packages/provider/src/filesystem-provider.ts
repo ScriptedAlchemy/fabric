@@ -200,7 +200,11 @@ export async function createFilesystemOperations(root: string) {
   // The concrete Node filesystem implements these methods, which the generic Fs interface makes optional.
   const { nodeFs } = await import(/* webpackIgnore: true */ "@fabric/guest/filesystem");
   const fs = nodeFs(directory) as NodeFilesystem;
+  // A mount numbers its own handles, so a handle number names a file only together with the mount that opened it.
+  // Two mounts of one export both open handle 1. Keyed by the number alone, the second replaced the first.
   const handles = new Map<string, OpenHandle>();
+  const handleKey = (permission: FilesystemAccess | undefined, handle: string) =>
+    permission === undefined ? handle : `${permission.scope}/${handle}`;
   let stopping = false;
   let opening = 0;
   let namespaceTail: Promise<unknown> = Promise.resolve();
@@ -253,17 +257,17 @@ export async function createFilesystemOperations(root: string) {
       const id = permission?.nextHandle?.();
       const file = await open() as NodeFile;
       const handle = id === undefined ? randomUUID() : String(id);
-      handles.set(handle, { file, lastUsed: Date.now(), tail: Promise.resolve(), access: permission });
+      handles.set(handleKey(permission, handle), { file, lastUsed: Date.now(), tail: Promise.resolve(), access: permission });
       return { handle, writable: !!file.write };
     } finally {
       opening--;
     }
   }
 
-  async function closeFile(handle: string) {
-    const entry = handles.get(handle);
+  async function closeFile(key: string) {
+    const entry = handles.get(key);
     if (!entry) return;
-    return entry.closing ??= entry.tail.then(() => entry.file.close()).finally(() => handles.delete(handle));
+    return entry.closing ??= entry.tail.then(() => entry.file.close()).finally(() => handles.delete(key));
   }
 
   const pathOps: Record<string, PathOp> = {
@@ -379,9 +383,9 @@ export async function createFilesystemOperations(root: string) {
       if (op === "fsync" && rest.length === 0) return file.fsync();
       throw new RequestError("EINVAL", "Invalid native filesystem operation or arguments");
     }
-    const entry = typeof handle === "string" ? handles.get(handle) : undefined;
+    const entry = typeof handle === "string" ? handles.get(handleKey(permission, handle)) : undefined;
     if (entry && entry.access?.scope !== permission?.scope) throw new RequestError("EBADF", "Unknown or expired file handle");
-    if (op === "closeFile" && args.length === 1 && typeof handle === "string") return closeFile(handle);
+    if (op === "closeFile" && args.length === 1 && typeof handle === "string") return closeFile(handleKey(permission, handle));
     const fileOp = Object.hasOwn(fileOps, op) ? fileOps[op] : undefined;
     if (fileOp && args.length === fileOp.length) {
       if (!entry || entry.closing) throw new RequestError("EBADF", "Unknown or expired file handle");
