@@ -278,15 +278,27 @@ test("a fleet job on another provider mounts with a grant bound to that provider
     return route(request, response, pathname);
   };
   const deadlineWhy = result => result.outcome.status === "queued" && result.outcome.reason.some(item => item.why === "Queue deadline elapsed before admission");
+  // The deadline has to outlast the steps that come before the held request, and their time depends on the machine's load.
+  // On 2026-12-08 a fixed 400 ms elapsed before any grant request at a load average of 104. So the deadline doubles until
+  // the held request is reached, and the bound on the wait is relative to the deadline that reached it.
+  async function deadlineDuring(reached) {
+    for (let deadlineMs = 400; ; deadlineMs *= 2) {
+      const started = performance.now();
+      const scheduled = pool.schedule([{ ...mounted, where: { kind: "any" } }], { deadlineMs });
+      const winner = await Promise.race([scheduled.then(result => ({ result })), delay(deadlineMs + 800).then(() => ({}))]);
+      const elapsed = performance.now() - started;
+      if (!winner.result || reached() || deadlineMs >= 6_400) return { scheduled, result: winner.result, elapsed, deadlineMs };
+    }
+  }
   delayGrants = true;
   try {
-    const started = performance.now();
-    const [late] = await pool.schedule([{ ...mounted, where: { kind: "any" } }], { deadlineMs: 400 });
-    const elapsed = performance.now() - started;
+    const { result, elapsed, deadlineMs } = await deadlineDuring(() => grantRequests >= 1);
+    assert.ok(result, `mount grants held the queue open ${elapsed}ms, past its ${deadlineMs} ms deadline`);
+    const [late] = result;
     assert.equal(late.outcome.status, "queued", JSON.stringify(late));
     assert.ok(deadlineWhy(late), JSON.stringify(late.outcome.reason));
-    assert.ok(grantRequests >= 1, "the queue deadline returned before a mount grant was requested");
-    assert.ok(elapsed < 1_000, `mount grants stayed open for ${elapsed}ms past the queue deadline`);
+    assert.ok(grantRequests >= 1, `the ${deadlineMs} ms queue deadline returned before a mount grant was requested`);
+    assert.ok(elapsed < deadlineMs + 600, `mount grants stayed open for ${elapsed}ms with a ${deadlineMs} ms queue deadline`);
     await Promise.race([grantDisconnected.promise, delay(1_000).then(() => { throw new Error("Timed-out file grant kept its socket open"); })]);
     assert.deepEqual(runs, ["cat", "cat"]);
   } finally {
@@ -297,19 +309,15 @@ test("a fleet job on another provider mounts with a grant bound to that provider
 
   let releaseExports = () => {};
   holdExports = new Promise(resolve => { releaseExports = resolve; });
-  const blockedPlacement = pool.schedule([{ ...mounted, where: { kind: "any" } }], { deadlineMs: 400 });
+  let blockedPlacement;
   try {
-    const started = performance.now();
-    const winner = await Promise.race([
-      blockedPlacement.then(result => ({ done: true, result })),
-      delay(1_200).then(() => ({ done: false })),
-    ]);
-    const elapsed = performance.now() - started;
-    assert.equal(winner.done, true, "mount placement held the queue open past its deadline");
-    assert.equal(winner.result[0].outcome.status, "queued", JSON.stringify(winner.result[0]));
-    assert.ok(deadlineWhy(winner.result[0]), JSON.stringify(winner.result[0].outcome.reason));
-    assert.ok(heldExports >= 1, "placement returned before the export list was requested");
-    assert.ok(elapsed < 1_000, `mount placement stayed open for ${elapsed}ms`);
+    const { scheduled, result, elapsed, deadlineMs } = await deadlineDuring(() => heldExports >= 1);
+    blockedPlacement = scheduled;
+    assert.ok(result, `mount placement held the queue open ${elapsed}ms, past its ${deadlineMs} ms deadline`);
+    assert.equal(result[0].outcome.status, "queued", JSON.stringify(result[0]));
+    assert.ok(deadlineWhy(result[0]), JSON.stringify(result[0].outcome.reason));
+    assert.ok(heldExports >= 1, `the ${deadlineMs} ms queue deadline returned before the export list was requested`);
+    assert.ok(elapsed < deadlineMs + 600, `mount placement stayed open for ${elapsed}ms with a ${deadlineMs} ms queue deadline`);
     assert.deepEqual(runs, ["cat", "cat"]);
   } finally {
     releaseExports();

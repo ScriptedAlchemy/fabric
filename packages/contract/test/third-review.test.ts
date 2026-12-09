@@ -50,6 +50,14 @@ function otherView(state: "ready" | "unreachable", workspaces: readonly string[]
   };
 }
 
+
+// These bounds are on the work a parser does. A wall clock also counts the time other processes held the CPU:
+// on 2026-12-08 a near-limit parse took 1,135.7 ms of wall time against its 1,000 ms bound at a load average over 120.
+function cpuMs() {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1000;
+}
+
 test("third review 1: placement authority belongs to the issued object, not its shape", () => {
   const guest = parsed(contract.placeJob(parsed(contract.parseJob(guestJob)), provider));
   const process = parsed(contract.placeJob(
@@ -333,13 +341,13 @@ test("third review 6: manifest conflicts use bounded per-segment state", () => {
     return mapSet.call(this, key, value);
   };
   try {
-    const started = performance.now();
+    const started = cpuMs();
     const result = contract.parseArtifactManifest({
       ...artifactManifest,
       files: [{ path, sha256: "a".repeat(64), bytes: 0 }],
     });
     assert.equal(result.ok, true);
-    assert.ok(performance.now() - started < 250, "manifest validation exceeded its small time budget");
+    assert.ok(cpuMs() - started < 250, "manifest validation exceeded its small CPU budget");
     assert.ok(insertions <= 2000, `stored ${insertions} path nodes`);
     assert.ok(storedUnits <= path.length, `stored ${storedUnits} cumulative path units`);
   } finally {
@@ -385,11 +393,11 @@ test("bounded parser work class: every JSON parser handles a frame at its byte l
   for (const [parse, document] of documents) {
     const encoded = JSON.stringify(document);
     const text = encoded + " ".repeat(contract.MAX_JSON_BYTES - encoded.length);
-    const started = performance.now();
+    const started = cpuMs();
     const result = parse(text);
-    const elapsed = performance.now() - started;
+    const elapsed = cpuMs() - started;
     assert.equal(result.ok, true);
-    assert.ok(elapsed < 1000, `near-limit parse took ${elapsed.toFixed(1)}ms for ${encoded.slice(0, 40)}`);
+    assert.ok(elapsed < 1000, `near-limit parse took ${elapsed.toFixed(1)}ms of CPU for ${encoded.slice(0, 40)}`);
   }
 });
 
@@ -406,9 +414,9 @@ test("third review 9: readLines strips only CRLF and enforces the frame cap whil
   assert.deepEqual(await collect(bytes("first\r\nlast\r")), ["first", "last\r"]);
 
   const oversized = " ".repeat(contract.MAX_JSON_BYTES + 1);
-  const started = performance.now();
+  const started = cpuMs();
   await assert.rejects(collect(bytes(oversized)), /frame.*bytes/i);
-  assert.ok(performance.now() - started < 1000, "oversized line was buffered for too long");
+  assert.ok(cpuMs() - started < 1000, "oversized line took too much CPU to refuse");
   assert.equal((await collect(bytes(" ".repeat(contract.MAX_JSON_BYTES))))[0]?.length, contract.MAX_JSON_BYTES);
 });
 
