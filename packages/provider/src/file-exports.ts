@@ -257,7 +257,7 @@ export function createFileExports(options: {
           finally { native.metadata(stream, handle, false); }
         },
         async close(handle) {
-          while (native.retire(stream, handle)) await setTimeout(1);
+          await native.retire(stream, handle);
           registered.delete(handle);
         },
       } }),

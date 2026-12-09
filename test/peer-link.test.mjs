@@ -149,9 +149,8 @@ test("the native build publishes a verified peer engine", {
       const fallbacks = server.stats().fallbacks;
       const denied = assert.rejects(ownedRead(gatedHandle, 44), { errno: 110 });
       while (server.stats().fallbacks === fallbacks) await setImmediate();
-      assert.equal(server.retire(44, gatedHandle), true);
-      await denied;
-      while (server.stats().descriptors !== 0) await setImmediate();
+      await Promise.all([server.retire(44, gatedHandle), denied]);
+      assert.equal(server.stats().descriptors, 0);
       const admission = server.stats();
       assert.equal(admission.lateAdmissions, 0);
       assert.ok(admission.lastAdmissionNs < admission.lastAdmissionDeadlineNs);

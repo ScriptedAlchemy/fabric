@@ -29,7 +29,7 @@ export interface PeerEngine {
   register(handle: number, stream: number, fd: number, writable: boolean, deadline: bigint, gate: boolean): number;
   renew(handle: number, deadline: bigint): boolean;
   metadata(stream: number, handle: number, acquire: boolean): number;
-  retire(stream: number, handle: number): boolean;
+  retire(stream: number, handle: number): Promise<void>;
   stats(): PeerEngineStats;
   stop(): void;
 }

@@ -1,0 +1,1281 @@
+{
+  "scope": "Instrumented host API calls through a mounted file on the 10.203.12 RoCEv2 cable. This profiles one open, close and descriptor getattr at a time. It does not measure Wasm or cold storage.",
+  "method": [
+    "Run scratch providers on the Acer and node-beta. Open a file one directory beneath the export root.",
+    "Instrument the native call and the exporter's JavaScript callback. Use a monotonic timestamp from the exporter receive slot to compute wake time.",
+    "Wrap the exporter's asynchronous Node filesystem calls and native descriptor methods. Use 100 warmup iterations and 500 timed iterations in each arm.",
+    "Replace the 1 ms retirement polling timer with a notification from the engine. Repeat in both directions without changing the driver."
+  ],
+  "kernelSha256": "53a3c376a6fe906e70109f3bb7b4fbaa8ac4cf89371eea8093b1e355bf5f3798",
+  "kernelMethod": "Both hosts reported 4096-byte pages and Linux 7.0.0-1027-nvidia. The hash names the boot image extracted from the matching cached Ubuntu package.",
+  "traceAddonSha256": {
+    "before": "f79b6d3f7ff55db5929a868aee863967cd830e769e74bb6f55d73658af6ae89f",
+    "after": "cb44af0909ad5be85e7f318620c798947b1ce76e42f9cdcc3011212ff445c012"
+  },
+  "scopeOfFigures": "Triples are measured p50, p95 and p99 in microseconds. Exchange includes exporter service. Callback wake precedes JavaScript. The filesystem timing includes thread-pool queueing, the system call and delivery to JavaScript. The intervals overlap. Instrumentation changes the host API figures.",
+  "walkExchanges": "Each file in the host walk costs three exchanges for open, read and close. It asks for no separate lookup or getattr of a file. Enumeration adds one request per directory.",
+  "runs": [
+    {
+      "requester": "acer",
+      "arm": "before",
+      "openAndCloseUs": [
+        2098.514,
+        3513.187,
+        4533.844
+      ],
+      "operations": {
+        "open": {
+          "requesterUs": {
+            "apiUs": [
+              709.408,
+              1843.697,
+              2790.482
+            ],
+            "requesterBeforeUs": [
+              34.288,
+              72.48,
+              107.2
+            ],
+            "nativeReturnUs": [
+              13.728,
+              26.144,
+              41.584
+            ],
+            "requesterAfterUs": [
+              42.912,
+              89.12,
+              120.288
+            ],
+            "post": [
+              6,
+              13.2,
+              18.608
+            ],
+            "exchange": [
+              535.28,
+              1621.601,
+              2518.258
+            ],
+            "service": [
+              466.416,
+              1375.2,
+              2236.561
+            ],
+            "verify": [
+              5.344,
+              12.88,
+              17.456
+            ],
+            "completion": [
+              23.888,
+              228.049,
+              641.265
+            ],
+            "copy": [
+              0.768,
+              1.264,
+              1.456
+            ]
+          },
+          "exporterUs": {
+            "wakeUs": [
+              26.752,
+              136.256,
+              148.512
+            ],
+            "exporterJsUs": [
+              437.6,
+              1312.064,
+              2119.361
+            ],
+            "replyUs": [
+              10.256,
+              19.776,
+              25.872
+            ]
+          },
+          "exporterCalls": [
+            {
+              "name": "lstat",
+              "kind": "thread pool",
+              "us": [
+                120.416,
+                437.344,
+                575.664
+              ]
+            },
+            {
+              "name": "lstat",
+              "kind": "thread pool",
+              "us": [
+                110.864,
+                465.248,
+                583.457
+              ]
+            },
+            {
+              "name": "open",
+              "kind": "thread pool",
+              "us": [
+                93.312,
+                480.096,
+                644.464
+              ]
+            },
+            {
+              "name": "register",
+              "kind": "native synchronous",
+              "us": [
+                8.816,
+                13.424,
+                16.864
+              ]
+            },
+            {
+              "name": "FileHandle.close",
+              "kind": "thread pool",
+              "us": [
+                33.632,
+                247.2,
+                550.912
+              ]
+            }
+          ]
+        },
+        "closeFile": {
+          "requesterUs": {
+            "apiUs": [
+              1361.01,
+              1785.857,
+              2340.322
+            ],
+            "requesterBeforeUs": [
+              21.104,
+              52.896,
+              90.704
+            ],
+            "nativeReturnUs": [
+              13.84,
+              24.704,
+              63.121
+            ],
+            "requesterAfterUs": [
+              37.792,
+              80.16,
+              113.248
+            ],
+            "post": [
+              5.872,
+              12.08,
+              17.92
+            ],
+            "exchange": [
+              1222.945,
+              1466.657,
+              1792.993
+            ],
+            "service": [
+              1159.185,
+              1302.481,
+              1444.416
+            ],
+            "verify": [
+              7.168,
+              14.88,
+              19.632
+            ],
+            "completion": [
+              27.04,
+              229.392,
+              932.529
+            ],
+            "copy": [
+              0.88,
+              1.328,
+              1.52
+            ]
+          },
+          "exporterUs": {
+            "wakeUs": [
+              28.032,
+              133.792,
+              142.176
+            ],
+            "exporterJsUs": [
+              1126.177,
+              1177.425,
+              1263.489
+            ],
+            "replyUs": [
+              9.232,
+              15.888,
+              22.416
+            ]
+          },
+          "exporterCalls": [
+            {
+              "name": "retire",
+              "kind": "native synchronous",
+              "us": [
+                4.896,
+                7.904,
+                9.072
+              ]
+            },
+            {
+              "name": "retire",
+              "kind": "native synchronous",
+              "us": [
+                0.976,
+                1.856,
+                2.288
+              ]
+            }
+          ]
+        },
+        "fileGetattr": {
+          "requesterUs": {
+            "apiUs": [
+              437.024,
+              1107.457,
+              1797.633
+            ],
+            "requesterBeforeUs": [
+              39.856,
+              83.408,
+              128.608
+            ],
+            "nativeReturnUs": [
+              15.072,
+              27.152,
+              62.912
+            ],
+            "requesterAfterUs": [
+              76.832,
+              136.944,
+              178.225
+            ],
+            "post": [
+              6.368,
+              13.808,
+              22.16
+            ],
+            "exchange": [
+              269.232,
+              735.792,
+              1191.584
+            ],
+            "service": [
+              212.913,
+              548.512,
+              781.68
+            ],
+            "verify": [
+              2.912,
+              9.776,
+              14.896
+            ],
+            "completion": [
+              21.28,
+              221.824,
+              706.544
+            ],
+            "copy": [
+              0.304,
+              0.56,
+              4.352
+            ]
+          },
+          "exporterUs": {
+            "wakeUs": [
+              29.968,
+              136.352,
+              146.528
+            ],
+            "exporterJsUs": [
+              146.784,
+              416.497,
+              649.408
+            ],
+            "replyUs": [
+              9.664,
+              15.728,
+              20.112
+            ]
+          },
+          "exporterCalls": [
+            {
+              "name": "metadata",
+              "kind": "native synchronous",
+              "us": [
+                2.144,
+                4.4,
+                5.472
+              ]
+            },
+            {
+              "name": "fstat",
+              "kind": "thread pool",
+              "us": [
+                115.696,
+                264.064,
+                547.392
+              ]
+            },
+            {
+              "name": "metadata",
+              "kind": "native synchronous",
+              "us": [
+                6.064,
+                11.808,
+                16.608
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "requester": "acer",
+      "arm": "after",
+      "openAndCloseUs": [
+        1231.073,
+        2731.986,
+        3652.994
+      ],
+      "operations": {
+        "open": {
+          "requesterUs": {
+            "apiUs": [
+              922.913,
+              2097.01,
+              3117.602
+            ],
+            "requesterBeforeUs": [
+              23.44,
+              71.168,
+              115.792
+            ],
+            "nativeReturnUs": [
+              9.44,
+              22.864,
+              32.224
+            ],
+            "requesterAfterUs": [
+              35.377,
+              106,
+              131.792
+            ],
+            "post": [
+              4.832,
+              13.52,
+              20.688
+            ],
+            "exchange": [
+              764.944,
+              1888.785,
+              2892.93
+            ],
+            "service": [
+              684.496,
+              1718.4,
+              2496.289
+            ],
+            "verify": [
+              6.272,
+              15.424,
+              20.704
+            ],
+            "completion": [
+              23.376,
+              213.872,
+              452.528
+            ],
+            "copy": [
+              0.592,
+              1.232,
+              1.504
+            ]
+          },
+          "exporterUs": {
+            "wakeUs": [
+              24.992,
+              138.128,
+              290.576
+            ],
+            "exporterJsUs": [
+              641.824,
+              1649.505,
+              2350.897
+            ],
+            "replyUs": [
+              9.6,
+              18.768,
+              36.353
+            ]
+          },
+          "exporterCalls": [
+            {
+              "name": "lstat",
+              "kind": "thread pool",
+              "us": [
+                132.992,
+                568.56,
+                813.152
+              ]
+            },
+            {
+              "name": "lstat",
+              "kind": "thread pool",
+              "us": [
+                132.624,
+                570.577,
+                824.688
+              ]
+            },
+            {
+              "name": "open",
+              "kind": "thread pool",
+              "us": [
+                141.04,
+                547.393,
+                631.408
+              ]
+            },
+            {
+              "name": "register",
+              "kind": "native synchronous",
+              "us": [
+                7.68,
+                13.952,
+                19.664
+              ]
+            },
+            {
+              "name": "FileHandle.close",
+              "kind": "thread pool",
+              "us": [
+                123.281,
+                502.288,
+                621.857
+              ]
+            }
+          ]
+        },
+        "closeFile": {
+          "requesterUs": {
+            "apiUs": [
+              220.624,
+              727.121,
+              1215.729
+            ],
+            "requesterBeforeUs": [
+              18.016,
+              60.896,
+              85.36
+            ],
+            "nativeReturnUs": [
+              11.488,
+              24.304,
+              53.936
+            ],
+            "requesterAfterUs": [
+              16.112,
+              63.376,
+              93.041
+            ],
+            "post": [
+              5.664,
+              13.744,
+              16.496
+            ],
+            "exchange": [
+              118.464,
+              478.32,
+              960.784
+            ],
+            "service": [
+              90.576,
+              267.633,
+              630.736
+            ],
+            "verify": [
+              2.144,
+              9.712,
+              13.344
+            ],
+            "completion": [
+              17.472,
+              198.641,
+              437.216
+            ],
+            "copy": [
+              0.336,
+              1.04,
+              1.264
+            ]
+          },
+          "exporterUs": {
+            "wakeUs": [
+              26.208,
+              137.424,
+              166.4
+            ],
+            "exporterJsUs": [
+              61.296,
+              144.496,
+              356.256
+            ],
+            "replyUs": [
+              8.864,
+              14.944,
+              17.552
+            ]
+          },
+          "exporterCalls": [
+            {
+              "name": "retire",
+              "kind": "native synchronous",
+              "us": [
+                5.04,
+                8.56,
+                10.8
+              ]
+            }
+          ]
+        },
+        "fileGetattr": {
+          "requesterUs": {
+            "apiUs": [
+              399.713,
+              1107.777,
+              1463.121
+            ],
+            "requesterBeforeUs": [
+              21.872,
+              68.544,
+              97.68
+            ],
+            "nativeReturnUs": [
+              8.416,
+              23.792,
+              57.008
+            ],
+            "requesterAfterUs": [
+              51.248,
+              115.584,
+              149.792
+            ],
+            "post": [
+              3.84,
+              11.168,
+              17.136
+            ],
+            "exchange": [
+              256.336,
+              830.785,
+              1148.209
+            ],
+            "service": [
+              217.329,
+              724.801,
+              983.6
+            ],
+            "verify": [
+              2.256,
+              10.624,
+              15.696
+            ],
+            "completion": [
+              17.136,
+              210.56,
+              464.672
+            ],
+            "copy": [
+              0.272,
+              0.544,
+              4.48
+            ]
+          },
+          "exporterUs": {
+            "wakeUs": [
+              20.24,
+              130.496,
+              161.04
+            ],
+            "exporterJsUs": [
+              181.936,
+              621.664,
+              940.64
+            ],
+            "replyUs": [
+              9.072,
+              14.032,
+              24.88
+            ]
+          },
+          "exporterCalls": [
+            {
+              "name": "metadata",
+              "kind": "native synchronous",
+              "us": [
+                1.984,
+                3.936,
+                4.784
+              ]
+            },
+            {
+              "name": "fstat",
+              "kind": "thread pool",
+              "us": [
+                124.096,
+                538.128,
+                745.889
+              ]
+            },
+            {
+              "name": "metadata",
+              "kind": "native synchronous",
+              "us": [
+                5.392,
+                11.904,
+                20.672
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "requester": "gx10",
+      "arm": "before",
+      "openAndCloseUs": [
+        2278.945,
+        3618.546,
+        4406.866
+      ],
+      "operations": {
+        "open": {
+          "requesterUs": {
+            "apiUs": [
+              728.272,
+              1471.665,
+              2447.553
+            ],
+            "requesterBeforeUs": [
+              36.032,
+              51.024,
+              62.656
+            ],
+            "nativeReturnUs": [
+              12.08,
+              19.264,
+              24.656
+            ],
+            "requesterAfterUs": [
+              42.496,
+              68.96,
+              81.504
+            ],
+            "post": [
+              6.816,
+              14.256,
+              17.872
+            ],
+            "exchange": [
+              560.752,
+              1236.785,
+              2228.881
+            ],
+            "service": [
+              447.584,
+              1017.28,
+              1841.169
+            ],
+            "verify": [
+              2.416,
+              14.08,
+              25.328
+            ],
+            "completion": [
+              102.848,
+              120.16,
+              168.368
+            ],
+            "copy": [
+              0.72,
+              1.056,
+              1.328
+            ]
+          },
+          "exporterUs": {
+            "wakeUs": [
+              38.032,
+              230.592,
+              495.888
+            ],
+            "exporterJsUs": [
+              398.256,
+              893.537,
+              1808.689
+            ],
+            "replyUs": [
+              11.808,
+              23.44,
+              35.12
+            ]
+          },
+          "exporterCalls": [
+            {
+              "name": "lstat",
+              "kind": "thread pool",
+              "us": [
+                79.153,
+                215.888,
+                767.152
+              ]
+            },
+            {
+              "name": "lstat",
+              "kind": "thread pool",
+              "us": [
+                60.832,
+                130.624,
+                570.96
+              ]
+            },
+            {
+              "name": "open",
+              "kind": "thread pool",
+              "us": [
+                74.24,
+                155.2,
+                684.481
+              ]
+            },
+            {
+              "name": "register",
+              "kind": "native synchronous",
+              "us": [
+                12.16,
+                17.584,
+                25.712
+              ]
+            },
+            {
+              "name": "FileHandle.close",
+              "kind": "thread pool",
+              "us": [
+                37.984,
+                95.393,
+                510.192
+              ]
+            }
+          ]
+        },
+        "closeFile": {
+          "requesterUs": {
+            "apiUs": [
+              1536.689,
+              2226.337,
+              2689.745
+            ],
+            "requesterBeforeUs": [
+              26.24,
+              39.104,
+              55.904
+            ],
+            "nativeReturnUs": [
+              11.536,
+              20.976,
+              31.696
+            ],
+            "requesterAfterUs": [
+              39.089,
+              58.896,
+              100.816
+            ],
+            "post": [
+              6.32,
+              12.512,
+              16.448
+            ],
+            "exchange": [
+              1365.057,
+              1987.377,
+              2185.393
+            ],
+            "service": [
+              1243.969,
+              1449.345,
+              1926.258
+            ],
+            "verify": [
+              8.016,
+              15.712,
+              28.128
+            ],
+            "completion": [
+              106.496,
+              128.064,
+              229.632
+            ],
+            "copy": [
+              0.736,
+              1.104,
+              1.904
+            ]
+          },
+          "exporterUs": {
+            "wakeUs": [
+              40.352,
+              222.064,
+              547.697
+            ],
+            "exporterJsUs": [
+              1192.433,
+              1288.433,
+              1523.009
+            ],
+            "replyUs": [
+              13.664,
+              26.832,
+              42.256
+            ]
+          },
+          "exporterCalls": [
+            {
+              "name": "retire",
+              "kind": "native synchronous",
+              "us": [
+                6.16,
+                10.576,
+                16.544
+              ]
+            },
+            {
+              "name": "retire",
+              "kind": "native synchronous",
+              "us": [
+                2.224,
+                4.064,
+                5.68
+              ]
+            }
+          ]
+        },
+        "fileGetattr": {
+          "requesterUs": {
+            "apiUs": [
+              546.177,
+              1020.032,
+              1602.529
+            ],
+            "requesterBeforeUs": [
+              37.856,
+              52.224,
+              79.888
+            ],
+            "nativeReturnUs": [
+              11.632,
+              22.192,
+              39.056
+            ],
+            "requesterAfterUs": [
+              60.096,
+              86.576,
+              101.456
+            ],
+            "post": [
+              6.576,
+              14.32,
+              17.232
+            ],
+            "exchange": [
+              330.496,
+              783.872,
+              1345.841
+            ],
+            "service": [
+              271.713,
+              512.881,
+              1194.737
+            ],
+            "verify": [
+              2.528,
+              13.68,
+              15.472
+            ],
+            "completion": [
+              103.232,
+              115.984,
+              133.824
+            ],
+            "copy": [
+              0.272,
+              0.4,
+              7.76
+            ]
+          },
+          "exporterUs": {
+            "wakeUs": [
+              47.408,
+              102.96,
+              328.4
+            ],
+            "exporterJsUs": [
+              214.384,
+              398.448,
+              1068.385
+            ],
+            "replyUs": [
+              11.856,
+              19.536,
+              36.48
+            ]
+          },
+          "exporterCalls": [
+            {
+              "name": "metadata",
+              "kind": "native synchronous",
+              "us": [
+                3.52,
+                7.552,
+                14.8
+              ]
+            },
+            {
+              "name": "fstat",
+              "kind": "thread pool",
+              "us": [
+                64.496,
+                200.416,
+                922.32
+              ]
+            },
+            {
+              "name": "metadata",
+              "kind": "native synchronous",
+              "us": [
+                9.76,
+                20.96,
+                41.953
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "requester": "gx10",
+      "arm": "after",
+      "openAndCloseUs": [
+        860.656,
+        2303.297,
+        3990.482
+      ],
+      "operations": {
+        "open": {
+          "requesterUs": {
+            "apiUs": [
+              595.745,
+              1783.776,
+              3105.474
+            ],
+            "requesterBeforeUs": [
+              17.168,
+              47.68,
+              60.48
+            ],
+            "nativeReturnUs": [
+              12.096,
+              18.336,
+              20.736
+            ],
+            "requesterAfterUs": [
+              21.2,
+              76.672,
+              85.856
+            ],
+            "post": [
+              5.328,
+              10.256,
+              13.248
+            ],
+            "exchange": [
+              488.801,
+              1567.169,
+              2864.962
+            ],
+            "service": [
+              405.648,
+              1284.129,
+              2356.05
+            ],
+            "verify": [
+              1.456,
+              14.24,
+              16.704
+            ],
+            "completion": [
+              14.896,
+              120.592,
+              289.28
+            ],
+            "copy": [
+              0.16,
+              0.992,
+              1.072
+            ]
+          },
+          "exporterUs": {
+            "wakeUs": [
+              30.784,
+              224.624,
+              357.936
+            ],
+            "exporterJsUs": [
+              353.344,
+              1187.392,
+              2237.698
+            ],
+            "replyUs": [
+              10.384,
+              20.752,
+              26.768
+            ]
+          },
+          "exporterCalls": [
+            {
+              "name": "lstat",
+              "kind": "thread pool",
+              "us": [
+                63.552,
+                291.376,
+                890.177
+              ]
+            },
+            {
+              "name": "lstat",
+              "kind": "thread pool",
+              "us": [
+                51.312,
+                239.6,
+                680.961
+              ]
+            },
+            {
+              "name": "open",
+              "kind": "thread pool",
+              "us": [
+                67.072,
+                170.448,
+                685.585
+              ]
+            },
+            {
+              "name": "register",
+              "kind": "native synchronous",
+              "us": [
+                10.768,
+                18.304,
+                35.456
+              ]
+            },
+            {
+              "name": "FileHandle.close",
+              "kind": "thread pool",
+              "us": [
+                32.656,
+                220.624,
+                925.697
+              ]
+            }
+          ]
+        },
+        "closeFile": {
+          "requesterUs": {
+            "apiUs": [
+              242.544,
+              668.384,
+              1395.281
+            ],
+            "requesterBeforeUs": [
+              11.424,
+              38.336,
+              50.512
+            ],
+            "nativeReturnUs": [
+              11.824,
+              19.424,
+              22.288
+            ],
+            "requesterAfterUs": [
+              13.36,
+              54.16,
+              76.768
+            ],
+            "post": [
+              5.36,
+              11.104,
+              14.192
+            ],
+            "exchange": [
+              148.224,
+              503.105,
+              1190.337
+            ],
+            "service": [
+              117.92,
+              312.064,
+              537.968
+            ],
+            "verify": [
+              1.248,
+              13.008,
+              15.424
+            ],
+            "completion": [
+              13.52,
+              116.928,
+              160.864
+            ],
+            "copy": [
+              0.128,
+              0.896,
+              0.992
+            ]
+          },
+          "exporterUs": {
+            "wakeUs": [
+              35.312,
+              214.4,
+              258.848
+            ],
+            "exporterJsUs": [
+              78.592,
+              160.288,
+              282.416
+            ],
+            "replyUs": [
+              11.024,
+              20.048,
+              29.712
+            ]
+          },
+          "exporterCalls": [
+            {
+              "name": "retire",
+              "kind": "native synchronous",
+              "us": [
+                6.912,
+                12.688,
+                21.568
+              ]
+            }
+          ]
+        },
+        "fileGetattr": {
+          "requesterUs": {
+            "apiUs": [
+              322.72,
+              1018.417,
+              1431.873
+            ],
+            "requesterBeforeUs": [
+              17.088,
+              50.64,
+              64.192
+            ],
+            "nativeReturnUs": [
+              11.104,
+              19.008,
+              20.24
+            ],
+            "requesterAfterUs": [
+              33.584,
+              86.656,
+              104.64
+            ],
+            "post": [
+              4.816,
+              10.112,
+              13.632
+            ],
+            "exchange": [
+              202.049,
+              867.456,
+              1366.993
+            ],
+            "service": [
+              181.664,
+              533.505,
+              1176.24
+            ],
+            "verify": [
+              1.504,
+              13.52,
+              15.008
+            ],
+            "completion": [
+              13.008,
+              114.8,
+              126.384
+            ],
+            "copy": [
+              0.176,
+              0.448,
+              8.224
+            ]
+          },
+          "exporterUs": {
+            "wakeUs": [
+              25.456,
+              132.896,
+              660.72
+            ],
+            "exporterJsUs": [
+              149.12,
+              367.328,
+              1048.513
+            ],
+            "replyUs": [
+              10.576,
+              17.616,
+              26.32
+            ]
+          },
+          "exporterCalls": [
+            {
+              "name": "metadata",
+              "kind": "native synchronous",
+              "us": [
+                2.592,
+                6.208,
+                11.552
+              ]
+            },
+            {
+              "name": "fstat",
+              "kind": "thread pool",
+              "us": [
+                48.96,
+                188.705,
+                906.176
+              ]
+            },
+            {
+              "name": "metadata",
+              "kind": "native synchronous",
+              "us": [
+                7.872,
+                18.592,
+                38.416
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

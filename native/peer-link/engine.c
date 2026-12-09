@@ -405,6 +405,10 @@ static void close_handle(struct engine *e, struct handle *handle)
     close(handle->fd);
     handle->fd = -1;
     e->descriptors--;
+    if (handle->notify_retirement) {
+        handle->notify_retirement = false;
+        e->notify(e);
+    }
 }
 
 static int write_file(const struct read_work *work, const struct frame *request)

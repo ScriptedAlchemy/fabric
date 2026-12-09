@@ -11,7 +11,7 @@ enum poll_policy { poll_fixed_tail, poll_adaptive_tail, poll_open_handles };
 struct handle {
     int fd;
     uint32_t id, scope;
-    bool writable, expired, gate_read, borrowed;
+    bool writable, expired, gate_read, borrowed, notify_retirement;
     atomic_uint_fast64_t expires;
 };
 

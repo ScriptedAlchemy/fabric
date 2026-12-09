@@ -18,6 +18,12 @@ struct js_request {
     bool owned;
 };
 
+struct retirement {
+    struct retirement *next;
+    uint32_t scope, id;
+    napi_deferred done;
+};
+
 enum { cached_reads = 64 };
 static pthread_mutex_t read_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *read_cache[cached_reads];
@@ -52,6 +58,7 @@ struct session {
     atomic_bool notified;
     bool started;
     struct js_request requests[lane_count][lane_slots];
+    struct retirement *retirements;
 };
 
 static napi_value error_value(napi_env env, int error)
@@ -216,6 +223,24 @@ static void drain_filesystem(napi_env env, struct session *s)
     }
 }
 
+static void drain_retirements(napi_env env, struct session *s)
+{
+    struct retirement **next = &s->retirements;
+    while (*next) {
+        struct retirement *current = *next;
+        struct handle *handle = link_handle(&s->engine, current->scope, current->id);
+        if (handle && handle->fd >= 0) {
+            next = &current->next;
+            continue;
+        }
+        napi_value value;
+        napi_get_undefined(env, &value);
+        napi_resolve_deferred(env, current->done, value);
+        *next = current->next;
+        free(current);
+    }
+}
+
 static void signal_js(napi_env env, napi_value callback, void *context, void *data)
 {
     (void)callback;
@@ -234,6 +259,7 @@ static void signal_js(napi_env env, napi_value callback, void *context, void *da
         s->ready = NULL;
     }
     drain_requests(env, s, false);
+    drain_retirements(env, s);
     bool closed = e->closed && s->closed;
     if (closed) {
         napi_resolve_deferred(env, s->closed, statistics(env, e));
@@ -516,18 +542,32 @@ static napi_value retire(napi_env env, napi_callback_info info)
     if (!s) return NULL;
     uint32_t scope, id;
     if (!integer(env, args[0], 1, UINT32_MAX, &scope) || !integer(env, args[1], 1, UINT32_MAX, &id)) return throw_error(env, EINVAL);
+    struct retirement *pending = malloc(sizeof(*pending));
+    if (!pending) return throw_error(env, ENOMEM);
+    napi_value result;
+    if (napi_create_promise(env, &pending->done, &result) != napi_ok) {
+        free(pending);
+        return throw_error(env, ENOMEM);
+    }
     struct engine *e = &s->engine;
     pthread_mutex_lock(&e->lock);
     struct handle *handle = link_handle(e, scope, id);
-    bool active = handle && handle->fd >= 0;
-    if (active) {
+    if (handle && handle->fd >= 0) {
+        pending->scope = scope;
+        pending->id = id;
+        pending->next = s->retirements;
+        s->retirements = pending;
+        handle->notify_retirement = true;
         const uint64_t time = now();
         if (time < atomic_load(&handle->expires)) atomic_store(&handle->expires, time);
         link_wake(e);
+    } else {
+        napi_value value;
+        napi_get_undefined(env, &value);
+        napi_resolve_deferred(env, pending->done, value);
+        free(pending);
     }
     pthread_mutex_unlock(&e->lock);
-    napi_value result;
-    napi_get_boolean(env, active, &result);
     return result;
 }
 
@@ -560,6 +600,11 @@ static void finalize(napi_env env, void *data, void *hint)
     close(e->signal);
     pthread_cond_destroy(&e->disk_ready);
     pthread_mutex_destroy(&e->lock);
+    while (s->retirements) {
+        struct retirement *current = s->retirements;
+        s->retirements = current->next;
+        free(current);
+    }
     free(s);
 }
 
