@@ -8,6 +8,7 @@ import { field, isRecord } from "@fabric/contract/wire";
 import type { PeerSessions } from "@fabric/peer";
 import { fileAttributesVersion } from "@fabric/peer";
 import { PeerReplyError } from "@fabric/peer/frames";
+import { peerTimingBytes } from "@fabric/peer/native";
 import { untilAbort } from "./abort.ts";
 import { filesystemFromOperations } from "./filesystem-client.ts";
 
@@ -65,7 +66,7 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
   let dispatched = false;
   const native = session.native;
   const pending = new Set<Promise<unknown>>();
-  const sample = Buffer.alloc(80);
+  const sample = Buffer.alloc(peerTimingBytes);
 
   async function runNative<T>(invoke: () => T | Promise<T>, deadline: AbortSignal): Promise<T> {
     let call: T | Promise<T>;

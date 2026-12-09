@@ -365,7 +365,7 @@ static napi_value invoke(napi_env env, napi_callback_info info)
     }
     bool owned = output_type == napi_undefined;
     if (owned) {
-        if (op != op_read || bytes != bulk_bytes) return throw_error(env, EINVAL);
+        if ((op != op_read && op != op_echo) || bytes != bulk_bytes) return throw_error(env, EINVAL);
         output = get_read_buffer();
         if (!output) return throw_error(env, ENOMEM);
     } else if (napi_get_buffer_info(env, args[6], &output, &output_size) != napi_ok || output_size < bytes) {

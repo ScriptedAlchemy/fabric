@@ -16,5 +16,5 @@ enum {
 /* A reply returns one credit after its receive slot has been reposted. */
 struct timings {
     uint64_t post_ns, exchange_ns, service_ns, read_ns, verify_ns, completion_ns, copy_ns;
-    uint64_t requester_wakes, spin_hit, remote_verify_ns;
+    uint64_t requester_wakes, spin_hit, remote_verify_ns, taken_at_ns;
 };

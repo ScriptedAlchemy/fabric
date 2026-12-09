@@ -309,6 +309,7 @@ int link_take(struct engine *e, unsigned index, unsigned slot, void *bytes, stru
     if (atomic_load(&e->stopping)) return ENOTCONN;
     if (!pending->received) return EINPROGRESS;
     uint64_t copy = now();
+    pending->timings.taken_at_ns = copy;
     pending->timings.completion_ns = copy - pending->arrived;
     if (!pending->destination) {
         if (pending->size) memcpy(bytes, lane->receive[pending->receive_slot].message + 1, pending->size);

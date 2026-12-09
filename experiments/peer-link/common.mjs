@@ -9,7 +9,7 @@ export const mib = 1024 * 1024;
 export const floorMiB = 20 * 1024;
 export const op = { read: 1, echo: 2, close: 3, truncate: 4 };
 export const timingFields = ["postUs", "exchangeUs", "remoteServiceUs", "remoteReadUs", "verifyUs", "completionUs",
-  "copyUs", "requesterWakes", "spinHit", "remoteVerifyUs"];
+  "copyUs", "requesterWakes", "spinHit", "remoteVerifyUs", "takenAtNs"];
 
 export function engine() {
   const require = createRequire(import.meta.url);
@@ -53,9 +53,9 @@ export function requirePageSize() {
   if (size !== 4096) throw new Error(`Page size on ${hostname()} is ${size}`);
 }
 
-async function schedstat(tid) {
+export async function schedstat(tid, pid = "self") {
   try {
-    const task = `/proc/self/task/${tid}`;
+    const task = `/proc/${pid}/task/${tid}`;
     const [sched, status] = await Promise.all([readFile(`${task}/schedstat`, "utf8"), readFile(`${task}/status`, "utf8")]);
     const [runtimeNs, runnableWaitNs, slices] = sched.trim().split(/\s+/).map(Number);
     const voluntarySwitches = Number(/^voluntary_ctxt_switches:\s+(\d+)/m.exec(status)?.[1]);

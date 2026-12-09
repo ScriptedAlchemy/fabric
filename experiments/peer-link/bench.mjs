@@ -157,7 +157,7 @@ async function arm({ mode, size, depth, spin, pollPolicy, paceMs = 0,
       if (installed) return;
       const values = timingFields.map((field, i) => {
         const value = Number(timing[index].readBigUInt64LE(i * 8));
-        const actual = field === "spinHit" || field === "requesterWakes" ? value : value / 1000;
+        const actual = field.endsWith("Us") ? value / 1000 : value;
         outputs[field].push(actual);
         return actual;
       });

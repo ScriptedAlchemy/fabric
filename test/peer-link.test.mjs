@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import { decodeJsonText } from "@fabric/contract";
 import { decodePeerFilesystemPage, decodePeerPathAttributes, encodePeerPath, peerOperation } from "@fabric/contract/peer";
 import { fileAttributesVersion } from "@fabric/peer";
+import { peerTimingBytes } from "@fabric/peer/native";
 import { createFilesystemOperations, filesystemFailure } from "@fabric/provider/filesystem-provider";
 import { resolveNative } from "../packages/guest/src/native.ts";
 import { rootRdmaHelper } from "@fabric/guest/rdma";
@@ -96,22 +97,22 @@ test("the native build publishes a verified peer engine", {
       assert.equal(server.stats().descriptors, 3);
       assert.equal(server.renew(2, engine.now()), true);
       const invoke = (op, scope, offset, output) =>
-        client.invoke(op, scope, 1, BigInt(offset), output.length, 0, output, Buffer.alloc(80));
+        client.invoke(op, scope, 1, BigInt(offset), output.length, 0, output, Buffer.alloc(peerTimingBytes));
       const outputs = Array.from({ length: 4 }, () => Buffer.alloc(4096));
       const reverseBytes = Buffer.alloc(4096);
       assert.deepEqual(await Promise.all([...outputs.map((bytes, index) => invoke(1, 11, index * 4096, bytes)),
-        server.invoke(peerOperation.read, 0x80000001, 1, 0n, 4096, 0, reverseBytes, Buffer.alloc(80))]),
+        server.invoke(peerOperation.read, 0x80000001, 1, 0n, 4096, 0, reverseBytes, Buffer.alloc(peerTimingBytes))]),
       [4096, 4096, 4096, 4096, 4096]);
       assert.deepEqual(Buffer.concat(outputs), contents);
       assert.deepEqual(reverseBytes, outputs[0]);
       await assert.rejects(invoke(1, 12, 0, outputs[0]), { errno: 9 });
       const write = (scope, handle, offset, buffer) =>
-        client.invoke(peerOperation.write, scope, handle, BigInt(offset), buffer.length, 0, buffer, Buffer.alloc(80));
+        client.invoke(peerOperation.write, scope, handle, BigInt(offset), buffer.length, 0, buffer, Buffer.alloc(peerTimingBytes));
       await assert.rejects(write(11, 1, 0, outputs[0]), { errno: 13 });
       const bulk = Buffer.alloc(1024 * 1024, 0xaa);
       await write(33, 3, 0, bulk);
       assert.deepEqual(await readFile(outputPath), bulk);
-      const ownedRead = (handle, scope) => client.invoke(peerOperation.read, scope, handle, 0n, bulk.length, 0, undefined, Buffer.alloc(80));
+      const ownedRead = (handle, scope) => client.invoke(peerOperation.read, scope, handle, 0n, bulk.length, 0, undefined, Buffer.alloc(peerTimingBytes));
       const original = await ownedRead(3, 33);
       const view = original.subarray(0, 4096);
       const short = await ownedRead(1, 11);
@@ -123,9 +124,9 @@ test("the native build publishes a verified peer engine", {
       assert.deepEqual(original, bulk);
       assert.deepEqual(view, bulk.subarray(0, 4096));
       assert.equal(commands.length, 1, "native reads and writes do not invoke the filesystem callback");
-      assert.equal(await client.invoke(peerOperation.truncate, 33, 3, 8192n, 0, 0, Buffer.alloc(0), Buffer.alloc(80)), 0);
+      assert.equal(await client.invoke(peerOperation.truncate, 33, 3, 8192n, 0, 0, Buffer.alloc(0), Buffer.alloc(peerTimingBytes)), 0);
       const { fd } = server.metadata(33, 3, true);
-      const closing = client.invoke(peerOperation.close, 33, 3, 0n, 0, 0, Buffer.alloc(0), Buffer.alloc(80));
+      const closing = client.invoke(peerOperation.close, 33, 3, 0n, 0, 0, Buffer.alloc(0), Buffer.alloc(peerTimingBytes));
       try {
         assert.throws(() => server.metadata(11, 3, true), { errno: 9 });
         assert.equal(fstatSync(fd).size, 8192);
@@ -141,7 +142,7 @@ test("the native build publishes a verified peer engine", {
       assert.equal(newHandle, 1026);
       assert.deepEqual(await ownedRead(newHandle, 11), contents);
       assert.deepEqual(await ownedRead(1, 11), contents);
-      assert.equal(await client.invoke(peerOperation.close, 11, newHandle, 0n, 0, 0, Buffer.alloc(0), Buffer.alloc(80)), 0);
+      assert.equal(await client.invoke(peerOperation.close, 11, newHandle, 0n, 0, 0, Buffer.alloc(0), Buffer.alloc(peerTimingBytes)), 0);
       assert.equal(await invoke(3, 11, 0, Buffer.alloc(0)), 0);
       await assert.rejects(invoke(1, 11, 0, outputs[0]), { errno: 9 });
       assert.equal(server.stats().descriptors, 0);
@@ -267,7 +268,7 @@ test("the native build publishes a verified peer engine", {
       const revised = Buffer.from("file revision");
       assert.equal(writable.writable, true);
       const beforeRewrite = (await command("getattr", ["/regular"])).result;
-      assert.equal(await client.invoke(peerOperation.write, 12, Number(writable.handle), 0n, revised.length, 0, revised, Buffer.alloc(80)), 0);
+      assert.equal(await client.invoke(peerOperation.write, 12, Number(writable.handle), 0n, revised.length, 0, revised, Buffer.alloc(peerTimingBytes)), 0);
       await utimes(join(root, "regular"), mtime, mtime);
       const afterRewrite = (await command("getattr", ["/regular"])).result;
       assert.equal(afterRewrite.size, beforeRewrite.size);
