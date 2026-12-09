@@ -142,7 +142,7 @@ const outcome = { status: "done", exitCode: 0, receipt, ...captured.finish() };
 
 ### Job records on a peer session
 
-A job travels on a pinned peer session. `@fabric/contract/peer` encodes the submission (`encodePeerJobStart`), the provider's admitted or refused reply (`parsePeerJobReply`) and the records the provider sends afterwards. A record carries a JSON event, raw stdout or stderr bytes, or the outcome; an outcome larger than one frame spans several records, and `peerJobRecordReader()` joins them in order.
+A job travels on a pinned peer session. `@fabric/contract/peer` has the codecs. `encodePeerJobStart` writes the submission, `parsePeerJobReply` reads the provider's admitted or refused reply, and `peerJobRecordReader()` reads the records the provider sends afterwards. A record carries a JSON event, raw stdout or stderr bytes, or the outcome. An outcome larger than one frame spans several records, and the reader joins them in order.
 
 A job client must distinguish three endings. A received `done` outcome is `done`. A session that closes after the provider admitted the job is `lost`. One that closes before the admission reply is `unknown`. An invalid record or a receipt for another job or provider is a protocol error, not `lost`.
 
