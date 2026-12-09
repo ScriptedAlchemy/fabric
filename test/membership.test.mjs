@@ -246,20 +246,24 @@ test("real job handlers enforce grant scope, audience and ownership and deny rev
   assert.match(await outcome(await request(seed.address, guestPath(seed.address), gammaGuest, "POST", guestJob("fixture")), 200), /guest fixture/);
 });
 
-test("concurrent grant checks share a pinned TLS connection and still see revocation", async t => {
+test("joined providers reuse pinned TLS for grant checks and membership reads and still see revocation", async t => {
   const { seed, authority, member } = await enrollment(t);
   const destination = await member("destination", ["guest-jobs"]);
   const caller = await member("caller", ["guest-jobs"]);
   const token = await caller.client.grant(destination.key.id, "guest-jobs");
   const ownToken = await destination.client.grant(destination.key.id, "guest-jobs");
   const sockets = [];
+  const membershipSockets = [];
   seed.server.on("request", request => {
     if (request.url === "/v1/membership/check") sockets.push(request.socket);
+    if (request.url === "/v1/membership/providers") membershipSockets.push(request.socket);
   });
   const check = () => destination.client.check(token, "guest-jobs");
   assert.deepEqual(await Promise.all(Array.from({ length: 20 }, check)), Array(20).fill(caller.key.id));
   assert.equal(sockets.length, 20);
   assert.equal(new Set(sockets).size, 1);
+  assert.ok((await destination.client.providers()).some(provider => provider.id === caller.key.id));
+  assert.equal(membershipSockets[0], sockets[0]);
 
   const closed = once(sockets[0], "close");
   sockets[0].end();
@@ -272,6 +276,8 @@ test("concurrent grant checks share a pinned TLS connection and still see revoca
     destination.client.check(ownToken, "guest-jobs").then(id => assert.equal(id, destination.key.id)),
   ]);
   assert.equal(sockets[21], sockets[20]);
+  assert.ok(!(await destination.client.providers()).some(provider => provider.id === caller.key.id));
+  assert.equal(membershipSockets[1], sockets[20]);
 });
 
 test("an admitted guest job can be cancelled at a joined provider while the seed is down", async t => {

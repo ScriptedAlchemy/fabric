@@ -28,20 +28,20 @@ request = pinnedRequest) {
 export function membershipClient(enrollment: Enrollment, locate: (seed: ProviderAddress) => Promise<ProviderAddress>, key?: IdentityKey, localLinks?: readonly LinkInterface[]) {
   let seed = enrollment.seed;
   const credential = enrollment.access.credential;
-  type CheckConnection = Awaited<ReturnType<typeof openPinnedConnection>>;
-  let checks: { target: ProviderAddress; opening: Promise<CheckConnection>; connection?: CheckConnection } | undefined;
-  const checkRequest: typeof pinnedRequest = async (target, path, options) => {
+  type SeedConnection = Awaited<ReturnType<typeof openPinnedConnection>>;
+  let reads: { target: ProviderAddress; opening: Promise<SeedConnection>; connection?: SeedConnection } | undefined;
+  const readRequest: typeof pinnedRequest = async (target, path, options) => {
     if (!key) return pinnedRequest(target, path, options);
-    if (!checks || checks.target !== target || checks.connection?.closed) {
-      if (checks?.connection?.closed) checks.connection.close();
+    if (!reads || reads.target.url !== target.url || reads.connection?.closed) {
+      if (reads?.connection?.closed) reads.connection.close();
       const opening = openPinnedConnection(target, AbortSignal.timeout(4_000), key, localLinks);
-      const current: NonNullable<typeof checks> = { target, opening };
-      checks = current;
+      const current: NonNullable<typeof reads> = { target, opening };
+      reads = current;
       void opening.then(connection => { current.connection = connection; }, () => {
-        if (checks === current) checks = undefined;
+        if (reads === current) reads = undefined;
       });
     }
-    const current = checks;
+    const current = reads;
     const connection = await current.opening;
     try {
       const response = await connection.request(path, { ...options, signal: options?.signal ?? AbortSignal.timeout(4_000) });
@@ -52,7 +52,7 @@ export function membershipClient(enrollment: Enrollment, locate: (seed: Provider
       }
       return response;
     } catch (error) {
-      if (connection.closed && checks === current) checks = undefined;
+      if (connection.closed && reads === current) reads = undefined;
       throw error;
     }
   };
@@ -60,7 +60,8 @@ export function membershipClient(enrollment: Enrollment, locate: (seed: Provider
   async function send<T>(path: string, decode: (data: Uint8Array) => T, body?: unknown, signal?: AbortSignal) {
     // Retries only change the address. The TLS pin remains the enrollment's.
     const options = { credential, body, signal, localLinks, ...(key && { key }) };
-    const request = path === "check" ? checkRequest : pinnedRequest;
+    // Keep the pin and socket, but read current membership on every request.
+    const request = path === "check" || path === "providers" ? readRequest : pinnedRequest;
     try { return await call(seed, path, decode, options, request); }
     catch (error) {
       signal?.throwIfAborted();
