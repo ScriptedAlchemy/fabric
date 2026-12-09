@@ -29,3 +29,4 @@ export type {
   LocalApplicationHost,
   LocalApplicationHostOptions,
 } from "./types.ts";
+export { createPeerApplicationHost, servePeerApplicationHost } from "./peer.ts";

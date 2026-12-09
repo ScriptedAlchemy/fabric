@@ -7,7 +7,13 @@ import { connect, isIPv4 } from "node:net";
 import type { Server } from "node:net";
 import { availableParallelism, hostname, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { servePeerApplicationHost } from "@fabric/application/peer";
+import type { StartPeerApplication } from "@fabric/application/peer";
+import type { ApplicationHost } from "@fabric/application/types";
+import { peerOperation } from "@fabric/contract/peer";
+import { field } from "@fabric/contract/wire";
 import { guestRootBuilder, parseJobId, parseMountGrant, parseProviderCapabilities, parseSha256 } from "@fabric/contract";
 import type { ProviderId } from "@fabric/contract";
 import { FabricUnavailableError } from "@fabric/guest/errors";
@@ -23,6 +29,7 @@ import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { EnrolledProviderPool } from "@fabric/client/provider-pool";
 import { openPeerMount } from "@fabric/client/peer-mount";
 import { PeerSessions } from "@fabric/peer";
+import type { PeerHandler } from "@fabric/peer";
 import { createFileExports } from "@fabric/provider/file-exports";
 import { computeMembership, membershipResponse, requestDocument } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
@@ -187,10 +194,14 @@ async function launch({ command, args, home }: Launch) {
   let rdma: { helper: NonNullable<Awaited<ReturnType<typeof rootRdmaHelper>>>; floorMiB: number } | undefined;
   let localLinks: readonly LinkInterface[] = links;
   let probes: ReadonlyMap<string, RoceProbe> | undefined;
-  async function liveMembers(signal?: AbortSignal): Promise<ReadonlySet<ProviderId>> {
-    if (authority) return new Set([id, ...authority.providers().map(provider => provider.id)]);
+  async function providers(signal?: AbortSignal): Promise<readonly ProviderAddress[]> {
+    if (authority) return [...(address === undefined ? [] : [address]), ...authority.providers()];
     if (!client) throw new MembershipError(503, "The provider is joining");
-    return new Set((await client.providers(signal)).map(provider => provider.id));
+    return client.providers(signal);
+  }
+  async function liveMembers(signal?: AbortSignal): Promise<ReadonlySet<ProviderId>> {
+    const current = await providers(signal);
+    return new Set(current.map(provider => provider.id));
   }
   const files = createFileExports({
     exporter: id,
@@ -202,6 +213,8 @@ async function launch({ command, args, home }: Launch) {
     signal: stop.signal,
   });
   let peers: PeerSessions | undefined;
+  let applicationHost: ApplicationHost | undefined;
+  let application: PeerHandler | undefined;
   const control = createServer(async (request, response) => {
     try {
       if (stop.signal.aborted || !enrollment) throw new MembershipError(503, "The provider is unavailable");
@@ -259,15 +272,19 @@ async function launch({ command, args, home }: Launch) {
   const close = async () => {
     stopAnnouncing?.();
     server?.cancelJobs();
-    peers?.close();
-    try {
-      if (server?.listening) await server[Symbol.asyncDispose]();
-      await files.close();
-      await roots?.settled();
-      await (authority ?? localScopes)?.settled();
-    } finally {
-      control.closeAllConnections();
-      await control[Symbol.asyncDispose]();
+    application = undefined;
+    try { await applicationHost?.dispose(); }
+    finally {
+      peers?.close();
+      try {
+        if (server?.listening) await server[Symbol.asyncDispose]();
+        await files.close();
+        await roots?.settled();
+        await (authority ?? localScopes)?.settled();
+      } finally {
+        control.closeAllConnections();
+        await control[Symbol.asyncDispose]();
+      }
     }
   };
   const shutdown = () => stop.abort();
@@ -293,7 +310,13 @@ async function launch({ command, args, home }: Launch) {
       rdma = { helper: { ...helper, interfaces }, floorMiB: memoryFloorMiB ?? defaultMemoryFloorMiB() };
       probes = await listenRdmaProbes(rdma.helper, rdma.floorMiB, stop.signal);
     }
-    const sessions = new PeerSessions({ key: identity, localLinks, handle: files.handlePeer, provider: id,
+    const sessions = new PeerSessions({ key: identity, localLinks, provider: id,
+      async handle(session, frame, body, signal) {
+        if (frame.operation === peerOperation.application) {
+          return application ? application(session, frame, body, signal) : { error: 1 };
+        }
+        return files.handlePeer(session, frame, body, signal);
+      },
       admit: async (peer, signal) => (await liveMembers(signal)).has(peer),
       ...(rdma && engine && { native: engine, probe: probeTransports(rdma.helper, rdma.floorMiB) }) });
     peers = sessions;
@@ -411,6 +434,17 @@ async function launch({ command, args, home }: Launch) {
       if (!invite) await client.register(address.url, address.links);
       await client.providers().catch(() => {});
       enrollment = joined;
+    }
+    const applicationModule = values["application-host"];
+    if (applicationModule && !stop.signal.aborted) {
+      const module: unknown = await import(/* webpackIgnore: true */ pathToFileURL(resolve(applicationModule)).href);
+      const bootstrap = field(module, "startPeerApplication");
+      if (typeof bootstrap !== "function") throw new TypeError("--application-host must export startPeerApplication");
+      // This is trusted operator code, with the same privileges as the CLI.
+      const start: StartPeerApplication = bootstrap as StartPeerApplication;
+      const { host, allow } = await start({ self: address, sessions, providers, signal: stop.signal });
+      applicationHost = host;
+      application = servePeerApplicationHost({ host, allow, liveMembers });
     }
     if (!stop.signal.aborted) {
       process.stdout.write(`Fabric ${enrollment.fabricName} provider ${name} ${id} at ${address.url}\n`);

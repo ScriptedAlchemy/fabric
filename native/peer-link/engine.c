@@ -690,10 +690,10 @@ static bool queue_path(struct engine *e, struct read_work *job, unsigned index, 
     return false;
 }
 
-int link_filesystem_reply(struct engine *e, unsigned rx, uint64_t id, const void *data, unsigned bytes, unsigned error)
+int link_command_reply(struct engine *e, unsigned rx, uint64_t id, const void *data, unsigned bytes, unsigned error)
 {
     struct lane *lane = &e->lanes[lane_small];
-    struct filesystem_work *work = &e->filesystem[rx];
+    struct command_work *work = &e->commands[rx];
     if (atomic_load(&e->stopping)) return ENOTCONN;
     if (!work->handed) return EINVAL;
     const struct frame *request = lane->receive[rx].message;
@@ -702,12 +702,12 @@ int link_filesystem_reply(struct engine *e, unsigned rx, uint64_t id, const void
     while (tx < wire_slots && lane->send[tx].used) tx++;
     if (tx == wire_slots) return EAGAIN;
     struct frame *result = lane->send[tx].message;
-    *result = (struct frame){ .id = id, .scope = request->scope, .handle = request->handle, .op = op_filesystem,
+    *result = (struct frame){ .id = id, .scope = request->scope, .handle = request->handle, .op = request->op,
         .direction = reply, .requested = request->requested, .length = bytes, .error = error };
     lane->send[tx].synthetic = false;
     if (bytes) memcpy(result + 1, data, bytes);
     uint64_t arrived = work->arrived;
-    *work = (struct filesystem_work){ 0 };
+    *work = (struct command_work){ 0 };
     if (!finish_reply(e, lane_small, tx, rx, arrived)) {
         fail(e, EIO);
         return EIO;
@@ -823,12 +823,13 @@ static bool receive_frame(struct engine *e, unsigned index, unsigned slot, uint3
     lane->receive[slot].used = true;
     uint64_t verified = now();
     if (frame->direction == call) {
-        if (frame->op == op_filesystem) {
+        if (frame->op == op_filesystem || frame->op == op_application) {
             if (index != lane_small || frame->id != frame->seq || frame->error ||
                 !frame->scope || (frame->scope >= 0x80000000u) == e->server || frame->offset || frame->requested != small_bytes ||
-                (!!frame->handle != !frame->length)) return false;
+                (!!frame->handle != !frame->length) ||
+                (frame->op == op_application && frame->handle > 1)) return false;
             e->last_request = arrived;
-            e->filesystem[slot].arrived = arrived;
+            e->commands[slot].arrived = arrived;
             e->notify(e);
             return true;
         }

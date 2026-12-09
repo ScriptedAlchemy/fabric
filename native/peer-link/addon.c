@@ -53,7 +53,7 @@ static void release_read_buffer(napi_env env, void *bytes, void *hint)
 struct session {
     struct engine engine;
     napi_threadsafe_function signal_js;
-    napi_ref owner, filesystem;
+    napi_ref owner, command;
     napi_deferred ready, closed;
     atomic_bool notified;
     bool started;
@@ -196,30 +196,40 @@ static bool drain_requests(napi_env env, struct session *s, bool spin)
     return waiting;
 }
 
-static void drain_filesystem(napi_env env, struct session *s)
+static void drain_commands(napi_env env, struct session *s)
 {
-    if (!s->filesystem) return;
+    if (!s->command) return;
     struct engine *e = &s->engine;
     napi_value handler, self;
-    napi_get_reference_value(env, s->filesystem, &handler);
+    napi_get_reference_value(env, s->command, &handler);
     napi_get_undefined(env, &self);
-    for (unsigned slot = 0; slot < wire_slots; slot++) {
-        napi_value args[5], unused;
+    for (;;) {
+        napi_value args[6], unused;
         pthread_mutex_lock(&e->lock);
-        struct filesystem_work *work = &e->filesystem[slot];
-        if (atomic_load(&e->stopping) || !work->arrived || work->handed) {
-            pthread_mutex_unlock(&e->lock);
-            continue;
+        unsigned slot = wire_slots;
+        const struct frame *frame = NULL;
+        for (unsigned i = 0; i < wire_slots; i++) {
+            if (!e->commands[i].arrived || e->commands[i].handed) continue;
+            const struct frame *candidate = e->lanes[lane_small].receive[i].message;
+            if (!frame || candidate->seq < frame->seq) {
+                slot = i;
+                frame = candidate;
+            }
         }
-        const struct frame *frame = e->lanes[lane_small].receive[slot].message;
+        if (!frame || atomic_load(&e->stopping)) {
+            pthread_mutex_unlock(&e->lock);
+            return;
+        }
+        struct command_work *work = &e->commands[slot];
         napi_create_bigint_uint64(env, frame->id, &args[0]);
         args[1] = number(env, slot);
-        args[2] = number(env, frame->scope);
-        args[3] = number(env, frame->handle);
-        napi_status copied = napi_create_buffer_copy(env, frame->length, frame + 1, NULL, &args[4]);
+        args[2] = number(env, frame->op);
+        args[3] = number(env, frame->scope);
+        args[4] = number(env, frame->handle);
+        napi_status copied = napi_create_buffer_copy(env, frame->length, frame + 1, NULL, &args[5]);
         work->handed = true;
         pthread_mutex_unlock(&e->lock);
-        if (copied != napi_ok || napi_call_function(env, self, handler, 5, args, &unused) != napi_ok) {
+        if (copied != napi_ok || napi_call_function(env, self, handler, 6, args, &unused) != napi_ok) {
             link_stop(e);
             return;
         }
@@ -271,14 +281,14 @@ static void signal_js(napi_env env, napi_value callback, void *context, void *da
     }
     pthread_mutex_unlock(&e->lock);
     if (closed) {
-        if (s->filesystem) napi_delete_reference(env, s->filesystem);
-        s->filesystem = NULL;
+        if (s->command) napi_delete_reference(env, s->command);
+        s->command = NULL;
         if (s->started) pthread_join(e->thread, NULL);
         s->started = false;
         napi_release_threadsafe_function(s->signal_js, napi_tsfn_release);
         napi_delete_reference(env, s->owner);
     } else {
-        drain_filesystem(env, s);
+        drain_commands(env, s);
     }
 }
 
@@ -377,7 +387,7 @@ static napi_value invoke(napi_env env, napi_callback_info info)
     return submit(env, s, request, output, spin, pending, owned ? NULL : args[6], args[7]);
 }
 
-static napi_value filesystem(napi_env env, napi_callback_info info)
+static napi_value command(napi_env env, napi_callback_info info)
 {
     napi_value args[5];
     struct session *s = session(env, info, 5, args);
@@ -385,23 +395,24 @@ static napi_value filesystem(napi_env env, napi_callback_info info)
     uint32_t op, scope, ticket;
     size_t length, capacity;
     void *input, *output;
-    if (!integer(env, args[0], op_filesystem, op_path, &op) || (op != op_filesystem && op != op_path) ||
+    if (!integer(env, args[0], op_filesystem, op_application, &op) || (op != op_filesystem && op != op_path && op != op_application) ||
         !integer(env, args[1], 1, UINT32_MAX, &scope) || !integer(env, args[2], 0, UINT32_MAX, &ticket) ||
         napi_get_buffer_info(env, args[3], &input, &length) != napi_ok || length > small_bytes || (!!ticket != !length) ||
+        (op == op_application && ticket > 1) ||
         napi_get_buffer_info(env, args[4], &output, &capacity) != napi_ok || capacity < small_bytes) return throw_error(env, EINVAL);
     struct frame request = { .op = op, .scope = scope, .handle = ticket, .requested = small_bytes, .length = length };
     return submit(env, s, request, input, 0, (struct js_request){ .bytes = output }, args[4], NULL);
 }
 
-static napi_value on_filesystem(napi_env env, napi_callback_info info)
+static napi_value on_command(napi_env env, napi_callback_info info)
 {
     napi_value args[1], value;
     struct session *s = session(env, info, 1, args);
     if (!s) return NULL;
     napi_valuetype kind;
-    if (s->filesystem || atomic_load(&s->engine.stopping) ||
+    if (s->command || atomic_load(&s->engine.stopping) ||
         napi_typeof(env, args[0], &kind) != napi_ok || kind != napi_function) return throw_error(env, EINVAL);
-    if (napi_create_reference(env, args[0], 1, &s->filesystem) != napi_ok) return throw_error(env, ENOMEM);
+    if (napi_create_reference(env, args[0], 1, &s->command) != napi_ok) return throw_error(env, ENOMEM);
     pthread_mutex_lock(&s->engine.lock);
     // The other endpoint can send as soon as verbs connects, before Node delivers our ready event.
     s->engine.notify(&s->engine);
@@ -410,7 +421,7 @@ static napi_value on_filesystem(napi_env env, napi_callback_info info)
     return value;
 }
 
-static napi_value reply_filesystem(napi_env env, napi_callback_info info)
+static napi_value reply_command(napi_env env, napi_callback_info info)
 {
     napi_value args[4], value;
     struct session *s = session(env, info, 4, args);
@@ -423,7 +434,7 @@ static napi_value reply_filesystem(napi_env env, napi_callback_info info)
         napi_get_buffer_info(env, args[2], &input, &length) != napi_ok || length > small_bytes ||
         !integer(env, args[3], 0, UINT32_MAX, &error) || (error && length)) return throw_error(env, EINVAL);
     pthread_mutex_lock(&s->engine.lock);
-    int result = link_filesystem_reply(&s->engine, slot, id, input, length, error);
+    int result = link_command_reply(&s->engine, slot, id, input, length, error);
     pthread_mutex_unlock(&s->engine.lock);
     if (result) return throw_error(env, result);
     napi_get_undefined(env, &value);
@@ -745,9 +756,9 @@ static napi_value start(napi_env env, napi_callback_info info)
     if (e->server) field(env, object, "port", listening);
     const napi_property_descriptor methods[] = {
         { .utf8name = "invoke", .method = invoke },
-        { .utf8name = "filesystem", .method = filesystem },
-        { .utf8name = "onFilesystem", .method = on_filesystem },
-        { .utf8name = "replyFilesystem", .method = reply_filesystem },
+        { .utf8name = "command", .method = command },
+        { .utf8name = "onCommand", .method = on_command },
+        { .utf8name = "replyCommand", .method = reply_command },
         { .utf8name = "spin", .method = spin_batch },
         { .utf8name = "register", .method = register_handle },
         { .utf8name = "bindMount", .method = bind_mount },

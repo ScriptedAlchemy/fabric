@@ -3,7 +3,8 @@ import type { PeerOperation } from "@fabric/contract/peer";
 
 export const peerTimingBytes = 11 * 8;
 
-export type PeerFilesystemHandler = (id: bigint, slot: number, stream: number, ticket: number, body: Buffer) => void;
+export type PeerCommandOperation = 17 | 20 | 21;
+export type NativePeerCommand = (id: bigint, slot: number, operation: PeerCommandOperation, stream: number, handle: number, body: Buffer) => void;
 export interface PeerEngineStats {
   reservedBytes: number;
   descriptors: number;
@@ -26,9 +27,9 @@ export interface PeerEngine {
     buffer: Buffer, timings: Buffer): number | Promise<number>;
   invoke(op: 1 | 2, stream: number, handle: number, offset: bigint, bytes: number, spin: number,
     buffer: undefined, timings: Buffer): Buffer<ArrayBuffer> | Promise<Buffer<ArrayBuffer>>;
-  filesystem(operation: 17 | 20, stream: number, ticket: number, body: Buffer, output: Buffer): Promise<number>;
-  onFilesystem(handler: PeerFilesystemHandler): void;
-  replyFilesystem(id: bigint, slot: number, body: Buffer, error: number): void;
+  command(operation: PeerCommandOperation, stream: number, ticket: number, body: Buffer, output: Buffer): Promise<number>;
+  onCommand(handler: NativePeerCommand): void;
+  replyCommand(id: bigint, slot: number, body: Buffer, error: number): void;
   register(handle: number, stream: number, fd: number, writable: boolean, deadline: bigint, gate: boolean): number;
   bindMount(stream: number, root: number, path: string, writable: boolean, deadline: bigint): void;
   renewMount(stream: number, deadline: bigint): void;

@@ -8,7 +8,7 @@ export const peerFilesystemPageBytes = peerSmallBytes - peerFilesystemPageHeader
 export const peerFileErrors = ["EIO", "EACCES", "EROFS", "EBADF", "EINVAL", "ENOENT", "ENOSPC", "ETIMEDOUT", "ECANCELED"] as const;
 
 export const peerOperation = { read: 1, echo: 2, close: 3, truncate: 4, write: 5,
-  mount: 16, filesystem: 17, unmount: 18, reset: 19, path: 20 } as const;
+  mount: 16, filesystem: 17, unmount: 18, reset: 19, path: 20, application: 21 } as const;
 export type PeerOperation = (typeof peerOperation)[keyof typeof peerOperation];
 
 const pathCodes = { getattr: 1, fileGetattr: 2, open: 3, closeFile: 4, readdir: 5 } as const;
@@ -129,7 +129,7 @@ const maxOffset = (1n << 63n) - 1n;
 
 function operation(value: number): value is PeerOperation {
   return (value >= peerOperation.read && value <= peerOperation.write) ||
-    (value >= peerOperation.mount && value <= peerOperation.path);
+    (value >= peerOperation.mount && value <= peerOperation.application);
 }
 
 function validate(header: PeerHeader) {

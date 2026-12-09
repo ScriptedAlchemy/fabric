@@ -5,6 +5,7 @@ export const providerFlagOptions = {
   "fabric-name": { type: "string" },
   name: { type: "string" },
   listen: { type: "string" },
+  "application-host": { type: "string" },
   workspace: { type: "string", multiple: true },
   "no-announce": { type: "boolean" },
   "invite-file": { type: "string" },

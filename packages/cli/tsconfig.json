@@ -9,6 +9,7 @@
     "tsBuildInfoFile": "dist/tsconfig.tsbuildinfo"
   },
   "references": [
+    { "path": "../application/tsconfig.json" },
     { "path": "../bench/tsconfig.json" },
     { "path": "../client/tsconfig.json" },
     { "path": "../peer/tsconfig.json" }, { "path": "../contract/tsconfig.json" },

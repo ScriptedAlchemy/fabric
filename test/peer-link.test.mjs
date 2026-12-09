@@ -73,13 +73,14 @@ test("the native build publishes a verified peer engine", {
       await Promise.all([server.ready, client.ready]);
       const commands = [];
       const response = Buffer.alloc(64 * 1024);
-      const command = client.filesystem(peerOperation.filesystem, 11, 0, Buffer.from("getattr"), response);
+      const command = client.command(peerOperation.filesystem, 11, 0, Buffer.from("getattr"), response);
       void command.catch(() => {});
       while (!server.stats().busySlots && !server.stats().failure) await setImmediate();
       assert.equal(server.stats().failure, 0);
-      server.onFilesystem((id, slot, stream, ticket, body) => {
+      server.onCommand((id, slot, operation, stream, ticket, body) => {
+        assert.ok(operation === peerOperation.filesystem || operation === peerOperation.application);
         commands.push({ stream, ticket, text: body.toString() });
-        server.replyFilesystem(id, slot, Buffer.from("filesystem reply"), 0);
+        server.replyCommand(id, slot, operation === peerOperation.application ? body : Buffer.from("filesystem reply"), 0);
       });
       const received = await command;
       assert.equal(response.subarray(0, received).toString(), "filesystem reply");
@@ -124,6 +125,10 @@ test("the native build publishes a verified peer engine", {
       assert.deepEqual(original, bulk);
       assert.deepEqual(view, bulk.subarray(0, 4096));
       assert.equal(commands.length, 1, "native reads and writes do not invoke the filesystem callback");
+      const applicationBody = Buffer.from('{"operation":"describe"}');
+      const applicationCount = await client.command(peerOperation.application, 44, 0, applicationBody, response);
+      assert.deepEqual(response.subarray(0, applicationCount), applicationBody);
+      assert.deepEqual(commands.at(-1), { stream: 44, ticket: 0, text: applicationBody.toString() });
       assert.equal(await client.invoke(peerOperation.truncate, 33, 3, 8192n, 0, 0, Buffer.alloc(0), Buffer.alloc(peerTimingBytes)), 0);
       const { fd } = server.metadata(33, 3, true);
       const closing = client.invoke(peerOperation.close, 33, 3, 0n, 0, 0, Buffer.alloc(0), Buffer.alloc(peerTimingBytes));
@@ -213,7 +218,7 @@ test("the native build publishes a verified peer engine", {
         const chunks = [];
         do {
           const output = Buffer.alloc(64 * 1024);
-          const count = await client.filesystem(peerOperation.path, scope, ticket, body, output);
+          const count = await client.command(peerOperation.path, scope, ticket, body, output);
           const page = decodePeerFilesystemPage(output.subarray(0, count));
           ticket = page.ticket;
           chunks.push(page.body);

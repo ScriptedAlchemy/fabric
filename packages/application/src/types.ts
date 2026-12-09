@@ -11,7 +11,7 @@ export interface ApplicationCallOptions {
 /** A host owns instances. A connection or an observer does not own their lifetime. */
 export interface ApplicationHost {
   readonly id: string;
-  readonly kind: "local" | "worker" | "http";
+  readonly kind: "local" | "worker" | "http" | "peer";
   readonly resources: readonly string[];
   /** Successful names remain reserved for this host's lifetime; failed startup may be retried. */
   create(request: ApplicationServiceRequest, options?: ApplicationCallOptions): Promise<ApplicationServiceInfo>;

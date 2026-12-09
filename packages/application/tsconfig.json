@@ -10,7 +10,8 @@
   },
   "references": [
     { "path": "../contract/tsconfig.json" },
-    { "path": "../client/tsconfig.json" }
+    { "path": "../client/tsconfig.json" },
+    { "path": "../peer/tsconfig.json" }
   ],
   "include": ["src/**/*.ts", "test/**/*.ts"]
 }

@@ -30,7 +30,7 @@ export interface ApplicationServiceInfo extends ApplicationServiceReference {
 
 export interface ApplicationHostDescription {
   readonly id: string;
-  readonly kind: "local" | "worker" | "http";
+  readonly kind: "local" | "worker" | "http" | "peer";
   readonly resources: readonly string[];
 }
 
@@ -172,7 +172,7 @@ export function parseApplicationHostDescription(value: unknown): ParseResult<App
   if (!record.ok) return record;
   const id = nameAt(record.value.id, "$.id");
   if (!id.ok) return id;
-  const kind = literalAt(record.value.kind, ["local", "worker", "http"] as const, "$.kind");
+  const kind = literalAt(record.value.kind, ["local", "worker", "http", "peer"] as const, "$.kind");
   if (!kind.ok) return kind;
   const resources = arrayAt(record.value.resources, "$.resources");
   if (!resources.ok) return resources;

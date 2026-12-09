@@ -83,7 +83,7 @@ struct disk_worker {
     pthread_t thread;
 };
 
-struct filesystem_work {
+struct command_work {
     uint64_t arrived;
     bool handed;
 };
@@ -107,7 +107,7 @@ struct engine {
     struct directory_page pages[max_directory_pages];
     uint32_t last_page;
     struct disk_worker disk[disk_workers];
-    struct filesystem_work filesystem[wire_slots];
+    struct command_work commands[wire_slots];
     struct lease_admissions admissions;
     uint8_t key[key_bytes];
     bool server;
@@ -138,7 +138,7 @@ void link_poll_locked(struct engine *e);
 struct handle *link_handle(struct engine *e, uint32_t scope, uint32_t id);
 int link_borrow(struct engine *e, uint32_t scope, uint32_t id, int *fd);
 bool link_return(struct engine *e, uint32_t scope, uint32_t id);
-int link_filesystem_reply(struct engine *e, unsigned slot, uint64_t id, const void *data, unsigned bytes, unsigned error);
+int link_command_reply(struct engine *e, unsigned slot, uint64_t id, const void *data, unsigned bytes, unsigned error);
 struct native_mount *link_mount(struct engine *e, uint32_t scope);
 int link_register(struct engine *e, uint32_t scope, uint32_t *id, int fd, bool writable, uint64_t deadline, bool gate);
 void link_mount_deadline(struct engine *e, struct native_mount *mount, uint64_t deadline);

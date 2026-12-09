@@ -182,6 +182,12 @@ The server's session identifier is pinned at connection setup. An old connection
 
 Both transports default to a 1 MiB message limit, 256 pending requests and a 30-second request timeout. The client options are `maxMessageBytes`, `maxPending` and `timeoutMs`; the HTTP listener uses `requestTimeoutMs`. A timeout or broken connection can leave an operation's outcome uncertain. Operations are never automatically replayed.
 
+## Enrolled peers
+
+Pass `--application-host MODULE` to `fabric up` or `fabric join`. The module exports `startPeerApplication` with the `StartPeerApplication` signature from `@fabric/application/peer`. It returns a host and the set of approved provider IDs. Each approved member can use every operation on that host. The provider owns the host and disposes it on shutdown.
+
+An application module receives the provider address, the live provider directory and the provider's existing peer sessions. Use `createPeerApplicationHost({ sessions, target, id })` to connect to an approved peer's named application host. Register the result with `createApplicationFabric` to place or attach services there. Requests and replies each fit in a 64 KiB small-class frame. After a provider restart, create a new connection and attach explicitly.
+
 ## Ownership, cancellation and cleanup
 
 `app.create()` creates an owned service: `handle.close()` ends it, and a descriptor mismatch closes the instance that was confirmed. `app.attach({ host, name }, contract)` creates an observer of a service already running. It checks the descriptor and does not take ownership. `handle.detach()` ends only that observer. Disconnecting an HTTP client or disposing an attaching fabric leaves the remote service alive.

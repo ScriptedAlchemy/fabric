@@ -82,7 +82,7 @@ export interface ApplicationExchange {
 /** Lifecycle belongs to the adapter: HTTP disconnects, while a worker owns its host. */
 export function remoteApplicationHost(
   description: ApplicationHostDescription,
-  kind: "worker" | "http",
+  kind: Exclude<ApplicationHost["kind"], "local">,
   exchange: ApplicationExchange,
   disconnect: () => void | Promise<void>,
 ): ApplicationHost {
