@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID, X509Certificate, createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -695,11 +695,22 @@ async function installedFabric(t, home, origin, access, onRequest = () => {}) {
   await once(socket, "listening", { signal: t.signal });
   const fabric = fileURLToPath(new URL("../node_modules/.bin/fabric", import.meta.url));
   const execute = promisify(execFile);
-  return (...args) => execute(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home }, timeout: 8_000 })
+  const call = (...args) => execute(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home }, timeout: 8_000 })
     .then(result => ({ code: 0, ...result }), error => {
       if (typeof error.code !== "number") throw error;
       return { code: error.code, stdout: error.stdout, stderr: error.stderr };
     });
+  /** Runs the CLI with `input` piped to its stdin, which is read to the end before the command needs it. */
+  call.input = async (input, ...args) => {
+    const child = spawn(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home }, timeout: 8_000 });
+    child.stdin.end(input);
+    let stdout = "", stderr = "";
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    const [code] = await once(child, "close");
+    return { code, stdout, stderr };
+  };
+  return call;
 }
 
 test("fabric approve treats a provider's own identity as approved, on the seed and on a joined provider", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {
@@ -821,4 +832,13 @@ test("fleet scheduling refuses a job too large for one peer frame before placing
   const edge = [...full, "a".repeat(1_048_576 - encoded("") + 1)];
   await assert.rejects(pool(reader).schedule([guest(), guest("fixture", undefined, { args: edge })], { deadlineMs: 5_000 }), /Job 2: .*at most 1 MiB/);
   assert.deepEqual(seed.runs, []);
+});
+
+test("installed fabric shell runs piped commands in a workspace it changes into first", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {
+  const { dir, seed, authority } = await enrollment(t);
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("shell only reads the enrollment"));
+  // Finding the workspace owner takes network round trips, and the piped input has ended by then.
+  const shell = await call.input("pwd\nprintf shell-ran\nexit\n", "shell", "--cwd", "/workspace/work");
+  assert.equal(shell.code, 0, shell.stderr);
+  assert.equal(shell.stdout, "/workspace/work\nshell-ran");
 });

@@ -128,6 +128,9 @@ export async function shellCommand(args: string[]) {
   }
 
   const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: Boolean(process.stdin.isTTY) });
+  // The iterator buffers lines from its creation. Piped input can end while the shell is still finding its first
+  // workspace, and an iterator made after that would wait for lines already gone.
+  const lines = rl[Symbol.asyncIterator]();
   function prompt() {
     if (!rl.terminal) return;
     let owner;
@@ -221,7 +224,7 @@ export async function shellCommand(args: string[]) {
       console.log("This shell remembers the directory and background jobs. Shell variables, terminal state and files stay on each machine.");
     }
     prompt();
-    for await (const input of rl) {
+    for await (const input of { [Symbol.asyncIterator]: () => lines }) {
       if (stop.signal.aborted) break;
       if (input.trim() === "exit") return status;
       try { status = await line(input.trim()); }
