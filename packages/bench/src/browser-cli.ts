@@ -7,10 +7,10 @@ import { formatReport, runBenchmark, writeRecord } from "./index.ts";
 
 type StartBrowserUi = (directory: string) => Promise<{ url: URL; close(): Promise<void> }>;
 
-export async function browserBenchmarkCommand(args: string[], startBrowserUi: StartBrowserUi, {
-  buildDir = process.env.UNKERNEL_BUILD_DIR ?? "dist",
-  resultsDir = "demos/cluster/results",
-} = {}) {
+export async function browserBenchmarkCommand(args: string[], startBrowserUi: StartBrowserUi, { buildDir, resultsDir }: {
+  buildDir: string;
+  resultsDir: string;
+}) {
   const { values } = parseArgs({
     args,
     options: {
