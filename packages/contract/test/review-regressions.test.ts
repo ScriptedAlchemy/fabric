@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  negotiateContract,
   parseCapabilityDescriptor,
   parseJob,
   parseJobOutcome,
@@ -10,7 +9,7 @@ import {
   parseReceipt,
   parseWorkspacePath,
 } from "../src/index.ts";
-import type { NegotiationResult, ParseResult } from "../src/index.ts";
+import type { ParseResult } from "../src/index.ts";
 import { decodeJsonText } from "../src/validation.ts";
 import {
   capabilityDescriptor,
@@ -27,9 +26,9 @@ function decoded(text: string): unknown {
   return result.value;
 }
 
-function rejected(result: ParseResult<unknown> | NegotiationResult, path?: string) {
+function rejected(result: ParseResult<unknown>, path?: string) {
   assert.equal(result.ok, false);
-  if (!result.ok && path !== undefined && "path" in result.error) assert.equal(result.error.path, path);
+  if (!result.ok && path !== undefined) assert.equal(result.error.path, path);
 }
 
 function descriptorWith(input: unknown, output: unknown = { type: "object" }) {
@@ -78,17 +77,6 @@ test("finding 2: every open-key dictionary has a null prototype", () => {
     assert.equal(job.value.env?.__proto__, "safe");
   }
 
-  const capabilities = parseProviderCapabilities({
-    ...providerCapabilities,
-    contracts: decoded('{"__proto__":[1]}'),
-  });
-  assert.equal(capabilities.ok, true);
-  if (capabilities.ok) {
-    assert.equal(Object.getPrototypeOf(capabilities.value.contracts), null);
-    assert.equal(capabilities.value.contracts.constructor, undefined);
-    assert.deepEqual(capabilities.value.contracts.__proto__, [1]);
-  }
-
   const descriptor = parseCapabilityDescriptor(descriptorWith({
     type: "object",
     properties: decoded('{"__proto__":{"type":"string"}}'),
@@ -107,17 +95,10 @@ test("finding 2: every open-key dictionary has a null prototype", () => {
   }
 });
 
-test("finding 5: negotiation bounds and validates both version lists", () => {
+test("finding 5: descriptors bound their contract versions", () => {
   const versions = Array.from({ length: 64 }, (_, index) => index + 1);
-  assert.deepEqual(negotiateContract(versions, [...versions].reverse()), { ok: true, version: 64 });
-  rejected(negotiateContract([...versions, 65], versions));
-  rejected(negotiateContract([Number.NaN], [Number.NaN]));
-  rejected(negotiateContract([1, 1], [1]));
+  assert.equal(parseCapabilityDescriptor({ ...capabilityDescriptor, contracts: versions }).ok, true);
   rejected(parseCapabilityDescriptor({ ...capabilityDescriptor, contracts: versions.concat(65) }), "$.contracts");
-  rejected(parseProviderCapabilities({
-    ...providerCapabilities,
-    contracts: { "fabric.run": versions.concat(65) },
-  }), "$.contracts.fabric.run");
 });
 
 test("finding 6: descriptor schemas are complete and errors follow field order", () => {
@@ -163,5 +144,5 @@ test("finding 7: parsers reject values their consumers cannot use", () => {
 
 test("finding 9: dictionaries must be plain objects", () => {
   rejected(parseJob({ ...guestJob, env: new Date() }), "$.env");
-  rejected(parseProviderCapabilities({ ...providerCapabilities, contracts: new Date() }), "$.contracts");
+  rejected(parseProviderCapabilities({ ...providerCapabilities, workspaces: new Date() }), "$.workspaces");
 });

@@ -169,7 +169,7 @@ test("a contract handle calls typed verbs and refuses a different opened descrip
     if (typeof invoke !== "function" || typeof close !== "function") throw new Error("abi");
     return {
       release: request.release ?? release,
-      contractVersion: request.contracts?.includes(2) ? 2 : 1,
+      contractVersion: request.contractVersion ?? 1,
       descriptor: Counter.descriptor,
       instance: counter,
       invoke: (verb, input, options) => invoke.call(counter, verb, input, options),
@@ -199,7 +199,6 @@ test("a contract handle calls typed verbs and refuses a different opened descrip
     await assert.rejects(fabric.attach({ host: "local", name: "counter" }, other), /does not match contract/);
     assert.equal(await counter.read(null), 3);
     await assert.rejects(fabric.create({ name: "wrong-id", contract: Counter, capability: "demo.other" }), /does not match capability/);
-    await assert.rejects(fabric.create({ name: "wrong-version", contract: Counter, contracts: [2] }), /not among the requested versions/);
     assert.equal(state.closed, 0);
   } finally {
     await fabric.dispose();

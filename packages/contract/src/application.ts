@@ -1,5 +1,5 @@
 import type { CapabilityDescriptor, JsonValue, ParseResult } from "./types.ts";
-import { parseCapabilityDescriptor, parseContractVersionsAt } from "./capabilities.ts";
+import { parseCapabilityDescriptor } from "./capabilities.ts";
 import { sha256At } from "./identifiers.ts";
 import {
   arrayAt, checkJsonData, child, dictionary, fail, jsonParser, literalAt,
@@ -15,7 +15,7 @@ export interface ApplicationServiceRequest {
   readonly name: string;
   readonly capability: string;
   readonly release?: string;
-  readonly contracts?: readonly number[];
+  readonly contractVersion?: number;
   readonly configuration?: JsonValue;
   readonly resources?: Readonly<Record<string, string>>;
   readonly dependencies?: Readonly<Record<string, ApplicationServiceReference>>;
@@ -83,7 +83,7 @@ export function parseApplicationServiceReference(value: unknown): ParseResult<Ap
 }
 
 export function parseApplicationServiceRequest(value: unknown): ParseResult<ApplicationServiceRequest> {
-  const record = checkedRecord(value, ["name", "capability", "release", "contracts", "configuration", "resources", "dependencies"]);
+  const record = checkedRecord(value, ["name", "capability", "release", "contractVersion", "configuration", "resources", "dependencies"]);
   if (!record.ok) return record;
   const name = nameAt(record.value.name, "$.name");
   if (!name.ok) return name;
@@ -95,11 +95,11 @@ export function parseApplicationServiceRequest(value: unknown): ParseResult<Appl
     if (!parsed.ok) return parsed;
     release = parsed.value;
   }
-  let contracts: readonly number[] | undefined;
-  if (Object.hasOwn(record.value, "contracts")) {
-    const parsed = parseContractVersionsAt(record.value.contracts, "$.contracts");
+  let contractVersion: number | undefined;
+  if (Object.hasOwn(record.value, "contractVersion")) {
+    const parsed = numberAt(record.value.contractVersion, "$.contractVersion", { integer: true, minimum: 1 });
     if (!parsed.ok) return parsed;
-    contracts = parsed.value;
+    contractVersion = parsed.value;
   }
   let configuration: JsonValue | undefined;
   if (Object.hasOwn(record.value, "configuration")) {
@@ -138,7 +138,7 @@ export function parseApplicationServiceRequest(value: unknown): ParseResult<Appl
   return ok({
     name: name.value, capability: capability.value,
     ...(release === undefined ? {} : { release }),
-    ...(contracts === undefined ? {} : { contracts }),
+    ...(contractVersion === undefined ? {} : { contractVersion }),
     ...(configuration === undefined ? {} : { configuration }),
     ...(resources === undefined ? {} : { resources }),
     ...(dependencies === undefined ? {} : { dependencies }),
@@ -161,7 +161,7 @@ export function parseApplicationServiceInfo(value: unknown): ParseResult<Applica
   const descriptor = parseCapabilityDescriptor(record.value.descriptor);
   if (!descriptor.ok) return descriptor;
   if (descriptor.value.id !== capability.value || !descriptor.value.contracts.includes(version.value)) {
-    return fail("$.descriptor", "invalid-value", "The descriptor must match the service capability and negotiated contract.");
+    return fail("$.descriptor", "invalid-value", "The descriptor must match the service capability and contract version.");
   }
   return ok({ host: host.value, name: name.value, capability: capability.value, release: release.value,
     contractVersion: version.value, descriptor: descriptor.value });

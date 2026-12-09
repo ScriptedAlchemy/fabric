@@ -204,13 +204,6 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
     if (supplied !== undefined && capability !== supplied.id) {
       throw new ApplicationError("contract-mismatch", `Contract ${supplied.id} does not match capability ${capability}.`);
     }
-    let contracts = definition.contracts;
-    if (supplied !== undefined) {
-      if (contracts === undefined) contracts = [supplied.version];
-      else if (!contracts.includes(supplied.version)) {
-        throw new ApplicationError("contract-mismatch", `Contract version ${supplied.version} is not among the requested versions.`);
-      }
-    }
     return {
       ...(supplied === undefined ? {} : { contract: supplied }),
       definition: {
@@ -218,7 +211,6 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
         capability,
         ...(definition.placement === undefined ? {} : { placement: definition.placement }),
         ...(definition.release === undefined ? {} : { release: definition.release }),
-        ...(contracts === undefined ? {} : { contracts }),
         ...(definition.configuration === undefined ? {} : { configuration: definition.configuration }),
         ...(definition.resources === undefined ? {} : { resources: definition.resources }),
         ...(definition.dependencies === undefined ? {} : { dependencies: definition.dependencies }),
@@ -282,7 +274,7 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
       name: definition.name,
       capability: definition.capability,
       ...(definition.release === undefined ? {} : { release: definition.release }),
-      ...(definition.contracts === undefined ? {} : { contracts: definition.contracts }),
+      ...(service.contract === undefined ? {} : { contractVersion: service.contract.version }),
       ...(definition.configuration === undefined ? {} : { configuration: definition.configuration }),
       ...(definition.resources === undefined ? {} : { resources: definition.resources }),
       dependencies,
@@ -295,8 +287,7 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
     try {
       info = checkedInfo(created, { host: host.id, name: definition.name });
       if (info.capability !== definition.capability ||
-          (definition.release !== undefined && info.release !== definition.release) ||
-          (definition.contracts !== undefined && !definition.contracts.includes(info.contractVersion))) {
+          (definition.release !== undefined && info.release !== definition.release)) {
         throw new ApplicationError("service-mismatch", `Host returned an incompatible instance for ${definition.name}`);
       }
       if (service.contract !== undefined) assertContract(service.contract, info, definition.name);

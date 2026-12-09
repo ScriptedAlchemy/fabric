@@ -190,7 +190,7 @@ export type Refusal = CloseUnion<
       readonly kind: "owner-unavailable";
       readonly workspace: WorkspaceName;
       readonly provider: ProviderId;
-      readonly state: "code-untrusted" | "incompatible" | "unreachable";
+      readonly state: "unreachable";
       readonly why: string;
     }
   | {
@@ -248,7 +248,6 @@ export interface ProviderCapabilities {
     readonly version: string;
     readonly artifactManifest: Sha256;
   };
-  readonly contracts: Dictionary<readonly number[]>;
   readonly backends: readonly Backend[];
   readonly unavailable: readonly {
     readonly kind: BackendKind;
@@ -364,35 +363,11 @@ export interface MountGrant {
 /** Only the guest package creates and consumes this opaque handle. */
 export type GuestFilesystem = Brand<object, "GuestFilesystem">;
 
-export interface ContractIncompatibility {
-  readonly kind: "incompatible-contract";
-  readonly older: "ours" | "theirs" | "unknown";
-  readonly ours: readonly number[];
-  readonly theirs: readonly number[];
-}
-
-export type NegotiationResult = CloseUnion<
-  | { readonly ok: true; readonly version: number }
-  | { readonly ok: false; readonly error: ContractIncompatibility | ParseError }
->;
-
 export type ProviderView = CloseUnion<
   | {
       readonly state: "ready";
       readonly capabilities: ProviderCapabilities;
       readonly offer: Offer;
-      readonly seenVia: "self" | "lan" | "seed" | "provider";
-    }
-  | {
-      readonly state: "code-untrusted";
-      readonly capabilities: ProviderCapabilities;
-      readonly publisher: PublisherId;
-    }
-  | {
-      readonly state: "incompatible";
-      readonly capabilities: ProviderCapabilities;
-      readonly capability: string;
-      readonly reason: ContractIncompatibility;
     }
   | {
       readonly state: "unreachable";

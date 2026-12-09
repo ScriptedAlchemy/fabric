@@ -102,22 +102,22 @@ test("an untrusted publisher, a digest mismatch, and an unsupported contract are
   const untrusted = fabricRemotes({
     cache,
     pins: [{ publisher: otherPublisher, artifactManifest: sealed.digest }],
-    contracts: { "fabric.run": [1] },
+    contracts: { "fabric.run": 1 },
   });
   createInstance({ name: "refuse_untrusted", remotes: [], plugins: [untrusted] });
   await assert.rejects(() => untrusted.adopt(directory), (error) => error instanceof ReleaseRefused && error.kind === "untrusted-publisher");
 
-  const mismatched = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: "ab".repeat(32) }], contracts: { "fabric.run": [1] } });
+  const mismatched = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: "ab".repeat(32) }], contracts: { "fabric.run": 1 } });
   createInstance({ name: "refuse_digest", remotes: [], plugins: [mismatched] });
   await assert.rejects(() => mismatched.adopt(directory), (error) => error instanceof ReleaseRefused && error.kind === "digest-mismatch");
 
   await writeFile(join(directory, "remoteEntry.js"), "tampered-entry");
-  const flipped = fabricRemotes({ cache, pins: [pin], contracts: { "fabric.run": [1] } });
+  const flipped = fabricRemotes({ cache, pins: [pin], contracts: { "fabric.run": 1 } });
   createInstance({ name: "refuse_flipped", remotes: [], plugins: [flipped] });
   await assert.rejects(() => flipped.adopt(directory), (error) => error instanceof ReleaseRefused && error.kind === "digest-mismatch" && error.path === "remoteEntry.js");
 
   await writeFile(join(directory, "remoteEntry.js"), `not javascript ${RELEASE_NAME_PLACEHOLDER}`);
-  const unsupported = fabricRemotes({ cache, pins: [pin], contracts: { "fabric.run": [2] } });
+  const unsupported = fabricRemotes({ cache, pins: [pin], contracts: { "fabric.run": 2 } });
   createInstance({ name: "refuse_contract", remotes: [], plugins: [unsupported] });
   await assert.rejects(
     () => unsupported.adopt(directory, { capability: "fabric.run" }),
@@ -159,7 +159,7 @@ test("sealing requires a shared-module list and adoption verifies its chunks", a
   );
 });
 
-test("adopting without a capability still refuses a release whose contracts the consumer does not support", async (t) => {
+test("adopting without a capability still refuses a release that does not declare the version the consumer speaks", async (t) => {
   const { directory } = await tree(t);
   const sealed = await sealRelease(directory, {
     publisher,
@@ -168,7 +168,7 @@ test("adopting without a capability still refuses a release whose contracts the 
   });
   const cache = await mkdtemp(join(tmpdir(), "fabric-contract-"));
   t.after(() => rm(cache, { recursive: true, force: true }));
-  const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: sealed.digest }], contracts: { "fabric.run": [1] } });
+  const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: sealed.digest }], contracts: { "fabric.run": 1 } });
   const host = createInstance({ name: "refuse_contract_bare", remotes: [], plugins: [gate] });
   await assert.rejects(() => gate.adopt(directory), (error) => error instanceof ReleaseRefused && error.kind === "unsupported-contract");
   assert.deepEqual(await readdir(cache), []);

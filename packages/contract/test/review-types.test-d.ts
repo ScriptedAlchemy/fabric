@@ -9,14 +9,12 @@ import type {
   JobId,
   JobOutcome,
   JsonSchema,
-  NegotiationResult,
   Offer,
   ParseResult,
   ProcessJob,
   ProcessReceipt,
   ProviderCapabilities,
   ProviderId,
-  PublisherId,
   ProviderView,
   Receipt,
   Refusal,
@@ -26,7 +24,6 @@ import type {
 } from "../src/index.ts";
 
 declare const provider: ProviderId;
-declare const publisher: PublisherId;
 declare const digest: Sha256;
 declare const jobId: JobId;
 declare const wasmBackend: WasmBackend;
@@ -108,22 +105,14 @@ const parsedWithError = {
 };
 // @ts-expect-error A successful parse cannot also carry an error.
 const invalidParsed: ParseResult<number> = parsedWithError;
-const negotiatedWithError = {
-  ok: true as const,
-  version: 1,
-  error: { kind: "parse-error" as const, code: "invalid-value" as const, path: "$", message: "no" },
-};
-// @ts-expect-error A successful negotiation cannot also carry an error.
-const invalidNegotiation: NegotiationResult = negotiatedWithError;
-const readyWithPublisher = {
+const readyWithReason = {
   state: "ready" as const,
   capabilities: viewCapabilities,
   offer: viewOffer,
-  seenVia: "lan" as const,
-  publisher,
+  why: "Disconnected",
 };
-// @ts-expect-error A ready provider view cannot carry an untrusted publisher.
-const invalidView: ProviderView = readyWithPublisher;
+// @ts-expect-error A ready provider view cannot carry an unreachable reason.
+const invalidView: ProviderView = readyWithReason;
 const enumThroughVariable = { type: "string" as const, enum: ["one"] };
 // @ts-expect-error A schema cannot combine a scalar type with an enum through a variable.
 const mixedSchema: JsonSchema = enumThroughVariable;

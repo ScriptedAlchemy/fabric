@@ -1,6 +1,6 @@
 import { sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { negotiateContract, parseCapabilityDescriptor, parseSha256, validateAgainstSchema } from "@fabric/contract";
+import { parseCapabilityDescriptor, parseSha256, validateAgainstSchema } from "@fabric/contract";
 import type { CapabilityDescriptor, JsonValue } from "@fabric/contract";
 import { getInstance } from "@module-federation/runtime";
 import type { ModuleFederation, ModuleFederationRuntimePlugin } from "@module-federation/runtime";
@@ -25,7 +25,8 @@ type EntryExports = NonNullable<Parameters<NonNullable<ArtifactPluginOptions["lo
 export interface ReleaseOpenRequest {
   readonly capability: string;
   readonly release?: string;
-  readonly providerContracts?: readonly number[];
+  /** The one contract version the caller speaks. Defaults to the gate's version for the capability. */
+  readonly contractVersion?: number;
 }
 
 export interface ReleaseJob extends ReleaseOpenRequest {
@@ -56,7 +57,7 @@ export interface OpenReleaseCapability extends AsyncDisposable {
 
 export interface AdoptOptions {
   readonly capability?: string;
-  readonly providerContracts?: readonly number[];
+  readonly contractVersion?: number;
 }
 
 export interface CapabilityResult {
@@ -67,8 +68,8 @@ export interface CapabilityResult {
 export interface FabricRemotesOptions {
   readonly cache: string;
   readonly pins: readonly { readonly publisher: string; readonly artifactManifest: string }[];
-  readonly contracts?: Readonly<Record<string, readonly number[]>>;
-  readonly unknownContracts?: readonly number[];
+  /** The one contract version this consumer speaks for each capability. A capability not named here is version 1. */
+  readonly contracts?: Readonly<Record<string, number>>;
 }
 
 export interface FabricRemoteGate extends ModuleFederationRuntimePlugin {
@@ -86,12 +87,9 @@ interface Waiter {
 
 type Decision = { readonly waiting: Promise<CachedRelease> } | { readonly release: CachedRelease };
 
-function contractVersions(value: readonly number[], label: string): readonly number[] {
-  if (value.length === 0 || value.length > 64) throw new TypeError(`${label} needs between 1 and 64 contract versions`);
-  for (const version of value) {
-    if (!Number.isInteger(version) || version < 1) throw new TypeError(`${label} has an invalid contract version`);
-  }
-  return [...value];
+function contractVersion(value: number, label: string): number {
+  if (!Number.isSafeInteger(value) || value < 1) throw new TypeError(`${label} has an invalid contract version`);
+  return value;
 }
 
 // The container API is fixed by the runtime. get and init are the two methods it calls.
@@ -101,11 +99,10 @@ function isEntry(value: unknown): value is EntryExports {
 
 export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
   const pins = parsePins(options.pins);
-  const contracts = new Map<string, readonly number[]>();
-  for (const [capability, versions] of Object.entries(options.contracts ?? {})) {
-    contracts.set(capability, contractVersions(versions, capability));
+  const contracts = new Map<string, number>();
+  for (const [capability, version] of Object.entries(options.contracts ?? {})) {
+    contracts.set(capability, contractVersion(version, capability));
   }
-  const unknownContracts = contractVersions(options.unknownContracts ?? [1], "unknown capabilities");
   const byDigest = new Map<string, CachedRelease>();
   const byName = new Map<string, CachedRelease>();
   const registered = new Set<string>();
@@ -119,29 +116,21 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
     return result;
   }
 
-  function ours(capability: string): readonly number[] {
-    return contracts.get(capability) ?? unknownContracts;
+  // The caller names one version. A version this gate was given for the capability must match it.
+  function versionFor(capability: string, requested?: number): number {
+    const ours = contracts.get(capability);
+    if (requested === undefined) return ours ?? 1;
+    contractVersion(requested, capability);
+    if (ours !== undefined && ours !== requested) {
+      throw new ReleaseRefused("unsupported-contract", { capability, message: `${capability} version ${requested} is not version ${ours} that this consumer speaks` });
+    }
+    return requested;
   }
 
-  function agree(capability: string, lists: readonly (readonly number[])[]): number {
-    const first = lists[0];
-    if (first === undefined) {
-      throw new ReleaseRefused("unsupported-contract", { capability, message: `${capability} has no contract versions` });
+  function declares(capability: string, declared: readonly number[], version: number): void {
+    if (!declared.includes(version)) {
+      throw new ReleaseRefused("unsupported-contract", { capability, message: `${capability} does not declare contract version ${version}` });
     }
-    let agreed: readonly number[] = first;
-    for (const next of lists.slice(1)) {
-      const result = negotiateContract(agreed, next);
-      if (!result.ok) {
-        throw new ReleaseRefused("unsupported-contract", { capability, message: `${capability} has no common contract version` });
-      }
-      // Keep every common version until all participants have been considered.
-      agreed = agreed.filter((version) => next.includes(version));
-    }
-    const result = negotiateContract(agreed, agreed);
-    if (!result.ok) {
-      throw new ReleaseRefused("unsupported-contract", { capability, message: `${capability} has no common contract version` });
-    }
-    return result.version;
   }
 
   function accepts(release: CachedRelease, job: ReleaseOpenRequest): boolean {
@@ -290,16 +279,15 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
       if (listed === undefined) {
         throw new ReleaseRefused("unknown-capability", { capability: request.capability, message: `${request.capability} is not in this release` });
       }
-      const lists = [ours(request.capability), listed.contracts];
-      if (request.providerContracts !== undefined) lists.push(request.providerContracts);
-      // Refuse a plainly incompatible release before evaluating its module.
-      agree(request.capability, lists);
+      const version = versionFor(request.capability, request.contractVersion);
+      // Refuse an incompatible release before evaluating its module.
+      declares(request.capability, listed.contracts, version);
       const loaded: unknown = await untilAbort(() => runtime.loadRemote(`${release.name}/${listed.expose.slice(2)}`), signal);
       const descriptor = parseCapabilityDescriptor(field(loaded, "descriptor"));
       if (!descriptor.ok || descriptor.value.id !== request.capability) {
         throw new ReleaseRefused("descriptor-mismatch", { capability: request.capability, message: `${request.capability} descriptor does not match the loaded module` });
       }
-      const version = agree(request.capability, [...lists, descriptor.value.contracts]);
+      declares(request.capability, descriptor.value.contracts, version);
       // A one-shot job must be valid before open() can allocate resources.
       if (job !== undefined) invocation(descriptor.value, job.verb, job.input);
       const open = field(loaded, "open");
@@ -441,10 +429,10 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
           cache: options.cache,
           pins,
           // Once adopted, any expose of the release can be loaded, so every
-          // capability it offers must share a contract version with ours.
+          // capability it offers must declare the version this consumer speaks.
           prepare(manifest) {
             for (const [id, listed] of Object.entries(manifest.capabilities)) {
-              if (listed !== undefined) agree(id, [ours(id), listed.contracts]);
+              if (listed !== undefined) declares(id, listed.contracts, versionFor(id));
             }
             const capability = adoptOptions?.capability;
             if (capability === undefined) return;
@@ -452,7 +440,7 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
             if (listed === undefined) {
               throw new ReleaseRefused("unknown-capability", { capability, message: `${capability} is not in this release` });
             }
-            if (adoptOptions?.providerContracts !== undefined) agree(capability, [ours(capability), listed.contracts, adoptOptions.providerContracts]);
+            if (adoptOptions?.contractVersion !== undefined) declares(capability, listed.contracts, versionFor(capability, adoptOptions.contractVersion));
           },
         });
         byDigest.set(admitted.digest, admitted);

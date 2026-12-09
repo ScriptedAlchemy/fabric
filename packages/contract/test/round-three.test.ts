@@ -28,18 +28,6 @@ const ready: ProviderView = {
   state: "ready",
   capabilities,
   offer: parsed(parseOffer(offer)),
-  seenVia: "lan",
-};
-const codeUntrusted: ProviderView = {
-  state: "code-untrusted",
-  capabilities,
-  publisher: capabilities.release.publisher,
-};
-const incompatible: ProviderView = {
-  state: "incompatible",
-  capabilities,
-  capability: "fabric.run",
-  reason: { kind: "incompatible-contract", older: "ours", ours: [1], theirs: [2] },
 };
 
 test("every reachable workspace claimant counts and a sole owner must be ready", () => {

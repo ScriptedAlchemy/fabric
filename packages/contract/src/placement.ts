@@ -72,24 +72,10 @@ function claimFor(view: ProviderView): WorkspaceClaim {
   if (view.state === "ready") {
     return { provider: view.capabilities.id, state: "ready", why: "" };
   }
-  if (view.state === "unreachable") {
-    return {
-      provider: view.id,
-      state: view.state,
-      why: `Provider ${view.id} is unreachable: ${view.why}`,
-    };
-  }
-  if (view.state === "code-untrusted") {
-    return {
-      provider: view.capabilities.id,
-      state: view.state,
-      why: `Provider ${view.capabilities.id} has not been trusted to run its release code.`,
-    };
-  }
   return {
-    provider: view.capabilities.id,
+    provider: view.id,
     state: view.state,
-    why: `Provider ${view.capabilities.id} is incompatible with fabric.run: ${view.reason.kind}.`,
+    why: `Provider ${view.id} is unreachable: ${view.why}`,
   };
 }
 

@@ -52,7 +52,6 @@ export const providerCapabilities = {
     version: "0.1.0",
     artifactManifest: digest,
   },
-  contracts: { "fabric.run": [1, 2], "fabric.files": [1] },
   backends: [wasmBackend],
   unavailable: [{ kind: "native-vm", why: "No image is installed.", fix: "Run fabric image build." }],
   limits: { cores: 20, capacitySlots: 4, maxGuestMemoryMiB: 8192, maxSeconds: 3600 },

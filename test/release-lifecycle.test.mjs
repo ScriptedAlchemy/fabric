@@ -28,7 +28,7 @@ async function fixture(t, options = {}) {
     shared: [],
     exposes: [{ path: "./service", assets: { js: { sync: ["remoteEntry.js"], async: [] } } }],
   }));
-  const versions = options.contracts ?? [1, 2, 3];
+  const versions = options.contracts ?? [1];
   const sealed = await sealRelease(root, {
     publisher,
     capabilities: { [capability]: { expose: "./service", contracts: versions } },
@@ -65,7 +65,7 @@ async function fixture(t, options = {}) {
   const gate = fabricRemotes({
     cache: join(root, "cache"),
     pins: [{ publisher, artifactManifest: sealed.digest }],
-    contracts: { [capability]: options.consumerContracts ?? versions },
+    contracts: { [capability]: options.consumerContract ?? 1 },
   });
   gate.apply({
     registerRemotes() {},
@@ -77,36 +77,35 @@ async function fixture(t, options = {}) {
   return { gate, directory: root, digest: sealed.digest, state };
 }
 
-test("adoption and dispatch negotiate the highest version common to every participant", async t => {
-  const { gate, directory, state } = await fixture(t, { contracts: [3, 1, 2], consumerContracts: [1, 3, 2] });
-  await gate.adopt(directory, { capability, providerContracts: [1] });
-  const first = await gate.submit({ ...job, providerContracts: [1] });
-  assert.equal(first.value.version, 1);
-  const second = await gate.open({ capability, providerContracts: [1, 2] });
+test("adoption and dispatch open the one version the consumer names", async t => {
+  const { gate, directory, state } = await fixture(t, { contracts: [2], consumerContract: 2 });
+  await gate.adopt(directory, { capability, contractVersion: 2 });
+  const first = await gate.submit({ ...job, contractVersion: 2 });
+  assert.equal(first.value.version, 2);
+  const second = await gate.open({ capability });
   assert.equal(second.contractVersion, 2);
   assert.equal((await second.invoke("run", { id: "second" })).version, 2);
   await second.close();
   assert.equal(state.closes, 2);
 });
 
-test("pairwise compatibility without a three-way common version is refused before loading code", async t => {
-  const { gate, directory, state } = await fixture(t, { contracts: [2, 3], consumerContracts: [1, 2] });
+test("a version the release does not declare is refused before loading code", async t => {
+  const { gate, directory, state } = await fixture(t, { contracts: [2], consumerContract: 2 });
   await gate.adopt(directory);
-  await assert.rejects(gate.submit({ ...job, providerContracts: [1, 3] }), refused("unsupported-contract"));
+  await assert.rejects(gate.submit({ ...job, contractVersion: 1 }), refused("unsupported-contract"));
+  await assert.rejects(gate.open({ capability, contractVersion: 3 }), refused("unsupported-contract"));
   assert.equal(state.loads, 0);
+  await assert.rejects(fixture(t, { contracts: [2] }).then(other => other.gate.adopt(other.directory)), refused("unsupported-contract"));
 });
 
-test("the loaded descriptor participates in the final common contract version", async t => {
+test("a loaded descriptor that does not declare the named version is refused before open", async t => {
   const { gate, directory, state } = await fixture(t, {
-    contracts: [1, 2],
-    load(module) { module.descriptor.contracts = [1]; return module; },
+    load(module) { module.descriptor.contracts = [2]; return module; },
   });
   await gate.adopt(directory);
-  const opened = await gate.open({ capability, providerContracts: [1, 2] });
-  assert.equal(opened.contractVersion, 1);
-  assert.equal((await opened.invoke("run", { id: "lower" })).version, 1);
-  assert.equal(state.contexts[0].contractVersion, 1);
-  await opened.close();
+  await assert.rejects(gate.open({ capability }), refused("unsupported-contract"));
+  assert.equal(state.loads, 1);
+  assert.equal(state.opens, 0);
 });
 
 test("a pinned waiter rejects when its adopted release lacks the requested capability", async t => {
@@ -205,11 +204,11 @@ test("persistent capabilities retain their instance and local dependencies until
   assert.equal(opened.instance, state.instances[0]);
   assert.equal(state.contexts[0].dependencies, dependencies);
   assert.equal(state.contexts[0].resources, resources);
-  assert.equal(state.contexts[0].contractVersion, 3);
+  assert.equal(state.contexts[0].contractVersion, 1);
   assert.ok(state.contexts[0].signal instanceof AbortSignal);
   assert.equal(typeof state.contexts[0].readAsset, "function");
-  assert.deepEqual({ ...await opened.invoke("run", { id: "a" }) }, { id: "a", version: 3 });
-  assert.deepEqual({ ...await opened.invoke("run", { id: "b" }) }, { id: "b", version: 3 });
+  assert.deepEqual({ ...await opened.invoke("run", { id: "a" }) }, { id: "a", version: 1 });
+  assert.deepEqual({ ...await opened.invoke("run", { id: "b" }) }, { id: "b", version: 1 });
   assert.equal(state.opens, 1);
   assert.equal(state.contexts[0].signal.aborted, false);
   const closing = opened.close();
@@ -241,7 +240,7 @@ test("per-call cancellation leaves the persistent capability available for anoth
   await pending;
   assert.equal(callSignal.reason, reason);
   assert.equal(state.contexts[0].signal.aborted, false);
-  assert.deepEqual({ ...await opened.invoke("run", { id: "next" }) }, { id: "next", version: 3 });
+  assert.deepEqual({ ...await opened.invoke("run", { id: "next" }) }, { id: "next", version: 1 });
   await opened.close();
   assert.equal(state.closes, 1);
 });
@@ -262,7 +261,7 @@ test("close waits for an underlying call to settle before disposing its resource
   await invocation;
   assert.equal(closed, false);
   assert.equal(state.closes, 0);
-  running.resolve({ id: "pending", version: 3 });
+  running.resolve({ id: "pending", version: 1 });
   await close;
   assert.equal(state.closes, 1);
 });
@@ -272,7 +271,7 @@ test("one-shot jobs close their capability and end its signal after success", as
   await gate.adopt(directory);
   const result = await gate.submit(job);
   assert.equal(result.release, digest);
-  assert.deepEqual({ ...result.value }, { id: "first", version: 3 });
+  assert.deepEqual({ ...result.value }, { id: "first", version: 1 });
   assert.equal(state.contexts[0].signal.aborted, true);
   assert.equal(state.closes, 1);
 });
@@ -322,6 +321,6 @@ test("adopting a release does not wait for a queued job's execution", async t =>
   const pending = gate.submit(job);
   await gate.adopt(directory);
   await entered.promise;
-  running.resolve({ id: "first", version: 3 });
+  running.resolve({ id: "first", version: 1 });
   assert.equal((await pending).value.id, "first");
 });

@@ -71,7 +71,7 @@ The same call still accepts a capability id string and returns a handle whose on
 
 `pins` has the same shape and trust meaning as [`fabricRemotes()`](../client/README.md#verified-releases): `[{ publisher, artifactManifest }]`. The digest authenticates the selected bytes. The publisher field alone is not a signature, and a verified release executes with the process's authority. Application releases can declare `kernels: []` in their artifact manifest.
 
-`createApplicationLoader()` requests a persistent `gate.open()`, supplies resources and dependencies, and keeps cleanup ownership until a cancelled factory has actually finished. An explicitly supplied `release` on `app.create()` must match the opened release. `contracts` restricts the accepted versions; the gate selects a version common to the consumer, manifest, provider constraints and loaded descriptor.
+`createApplicationLoader()` requests a persistent `gate.open()`, supplies resources and dependencies, and keeps cleanup ownership until a cancelled factory has actually finished. An explicitly supplied `release` on `app.create()` must match the opened release. The service opens the contract's one version: the gate refuses a release or loaded descriptor that does not declare it, and a gate that names another version for the capability.
 
 ## Define a capability
 
@@ -107,7 +107,7 @@ JSON null has no descriptor type. `Null` is carried as a nullable object and, on
 
 A hand-written `descriptor` and `open` still load. The host validates generic calls against the live descriptor either way.
 
-The factory context includes the negotiated `contractVersion`, a lifetime `signal`, the release gate's verified `readAsset(path)`, the resource and dependency dictionaries, and optional JSON `configuration`. The dictionaries preserve the objects registered on the host. Resources supplied by the host remain owned by their caller; the runtime does not automatically close a shared object when one service stops.
+The factory context includes the `contractVersion` the service opened, a lifetime `signal`, the release gate's verified `readAsset(path)`, the resource and dependency dictionaries, and optional JSON `configuration`. The dictionaries preserve the objects registered on the host. Resources supplied by the host remain owned by their caller; the runtime does not automatically close a shared object when one service stops.
 
 Each descriptor names the allowed verbs and their input/output schemas. Generic and remote calls validate both sides of the call. Direct access through `handle.local`, including colocated dependency objects, is ordinary trusted JavaScript and preserves identity and method behavior.
 

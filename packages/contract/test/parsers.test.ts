@@ -74,12 +74,11 @@ test("parseJob rejects malformed common fields at the first path", () => {
   errorAt(parseJob({ ...guestJob, mounts: [{ export: "fixtures", at: "../work", mode: "ro" }] }), "$.mounts[0].at");
 });
 
-test("parseProviderCapabilities accepts schema 1 and all contract versions", () => {
+test("parseProviderCapabilities accepts schema 1", () => {
   const result = parseProviderCapabilities(providerCapabilities);
   assert.equal(result.ok, true);
   if (result.ok) {
     assert.equal(result.value.schema, 1);
-    assert.deepEqual(result.value.contracts["fabric.run"], [1, 2]);
     assert.equal(result.value.unavailable[0]?.fix, "Run fabric image build.");
   }
 });
@@ -99,10 +98,6 @@ test("parseProviderCapabilities rejects contradictory and mismatched data", () =
   };
   errorAt(parseProviderCapabilities(duplicateAvailability), "$.unavailable[1].kind");
 
-  const emptyVersions = copy(providerCapabilities);
-  emptyVersions.contracts["fabric.run"] = [];
-  errorAt(parseProviderCapabilities(emptyVersions), "$.contracts.fabric.run");
-
   const fraction = copy(providerCapabilities);
   fraction.limits.cores = 1.5;
   errorAt(parseProviderCapabilities(fraction), "$.limits.cores");
@@ -117,15 +112,6 @@ test("parsers keep __proto__ keys as data instead of changing prototypes", () =>
   if (job.ok) {
     assert.equal(Object.hasOwn(job.value.env ?? {}, "__proto__"), true);
     assert.equal(Object.getPrototypeOf(job.value.env), null);
-  }
-  const capabilities = parseProviderCapabilities({
-    ...providerCapabilities,
-    contracts: decoded('{"__proto__":[1]}'),
-  });
-  assert.equal(capabilities.ok, true);
-  if (capabilities.ok) {
-    assert.deepEqual(capabilities.value.contracts.__proto__, [1]);
-    assert.equal(Object.hasOwn(capabilities.value.contracts, "__proto__"), true);
   }
 });
 

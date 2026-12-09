@@ -53,7 +53,6 @@ export { workspaceOwners } from "./placement.ts";
 export type { WorkspaceOwners, WorkspaceOwnership } from "./placement.ts";
 export { readLines } from "./streaming.ts";
 export { decodeJsonText, MAX_JSON_BYTES } from "./validation.ts";
-export { negotiateContract } from "./negotiate.ts";
 export { filesystemChunkBytes, filesystemBytesType, filesystemWriteHeader } from "./filesystem.ts";
 export type {
   ArtifactCapability,
@@ -67,7 +66,6 @@ export type {
   CapabilityDescriptor,
   CapabilityVerb,
   CapturedOutput,
-  ContractIncompatibility,
   Dictionary,
   ExportName,
   GuestFilesystem,
@@ -86,7 +84,6 @@ export type {
   Mount,
   MountGrant,
   NativeVmBackend,
-  NegotiationResult,
   Offer,
   OutputCapture,
   ParseError,

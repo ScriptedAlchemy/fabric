@@ -26,7 +26,7 @@ export interface ApplicationHost {
 export interface ApplicationModuleRequest {
   readonly capability: string;
   readonly release?: string;
-  readonly contracts?: readonly number[];
+  readonly contractVersion?: number;
 }
 
 export interface ApplicationModuleContext {
@@ -76,7 +76,6 @@ interface ServiceBindings {
   readonly name: string;
   readonly placement?: ApplicationPlacement;
   readonly release?: string;
-  readonly contracts?: readonly number[];
   readonly configuration?: JsonValue;
   readonly resources?: Readonly<Record<string, string>>;
   readonly dependencies?: Readonly<Record<string, string | ApplicationServiceReference>>;

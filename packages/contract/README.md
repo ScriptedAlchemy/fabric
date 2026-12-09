@@ -84,7 +84,6 @@ parseProviderCapabilities({
   name: "provider-a",
   platform: "linux-arm64",
   release: { name: `fabric_${digest}`, publisher: provider, version: "1.0.0", artifactManifest: digest },
-  contracts: { "fabric.run": [1, 2] },
   backends: [],
   unavailable: [{ kind: "wasm", why: "No kernel is installed.", fix: "Install a release." }],
   limits: { cores: 20, capacitySlots: 4, maxGuestMemoryMiB: 8192, maxSeconds: 3600 },
@@ -177,17 +176,6 @@ Use `validateAgainstSchema(schema, value)` before a generic `invoke` call. It re
 The manifest digest is the release identity because the manifest lists the digest of every file. `releaseNameFor(manifestDigest)` formats that identity as `fabric_<digest>`. A loader must refuse a known release name when the supplied manifest has a different digest.
 
 `GuestFilesystem` is an opaque handle. Only the guest package can create or consume it. The contract never constructs or inspects a `GuestFilesystem` handle.
-
-## Negotiation
-
-```ts
-import { negotiateContract } from "@fabric/contract";
-
-negotiateContract([1, 2, 4], [2, 3, 4]);
-// { ok: true, version: 4 }
-```
-
-An incompatibility reports whether `ours` or `theirs` has the older maximum contract version. Each list may contain at most 64 distinct positive safe integers. Invalid lists return a `ParseError`.
 
 ## Checks
 

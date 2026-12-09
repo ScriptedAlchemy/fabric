@@ -224,7 +224,7 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
         return options.load({
         capability: request.capability,
         ...(request.release === undefined ? {} : { release: request.release }),
-        ...(request.contracts === undefined ? {} : { contracts: request.contracts }),
+        ...(request.contractVersion === undefined ? {} : { contractVersion: request.contractVersion }),
       }, {
         signal: instance.lifetime.signal,
         resources: Object.freeze(boundResources),
@@ -244,7 +244,7 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       if (!parsed.ok) throw new ApplicationError("invalid-service", `${parsed.error.path}: ${parsed.error.message}`);
       if (parsed.value.descriptor.id !== request.capability ||
           (request.release !== undefined && parsed.value.release !== request.release) ||
-          (request.contracts !== undefined && !request.contracts.includes(parsed.value.contractVersion))) {
+          (request.contractVersion !== undefined && parsed.value.contractVersion !== request.contractVersion)) {
         throw new ApplicationError("service-mismatch", `Loader returned an incompatible service for ${request.name}`);
       }
       instance.info = Object.freeze(parsed.value);

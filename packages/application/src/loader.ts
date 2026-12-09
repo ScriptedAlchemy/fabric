@@ -6,7 +6,7 @@ export function createApplicationLoader(gate: Pick<FabricRemoteGate, "open">): A
   return (request, context) => gate.open({
     capability: request.capability,
     ...(request.release === undefined ? {} : { release: request.release }),
-    ...(request.contracts === undefined ? {} : { providerContracts: request.contracts }),
+    ...(request.contractVersion === undefined ? {} : { contractVersion: request.contractVersion }),
   }, {
     signal: context.signal,
     waitForCleanup: true,

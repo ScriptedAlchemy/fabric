@@ -16,18 +16,6 @@ const ready: ProviderView = {
   state: "ready",
   capabilities,
   offer: parsed(contract.parseOffer(offer)),
-  seenVia: "lan",
-};
-const codeUntrusted: ProviderView = {
-  state: "code-untrusted",
-  capabilities,
-  publisher: capabilities.release.publisher,
-};
-const incompatible: ProviderView = {
-  state: "incompatible",
-  capabilities,
-  capability: "fabric.run",
-  reason: { kind: "incompatible-contract", older: "ours", ours: [1], theirs: [2] },
 };
 
 function otherView(state: "ready" | "unreachable", workspaces: readonly string[]): ProviderView {
@@ -37,7 +25,6 @@ function otherView(state: "ready" | "unreachable", workspaces: readonly string[]
       state,
       capabilities: parsed(contract.parseProviderCapabilities({ ...providerCapabilities, id, workspaces })),
       offer: parsed(contract.parseOffer({ ...offer, provider: id })),
-      seenVia: "lan",
     };
   }
   return {
@@ -417,7 +404,6 @@ test("dictionary safety class: missing prototype names remain absent", () => {
   const job = parsed(contract.parseJob({ ...guestJob, env: { PATH: "/bin" } }));
   assert.ok(job.env);
   assertPlainDictionary(job.env);
-  assertPlainDictionary(parsed(contract.parseProviderCapabilities(providerCapabilities)).contracts);
   assertPlainDictionary(parsed(contract.parseArtifactManifest(artifactManifest)).capabilities);
   const input = parsed(contract.parseCapabilityDescriptor(capabilityDescriptor)).verbs[0]!.input;
   if (input.type !== "object" || input.properties === undefined) assert.fail("Expected an object schema.");

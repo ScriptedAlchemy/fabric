@@ -23,7 +23,7 @@ function provider(id: string, workspaces: string[]): ReadyProviderView {
   const parsedOffer = parseOffer({ ...offer, provider: id });
   assert.equal(parsedOffer.ok, true);
   if (!parsedOffer.ok) throw new Error("Expected an offer.");
-  return { state: "ready", capabilities: capabilities.value, offer: parsedOffer.value, seenVia: "lan" };
+  return { state: "ready", capabilities: capabilities.value, offer: parsedOffer.value };
 }
 
 const alphaText = `SHA256:${"1".repeat(64)}`;

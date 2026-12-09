@@ -41,7 +41,7 @@ function counterLoader(options: {
     let closing: Promise<void> | undefined;
     return {
       release: request.release ?? options.release?.() ?? firstRelease,
-      contractVersion: request.contracts?.includes(2) ? 2 : 1,
+      contractVersion: request.contractVersion ?? 1,
       descriptor: descriptor(request.capability),
       instance,
       async invoke(verb, input) {
@@ -247,7 +247,7 @@ test("mismatched capability, contract or pinned release is disposed before start
         ...(mismatch === "release" ? { release: secondRelease } : {}),
       };
     } });
-    await assert.rejects(host.create({ name: "bad", capability: "example.counter", contracts: [1], release: firstRelease }), /incompatible|match/i);
+    await assert.rejects(host.create({ name: "bad", capability: "example.counter", contractVersion: 1, release: firstRelease }), /incompatible|match/i);
     assert.equal(closed, 1);
     await host.dispose();
   }
@@ -564,7 +564,7 @@ test("the release loader supplies resources through the verified gate and protec
     },
   });
   const context: ApplicationModuleContext = { signal: new AbortController().signal, resources: { resource }, dependencies: { dependency } };
-  const request: ApplicationModuleRequest = { capability: "example.counter", release: firstRelease, contracts: [1, 2] };
+  const request: ApplicationModuleRequest = { capability: "example.counter", release: firstRelease, contractVersion: 2 };
   await load(request, context);
-  assert.deepEqual(calls, [{ capability: "example.counter", release: firstRelease, providerContracts: [1, 2] }]);
+  assert.deepEqual(calls, [{ capability: "example.counter", release: firstRelease, contractVersion: 2 }]);
 });
