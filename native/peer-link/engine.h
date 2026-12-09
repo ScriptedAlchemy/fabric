@@ -1,0 +1,81 @@
+#pragma once
+#include "../rdma/verbs-common.h"
+#include "protocol.h"
+#include <netinet/in.h>
+#include <pthread.h>
+#include <rdma/rdma_cma.h>
+#include <stdatomic.h>
+
+struct handle {
+    int fd;
+    uint32_t scope;
+    bool writable, expired, gate_read;
+    atomic_uint_fast64_t expires;
+};
+
+struct pending {
+    uint64_t id, sent, arrived, wakes;
+    struct frame call;
+    struct timings timings;
+    int error;
+    unsigned size, receive_slot;
+    bool sent_done, received, consumed, waiting;
+};
+
+struct slot {
+    struct frame *message;
+    bool used, synthetic;
+};
+
+struct lane {
+    struct rdma_cm_id *id;
+    struct rdma_event_channel *events;
+    struct ibv_comp_channel *channel;
+    struct ibv_cq *cq;
+    struct ibv_mr *mr;
+    void *memory;
+    size_t bytes, stride;
+    uint32_t capacity;
+    EVP_CIPHER_CTX *cipher;
+    uint64_t sent_seq, received_seq, wakes;
+    bool armed;
+    struct slot receive[lane_slots], send[lane_slots];
+    struct pending pending[lane_slots];
+};
+
+struct read_work {
+    unsigned lane, send_slot, receive_slot;
+    uint64_t received;
+    int fd;
+    struct handle *handle;
+    bool waiting, done;
+};
+
+struct engine {
+    struct sockaddr_in local, remote;
+    struct rdma_event_channel *events;
+    struct rdma_cm_id *listener;
+    struct lane lanes[lane_count];
+    struct handle handles[max_handles];
+    struct read_work work;
+    uint8_t key[key_bytes];
+    bool server, authenticate_body;
+    atomic_bool stopping;
+    pthread_t thread, disk_thread;
+    pthread_mutex_t lock;
+    pthread_cond_t disk_ready;
+    int signal;
+    unsigned registered, descriptors, rejected;
+    uint64_t tid, disk_fallbacks, unsupported_nowait, uncached_nowait, wakes, requests, response_auth_ns, response_post_ns;
+    bool ready, closed, disk_started;
+    int failure;
+    void (*notify)(struct engine *);
+};
+
+bool link_listen(struct engine *e, uint16_t *port);
+void *link_progress(void *opaque);
+void link_stop(struct engine *e);
+void link_release(struct engine *e);
+int link_post(struct engine *e, unsigned lane, struct frame call, unsigned *slot);
+int link_take(struct engine *e, unsigned lane, unsigned slot, void *bytes, struct timings *timings, bool spin, int *length);
+void link_poll_locked(struct engine *e);
