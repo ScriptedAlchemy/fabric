@@ -39,8 +39,6 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
   const session = await sessions.connect(target, signal);
   const stream = session.frames.newStream();
   const timeout = () => AbortSignal.timeout(30_000);
-  const bound = await session.frames.exchange({ operation: peerOperation.mount, stream, body: Buffer.from(JSON.stringify(grant)) },
-    AbortSignal.any([signal, timeout()]));
   function result(bytes: Buffer) {
     const decoded = decodeJsonText(bytes.toString());
     if (!decoded.ok || !isRecord(decoded.value)) throw fault("EPROTO", "Invalid peer mount reply");
@@ -52,7 +50,15 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
     }
     return document.result;
   }
-  if (result(bound) !== null) throw fault("EPROTO", "Invalid mount acknowledgement");
+  const endStream = session.frames.retain();
+  try {
+    const bound = await session.frames.exchange({ operation: peerOperation.mount, stream, body: Buffer.from(JSON.stringify(grant)) },
+      AbortSignal.any([signal, timeout()]));
+    if (result(bound) !== null) throw fault("EPROTO", "Invalid mount acknowledgement");
+  } catch (error) {
+    endStream();
+    throw error;
+  }
 
   let closed: Promise<void> | undefined;
   let dispatched = false;
@@ -124,8 +130,10 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
         try {
           if (!session.frames.signal.aborted) await session.frames.exchange({ operation: peerOperation.unmount, stream }, timeout());
         } finally {
-          await Promise.allSettled(pending);
-          if (session.frames.signal.aborted) await native?.closed;
+          try {
+            await Promise.allSettled(pending);
+            if (session.frames.signal.aborted) await native?.closed;
+          } finally { endStream(); }
         }
       })();
     },

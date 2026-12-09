@@ -603,7 +603,7 @@ static bool receive_frame(struct engine *e, unsigned index, unsigned slot, uint3
     uint64_t verified = now();
     if (frame->direction == call) {
         if (frame->op == op_filesystem) {
-            if (index != lane_small || !e->filesystem_enabled || frame->id != frame->seq || frame->error ||
+            if (index != lane_small || frame->id != frame->seq || frame->error ||
                 !frame->scope || (frame->scope >= 0x80000000u) == e->server || frame->offset || frame->requested != small_bytes ||
                 (!!frame->handle != !frame->length)) return false;
             e->last_request = arrived;

@@ -1,0 +1,423 @@
+{
+  "scope": "Simultaneous provider opens on the 10.203.12 RoCEv2 cable between the Acer and node-beta. This tests peer session election, dispatch and idle teardown. It does not measure file latency.",
+  "method": [
+    "Start two processes with separate provider identities and pinned TLS listeners, one on each host. Start both opens before releasing the two pending admission handlers.",
+    "Dispatch one small-class command in each direction. Check that the lower provider ID receives the low stream ID range. Count starts, command dispatches and registered bytes on both ends.",
+    "Run 24 trials. Advance the idle timer by 30 seconds with both streams retained, then again after both release. Wait for native teardown.",
+    "One initial harness run used shadowed variables and collected no sample. Two runs exposed an early-frame race. An incoming command could reach the initiator before its Node callback registered. The native endpoint now queues that credited frame until the callback registers."
+  ],
+  "kernelSha256": "53a3c376a6fe906e70109f3bb7b4fbaa8ac4cf89371eea8093b1e355bf5f3798",
+  "kernelMethod": "Both hosts reported 4096-byte pages and Linux 7.0.0-1027-nvidia. The hash names the boot image extracted from the matching cached Ubuntu package.",
+  "nativeAddonSha256": "fa475c286f5f8f5ac2fc8aa4a2e4306f78f23bc8a17139fd9d165280693fe892",
+  "limits": "The registered bytes cover one small and bulk lane per endpoint. The simulated idle interval verifies ownership and teardown without measuring scheduling delay at timer delivery.",
+  "runs": [
+    {
+      "trial": 1,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 2,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 3,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 4,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 5,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 6,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 7,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 8,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 9,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 10,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 11,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 12,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 13,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 14,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 15,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 16,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 17,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 18,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 19,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 20,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 21,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 22,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 23,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    },
+    {
+      "trial": 24,
+      "acer": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      },
+      "gx10": {
+        "type": "idle",
+        "starts": 1,
+        "handled": 1,
+        "reservedBytes": 35913728,
+        "after": 0
+      }
+    }
+  ]
+}

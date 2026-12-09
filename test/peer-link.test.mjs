@@ -67,12 +67,16 @@ test("the native build publishes a verified peer engine", {
       client = engine.start(address, address, server.port, key);
       await Promise.all([server.ready, client.ready]);
       const commands = [];
+      const response = Buffer.alloc(64 * 1024);
+      const command = client.filesystem(11, 0, Buffer.from("getattr"), response);
+      void command.catch(() => {});
+      while (!server.stats().busySlots && !server.stats().failure) await setImmediate();
+      assert.equal(server.stats().failure, 0);
       server.onFilesystem((id, slot, stream, ticket, body) => {
         commands.push({ stream, ticket, text: body.toString() });
         server.replyFilesystem(id, slot, Buffer.from("filesystem reply"), 0);
       });
-      const response = Buffer.alloc(64 * 1024);
-      const received = await client.filesystem(11, 0, Buffer.from("getattr"), response);
+      const received = await command;
       assert.equal(response.subarray(0, received).toString(), "filesystem reply");
       assert.deepEqual(commands, [{ stream: 11, ticket: 0, text: "getattr" }]);
       const reverse = await open(fixture, "r");

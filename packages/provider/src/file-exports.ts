@@ -154,6 +154,7 @@ export function createFileExports(options: {
     readonly pending: Set<Promise<unknown>>;
     readonly pages: Map<number, Uint8Array>;
     readonly owner: State;
+    readonly endStream: () => void;
     export?: LiveExport;
     access?: FilesystemAccess;
     admit?: () => void;
@@ -186,8 +187,11 @@ export function createFileExports(options: {
       binding.owner.pageCount -= binding.pages.size;
       binding.pages.clear();
       await Promise.allSettled(binding.pending);
-      await binding.export?.closeScope(binding.scope);
-      bindings.delete(binding);
+      try { await binding.export?.closeScope(binding.scope); }
+      finally {
+        binding.endStream();
+        bindings.delete(binding);
+      }
     });
   }
 
@@ -303,7 +307,8 @@ export function createFileExports(options: {
       if (operation === peerOperation.mount) {
         if (binding || stream <= state.lastStream || state.mounts.size >= 64 || closing) throw filesystemAccessError(403, "Invalid mount binding");
         state.lastStream = stream;
-        binding = { scope: randomBytes(32).toString("hex"), stop: new AbortController(), pending: new Set(), pages: new Map(), owner: state };
+        binding = { scope: randomBytes(32).toString("hex"), stop: new AbortController(), pending: new Set(),
+          pages: new Map(), owner: state, endStream: session.frames.retain() };
         state.mounts.set(stream, binding);
         bindings.add(binding);
         const opening = bind(session, stream, body, state, binding);

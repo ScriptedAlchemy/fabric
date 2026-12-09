@@ -288,7 +288,7 @@ async function launch({ command, args, home }: Launch) {
       rdma = { helper: { ...helper, interfaces }, floorMiB: memoryFloorMiB ?? defaultMemoryFloorMiB() };
       probes = await listenRdmaProbes(rdma.helper, rdma.floorMiB, stop.signal);
     }
-    const sessions = new PeerSessions({ key: identity, localLinks, handle: files.handlePeer,
+    const sessions = new PeerSessions({ key: identity, localLinks, handle: files.handlePeer, provider: id,
       admit: async (peer, signal) => (await liveMembers(signal)).has(peer),
       ...(rdma && engine && { native: engine, probe: probeTransports(rdma.helper, rdma.floorMiB) }) });
     peers = sessions;

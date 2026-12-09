@@ -84,3 +84,52 @@ test("a pinned TLS session multiplexes frame exchanges and loses a dispatched ca
   assert.equal(requests, 19);
   assert.equal(admissions, 1);
 });
+
+test("simultaneous provider opens share one session and close it after the final stream", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-crossed-session-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const keys = await Promise.all([providerIdentity(join(directory, "first")), providerIdentity(join(directory, "second"))]);
+  const managers = [];
+  const servers = keys.map((key, index) => {
+    const server = createServer({ ...key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" });
+    server.on("upgrade", (request, socket, head) => { void managers[index].accept(request, socket, head); });
+    server.listen(0, "127.0.0.1");
+    return server;
+  });
+  t.after(async () => {
+    for (const manager of managers) manager.close();
+    await Promise.all(servers.map(server => server[Symbol.asyncDispose]()));
+  });
+  await Promise.all(servers.map(server => once(server, "listening", { signal: t.signal })));
+  const peers = servers.map((server, index) => ({ id: keys[index].id,
+    url: `https://127.0.0.1:${server.address().port}` }));
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (let trial = 0; trial < 24; trial++) {
+    const handled = [0, 0];
+    for (const [index, key] of keys.entries()) {
+      managers[index] = new PeerSessions({ key, localLinks: [], provider: key.id, admit: async () => true,
+        async handle(_session, _command, body) { handled[index]++; return { body }; } });
+    }
+    const connected = await Promise.all(managers.map(async (manager, index) => {
+      const session = await manager.connect(peers[1 - index], t.signal);
+      const release = session.frames.retain();
+      const request = Buffer.from([trial, index]);
+      const operation = peerOperation.filesystem;
+      const stream = session.frames.newStream();
+      assert.equal(stream, keys[index].id < peers[1 - index].id ? 1 : 0x80000001);
+      assert.deepEqual(await session.frames.exchange({ operation, stream, body: request }, t.signal), request);
+      return { session, release };
+    }));
+    assert.deepEqual(handled, [1, 1]);
+    for (const manager of managers) assert.equal(manager.stats().length, 1);
+    t.mock.timers.tick(30_000);
+    assert.ok(connected.every(({ session }) => !session.frames.signal.aborted));
+    for (const { release } of connected) release();
+    t.mock.timers.tick(30_000);
+    for (const manager of managers) {
+      assert.deepEqual(manager.stats(), []);
+      manager.close();
+    }
+  }
+});

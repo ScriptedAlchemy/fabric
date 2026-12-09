@@ -40,6 +40,7 @@ export class PeerReplyError extends Error {
 export class PeerFrames {
   readonly #socket: Duplex;
   readonly #handler: Handler;
+  readonly #activity: () => void;
   readonly #lifetime = new AbortController();
   readonly signal: AbortSignal = this.#lifetime.signal;
   readonly #pending = new Map<bigint, Pending>();
@@ -49,19 +50,36 @@ export class PeerFrames {
   #sent = 0n;
   #received = 0n;
   #activeFrames = 0;
+  #retained = 0;
   #nextStream: number;
   readonly #localHigh: boolean;
   #header: PeerHeader | undefined;
 
-  constructor(socket: Duplex, initiator: boolean, handler: Handler) {
+  constructor(socket: Duplex, initiator: boolean, handler: Handler, activity = () => {}) {
     this.#socket = socket;
     this.#handler = handler;
+    this.#activity = activity;
     this.#localHigh = !initiator;
     this.#nextStream = initiator ? 1 : 0x80000001;
     socket.on("readable", () => this.#read());
     socket.on("error", error => this.close(error));
     socket.once("end", () => this.close(new Error("Peer ended the frame stream")));
     socket.once("close", () => this.close(new Error("Peer closed the frame stream")));
+  }
+
+  get idle() { return this.#retained === 0 && this.#pending.size === 0 && this.#activeFrames === 0; }
+
+  retain() {
+    this.signal.throwIfAborted();
+    this.#retained++;
+    this.#activity();
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.#retained--;
+      this.#activity();
+    };
   }
 
   newStream() {
@@ -115,6 +133,7 @@ export class PeerFrames {
       error: 0, serviceNs: 0n, readNs: 0n, verifyNs: 0n, tag };
     const reply = Promise.withResolvers<Buffer>();
     this.#pending.set(sequence, { frame, reply });
+    this.#activity();
     this.#outgoing.set(call.stream, (this.#outgoing.get(call.stream) ?? 0) + 1);
     const abort = () => {
       // Keep the charged slot until the peer replies or the socket closes.
@@ -168,6 +187,7 @@ export class PeerFrames {
       throw new Error("Peer reply does not match its call");
     }
     this.#pending.delete(frame.request);
+    this.#activity();
     const count = this.#outgoing.get(frame.stream);
     if (count === 1) this.#outgoing.delete(frame.stream);
     else if (count) this.#outgoing.set(frame.stream, count - 1);
@@ -190,6 +210,7 @@ export class PeerFrames {
     const entry = current ?? { count: 0, lifetime: new AbortController() };
     if (this.#activeFrames >= credit || entry.count >= streamCredit) throw new Error("Peer exceeded frame credit");
     this.#activeFrames++;
+    this.#activity();
     entry.count++;
     this.#incoming.set(frame.stream, entry);
     const signal = AbortSignal.any([this.signal, entry.lifetime.signal]);
@@ -201,6 +222,7 @@ export class PeerFrames {
         length: response.byteLength }, response);
     }).catch(error => this.close(error)).finally(() => {
       this.#activeFrames--;
+      this.#activity();
       if (--entry.count === 0) this.#incoming.delete(frame.stream);
     });
   }

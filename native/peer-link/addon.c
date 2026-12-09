@@ -372,7 +372,8 @@ static napi_value on_filesystem(napi_env env, napi_callback_info info)
         napi_typeof(env, args[0], &kind) != napi_ok || kind != napi_function) return throw_error(env, EINVAL);
     if (napi_create_reference(env, args[0], 1, &s->filesystem) != napi_ok) return throw_error(env, ENOMEM);
     pthread_mutex_lock(&s->engine.lock);
-    s->engine.filesystem_enabled = true;
+    // The other endpoint can send as soon as verbs connects, before Node delivers our ready event.
+    s->engine.notify(&s->engine);
     pthread_mutex_unlock(&s->engine.lock);
     napi_get_undefined(env, &value);
     return value;

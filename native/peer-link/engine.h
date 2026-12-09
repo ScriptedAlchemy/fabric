@@ -90,7 +90,7 @@ struct engine {
     unsigned registered, descriptors, borrowed, rejected;
     uint32_t last_handle;
     uint64_t tid, disk_fallbacks, unsupported_nowait, uncached_nowait, wakes, requests, response_auth_ns, response_post_ns;
-    bool ready, closed, disk_started, filesystem_enabled;
+    bool ready, closed, disk_started;
     int failure;
     void (*notify)(struct engine *);
 };
