@@ -6,6 +6,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { probeNativeJob } from "@fabric/guest/native-job";
 import { busyboxRoot, cpioFile } from "./root-tar.mjs";
@@ -98,4 +99,35 @@ test("--cwd, --env, --user and --timeout reach a wasm guest", {
   const slow = await fabric(home, "--preset", "portable", "--timeout", "1s", "--", "sleep", "30");
   assert.equal(slow.status, 1);
   assert.match(slow.stderr, /^fabric: The command exceeded its 1s timeout\. Pass --timeout to allow longer\.$/m);
+});
+
+test("the portable CLI reports a timeout that expires during Wasm boot", {
+  skip: existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url)) ? false : "the checkout is not built",
+}, async t => {
+  const home = await mkdtemp(join(tmpdir(), "run-portable-boot-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const preload = join(home, "deadline.mjs");
+  await writeFile(preload, `
+    import { registerHooks } from "node:module";
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout;
+    AbortSignal.timeout = ms => ms === 123_000 ? deadline.signal : timeout(ms);
+    globalThis.expireGuestBoot = () => deadline.abort(new DOMException("Deadline expired", "TimeoutError"));
+    const remote = "export const loadNodeRemote = async () => ({ async boot() { globalThis.expireGuestBoot(); throw new Error('aborted'); } });";
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier === "@fabric/client/node") {
+          return { url: "data:text/javascript," + encodeURIComponent(remote), shortCircuit: true };
+        }
+        return nextResolve(specifier, context);
+      },
+    });
+  `);
+  await assert.rejects(promisify(execFile)(process.execPath,
+    ["--import", preload, bin, "run", "--preset", "portable", "--timeout", "123s", "--", "true"],
+    { env: { ...process.env, FABRIC_HOME: home } }), {
+    code: 1,
+    stdout: "",
+    stderr: "fabric: The command exceeded its 123s timeout. Pass --timeout to allow longer.\n",
+  });
 });

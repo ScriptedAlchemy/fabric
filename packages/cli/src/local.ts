@@ -93,9 +93,11 @@ export async function localWasm({ command, size, cwd, env, user, timeoutMs }: Gu
   const { machine, kernel, cpus: limit, wasmKernel } = await prepareWasm();
   if ((size.cpus ?? 1) > limit) throw new Error(`The wasm guest brings up at most ${limit} CPUs here and this run asked for ${size.cpus}`);
   signal.throwIfAborted();
-  const vm = await machine.boot(kernel, { memoryMiB: size.memoryMiB ?? resources.memoryMiB, cpus: size.cpus ?? limit, signal });
-  let result, observed, jit, bootMs, execMs, stopMs, startupMs;
+  let vm: Awaited<ReturnType<Machine["boot"]>> | undefined;
+  let result, observed, jit, bootMs, execMs, startupMs;
+  let stopMs = 0;
   try {
+    vm = await machine.boot(kernel, { memoryMiB: size.memoryMiB ?? resources.memoryMiB, cpus: size.cpus ?? limit, signal });
     const probe = await vm.exec(...guestProbe, { signal });
     if (probe.exitCode !== 0) throw new Error(`Could not read Wasm guest CPU and memory: ${probe.stderr}`);
     observed = parseGuestProbe(probe.stdout);
@@ -110,12 +112,14 @@ export async function localWasm({ command, size, cwd, env, user, timeoutMs }: Gu
     stdout(result.stdout);
     stderr(result.stderr);
   } catch (error) {
-    // The guest reports an aborted exec as a kill. Say that the limit ended it.
+    // Guest boot and exec can report a generic abort when the CLI deadline ends them.
     throw timeout?.aborted && !cancelled.aborted ? timeout.reason : error;
   } finally {
-    const begin = performance.now();
-    await vm.stop();
-    stopMs = performance.now() - begin;
+    if (vm) {
+      const begin = performance.now();
+      await vm.stop();
+      stopMs = performance.now() - begin;
+    }
   }
   return {
     exitCode: result.exitCode,
