@@ -734,7 +734,7 @@ test("installed fabric ls prints each provider's backends after its ID", { skip:
   assert.equal(transport.code, 0, transport.stderr);
   const choice = JSON.parse(transport.stdout);
   assert.equal(choice.provider, beta.key.id);
-  assert.deepEqual(choice.selected, { kind: "tcp", remote: "127.0.0.1", url: beta.peer.address.url });
+  assert.deepEqual(choice.selected, { kind: "tcp", remote: "127.0.0.1", url: beta.peer.address.url, mbps: null });
   // A fresh ls never saw the stopped provider's capabilities, so it has neither its name nor its backends.
   await beta.peer.close();
   assert.deepEqual((await rows()).find(row => row[2] === beta.key.id), [beta.key.id, "unreachable", beta.key.id, "-"]);

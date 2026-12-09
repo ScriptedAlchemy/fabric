@@ -8,7 +8,8 @@ export type LinkInterface = Omit<ProviderLink, "url" | "roceProbe"> & { readonly
 type Path = { readonly local?: string; readonly remote: string; readonly url: string; readonly mbps: number | null };
 export type TransportCandidate = Path & ({ readonly kind: "tcp"; readonly main: boolean }
   | { readonly kind: "rocev2"; readonly local: string; readonly device: string; readonly probe?: RoceProbe });
-export type MeasuredTransport = TransportCandidate & { readonly rttMs?: number };
+/** A sampled candidate carries its round trip and the frame time that ranks it. */
+export type MeasuredTransport = TransportCandidate & { readonly rttMs?: number; readonly frameMs?: number };
 export type TransportProbe = (candidate: TransportCandidate, signal: AbortSignal) => Promise<number | undefined>;
 
 export function interfaceSpeedMbps(name: string) {
@@ -105,11 +106,25 @@ export function tcpRoundTrip(candidate: TransportCandidate, signal: AbortSignal)
   });
 }
 
+// File data and root stripes travel in 1 MiB frames on every transport.
+const frameBits = 8 * (1 << 20);
+// A link whose speed the host cannot read gets no credit for capacity.
+const unknownMbps = 1_000;
+
+/**
+ * Estimated time to carry one 1 MiB frame: the round trip plus the frame at the link's declared speed.
+ * A round trip alone cannot order two links on one switch or one desk. Their samples differ by less than
+ * the sample's own error, and the links differ by their capacity.
+ */
+export function frameTimeMs(rttMs: number, mbps: number | null) {
+  return rttMs + frameBits / ((mbps ?? unknownMbps) * 1_000);
+}
+
 function rank(candidates: TransportCandidate[], measured: Map<TransportCandidate, number>): MeasuredTransport[] {
   return candidates.map(candidate => {
     const rttMs = measured.get(candidate);
-    return { ...candidate, ...(rttMs !== undefined && { rttMs }) };
-  }).sort((a, b) => (a.rttMs ?? Infinity) - (b.rttMs ?? Infinity));
+    return { ...candidate, ...(rttMs !== undefined && { rttMs, frameMs: frameTimeMs(rttMs, candidate.mbps) }) };
+  }).sort((a, b) => (a.frameMs ?? Infinity) - (b.frameMs ?? Infinity));
 }
 
 function startSelection(candidates: TransportCandidate[], probe: TransportProbe, started: number): Selection {

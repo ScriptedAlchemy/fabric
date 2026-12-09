@@ -466,7 +466,8 @@ export function describeTransportLink(address: string, { mbps, roce }: Pick<Link
 
 function describeRoute(route: MeasuredTransport) {
   const choice = route.kind === "rocev2" ? `RoCEv2 ${route.local} to ${route.remote} on ${route.device}` : `TCP ${route.url}`;
-  const reason = route.rttMs !== undefined ? `${route.rttMs.toFixed(3)} ms RTT`
+  const reason = route.rttMs !== undefined && route.frameMs !== undefined
+    ? `${route.rttMs.toFixed(3)} ms RTT and ${route.frameMs.toFixed(3)} ms a frame${route.mbps === null ? "" : ` at ${route.mbps} Mb/s`}`
     : route.kind === "rocev2" ? "shared RoCEv2 link, RTT unavailable"
       : route.main ? "main address, RTT unavailable" : "shared subnet, RTT unavailable";
   return `${choice} with ${reason}`;
@@ -522,8 +523,8 @@ export async function membershipCommand(command: string, args: string[]) {
       if (!target) throw new Error("The enrolled provider is unreachable");
       const { candidates: routes, probeWaitMs } = await selectTransports(local, target, { probe });
       const candidates = routes.map(route => route.kind === "rocev2"
-        ? { kind: route.kind, local: route.local, remote: route.remote, device: route.device, rttMs: route.rttMs }
-        : { kind: route.kind, local: route.local, remote: route.remote, url: route.url, rttMs: route.rttMs });
+        ? { kind: route.kind, local: route.local, remote: route.remote, device: route.device, mbps: route.mbps, rttMs: route.rttMs, frameMs: route.frameMs }
+        : { kind: route.kind, local: route.local, remote: route.remote, url: route.url, mbps: route.mbps, rttMs: route.rttMs, frameMs: route.frameMs });
       process.stdout.write(`${JSON.stringify({ provider: target.id, probeBudgetMs: transportProbeBudgetMs, probeWaitMs, selected: candidates[0], candidates })}\n`);
       return 0;
     }

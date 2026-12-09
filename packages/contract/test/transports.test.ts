@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 import { membershipDecoder, membershipProviderId, membershipWire, providerAddress } from "../src/membership.ts";
-import { invalidateTransportSelection, selectTransports, transportCandidates } from "../src/transports.ts";
+import { frameTimeMs, invalidateTransportSelection, selectTransports, transportCandidates } from "../src/transports.ts";
 import type { TransportProbe } from "../src/transports.ts";
 
 const id = membershipProviderId(`SHA256:${"a".repeat(64)}`);
@@ -56,19 +56,32 @@ test("only mutually shared IPv4 subnets compete, and TCP works without RoCEv2 at
   assert.deepEqual(transportCandidates(local, { ...peer, links: [main] }).map(route => route.url), [lan]);
 });
 
-test("round trips beat speed within each transport, and the selection is cached until invalidated", async () => {
+test("a frame's estimated time orders each transport: capacity decides between equal round trips", async () => {
+  // Measured on the Acer on 2026-12-08: the 200 Gb/s cable and the LAN answered in 105.0 and 105.5 microseconds.
+  const fixture = { ...peer, id: membershipProviderId(`SHA256:${"c".repeat(64)}`) };
+  const probe: TransportProbe = async candidate => candidate.url === lan ? 0.1050 : candidate.url === cable1.url ? 0.1055 : 0.1060;
+  const { candidates } = await selectTransports(local, fixture, { probe });
+  assert.deepEqual(candidates.map(route => route.url), [cable1.url, cable2.url, cable1.url, cable2.url, lan]);
+  assert.deepEqual(candidates.map(route => route.frameMs), [200_000, 100_000, 200_000, 100_000, 10_000].map((mbps, index) =>
+    frameTimeMs([0.1055, 0.1060, 0.1055, 0.1060, 0.1050][index]!, mbps)));
+  assert.ok(frameTimeMs(0.105, 200_000) < 0.15 && frameTimeMs(0.105, 10_000) > 0.9);
+  // A link of unknown speed gets no credit for capacity.
+  assert.equal(frameTimeMs(0.1, null), frameTimeMs(0.1, 1_000));
+});
+
+test("a slower round trip outweighs capacity, and the selection is cached until invalidated", async () => {
   const fixture = { ...peer, url: lan };
   let probes = 0;
   let reverse = false;
   const probe: TransportProbe = async candidate => {
     probes++;
-    if (candidate.url === cable2.url) return reverse ? 0.2 : 0.02;
-    if (candidate.url === cable1.url) return reverse ? 0.01 : 0.1;
-    return reverse ? 0.005 : 0.4;
+    if (candidate.url === cable2.url) return reverse ? 9 : 0.02;
+    if (candidate.url === cable1.url) return reverse ? 0.01 : 3;
+    return reverse ? 0.005 : 20;
   };
   const { candidates: first } = await selectTransports(local, fixture, { probe });
   assert.deepEqual(first.map(route => route.url), [cable2.url, cable1.url, cable2.url, cable1.url, lan]);
-  assert.deepEqual(first.map(route => route.rttMs), [0.02, 0.1, 0.02, 0.1, 0.4]);
+  assert.deepEqual(first.map(route => route.rttMs), [0.02, 3, 0.02, 3, 20]);
   reverse = true;
   assert.deepEqual((await selectTransports(local, { ...fixture }, { probe })).candidates, first);
   assert.equal((await selectTransports(local, fixture, { kind: "tcp", probe })).candidates[0]?.url, cable2.url);
@@ -77,14 +90,15 @@ test("round trips beat speed within each transport, and the selection is cached 
   assert.equal((await selectTransports(local, fixture, { probe })).candidates[0]?.url, cable1.url);
   assert.equal(probes, 7);
   invalidateTransportSelection(local, fixture, "tcp");
-  assert.equal((await selectTransports(local, fixture, { probe })).candidates[2]?.url, lan);
+  // The cable at 0.01 ms carries a frame sooner than the LAN at 0.005 ms, because the LAN is twenty times narrower.
+  assert.deepEqual((await selectTransports(local, fixture, { probe })).candidates.slice(2).map(route => route.url), [cable1.url, lan, cable2.url]);
   assert.equal(probes, 10);
 });
 
 test("a delayed probe leaves the first connection free to proceed and updates the next selection", async () => {
   const fixture = { ...peer, id: membershipProviderId(`SHA256:${"b".repeat(64)}`) };
   const slower = Promise.withResolvers<number>();
-  const probe: TransportProbe = route => route.url === cable2.url ? slower.promise : Promise.resolve(0.1);
+  const probe: TransportProbe = route => route.url === cable2.url ? slower.promise : Promise.resolve(3);
   const { candidates: first } = await selectTransports(local, fixture, { probe, kind: "rocev2" });
   assert.equal(first[0]?.url, cable1.url);
   assert.equal(first[1]?.rttMs, undefined);
