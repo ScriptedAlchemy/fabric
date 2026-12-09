@@ -1,3 +1,7 @@
+import { artifactPathAt } from "./capabilities.ts";
+import { sha256At } from "./identifiers.ts";
+import { decodeJsonText, fail, ok, onlyFields, recordAt } from "./validation.ts";
+
 /** Peer frame header. All integers on the wire are unsigned and little-endian. */
 export const peerHeaderBytes = 88;
 export const peerTagOffset = 72;
@@ -8,7 +12,7 @@ export const peerFilesystemPageBytes = peerSmallBytes - peerFilesystemPageHeader
 export const peerFileErrors = ["EIO", "EACCES", "EROFS", "EBADF", "EINVAL", "ENOENT", "ENOSPC", "ETIMEDOUT", "ECANCELED"] as const;
 
 export const peerOperation = { read: 1, echo: 2, close: 3, truncate: 4, write: 5,
-  mount: 16, filesystem: 17, unmount: 18, reset: 19, path: 20, application: 21 } as const;
+  mount: 16, filesystem: 17, unmount: 18, reset: 19, path: 20, application: 21, artifactOpen: 22, artifactClose: 23 } as const;
 export type PeerOperation = (typeof peerOperation)[keyof typeof peerOperation];
 
 const pathCodes = { getattr: 1, fileGetattr: 2, open: 3, closeFile: 4, readdir: 5 } as const;
@@ -129,7 +133,7 @@ const maxOffset = (1n << 63n) - 1n;
 
 function operation(value: number): value is PeerOperation {
   return (value >= peerOperation.read && value <= peerOperation.write) ||
-    (value >= peerOperation.mount && value <= peerOperation.application);
+    (value >= peerOperation.mount && value <= peerOperation.artifactClose);
 }
 
 function validate(header: PeerHeader) {
@@ -180,4 +184,42 @@ export function decodePeerHeader(bytes: Uint8Array): PeerHeader {
   };
   validate(header);
   return header;
+}
+
+
+export function parsePeerArtifactRequest(bytes: Uint8Array) {
+  if (bytes.byteLength > peerSmallBytes) return fail("$", "invalid-value", "Peer artifact request exceeds its size limit.");
+  let text: string;
+  try { text = paths.decode(bytes); }
+  catch { return fail("$", "invalid-value", "Peer artifact request must be UTF-8."); }
+  const decoded = decodeJsonText(text);
+  if (!decoded.ok) return decoded;
+  const record = recordAt(decoded.value, "$");
+  if (!record.ok) return record;
+  const extra = onlyFields(record.value, ["release", "path"], "$");
+  if (extra) return extra;
+  const release = sha256At(record.value.release, "$.release");
+  if (!release.ok) return release;
+  const path = artifactPathAt(record.value.path, "$.path");
+  return path.ok ? ok({ release: release.value, path: path.value }) : path;
+}
+
+export function encodePeerArtifact(handle: number, bytes: number) {
+  if (!Number.isInteger(handle) || handle < 1 || handle > 0xffffffff || !Number.isSafeInteger(bytes) || bytes < 0) {
+    throw new TypeError("Invalid peer artifact descriptor");
+  }
+  const body = new Uint8Array(12);
+  const view = new DataView(body.buffer);
+  view.setUint32(0, handle, true);
+  view.setBigUint64(4, BigInt(bytes), true);
+  return body;
+}
+
+export function decodePeerArtifact(body: Uint8Array) {
+  if (body.byteLength !== 12) throw new TypeError("Invalid peer artifact descriptor length");
+  const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  const handle = view.getUint32(0, true);
+  const bytes = view.getBigUint64(4, true);
+  if (!handle || bytes > BigInt(Number.MAX_SAFE_INTEGER)) throw new TypeError("Invalid peer artifact descriptor");
+  return { handle, bytes: Number(bytes) };
 }

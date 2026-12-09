@@ -22,12 +22,17 @@ export interface ReleasePin {
   readonly artifactManifest: Sha256;
 }
 
+export interface ReleaseFileSource {
+  readonly digest: Sha256;
+  read(path: string, expectedBytes?: number, signal?: AbortSignal): Promise<Uint8Array>;
+}
+
 export interface CachedRelease {
   readonly digest: Sha256;
   readonly name: ReleaseName;
   readonly publisher: PublisherId;
   readonly directory: string;
-  readonly source: string;
+  readonly source: string | ReleaseFileSource;
   readonly manifest: ArtifactManifest;
   readonly manifestUrl: string;
 }
@@ -36,6 +41,7 @@ export interface CacheReleaseOptions {
   readonly cache: string;
   readonly pins: readonly ReleasePin[];
   readonly prepare?: (manifest: ArtifactManifest) => void;
+  readonly signal?: AbortSignal;
 }
 
 interface PlannedFile {
@@ -131,13 +137,32 @@ export function parsePins(pins: readonly { readonly publisher: string; readonly 
   return parsed;
 }
 
-export async function cacheRelease(source: string, options: CacheReleaseOptions): Promise<CachedRelease> {
+async function readSource(source: string | ReleaseFileSource, path: string, expected?: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  return typeof source === "string" ? readReleaseBytes(source, path) : source.read(path, expected, signal);
+}
+
+async function verifiedSourceFile(source: string | ReleaseFileSource, file: ArtifactManifest["files"][number], signal?: AbortSignal) {
+  const bytes = await readSource(source, file.path, file.bytes, signal);
+  if (sha256(bytes) !== file.sha256 || bytes.byteLength !== file.bytes) {
+    throw new ReleaseRefused("digest-mismatch", { path: file.path, message: `${file.path} does not match the artifact manifest` });
+  }
+  return bytes;
+}
+
+export async function cacheRelease(source: string | ReleaseFileSource, options: CacheReleaseOptions): Promise<CachedRelease> {
+  const { signal } = options;
+  signal?.throwIfAborted();
+  if (typeof source !== "string") pinFor(options.pins, source.digest);
   await ensurePrivate(options.cache);
-  const manifestBytes = await readReleaseBytes(source, "artifact-manifest.json");
+  const manifestBytes = await readSource(source, "artifact-manifest.json", undefined, signal);
   const text = new TextDecoder().decode(manifestBytes);
   const digestResult = parseSha256(sha256(manifestBytes));
   if (!digestResult.ok) throw new ReleaseRefused("invalid-manifest", { message: digestResult.error.message });
   const digest = digestResult.value;
+  if (typeof source !== "string" && source.digest !== digest) {
+    throw new ReleaseRefused("digest-mismatch", { message: "The peer returned a different artifact manifest digest" });
+  }
   const pin = pinFor(options.pins, digest);
   const parsed = parseArtifactManifestJson(text);
   if (!parsed.ok) throw new ReleaseRefused("invalid-manifest", { path: parsed.error.path, message: parsed.error.message });
@@ -146,7 +171,11 @@ export async function cacheRelease(source: string, options: CacheReleaseOptions)
   }
   options.prepare?.(parsed.value);
 
-  const federationBytes = await readReleaseBytes(source, "mf-manifest.json");
+  const federationFile = parsed.value.files.find(file => file.path === "mf-manifest.json");
+  if (federationFile === undefined) {
+    throw new ReleaseRefused("invalid-manifest", { path: "mf-manifest.json", message: "The federation manifest is missing from the artifact manifest" });
+  }
+  const federationBytes = await verifiedSourceFile(source, federationFile, signal);
   const federation = readFederationManifest(federationBytes);
   if (federation === undefined) {
     throw new ReleaseRefused("invalid-manifest", { path: "mf-manifest.json", message: "mf-manifest.json is not a Module Federation manifest" });
@@ -173,13 +202,11 @@ export async function cacheRelease(source: string, options: CacheReleaseOptions)
   const planned: PlannedFile[] = [{ path: "artifact-manifest.json", bytes: manifestBytes }];
   const queue = parsed.value.files.filter((file) => isExecutable(file.path) || file.path === "mf-manifest.json");
   for (const file of queue) {
-    const sourceBytes = await readReleaseBytes(source, file.path);
-    if (sha256(sourceBytes) !== file.sha256 || sourceBytes.byteLength !== file.bytes) {
-      throw new ReleaseRefused("digest-mismatch", { path: file.path, message: `${file.path} does not match the artifact manifest` });
-    }
+    const sourceBytes = file === federationFile ? federationBytes : await verifiedSourceFile(source, file, signal);
     planned.push({ path: stampPath(file.path, digest), bytes: stampBytes(sourceBytes, digest) });
   }
 
+  signal?.throwIfAborted();
   const directory = join(options.cache, digest);
   await ensurePrivate(directory);
   for (const file of planned) {
@@ -197,7 +224,8 @@ export async function cacheRelease(source: string, options: CacheReleaseOptions)
   };
 }
 
-export async function readReleaseFile(release: CachedRelease, manifestPath: string): Promise<Uint8Array> {
+export async function readReleaseFile(release: CachedRelease, manifestPath: string, signal?: AbortSignal): Promise<Uint8Array> {
+  signal?.throwIfAborted();
   if (manifestPath === "artifact-manifest.json") {
     const bytes = await readFile(join(release.directory, manifestPath));
     if (sha256(bytes) !== release.digest) {
@@ -224,10 +252,7 @@ export async function readReleaseFile(release: CachedRelease, manifestPath: stri
   if (isExecutable(manifestPath)) {
     throw new ReleaseRefused("unverified-load", { path: manifestPath, message: `${manifestPath} is missing from the verified cache` });
   }
-  const sourceBytes = await readReleaseBytes(release.source, manifestPath);
-  if (sha256(sourceBytes) !== entry.sha256 || sourceBytes.byteLength !== entry.bytes) {
-    throw new ReleaseRefused("digest-mismatch", { path: manifestPath, message: `${manifestPath} does not match the artifact manifest` });
-  }
+  const sourceBytes = await verifiedSourceFile(release.source, entry, signal);
   const stamped = stampBytes(sourceBytes, release.digest);
   await mkdir(dirname(cachedPath), { recursive: true, mode: 0o700 });
   await writeImmutable(cachedPath, stamped);

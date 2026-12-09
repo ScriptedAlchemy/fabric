@@ -15,7 +15,7 @@ import {
   readReleaseFile,
   releaseRoot,
 } from "./cache.ts";
-import type { CachedRelease } from "./cache.ts";
+import type { CachedRelease, ReleaseFileSource } from "./cache.ts";
 import { containerGate, loadContainer, registerRelease } from "./container.ts";
 import { ReleaseRefused } from "./refusal.ts";
 
@@ -55,7 +55,7 @@ export interface OpenReleaseCapability extends AsyncDisposable {
   close(): Promise<void>;
 }
 
-export interface AdoptOptions {
+export interface AdoptOptions extends ReleaseSubmitOptions {
   readonly capability?: string;
   readonly contractVersion?: number;
 }
@@ -73,7 +73,7 @@ export interface FabricRemotesOptions {
 }
 
 export interface FabricRemoteGate extends ModuleFederationRuntimePlugin {
-  adopt(directory: string, options?: AdoptOptions): Promise<CachedRelease>;
+  adopt(source: string | ReleaseFileSource, options?: AdoptOptions): Promise<CachedRelease>;
   open(request: ReleaseOpenRequest, options?: ReleaseOpenOptions): Promise<OpenReleaseCapability>;
   submit(job: ReleaseJob, options?: ReleaseSubmitOptions): Promise<CapabilityResult>;
   readAsset(digest: string, path: string): Promise<Uint8Array>;
@@ -298,7 +298,7 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
         ...openOptions.context,
         contractVersion: version,
         signal,
-        readAsset: (path: string) => readReleaseFile(release, manifestPathFor(release, path)),
+        readAsset: (path: string) => readReleaseFile(release, manifestPathFor(release, path), signal),
       };
       signal.throwIfAborted();
       instance = openOptions.waitForCleanup
@@ -422,12 +422,13 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
       }
       return args;
     },
-    async adopt(directory, adoptOptions) {
+    async adopt(source, adoptOptions) {
       if (host === undefined) throw new TypeError("Pass fabricRemotes() to createInstance before adopting a release");
       const { release, ready } = await critical(async () => {
-        const admitted = await cacheRelease(directory, {
+        const admitted = await cacheRelease(source, {
           cache: options.cache,
           pins,
+          ...(adoptOptions?.signal && { signal: adoptOptions.signal }),
           // Once adopted, any expose of the release can be loaded, so every
           // capability it offers must declare the version this consumer speaks.
           prepare(manifest) {
@@ -443,6 +444,7 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
             if (adoptOptions?.contractVersion !== undefined) declares(capability, listed.contract, versionFor(capability, adoptOptions.contractVersion));
           },
         });
+        adoptOptions?.signal?.throwIfAborted();
         byDigest.set(admitted.digest, admitted);
         registerRelease(admitted);
         byName.set(admitted.name, admitted);

@@ -30,6 +30,7 @@ import { EnrolledProviderPool } from "@fabric/client/provider-pool";
 import { openPeerMount } from "@fabric/client/peer-mount";
 import { PeerSessions } from "@fabric/peer";
 import type { PeerHandler } from "@fabric/peer";
+import { publishPeerReleases } from "@fabric/provider/peer-releases";
 import { createFileExports } from "@fabric/provider/file-exports";
 import { computeMembership, membershipResponse, requestDocument } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
@@ -212,6 +213,7 @@ async function launch({ command, args, home }: Launch) {
     liveMembers,
     signal: stop.signal,
   });
+  let artifacts: Awaited<ReturnType<typeof publishPeerReleases>> | undefined;
   let peers: PeerSessions | undefined;
   let applicationHost: ApplicationHost | undefined;
   let application: PeerHandler | undefined;
@@ -275,6 +277,7 @@ async function launch({ command, args, home }: Launch) {
     application = undefined;
     try { await applicationHost?.dispose(); }
     finally {
+      artifacts?.close();
       peers?.close();
       try {
         if (server?.listening) await server[Symbol.asyncDispose]();
@@ -310,10 +313,15 @@ async function launch({ command, args, home }: Launch) {
       rdma = { helper: { ...helper, interfaces }, floorMiB: memoryFloorMiB ?? defaultMemoryFloorMiB() };
       probes = await listenRdmaProbes(rdma.helper, rdma.floorMiB, stop.signal);
     }
+    if (values["publish-release"]?.length) artifacts = await publishPeerReleases(values["publish-release"], liveMembers);
     const sessions = new PeerSessions({ key: identity, localLinks, provider: id,
       async handle(session, frame, body, signal) {
         if (frame.operation === peerOperation.application) {
           return application ? application(session, frame, body, signal) : { error: 1 };
+        }
+        if (frame.operation === peerOperation.artifactOpen || frame.operation === peerOperation.artifactClose ||
+            artifacts?.owns(session, frame.stream)) {
+          return artifacts ? artifacts.handle(session, frame, body, signal) : { error: 1 };
         }
         return files.handlePeer(session, frame, body, signal);
       },

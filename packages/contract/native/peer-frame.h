@@ -9,7 +9,7 @@
 
 enum { small_bytes = 64 * 1024, bulk_bytes = 1024 * 1024 };
 enum operation { op_read = 1, op_echo, op_close, op_truncate, op_write,
-    op_mount = 16, op_filesystem, op_unmount, op_reset, op_path, op_application };
+    op_mount = 16, op_filesystem, op_unmount, op_reset, op_path, op_application, op_artifact_open, op_artifact_close };
 enum path_operation { path_getattr = 1, path_file_getattr, path_open, path_close, path_readdir };
 enum direction { call = 0, reply = 1 };
 
@@ -37,6 +37,6 @@ static inline bool valid_frame_header(const struct frame *frame)
 {
     return frame->seq && frame->id && frame->offset <= INT64_MAX && frame->length <= bulk_bytes &&
         frame->requested <= bulk_bytes && ((frame->op >= op_read && frame->op <= op_write) ||
-            (frame->op >= op_mount && frame->op <= op_application)) &&
+            (frame->op >= op_mount && frame->op <= op_artifact_close)) &&
         frame->direction <= reply && !frame->reserved[0] && !frame->reserved[1];
 }

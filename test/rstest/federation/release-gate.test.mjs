@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, test } from "@rstest/core";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { fabricRemotes, ReleaseRefused } from "@fabric/client";
+import { peerRelease } from "@fabric/client/release/peer";
+import { parsePeerArtifactRequest, peerBulkBytes, peerOperation } from "@fabric/contract/peer";
+import { PeerSessions } from "@fabric/peer";
+import { providerIdentity } from "@fabric/provider/provider-identity";
+import { publishPeerReleases } from "@fabric/provider/peer-releases";
 import { stampPath } from "@fabric/client/release/bytes";
 import { buildRelease, publisher, reseal } from "../../release-fixture.mjs";
 
@@ -211,4 +217,64 @@ test("a cached shared chunk deleted after adoption is refused as unverified, not
   await unlink(cached(sharedChunk));
   await assert.rejects(() => host.loadRemote(`${release.name}/lazy`), (error) => refused(error) && error.kind === "unverified-load");
   assert.deepEqual(requests, []);
+});
+
+test("an enrolled release reads its chunks over a pinned session and refuses altered bytes before evaluation", async t => {
+  const { directory, digest } = await resealed(t);
+  const keys = await mkdtemp(join(tmpdir(), "fabric-peer-release-"));
+  t.onTestFinished(() => rm(keys, { recursive: true, force: true }));
+  const [exporter, caller] = await Promise.all(["exporter", "caller"].map(name => providerIdentity(join(keys, name))));
+  const assets = await publishPeerReleases([directory], () => new Set([caller.id]));
+  const paths = new Map();
+  const completed = new Set();
+  let alter;
+  const inbound = new PeerSessions({ key: exporter, localLinks: [], admit: async peer => peer === caller.id,
+    async handle(session, frame, body, signal) {
+      if (frame.operation === peerOperation.artifactOpen) {
+        const asked = parsePeerArtifactRequest(body);
+        assert.ok(asked.ok);
+        paths.set(frame.stream, asked.value.path);
+      }
+      const response = await assets.handle(session, frame, body, signal);
+      if (frame.operation === peerOperation.artifactClose) paths.delete(frame.stream);
+      if (frame.operation === peerOperation.read) {
+        assert.equal(frame.requested, peerBulkBytes);
+        completed.add(paths.get(frame.stream));
+        if (paths.get(frame.stream) === alter) {
+          const bytes = Buffer.from(response.body);
+          bytes[0] ^= 1;
+          return { body: bytes };
+        }
+      }
+      return response;
+    },
+  });
+  const outbound = new PeerSessions({ key: caller, localLinks: [], admit: async () => false, async handle() { return { error: 1 }; } });
+  const server = createHttpsServer({ ...exporter, requestCert: true, minVersion: "TLSv1.3", rejectUnauthorized: false });
+  server.on("upgrade", (request, socket, head) => { void inbound.accept(request, socket, head); });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.onTestFinished(async () => {
+    outbound.close();
+    inbound.close();
+    assets.close();
+    await server[Symbol.asyncDispose]();
+  });
+  const target = { id: exporter.id, url: `https://127.0.0.1:${server.address().port}` };
+  const pin = { publisher, artifactManifest: digest };
+  const source = peerRelease(outbound, target, digest);
+  const gate = fabricRemotes({ cache: join(keys, "cache"), pins: [pin] });
+  const host = createInstance({ name: `fabric_gate_host_${hosts++}`, remotes: [], plugins: [gate] });
+  const before = Object.keys(host.options.remotes).length;
+  alter = lazyChunk;
+  await assert.rejects(gate.adopt(source), error => error instanceof ReleaseRefused && error.kind === "digest-mismatch");
+  assert.equal(Object.keys(host.options.remotes).length, before);
+  assert.ok(completed.has(lazyChunk));
+  completed.clear();
+  alter = undefined;
+  await assert.rejects(gate.adopt(source, { capability: "fabric.run", contractVersion: 2 }), { kind: "unsupported-contract" });
+  assert.deepEqual([...completed], ["artifact-manifest.json"]);
+  const release = await gate.adopt(source, { capability: "fabric.run", contractVersion: 1 });
+  assert.deepEqual(await (await host.loadRemote(`${release.name}/lazy`)).value(), { late: "late-L", equal: true });
+  assert.ok(completed.has(lazyChunk));
+  assert.equal(paths.size, 0);
 });

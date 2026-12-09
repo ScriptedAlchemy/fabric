@@ -549,7 +549,7 @@ export function validateAgainstSchema(schema: JsonSchema, value: unknown): Parse
   return validateValueAt(parsedSchema.value, data.value, "$");
 }
 
-function artifactPathAt(value: unknown, path: string): ParseResult<string> {
+export function artifactPathAt(value: unknown, path: string): ParseResult<string> {
   const text = filesystemPathAt(value, path);
   if (!text.ok) return text;
   if (
