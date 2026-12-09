@@ -170,7 +170,7 @@ export function runLinuxImage(options: LinuxImageOptions): Promise<ReturnType<ty
 export async function runLinuxImage(options: Partial<LinuxImageOptions> = {}) {
   const { kernel, initrd, root, assetBase, cpus = 1, memoryMiB = 768, append = "console=hvc0", signal,
     readyText, onConsole, ...other } = options;
-  if (Object.keys(other).length) throw new TypeError(`runLinuxImage supports one local host; unsupported options: ${Object.keys(other).join(", ")}`);
+  if (Object.keys(other).length) throw new TypeError(`runLinuxImage: unsupported options: ${Object.keys(other).join(", ")}`);
   if (!kernel) throw new TypeError("runLinuxImage needs a native Linux kernel image");
   if (![cpus, memoryMiB].every(n => Number.isSafeInteger(n) && n > 0)) throw new RangeError("cpus and memoryMiB must be positive integers");
   if (typeof append !== "string" || append.includes("\0")) throw new TypeError("Invalid kernel command line");

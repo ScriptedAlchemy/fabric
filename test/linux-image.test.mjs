@@ -5,10 +5,8 @@ import test from "node:test";
 import { qemuArguments, runLinuxImage, serialGuest } from "@fabric/guest/linux-image";
 import { runLinuxImage as webImage } from "@fabric/guest/web";
 
-test("native images reject distributed options before any host or image lookup", async () => {
-  for (const options of [{ fabric: {} }, { hosts: 2 }, { peers: ["test"] }, { policy: {} }, { kvmPair: {} }]) {
-    await assert.rejects(runLinuxImage({ kernel: "missing", ...options }), /one local host/);
-  }
+test("native images reject unknown options before any host or image lookup", async () => {
+  await assert.rejects(runLinuxImage({ kernel: "missing", unknown: 1 }), /unsupported options: unknown/);
   await assert.rejects(webImage({ kernel: "./Image" }), { capability: "native-linux-image" });
   await assert.rejects(runLinuxImage({ kernel: "Image", memoryMiB: 0 }), /positive integers/);
   const signal = AbortSignal.abort(new Error("cancel staging"));

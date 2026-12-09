@@ -59,10 +59,6 @@ function vmRssKiB(pid) {
   return Number(rss[1]);
 }
 
-test("native jobs refuse a hosts option before probing for a VM", async () => {
-  await assert.rejects(runNativeJob("true", [], { hosts: 1 }), /takes no hosts option/);
-});
-
 test("native frames survive fragmentation and reject invalid lengths", async () => {
   const packet = Buffer.concat([frame("1", Buffer.from([0, 255])), frame("E")]);
   assert.deepEqual(await Array.fromAsync(frames(Readable.from([...packet].map(byte => Buffer.of(byte))))),
@@ -326,7 +322,7 @@ test("Apple Virtualization gives the kernel console its own virtio device", {
   assert.deepEqual(result.stdout.toString().trim().split("\n").sort(), ["0", "1", "hvc0"]);
 });
 
-test("a KVM job survives the former readiness cutoff under CPU load", {
+test("a KVM job's default readiness deadline is 60 seconds under CPU load", {
   skip: probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`,
 }, async t => {
   const workers = Array.from({ length: 4 }, () => spawn(process.execPath, ["-e", `
@@ -345,7 +341,7 @@ test("a KVM job survives the former readiness cutoff under CPU load", {
       // Advance the boot timer just after spawn without adding a wall-clock delay to the suite.
       if (type === "boot") queueMicrotask(() => t.mock.timers.tick(elapsed));
     } });
-    assert.equal((await boot(15_000)).exitCode, 0);
+    assert.equal((await boot(59_000)).exitCode, 0);
     await assert.rejects(boot(60_000), error =>
       /timed out waiting for readiness/.test(error.message) && typeof error.consoleTail === "string");
   } finally {

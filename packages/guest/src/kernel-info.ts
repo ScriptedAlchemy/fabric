@@ -61,7 +61,8 @@ export function kernelSupportsCpuOnlineAfterRestore(kernel: unknown) {
   if (!section) return false;
   if (section.byteLength !== 4) throw new Error("Invalid CPU online marker in kernel bundle");
   const version = new DataView(section.buffer, section.byteOffset, 4).getUint32(0, true);
-  return version === 2;
+  if (version !== 2) throw new Error(`Unsupported CPU online marker version ${version} in kernel bundle`);
+  return true;
 }
 
 /** The kernel command line bundled with a kernel (its `unkernel.cmdline` section), if any. */

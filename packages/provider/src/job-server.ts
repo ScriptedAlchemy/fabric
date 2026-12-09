@@ -77,8 +77,6 @@ export interface ProviderLimits {
   /** Aggregate declared guest RAM; process jobs do not consume this budget. */
   memoryBudgetMiB?: number;
   memoryFloorMiB?: number;
-  memoryLimitMiB?: number;
-  memoryHeadroomMiB?: number;
   concurrency: number;
   maxSeconds: number;
   heartbeatMs?: number;

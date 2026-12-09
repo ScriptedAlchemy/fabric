@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { parseOffer } from "@fabric/contract";
 import { placeFleetJob } from "@fabric/client/provider-pool";
-import { providerMemoryLimits } from "@fabric/provider/memory-budget";
+import { providerMemoryBudget } from "@fabric/provider/memory-budget";
 import { providerFixture, events, wasmBackend } from "./provider-fixture.mjs";
 
 async function released(server, expected = 768) {
@@ -17,22 +17,15 @@ async function released(server, expected = 768) {
   assert.fail(`The provider did not release its memory reservation to ${expected} MiB`);
 }
 
-test("startup guest memory budgets honor the effective ceiling, headroom and engine limit", () => {
-  assert.deepEqual(providerMemoryLimits({}, { memoryLimitMiB: 1024 }), {
-    memoryLimitMiB: 1024, memoryBudgetMiB: 896, memoryHeadroomMiB: 128, maxMemoryMiB: 896,
-  });
-  assert.deepEqual(providerMemoryLimits({}, { memoryLimitMiB: 8192 }), {
-    memoryLimitMiB: 8192, memoryBudgetMiB: 7372, memoryHeadroomMiB: 820, maxMemoryMiB: 2048,
-  });
-  assert.deepEqual(providerMemoryLimits({ memoryBudgetMiB: 512, maxMemoryMiB: 1024 }, { memoryLimitMiB: 1024 }), {
-    memoryLimitMiB: 1024, memoryBudgetMiB: 512, memoryHeadroomMiB: 512, maxMemoryMiB: 512,
-  });
-  assert.equal(providerMemoryLimits({ maxMemoryMiB: 4096 }, { memoryLimitMiB: 8192, engineMemoryLimitMiB: 2048 }).maxMemoryMiB, 2048);
+test("the startup guest memory budget honors the effective ceiling and host headroom", () => {
+  assert.equal(providerMemoryBudget(undefined, 1024), 896);
+  assert.equal(providerMemoryBudget(undefined, 8192), 7372);
+  assert.equal(providerMemoryBudget(512, 1024), 512);
   for (const value of [NaN, Infinity, 0, -1, 63, 128.5]) {
-    assert.throws(() => providerMemoryLimits({ memoryBudgetMiB: value }, { memoryLimitMiB: 1024 }), /memoryBudgetMiB/);
+    assert.throws(() => providerMemoryBudget(value, 1024), /memoryBudgetMiB/);
   }
-  assert.throws(() => providerMemoryLimits({ memoryBudgetMiB: 1025 }, { memoryLimitMiB: 1024 }), /effective memory limit/);
-  assert.throws(() => providerMemoryLimits({}, { memoryLimitMiB: 128 }), /headroom/);
+  assert.throws(() => providerMemoryBudget(1025, 1024), /effective memory limit/);
+  assert.throws(() => providerMemoryBudget(undefined, 128), /headroom/);
 });
 
 test("embedded providers use a finite budget and an attainable default guest size", async t => {

@@ -68,7 +68,7 @@ test("receipts report present, online and reserved CPUs", () => {
   assert.match(placement({ memoryMiB: 2048 }, { hostName: "h", cpus: 4, guest }).guest.limitedBy, /2 of 4/);
 });
 
-test("only marker version 2 permits CPU onlining after restore", async () => {
+test("marker version 2 permits CPU onlining after restore and other versions are refused", async () => {
   const { kernelSupportsCpuOnlineAfterRestore } = await import("@fabric/guest/kernel-info");
   const header = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0];
   const section = (name, payload) => { const n = [...new TextEncoder().encode(name)]; return [0, 1 + n.length + payload.length, n.length, ...n, ...payload]; };
@@ -76,8 +76,11 @@ test("only marker version 2 permits CPU onlining after restore", async () => {
   const marked = version => new Uint8Array([...plain, ...section("unkernel.cpu-online", [version, 0, 0, 0])]);
   assert.equal(kernelSupportsCpuOnlineAfterRestore(marked(2)), true);
   assert.equal(kernelSupportsCpuOnlineAfterRestore(new WebAssembly.Module(marked(2))), true);
-  for (const unsupported of [plain, marked(1), marked(3), new URL("http://x/unkernel.wasm")]) {
+  for (const unsupported of [plain, new URL("http://x/unkernel.wasm")]) {
     assert.equal(kernelSupportsCpuOnlineAfterRestore(unsupported), false);
+  }
+  for (const version of [1, 3]) {
+    assert.throws(() => kernelSupportsCpuOnlineAfterRestore(marked(version)), /Unsupported CPU online marker version/);
   }
   assert.throws(() => kernelSupportsCpuOnlineAfterRestore(new Uint8Array([...plain, ...section("unkernel.cpu-online", [2, 0])])), /Invalid CPU online marker/);
 });

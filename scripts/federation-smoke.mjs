@@ -55,24 +55,27 @@ try {
         ["disk", pathToFileURL(join(directory, "node/mf-manifest.json"))],
         ["HTTP", new URL("/node/mf-manifest.json", hosting.origin)],
       ]) {
-        await assert.rejects(
-          bootNodeMachine(manifest, { cluster: {}, cpus: 1, memoryMiB: 128 }),
-          error => error.capability === "single-host",
-        );
+        // The client loader runs first. The remote is built with publicPath "/", so its Node chunk loader takes the
+        // entry of the first federation instance in the process that holds this remote name. The client loader's
+        // instance is that one, and it re-registers the name at this transport's entry.
+        const vm = await bootNodeMachine(manifest);
+        try {
+          const result = await vm.exec("uname", ["-sm"]);
+          assert.equal(result.exitCode, 0, result.stderr);
+          assert.equal(result.stdout, "Linux aarch64\n");
+          console.log(`Node ${transport}: ${result.stdout.trim()}`);
+        } finally {
+          await vm.stop();
+        }
         // The standard runtime API, as an application host would use it.
         const federation = createInstance({ name: `smoke_${transport}`, plugins: [nodeRemotes()],
           remotes: [{ name: "unkernel_remote", entry: manifest.href, type: "script" }] });
         const machine = await federation.loadRemote("unkernel_remote/machine");
-        for (const request of [() => machine.boot({ execution: "hardware" }),
-          () => machine.run("true", [], { execution: "hardware" })]) {
-          await assert.rejects(request(), /use runLinuxImage/);
-        }
         assert.equal(machine.join, undefined);
         const capabilities = await machine.capabilities();
         for (const removed of ["coherentPaging", "userfaultfd", "pager", "lz4", "rdma", "metal", "quic"]) {
           assert.equal(capabilities[removed], undefined);
         }
-        await assert.rejects(machine.boot({ cpus: 2, memoryMiB: 128, fabric: {} }), error => error.capability === "single-host");
         console.log(`Node ${transport} capabilities: ${Object.entries(capabilities).filter(([, v]) => v?.available).map(([k]) => k).join(", ") || "none"}`);
         // One command on a guest released afterwards, with its placement.
         if (transport === "HTTP" && files.includes("node/unkernel-memory64.wasm") && capabilities.sharedMemory64LimitMiB >= 16384) {
@@ -87,15 +90,6 @@ try {
         assert.equal(ran.placement.mode, "local");
         assert.deepEqual(ran.placement.hosts[0].cpus, [0, 1]);
         console.log(`Node ${transport} run(): ${ran.timing.totalMs} ms on ${ran.placement.hosts[0].name}`);
-        const vm = await bootNodeMachine(manifest);
-        try {
-          const result = await vm.exec("uname", ["-sm"]);
-          assert.equal(result.exitCode, 0, result.stderr);
-          assert.equal(result.stdout, "Linux aarch64\n");
-          console.log(`Node ${transport}: ${result.stdout.trim()}`);
-        } finally {
-          await vm.stop();
-        }
       }
     } finally {
       runtimeImports.deregister();

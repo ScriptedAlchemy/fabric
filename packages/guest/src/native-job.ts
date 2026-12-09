@@ -52,7 +52,7 @@ export interface NativeJobOutcome {
 
 export type NativeProbe =
   | { available: false; reason: string }
-  | { available: true; hypervisor: Hypervisor; executable: string; imageDir: string; kernel: string; imageDigest: string; pageSize?: number };
+  | { available: true; hypervisor: Hypervisor; executable: string; imageDir: string; kernel: string; imageDigest: string; pageSize: number };
 
 interface ProbeOptions {
   imageDir?: string;
@@ -216,16 +216,15 @@ export async function probeNativeJob({
       throw new Error("Unexpected native image kernel, initramfs or agent protocol");
     }
     const { pageSize } = manifest;
-    if (pageSize !== undefined && pageSize !== 4096 && pageSize !== 16384 && pageSize !== 65536) {
-      throw new Error("Unexpected native image page size");
+    if (pageSize !== 4096 && pageSize !== 16384 && pageSize !== 65536) {
+      throw new Error("Unexpected native image page size; rebuild it with scripts/build-native-vm-image.sh");
     }
     for (const name of [kernel, manifest.initramfs]) {
       const file = await readFile(join(imageDir, name), { signal });
       const entry = field(manifest.files, name);
       if (!isRecord(entry) || file.length !== entry.bytes || sha256(file) !== entry.sha256) throw new Error(`${name} does not match its manifest`);
     }
-    return { available: true, hypervisor, executable, imageDir, kernel, imageDigest: sha256(bytes),
-      ...(pageSize === undefined ? {} : { pageSize }) };
+    return { available: true, hypervisor, executable, imageDir, kernel, imageDigest: sha256(bytes), pageSize };
   } catch (error) {
     signal?.throwIfAborted();
     return unavailable(String(field(error, "message")));
@@ -358,7 +357,6 @@ async function sendJob(stream: Writable, payload: Buffer, input?: JobBytes) {
 export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] = [], options: NativeJobOptions = {}): Promise<NativeJobOutcome> {
   const { cpus = 1, memoryMiB = 768, signal, timeoutMs = 60000, bootTimeoutMs = 60_000,
     maxOutputBytes = defaultOutputLimit, input, onStdout, onStderr, onConsole, onEvent } = options;
-  if ("hosts" in options) throw new TypeError("A native job runs on one host and takes no hosts option");
   if (![cpus, memoryMiB, timeoutMs, bootTimeoutMs].every(n => Number.isSafeInteger(n) && n > 0) ||
       !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 0) throw new RangeError("Invalid native job resource limit");
   if (input !== undefined && typeof input !== "string" && !(input instanceof Uint8Array)) throw new TypeError("input must be a string or bytes");

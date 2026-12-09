@@ -171,17 +171,15 @@ test("provider shutdown cancels a running guest and closes admission", { timeout
   await refused.json();
 });
 
-test("provider accepts only the current contract endpoints and rejects unsupported job fields", async t => {
+test("provider refuses unknown job fields, invalid values and unknown routes", async t => {
   const provider = await providerFixture(t, { startGuest: () => assert.fail("invalid request reached execution") });
-  for (const body of [{ hosts: 2 }, { peers: [] }, { reserve: [] }, { policy: {} }, { poolDefaults: true }, { memoryMiB: 63 }]) {
+  for (const body of [{ unknown: 1 }, { memoryMiB: 63 }]) {
     const response = await provider.submit(body);
     assert.equal(response.status, 400);
     assert.equal((await response.json()).status, "refused");
   }
-  const id = "11111111-2222-4333-8444-555555555555";
-  for (const [method, path] of [["POST", "/v1/runs"], ["DELETE", `/v1/runs/${id}`],
-    ["GET", "/v1/capabilities"], ["GET", "/v1/advert"], ["POST", "/v1/leases"]]) {
-    const response = await provider.request(path, { method });
+  for (const method of ["GET", "POST"]) {
+    const response = await provider.request("/v1/unknown", { method });
     assert.equal(response.status, 404);
     assert.equal((await response.json()).error.name, "NotFound");
   }

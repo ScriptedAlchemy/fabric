@@ -12,9 +12,7 @@ export type PlatformBootOptions = Omit<CreateKernelOptions, "kernel" | "cpus" | 
     | { restore: NonNullable<CreateKernelOptions["restore"]>; onlineCpus?: never }
   );
 
-export type BootOptions = Omit<PlatformBootOptions, "restore" | "onlineCpus"> & {
-  execution?: "wasm";
-} & (
+export type BootOptions = Omit<PlatformBootOptions, "restore" | "onlineCpus"> & (
   | { restore?: undefined; onlineCpus?: number | undefined }
   | { restore: NonNullable<CreateKernelOptions["restore"]>; onlineCpus?: never }
 );

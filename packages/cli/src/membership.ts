@@ -25,7 +25,7 @@ import { computeMembership, membershipResponse, requestDocument } from "@fabric/
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
 import { nativeVmUnsupported, wasmUnsupported } from "@fabric/provider/job-server";
-import { providerMemoryLimits } from "@fabric/provider/memory-budget";
+import { providerMemoryBudget } from "@fabric/provider/memory-budget";
 import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
@@ -146,8 +146,7 @@ async function launch({ command, args, home }: Launch) {
     throw new Error("--max-jobs must be a positive integer");
   }
   const concurrency = Math.min(cpus, maxJobs);
-  const memoryLimits = providerMemoryLimits(values["memory-budget-mib"] === undefined ? {}
-    : { memoryBudgetMiB: Number(values["memory-budget-mib"]) });
+  const memoryBudgetMiB = providerMemoryBudget(values["memory-budget-mib"] === undefined ? undefined : Number(values["memory-budget-mib"]));
   const floor = values["memory-floor-mib"];
   const memoryFloorMiB = floor === undefined ? undefined : Number(floor);
   if (floor !== undefined && (!/^\d+$/.test(floor) || !Number.isSafeInteger(memoryFloorMiB))) {
@@ -289,7 +288,7 @@ async function launch({ command, args, home }: Launch) {
     }
     const artifactManifest = createHash("sha256").update(manifest).digest("hex");
     // A native VM guest may take the whole guest-RAM budget. Without one, every guest is a Wasm guest.
-    const maxMemoryMiB = native.available ? memoryLimits.memoryBudgetMiB : Math.min(memoryLimits.memoryBudgetMiB, wasmGuestMaximumMiB);
+    const maxMemoryMiB = native.available ? memoryBudgetMiB : Math.min(memoryBudgetMiB, wasmGuestMaximumMiB);
     const maxSeconds = 3600;
     if (native.available && Math.min(maxJobCpus, cpus) >= guestRootBuilder.cpus && maxMemoryMiB >= guestRootBuilder.memoryMiB) {
       roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { ...(rdma && {
@@ -363,7 +362,7 @@ async function launch({ command, args, home }: Launch) {
         freeMemoryMiB: server?.freeMemoryMiB() ?? 0, freeGuestBudgetMiB: server?.freeGuestBudgetMiB() ?? 0, at: Date.now() }),
     });
     server = await createWorkspaceServer({
-      membership, providerId: id, name, cpus, maxJobCpus, concurrency, workspaces, ...memoryLimits, maxMemoryMiB, maxSeconds, guestBackends, files, startGuest, ...(roots && { roots }),
+      membership, providerId: id, name, cpus, maxJobCpus, concurrency, workspaces, memoryBudgetMiB, maxMemoryMiB, maxSeconds, guestBackends, files, startGuest, ...(roots && { roots }),
       ...(memoryFloorMiB !== undefined && { memoryFloorMiB }),
       tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
     });

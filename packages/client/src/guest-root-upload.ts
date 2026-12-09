@@ -54,7 +54,6 @@ async function stageRdmaRoot(target: ProviderAddress, grant: string, id: JobId, 
     headers: { authorization: `Bearer ${grant}`, [guestRootHeader]: JSON.stringify(root), [rootRdmaHeader]: JSON.stringify(source.request) } });
   try {
     if (response.statusCode === 204) return { status: "ready" as const };
-    if (response.statusCode === 404) return undefined;
     if (response.statusCode !== 200) return await rootRefusal(response, true);
     const lines = readLines(response)[Symbol.asyncIterator]();
     const first = parseRootRdmaFrame((await lines.next()).value ?? "");
