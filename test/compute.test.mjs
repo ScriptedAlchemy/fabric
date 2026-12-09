@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { runCommand } from "@fabric/guest/run";
@@ -210,3 +213,49 @@ test("kernel CPU limits come from the bundle, and Linux CPU lists are counted", 
   assert.deepEqual(parseGuestProbe("0-39\nMemTotal:        3984000 kB\n"), { online: "0-39", onlineCpus: 40, linuxMemTotalMiB: 3891 });
 });
 
+
+test("a guest job's submitter learns of admission before its first event, so cancelling on acceptance loses an admitted job", { timeout: 10000 }, async t => {
+  const provider = await providerFixture(t, { startGuest: (_job, { signal }) =>
+    new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })) });
+  const client = provider.client();
+  const order = [];
+  const controller = new AbortController();
+  const id = randomUUID();
+  const result = await client.submit(provider.address, { kind: "guest", id, grant: provider.token,
+    job: { isolation: "guest", where: { kind: "any" }, command: "work", cpus: 1, memoryMiB: 512 }, mountGrants: [] }, {
+    signal: controller.signal, onAdmitted: () => order.push("admitted"),
+    onEvent: event => { order.push(event.type); if (event.type === "accepted") controller.abort(); } });
+  assert.deepEqual(result, { cancelled: true });
+  assert.deepEqual(order.slice(0, 2), ["admitted", "accepted"]);
+  for (let turn = 0; provider.server.active.size; turn++) await new Promise(resolve => setImmediate(resolve));
+});
+
+test("a guest job too large for one frame is refused before it is sent", async t => {
+  let started = 0;
+  const provider = await providerFixture(t, { startGuest: () => { started++; return {}; } });
+  const outcome = await provider.client().runGuest(provider.address, provider.token,
+    { isolation: "guest", where: { kind: "any" }, command: "work", args: Array.from({ length: 20 }, () => "a".repeat(60_000)), memoryMiB: 512 },
+    AbortSignal.timeout(10_000), () => {}, { id: randomUUID(), grants: [] });
+  assert.equal(outcome.status, "refused");
+  assert.match(outcome.reason.providers[0].why, /at most 1 MiB/);
+  assert.equal(started, 0);
+});
+
+test("two submissions on one stream admit at most one job", { timeout: 10000, skip: process.platform === "win32" }, async t => {
+  // Workspace preparation resolves paths on disk, so both submissions are in flight before either is admitted.
+  const directory = await mkdtemp(join(tmpdir(), "fabric-stream-claim-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const provider = await providerFixture(t, { workspaces: { project: directory }, startGuest: null, guestBackends: [] });
+  const session = await provider.client().sessions.connect(provider.address, AbortSignal.timeout(5000));
+  const body = id => Buffer.from(JSON.stringify({ kind: "workspace", id, grant: provider.token, mountGrants: [],
+    job: { isolation: "process", where: { kind: "workspace", cwd: "/workspace/project" }, command: "/bin/sh",
+      args: ["-c", "echo started >> starts; exec sleep 30"] } }));
+  await Promise.allSettled([randomUUID(), randomUUID()].map(id =>
+    session.frames.exchange({ operation: 24, stream: 1, handle: 0, body: body(id) }, AbortSignal.timeout(5000))));
+  assert.ok(provider.server.active.size <= 1, `${provider.server.active.size} jobs hold one stream`);
+  // A second start on a claimed stream closes the session, which stops whatever was admitted.
+  assert.ok(session.frames.signal.aborted);
+  for (let turn = 0; provider.server.active.size; turn++) await new Promise(resolve => setTimeout(resolve, 10));
+  const started = await readFile(join(directory, "starts"), "utf8").catch(() => "");
+  assert.ok(started.split("\n").filter(Boolean).length <= 1, `processes started: ${started.split("\n").filter(Boolean).length}`);
+});

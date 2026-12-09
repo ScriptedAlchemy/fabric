@@ -529,6 +529,11 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
   async function streamPeerJob(session: PeerSession, submitterStream: number, id: JobId, scope: JobScope,
     run: Awaited<ReturnType<typeof prepareRun>>, member: ProviderId, admitted: ReturnType<typeof admit>) {
     const { cpus, controller, release } = admitted;
+    if (session.frames.signal.aborted) {
+      // The submitter left before the job started.
+      release();
+      return;
+    }
     const { signal } = controller;
     const disconnect = () => controller.abort(new DOMException("The client disconnected", "AbortError"));
     const sessionSignal = session.frames.signal;
@@ -568,6 +573,9 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       return {};
     }
     if (frame.handle !== peerJobControl.start || jobs.has(frame.stream)) throw new Error("Invalid peer job call");
+    // Claim the stream before any await, so a second start on it fails above.
+    const claim = new AbortController();
+    jobs.set(frame.stream, claim);
     try {
       const start = parsePeerJobStart(body);
       if (!start.ok) throw bad(`${start.error.path}: ${start.error.message}`);
@@ -587,12 +595,16 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       const member = await owner();
       // A submitter that abandoned this call before admission sends a cancel nobody would receive.
       signal.throwIfAborted();
+      claim.signal.throwIfAborted();
       const admitted = admit(id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs);
       jobs.set(frame.stream, admitted.controller);
-      void streamPeerJob(session, frame.stream, id, scope, run, member, admitted)
-        .finally(() => jobs.delete(frame.stream));
+      // The frame layer writes this reply once the handler returns. Records start after it, so the submitter
+      // learns of admission before any event.
+      setImmediate(() => void streamPeerJob(session, frame.stream, id, scope, run, member, admitted)
+        .finally(() => jobs.delete(frame.stream)));
       return { body: encodePeerJobReply({ admitted: true }) };
     } catch (error) {
+      jobs.delete(frame.stream);
       const rejection = error instanceof RequestError || error instanceof MembershipError;
       if (!rejection) log(`peer job refused: ${field(error, "name")}: ${field(error, "message")}`);
       const { name, message } = error instanceof RequestError ? error.error : serialize(error);

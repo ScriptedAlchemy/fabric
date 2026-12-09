@@ -68,6 +68,12 @@ export class PeerJobClient {
   async submit(target: ProviderAddress, start: PeerJobStart, { signal, onEvent, onAdmitted = () => {}, settle = false }: {
     signal: AbortSignal; onEvent: (event: JobEvent) => void; onAdmitted?: () => void; settle?: boolean }): Promise<PeerJobResult> {
     signal.throwIfAborted();
+    let body: Uint8Array;
+    try { body = encodePeerJobStart(start); }
+    catch (error) {
+      // Nothing was sent, so this is a refusal the caller can act on.
+      return { refused: { status: 413, name: "TooLarge", message: message(error), host: target.id } };
+    }
     let session: PeerSession;
     try { session = await this.sessions.connect(target, signal); }
     catch (error) {
@@ -81,7 +87,13 @@ export class PeerJobClient {
     const finished = Promise.withResolvers<JobOutcome>();
     finished.promise.catch(() => {});
     let idle: NodeJS.Timeout | undefined;
-    const quiet = () => finished.reject(new Error(`Provider ${target.id} sent nothing for ${this.#idleMs / 1000} s`));
+    // A provider that answers nothing, not even a heartbeat, loses the job. That covers the submission's reply too.
+    const silence = new AbortController();
+    const quiet = () => {
+      const error = new Error(`Provider ${target.id} sent nothing for ${this.#idleMs / 1000} s`);
+      silence.abort(error);
+      finished.reject(error);
+    };
     const heard = () => {
       clearTimeout(idle);
       idle = setTimeout(quiet, this.#idleMs);
@@ -115,27 +127,27 @@ export class PeerJobClient {
     };
     try {
       let reply: Buffer;
+      heard();
       try {
-        reply = await session.frames.exchange({ operation: peerOperation.job, stream, handle: peerJobControl.start,
-          body: encodePeerJobStart(start) }, signal);
+        reply = await session.frames.exchange({ operation: peerOperation.job, stream, handle: peerJobControl.start, body },
+          AbortSignal.any([signal, silence.signal]));
       } catch (error) {
-        if (signal.aborted) {
-          // A job admitted after this call was abandoned still belongs to this stream until cancelled.
-          stopJob();
-          throw signal.reason;
-        }
-        return { lost: `The provider connection failed during submission: ${message(error)}`, admitted: false };
+        // A job admitted after this call was abandoned still belongs to this stream until cancelled.
+        stopJob();
+        if (signal.aborted) throw signal.reason;
+        return { lost: `The submission got no answer: ${message(silence.signal.aborted ? silence.signal.reason : error)}`, admitted: false };
       }
       const parsed = parsePeerJobReply(reply);
       if (!parsed.ok) return { lost: `Invalid provider job reply: ${parsed.error.message}`, admitted: false };
       if ("refused" in parsed.value) return { refused: parsed.value.refused };
       onAdmitted();
-      heard();
       signal.addEventListener("abort", cancel, { once: true });
       if (signal.aborted) cancel();
       try { return { outcome: await finished.promise }; }
       catch (error) {
         if (signal.aborted) return { cancelled: true };
+        // The result is abandoned, so the provider stops the job rather than run it for nobody.
+        stopJob();
         return { lost: message(error), admitted: true };
       }
     } finally {

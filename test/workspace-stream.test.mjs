@@ -24,7 +24,7 @@ function job(command, args = []) {
 }
 
 /** Serves peer sessions on `server` with `handle`, and returns a job client holding the same TLS identity. */
-async function listen(t, server, identity, handle) {
+async function listen(t, server, identity, handle, { idleMs } = {}) {
   const calls = [];
   const peers = new PeerSessions({ key: identity, localLinks: [], provider: identity.id, admit: async () => true,
     handle(session, frame, body, signal) {
@@ -34,7 +34,7 @@ async function listen(t, server, identity, handle) {
   server.on("upgrade", (request, socket, head) => { void peers.accept(request, socket, head); });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const jobs = new PeerJobClient({ key: identity });
+  const jobs = new PeerJobClient({ key: identity, ...(idleMs && { idleMs }) });
   t.after(async () => {
     jobs.close();
     peers.close();
@@ -71,7 +71,7 @@ async function workspace(t) {
 }
 
 /** A provider whose job calls `script` answers. */
-async function scripted(t, script) {
+async function scripted(t, script, options) {
   const { identity } = await identityIn(t);
   const server = createServer({ cert: identity.cert, key: identity.key, requestCert: true, rejectUnauthorized: false });
   const connection = await listen(t, server, identity, async (session, frame, body) => {
@@ -81,7 +81,7 @@ async function scripted(t, script) {
     const raw = body => session.frames.exchange({ operation: peerOperation.jobEvent, stream: session.frames.newStream(),
       handle: frame.stream, body }, session.frames.signal);
     return script({ start: start.value, send: records => raw(encodePeerJobRecords(records)), raw, session });
-  });
+  }, options);
   return { ...connection, identity };
 }
 
@@ -267,4 +267,22 @@ test("a workspace job is lost when its records are malformed after admission", {
   const outcome = await run(job("unused"));
   assert.equal(outcome.status, "lost");
   assert.match(outcome.reason, /Invalid job records/);
+});
+
+test("a provider that never answers a submission loses it at the idle deadline", { timeout }, async t => {
+  const { run, calls } = await scripted(t, () => new Promise(() => {}), { idleMs: 50 });
+  const outcome = await run(job("unused"));
+  assert.equal(outcome.status, "unknown");
+  assert.match(outcome.reason, /sent nothing/);
+  for (let turn = 0; calls.length < 2; turn++) await nextTurn();
+  assert.deepEqual(calls, ["start", "cancel"], "the abandoned submission is cancelled in case it was admitted");
+});
+
+test("a provider that goes quiet after admission loses the job and is told to stop it", { timeout }, async t => {
+  const { run, calls } = await scripted(t, () => ({ body: encodePeerJobReply({ admitted: true }) }), { idleMs: 50 });
+  const outcome = await run(job("unused"));
+  assert.equal(outcome.status, "lost");
+  assert.match(outcome.reason, /sent nothing/);
+  for (let turn = 0; calls.length < 2; turn++) await nextTurn();
+  assert.deepEqual(calls, ["start", "cancel"]);
 });
