@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { installService, providerArgs, readServiceRecord, serviceLayout } from "../packages/cli/src/service.ts";
+import { savedState, unreadableSavedState } from "../packages/provider/src/saved-state.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 
 const manifest = fileURLToPath(new URL("../dist/node/mf-manifest.json", import.meta.url));
@@ -103,6 +104,14 @@ test("a restarted join without the invite rejoins the same fabric, and a crashed
   assert.equal(existsSync(join(ignoredHome, "membership.json")), false);
   const listed = await run(process.execPath, [bin, "ls"], { env: seedEnv, encoding: "utf8", timeout: 15_000 });
   assert.match(listed.stdout, /^member {2}ready {2}/m);
+  // Install reads the files in `savedState` before it replaces a running service. A JSON file a provider saves and
+  // that table does not list would escape that check.
+  const listedFiles = Object.values(savedState).map(entry => entry.file);
+  for (const home of [seedEnv.FABRIC_HOME, memberHome]) {
+    const unlisted = (await readdir(home)).filter(name => name.endsWith(".json") && !listedFiles.includes(name));
+    assert.deepEqual(unlisted, [], `${home} holds a saved file that packages/provider/src/saved-state.ts does not list`);
+    assert.equal(await unreadableSavedState(home), undefined);
+  }
 
   await first.stop();
   await rm(invite);

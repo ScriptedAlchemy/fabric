@@ -24,6 +24,7 @@ import { createFileExports } from "@fabric/provider/file-exports";
 import { computeMembership, membershipResponse, requestDocument } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
+import { savedState } from "@fabric/provider/saved-state";
 import { nativeVmUnsupported, wasmUnsupported } from "@fabric/provider/job-server";
 import { providerMemoryBudget } from "@fabric/provider/memory-budget";
 import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
@@ -158,9 +159,9 @@ async function launch({ command, args, home }: Launch) {
   const workspaces = mounts(values.workspace);
   const identity = await providerIdentity(home);
   const { id } = identity;
-  const statePath = join(home, "membership.json");
+  const statePath = join(home, savedState.enrollment.file);
   const saved = await storedEnrollment(statePath);
-  const authorityPath = join(home, "authority.json");
+  const authorityPath = join(home, savedState.authority.file);
   if (command === "up" && saved) throw new Error("This identity already joined a fabric. Use fabric join to restart it.");
   if (command === "join" && await access(authorityPath).then(() => true, () => false)) throw new Error("This identity already owns a fabric. Use fabric up.");
   const invite = values["invite-file"] ? membershipWire.invite(await privateRead(values["invite-file"])) : undefined;
@@ -262,7 +263,7 @@ async function launch({ command, args, home }: Launch) {
   process.once("SIGTERM", shutdown);
   try {
     if (command === "up") authority = await MemberStore.open(authorityPath, id, name, values["fabric-name"] === undefined ? undefined : membershipName(values["fabric-name"]));
-    else localScopes = await LocalMemberScopes.open(join(home, "local-scopes.json"));
+    else localScopes = await LocalMemberScopes.open(join(home, savedState.localScopes.file));
     const [{ machine, kernel, cpus: maxJobCpus, wasmKernel }, manifest, native, helper] = await Promise.all([
       prepareWasm(),
       readFile(join(nodeBuildDir, "mf-manifest.json")),

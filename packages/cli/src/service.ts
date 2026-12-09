@@ -5,7 +5,8 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { mainModule } from "./build-dir.ts";
+import { savedState, unreadableSavedState } from "@fabric/provider/saved-state";
+import { installed, mainModule, nodeBuildDir } from "./build-dir.ts";
 import { providerFlagOptions } from "./provider-options.ts";
 import { serviceUsage, UsageError } from "./usage.ts";
 
@@ -56,6 +57,8 @@ export type ServiceDeps = {
   cwd?: string;
   /** Names of groups this user has that the running service lacks. */
   missingGroups?: () => Promise<string[]>;
+  /** Why the recorded command could not start from this build. Defaults to `startProblem` on the recorded home. */
+  startProblem?: () => Promise<string | undefined>;
 };
 
 /** Groups this user has, by name, that a process's /proc status does not carry. */
@@ -342,7 +345,7 @@ function runnerOf(deps: ServiceDeps): CommandRunner {
 
 async function membershipSaved(home: string): Promise<boolean> {
   try {
-    await access(join(home, "membership.json"));
+    await access(join(home, savedState.enrollment.file));
     return true;
   } catch (error) {
     if (error instanceof Error && Reflect.get(error, "code") === "ENOENT") return false;
@@ -384,11 +387,31 @@ function recordFrom(parsed: { command: "up" | "join"; args: string[] }, deps: Se
   };
 }
 
+/**
+ * Why a provider started from this build with this home would exit at once, or undefined when it would not.
+ * Two real installs did: one from a checkout that was never built, and one whose build could not parse a saved file
+ * an earlier build wrote.
+ */
+export async function startProblem(home: string, buildDir = nodeBuildDir): Promise<string | undefined> {
+  const unreadable = await unreadableSavedState(home);
+  if (unreadable) {
+    return `This build cannot read ${unreadable}. The service would restart in a loop. `
+      + "Migrate the file to the shape this build writes, or install the build that wrote it.";
+  }
+  if (!existsSync(join(buildDir, "mf-manifest.json"))) {
+    return `Fabric has no build at ${buildDir}, so the service could not start.${installed ? "" : " Run npm run build, then install again."}`;
+  }
+  return undefined;
+}
+
 export async function installService(args: readonly string[], deps: ServiceDeps = {}): Promise<string> {
   const parsed = parseServiceInstall(args);
   const layout = layoutOf(deps);
   const run = runnerOf(deps);
   const record = recordFrom(parsed, deps, layout);
+  // Refuse before anything is written or restarted. A provider that cannot start is restarted every five seconds.
+  const problem = await (deps.startProblem ?? (() => startProblem(record.home)))();
+  if (problem) throw new Error(problem);
   await mkdir(dirname(layout.logPath), { recursive: true });
   await writeText(layout.recordPath, `${JSON.stringify(record, null, 2)}\n`, 0o600);
   if (layout.platform === "linux") {
