@@ -1,5 +1,7 @@
 # Fabric peer-link phase 0
 
+The [phase 0 follow-up](peer-link-phase-zero-followup-2026-12-08.md) records the frame-class retest, exporter polling comparison and scriptc trial.
+
 **Stop with response bodies authenticated.** The warm single-request 4 KiB target was 30 µs. The 1 MiB target was 300 µs.
 
 | Requester | Exporter | 4 KiB median, p95, p99 in µs | 1 MiB median, p95, p99 in µs |
