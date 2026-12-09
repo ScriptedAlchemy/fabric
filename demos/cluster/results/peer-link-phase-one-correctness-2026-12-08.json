@@ -1,0 +1,610 @@
+{
+  "scope": "Mounted files between the Acer and node-beta. Scratch providers exercise real Wasm jobs, revocation, seed loss, cancellation and exporter loss.",
+  "method": [
+    "Run fabric run --preset fleet --mount with a 128 MiB Wasm guest. Read and hash a 2 MiB fixture. Write 1 MiB of zero bytes. Check the file with sha256sum on the exporting host. Check the mount transfer in each receipt.",
+    "For RoCEv2, bind the providers to 10.203.12.2 and 10.203.12.1. For TLS, bind to 192.168.231.167 and 192.168.231.63 so neither provider declares a usable RoCEv2 cable.",
+    "For revocation, open a read handle on the seed export from node-beta. Revoke node-beta through the scratch seed CLI. Measure denial on the Acer clock from the start of the revoke command to receipt of the requester report.",
+    "For seed loss, open a mount on the node-beta member while the Acer seed is up. Stop only the scratch seed and read until denied. Try another binding with a previously issued grant. The final probe sends SIGKILL from the requester process and timestamps the final successful read start, completion and denial against that syscall.",
+    "For cancellation, use the native pre-syscall test gate on a scratch exporter. Start a real mounted guest on node-beta. Observe one engine read waiting and the admission offer lose a slot. Send SIGINT to the submitting CLI. Check the engine and guest reservation after cancellation.",
+    "For exporter loss, hold a native 1 MiB read before its system call. Kill the verified scratch exporter process after its engine reports the pending request. Count native starts, read dispatches and the host API rejection."
+  ],
+  "kernelSha256": "53a3c376a6fe906e70109f3bb7b4fbaa8ac4cf89371eea8093b1e355bf5f3798",
+  "wasmKernelSha256": "aca823efd53f63252b9574a17e5f2f04d200117bcf2f9bf1f6f6a12f644a141e",
+  "kernelMethod": "Both hosts reported 4096-byte pages and Linux 7.0.0-1027-nvidia. The host hash names the boot image extracted from the matching cached Ubuntu package. The Wasm hash comes from the job receipts.",
+  "nativeAddonSha256": {
+    "guestAndLease": "73005bd412768b7d5f55aacb9038b7071c5d9a2ba848d75f1514095522fea00a",
+    "cancelAndKill": "d37690eed66121016d53347b351a0dec3f92e86a6ae340226aff971eff3e1cf1"
+  },
+  "guestRuns": [
+    {
+      "name": "guest-rdma-from-acer",
+      "protocol": "rdma",
+      "sender": "10.203.12.2",
+      "receiver": "10.203.12.1",
+      "elapsedMs": 1034.987892,
+      "readDigest": "2813be2b4227e8f9ae70a71bc1776aff26f6aa3b92d1d8ba5061196cb1be1ee7",
+      "writeDigest": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58",
+      "receipt": {
+        "job": "ce60577f-63f1-4b62-b572-217b519f4df9",
+        "provider": {
+          "id": "SHA256:79d5f541dda32042c68e3461f03e454398d41fe849cf85e98e66398ce108a6a2",
+          "name": "path-seed"
+        },
+        "timings": {
+          "queuedMs": 0,
+          "bootMs": 366,
+          "execMs": 406,
+          "stopMs": 10
+        },
+        "decided": {
+          "provider": "first-fit",
+          "backend": "provider-rule"
+        },
+        "transfers": [
+          {
+            "kind": "job",
+            "protocol": "tls",
+            "links": [
+              {
+                "sender": "10.203.12.2",
+                "receiver": "10.203.12.2"
+              }
+            ]
+          },
+          {
+            "kind": "mount",
+            "at": "/work",
+            "protocol": "rdma",
+            "links": [
+              {
+                "sender": "10.203.12.2",
+                "receiver": "10.203.12.1"
+              }
+            ]
+          }
+        ],
+        "kind": "guest",
+        "backend": {
+          "kind": "wasm",
+          "cost": "emulated",
+          "wasmKernel": "aca823efd53f63252b9574a17e5f2f04d200117bcf2f9bf1f6f6a12f644a141e",
+          "jit": false
+        },
+        "placement": {
+          "onlineCpus": 1,
+          "cpuList": "0",
+          "memoryMiB": 107
+        },
+        "fallback": {
+          "from": "native-vm",
+          "why": "A native-vm guest cannot mount a Fabric export yet"
+        }
+      },
+      "requester": "acer",
+      "exporterDiskSha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58",
+      "doesNotShow": "The elapsed time includes CLI startup, placement and Wasm guest execution. It does not isolate the mount."
+    },
+    {
+      "name": "guest-rdma-from-gx10",
+      "protocol": "rdma",
+      "sender": "10.203.12.1",
+      "receiver": "10.203.12.2",
+      "elapsedMs": 805.361215,
+      "readDigest": "2813be2b4227e8f9ae70a71bc1776aff26f6aa3b92d1d8ba5061196cb1be1ee7",
+      "writeDigest": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58",
+      "receipt": {
+        "job": "4293f65f-bae1-4a21-8628-155b118b0467",
+        "provider": {
+          "id": "SHA256:6654e45fc4a05a7d38c86f89020e932fbb43135a1ca8dc5bbb02fbf55a7c3200",
+          "name": "path-member"
+        },
+        "timings": {
+          "queuedMs": 0,
+          "bootMs": 313,
+          "execMs": 200,
+          "stopMs": 6
+        },
+        "decided": {
+          "provider": "first-fit",
+          "backend": "provider-rule"
+        },
+        "transfers": [
+          {
+            "kind": "job",
+            "protocol": "tls",
+            "links": [
+              {
+                "sender": "10.203.12.2",
+                "receiver": "10.203.12.1"
+              }
+            ]
+          },
+          {
+            "kind": "mount",
+            "at": "/work",
+            "protocol": "rdma",
+            "links": [
+              {
+                "sender": "10.203.12.1",
+                "receiver": "10.203.12.2"
+              }
+            ]
+          }
+        ],
+        "kind": "guest",
+        "backend": {
+          "kind": "wasm",
+          "cost": "emulated",
+          "wasmKernel": "aca823efd53f63252b9574a17e5f2f04d200117bcf2f9bf1f6f6a12f644a141e",
+          "jit": false
+        },
+        "placement": {
+          "onlineCpus": 1,
+          "cpuList": "0",
+          "memoryMiB": 107
+        },
+        "fallback": {
+          "from": "native-vm",
+          "why": "A native-vm guest cannot mount a Fabric export yet"
+        }
+      },
+      "requester": "gx10",
+      "exporterDiskSha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58",
+      "doesNotShow": "The elapsed time includes CLI startup, placement and Wasm guest execution. It does not isolate the mount."
+    },
+    {
+      "name": "guest-tls-from-acer",
+      "protocol": "tls",
+      "sender": "192.168.231.167",
+      "receiver": "192.168.231.63",
+      "elapsedMs": 1712.677194,
+      "readDigest": "2813be2b4227e8f9ae70a71bc1776aff26f6aa3b92d1d8ba5061196cb1be1ee7",
+      "writeDigest": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58",
+      "receipt": {
+        "job": "0355409c-2bdf-43cf-ae7b-a2894b126ddb",
+        "provider": {
+          "id": "SHA256:5c49240e757eb1c4d3f8a4b71c6156c38844ddaba38e625358c89cca436a83c1",
+          "name": "lan-seed"
+        },
+        "timings": {
+          "queuedMs": 0,
+          "bootMs": 510,
+          "execMs": 738,
+          "stopMs": 11
+        },
+        "decided": {
+          "provider": "first-fit",
+          "backend": "provider-rule"
+        },
+        "transfers": [
+          {
+            "kind": "job",
+            "protocol": "tls",
+            "links": [
+              {
+                "sender": "192.168.231.167",
+                "receiver": "192.168.231.167"
+              }
+            ]
+          },
+          {
+            "kind": "mount",
+            "at": "/work",
+            "protocol": "tls",
+            "links": [
+              {
+                "sender": "192.168.231.167",
+                "receiver": "192.168.231.63"
+              }
+            ]
+          }
+        ],
+        "kind": "guest",
+        "backend": {
+          "kind": "wasm",
+          "cost": "emulated",
+          "wasmKernel": "aca823efd53f63252b9574a17e5f2f04d200117bcf2f9bf1f6f6a12f644a141e",
+          "jit": false
+        },
+        "placement": {
+          "onlineCpus": 1,
+          "cpuList": "0",
+          "memoryMiB": 107
+        },
+        "fallback": {
+          "from": "native-vm",
+          "why": "A native-vm guest cannot mount a Fabric export yet"
+        }
+      },
+      "requester": "acer",
+      "exporterDiskSha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58",
+      "doesNotShow": "The elapsed time includes CLI startup, placement and Wasm guest execution. It does not isolate the mount."
+    },
+    {
+      "name": "guest-tls-from-gx10",
+      "protocol": "tls",
+      "sender": "192.168.231.63",
+      "receiver": "192.168.231.167",
+      "elapsedMs": 963.355153,
+      "readDigest": "2813be2b4227e8f9ae70a71bc1776aff26f6aa3b92d1d8ba5061196cb1be1ee7",
+      "writeDigest": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58",
+      "receipt": {
+        "job": "02305845-535e-4828-a1dd-bcaaa64a1a1e",
+        "provider": {
+          "id": "SHA256:1b46cf1d89eb14dcb3e340c71290e242b0713f0ed962d574f3005e41cc35e067",
+          "name": "lan-member"
+        },
+        "timings": {
+          "queuedMs": 0,
+          "bootMs": 264,
+          "execMs": 447,
+          "stopMs": 7
+        },
+        "decided": {
+          "provider": "first-fit",
+          "backend": "provider-rule"
+        },
+        "transfers": [
+          {
+            "kind": "job",
+            "protocol": "tls",
+            "links": [
+              {
+                "sender": "192.168.231.167",
+                "receiver": "192.168.231.63"
+              }
+            ]
+          },
+          {
+            "kind": "mount",
+            "at": "/work",
+            "protocol": "tls",
+            "links": [
+              {
+                "sender": "192.168.231.63",
+                "receiver": "192.168.231.167"
+              }
+            ]
+          }
+        ],
+        "kind": "guest",
+        "backend": {
+          "kind": "wasm",
+          "cost": "emulated",
+          "wasmKernel": "aca823efd53f63252b9574a17e5f2f04d200117bcf2f9bf1f6f6a12f644a141e",
+          "jit": false
+        },
+        "placement": {
+          "onlineCpus": 1,
+          "cpuList": "0",
+          "memoryMiB": 107
+        },
+        "fallback": {
+          "from": "native-vm",
+          "why": "A native-vm guest cannot mount a Fabric export yet"
+        }
+      },
+      "requester": "gx10",
+      "exporterDiskSha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58",
+      "doesNotShow": "The elapsed time includes CLI startup, placement and Wasm guest execution. It does not isolate the mount."
+    }
+  ],
+  "revocation": {
+    "mode": "revoke",
+    "upperMs": 247.13297,
+    "sinceAckMs": 185.516324,
+    "code": "ETIMEDOUT",
+    "reason": "Connection timed out",
+    "newMount": {
+      "event": "refused-new",
+      "host": "node-beta",
+      "at": "98905407883109",
+      "code": "EACCES",
+      "reason": "Mount member revoked"
+    },
+    "doesNotShow": "The time includes CLI startup and report delivery. It gives no exact timestamp for the seed update."
+  },
+  "seedOutage": {
+    "pacedSigterm": {
+      "mode": "outage",
+      "upperMs": 1002.422628,
+      "sinceAckMs": 1001.267957,
+      "code": "ETIMEDOUT",
+      "reason": "Connection timed out",
+      "newMount": {
+        "event": "refused-new",
+        "host": "node-gamma",
+        "at": "330453348734778",
+        "code": "EACCES",
+        "reason": "connect ECONNREFUSED 10.203.12.2:46307"
+      },
+      "doesNotShow": "The interval includes shutdown work, up to 10 ms between probes and JavaScript report delay."
+    },
+    "separateProcessSigkill": {
+      "mode": "outage",
+      "upperMs": 1014.56615,
+      "lastSuccessMs": 1013.374871,
+      "sinceAckMs": 1014.864997,
+      "code": "ETIMEDOUT",
+      "reason": "Connection timed out",
+      "newMount": {
+        "event": "refused-new",
+        "host": "node-gamma",
+        "at": "330582224104479",
+        "code": "EACCES",
+        "reason": "connect ECONNREFUSED 10.203.12.2:46307"
+      },
+      "doesNotShow": "Both read observations use JavaScript completion times. The probe did not capture their dispatch times."
+    },
+    "sameProcessSigkill": {
+      "lastSuccessfulReadStartMs": 994.322773,
+      "lastSuccessfulReadCompletionMs": 994.336453,
+      "firstDenialMs": 994.663109,
+      "newBinding": {
+        "event": "refused-new",
+        "host": "node-gamma",
+        "at": "330675509770759",
+        "code": "EACCES",
+        "reason": "connect ECONNREFUSED 10.203.12.2:46307"
+      },
+      "rawEvents": [
+        {
+          "event": "established",
+          "host": "node-gamma",
+          "at": "330674259825380",
+          "peer": "SHA256:79d5f541dda32042c68e3461f03e454398d41fe849cf85e98e66398ce108a6a2"
+        },
+        {
+          "event": "denied",
+          "host": "node-gamma",
+          "at": "330675255156265",
+          "lastSuccess": "330675254829609",
+          "lastStarted": "330675254815929",
+          "killStart": "330674260493156",
+          "killReturned": "330674260540004",
+          "code": "ETIMEDOUT",
+          "reason": "Connection timed out"
+        },
+        {
+          "event": "refused-new",
+          "host": "node-gamma",
+          "at": "330675509770759",
+          "code": "EACCES",
+          "reason": "connect ECONNREFUSED 10.203.12.2:46307"
+        }
+      ],
+      "doesNotShow": "The read loop brackets the cutoff. It does not identify the last membership refresh."
+    }
+  },
+  "cancellation": {
+    "initialAttempt": {
+      "events": [
+        {
+          "event": "before",
+          "offer": {
+            "provider": "SHA256:79c97f2656e9b5956988057ab83a068d84dd9584341b9005905ddc0a4674c6ec",
+            "freeCores": 20,
+            "freeSlots": 2,
+            "freeMemoryMiB": 68764,
+            "freeGuestBudgetMiB": 112089,
+            "at": 1796788856512
+          }
+        },
+        {
+          "event": "pending",
+          "engine": {
+            "tid": 2390564,
+            "descriptors": 1,
+            "reservedBytes": 35913728,
+            "rejectedProofs": 0,
+            "fallbacks": 1,
+            "unsupportedNowait": 0,
+            "uncachedNowait": 0,
+            "wakes": 15,
+            "requests": 7,
+            "authNs": 63232,
+            "postNs": 20640,
+            "failure": 0,
+            "busySlots": 1
+          },
+          "offer": {
+            "provider": "SHA256:79c97f2656e9b5956988057ab83a068d84dd9584341b9005905ddc0a4674c6ec",
+            "freeCores": 19,
+            "freeSlots": 1,
+            "freeMemoryMiB": 68604,
+            "freeGuestBudgetMiB": 111961,
+            "at": 1796788857024
+          }
+        },
+        {
+          "event": "exit",
+          "outcome": {
+            "code": 130,
+            "signal": null
+          },
+          "stdoutBytes": 0,
+          "stderr": ""
+        }
+      ],
+      "lateEngine": {
+        "tid": 2390564,
+        "descriptors": 1,
+        "reservedBytes": 35913728,
+        "rejectedProofs": 0,
+        "fallbacks": 1,
+        "unsupportedNowait": 0,
+        "uncachedNowait": 0,
+        "wakes": 17,
+        "requests": 8,
+        "authNs": 75840,
+        "postNs": 22240,
+        "failure": 0,
+        "busySlots": 1
+      },
+      "lateOffers": [
+        {
+          "name": "gated-seed",
+          "offer": {
+            "roots": {
+              "cached": [],
+              "stagingBytes": 68719476736,
+              "rdma": {
+                "builder": "fe08ff8e7d11e4ba6002724a943b667b927d4dbb25215f6da266045dacfcc184"
+              }
+            },
+            "provider": "SHA256:96f39a74a28ee52275c8b0ad2191094713c3d6ab705dd2d5b21a39c3e502ce4f",
+            "freeCores": 20,
+            "freeSlots": 1,
+            "freeMemoryMiB": 51629,
+            "freeGuestBudgetMiB": 112087,
+            "at": 1796788951339
+          }
+        },
+        {
+          "name": "gated-member",
+          "offer": {
+            "provider": "SHA256:79c97f2656e9b5956988057ab83a068d84dd9584341b9005905ddc0a4674c6ec",
+            "freeCores": 19,
+            "freeSlots": 1,
+            "freeMemoryMiB": 68603,
+            "freeGuestBudgetMiB": 111961,
+            "at": 1796788951339
+          }
+        }
+      ],
+      "outcome": "The CLI exited. The wait gate kept the read pending and pinned its descriptor and guest reservation."
+    },
+    "afterFix": {
+      "events": [
+        {
+          "event": "before",
+          "offer": {
+            "provider": "SHA256:79c97f2656e9b5956988057ab83a068d84dd9584341b9005905ddc0a4674c6ec",
+            "freeCores": 20,
+            "freeSlots": 2,
+            "freeMemoryMiB": 69389,
+            "freeGuestBudgetMiB": 112089,
+            "at": 1796788991685
+          }
+        },
+        {
+          "event": "pending",
+          "engine": {
+            "tid": 2660040,
+            "descriptors": 1,
+            "reservedBytes": 35913728,
+            "rejectedProofs": 0,
+            "fallbacks": 1,
+            "unsupportedNowait": 0,
+            "uncachedNowait": 0,
+            "wakes": 15,
+            "requests": 7,
+            "authNs": 56688,
+            "postNs": 8400,
+            "failure": 0,
+            "busySlots": 1
+          },
+          "offer": {
+            "provider": "SHA256:79c97f2656e9b5956988057ab83a068d84dd9584341b9005905ddc0a4674c6ec",
+            "freeCores": 19,
+            "freeSlots": 1,
+            "freeMemoryMiB": 69315,
+            "freeGuestBudgetMiB": 111961,
+            "at": 1796788992061
+          }
+        },
+        {
+          "event": "exit",
+          "outcome": {
+            "code": 130,
+            "signal": null
+          },
+          "stdoutBytes": 0,
+          "stderr": ""
+        },
+        {
+          "event": "released",
+          "engine": {
+            "tid": 2660040,
+            "descriptors": 0,
+            "reservedBytes": 35913728,
+            "rejectedProofs": 0,
+            "fallbacks": 1,
+            "unsupportedNowait": 0,
+            "uncachedNowait": 0,
+            "wakes": 17,
+            "requests": 9,
+            "authNs": 74272,
+            "postNs": 11008,
+            "failure": 0,
+            "busySlots": 0
+          },
+          "offer": {
+            "provider": "SHA256:79c97f2656e9b5956988057ab83a068d84dd9584341b9005905ddc0a4674c6ec",
+            "freeCores": 20,
+            "freeSlots": 2,
+            "freeMemoryMiB": 69315,
+            "freeGuestBudgetMiB": 112089,
+            "at": 1796788992114
+          }
+        }
+      ],
+      "outcome": "The engine released the descriptor and slot. The requester restored its core, guest RAM budget and job slot. The idle session kept its registered memory until it stopped."
+    },
+    "doesNotShow": "The gate holds a read before it enters the kernel. The run does not measure how long a real blocking syscall takes to return."
+  },
+  "exporterLoss": {
+    "setupRetry": "The first client instrumentation returned wrapped methods from a proxy that violated Node property invariants. The lane closed during setup and the fallback admission returned HTTP 409. The read did not dispatch.",
+    "events": [
+      {
+        "event": "started",
+        "starts": 1,
+        "reads": 1
+      },
+      {
+        "event": "killed-exporter",
+        "engine": {
+          "tid": 2770494,
+          "descriptors": 1,
+          "reservedBytes": 35913728,
+          "rejectedProofs": 0,
+          "fallbacks": 1,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 3,
+          "requests": 1,
+          "authNs": 13472,
+          "postNs": 2400,
+          "failure": 0,
+          "busySlots": 1
+        }
+      },
+      {
+        "event": "failed",
+        "starts": 1,
+        "reads": 1,
+        "rejected": 1,
+        "received": 0,
+        "code": "ENOTCONN",
+        "reason": "Transport endpoint is not connected",
+        "elapsedMs": 35.694098,
+        "engine": {
+          "tid": 4189144,
+          "descriptors": 0,
+          "reservedBytes": 0,
+          "rejectedProofs": 0,
+          "fallbacks": 0,
+          "unsupportedNowait": 0,
+          "uncachedNowait": 0,
+          "wakes": 3,
+          "requests": 0,
+          "authNs": 0,
+          "postNs": 0,
+          "failure": 107,
+          "busySlots": 0
+        }
+      }
+    ],
+    "doesNotShow": "The elapsed time includes the report from the exporter and issuing the kill. One deliberately held read does not measure recovery under load."
+  }
+}

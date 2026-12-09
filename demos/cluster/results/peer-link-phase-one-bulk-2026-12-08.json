@@ -1,0 +1,2993 @@
+{
+  "scope": "Host API reads of a warm shared file in both directions over the 10.203.12 RoCEv2 cable. These timings exclude mount setup, Wasm guest execution and cold storage.",
+  "method": [
+    "Both endpoints ran scratch providers on the 200 Gb/s 10.203.12 link and the installed services stayed active on repo29.",
+    "Run the same host filesystem API for the repo29 and product matrices. Alternate offsets zero and the read size. Check the length and first and last bytes for each read. Time nearest-rank median, p95 and p99 at the requester.",
+    "Measure the requester around its native call by wrapping the adopted peer engine in the scratch driver. Read the native per-call timings after completion. Raw controls use the same lane and registered file opened through the product. The raw reuse control preallocates its output and follows the phase 0 experiment's submission and completion pattern.",
+    "Repeat the bulk diagnostic with fresh allocations and with one reused output passed to the otherwise unchanged product call. The reused-output diagnostic discards the result before the next request. It does not model the product's independent buffer lifetime.",
+    "Compare old and product with 1,000 warmup batches and 10,000 timed batches per warm arm. Use four independent open descriptors for the four-request arms. The paced 4 KiB arm uses 100 warmup batches, 2,000 timed batches and a 1 ms timer after each completed read.",
+    "Report all timed runs in execution order. The first GX10 pool-only setup attempts selected TLS because the scratch Acer seed had advertised TCP only. Those attempts collected no latency sample. Restart the scratch seed to restore its advertised RoCEv2 link and run the RDMA matrix."
+  ],
+  "kernelSha256": "53a3c376a6fe906e70109f3bb7b4fbaa8ac4cf89371eea8093b1e355bf5f3798",
+  "kernelMethod": "Both hosts reported 4096-byte pages and Linux 7.0.0-1027-nvidia. The hash names the boot image extracted from the matching cached Ubuntu package. The measured host filesystem path boots no guest.",
+  "builds": {
+    "repo29CliSha256": "0c9a8848139f9da6c6e6ff8478b9e48b2cc15ed5cbb5fcfcf79d3132c139e3de",
+    "beforeAddonSha256": "08539cd7d040a3c3b788e5b3d2dfe18af63c8c5f85d4e520e38a85cab1fb17b9",
+    "poolOnlyAddonSha256": "7a53fcaeadb24e3f9c3e285d6aad691dcc3f0e6d7bc0d3c4b0be76e0fbc83529",
+    "progressCopyAddonSha256": "532d423e146ecac5e487e8a0a6eadc09b49606a4b3d55a12301e4b6e93c208d2"
+  },
+  "metricScope": {
+    "statistics": "Measured median, p95 and p99 in microseconds.",
+    "beforeAfter": "Measured one, five and fifteen minute requester load averages.",
+    "copy": "The time to copy bytes once into the host API result. This includes allocator first touch if the destination pages are new.",
+    "wireAndPoll": "Exchange less post and exporter service, computed per sample. This includes the wire and time to observe completion. It does not identify their separate contributions.",
+    "minorFaultPerRead": "Requester process minor faults divided by warmup and timed reads. This covers all faults in that process, including JavaScript.",
+    "service": "Exporter native work from request observation through reply preparation. File-read time is inside it.",
+    "completion": "Requester completion time after verification or the progress-thread copy. These details do not describe Wasm guest execution."
+  },
+  "diagnosticRuns": [
+    {
+      "name": "acer-diagnose",
+      "rows": [
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:38077",
+          "kind": "rawReuse",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            21.16,
+            21.35,
+            22.22
+          ],
+          "after": [
+            21.16,
+            21.35,
+            22.22
+          ],
+          "minorFaultPerRead": 0.8198181818181818,
+          "metrics": {
+            "api": [
+              187.713,
+              553.281,
+              1338.754
+            ],
+            "jsBefore": [
+              0.192,
+              0.656,
+              1.072
+            ],
+            "invokeReturn": [
+              32.576,
+              50.192,
+              72.304
+            ],
+            "jsAfter": [
+              1.408,
+              7.52,
+              15.488
+            ],
+            "jsSettlement": [
+              150.928,
+              510.961,
+              1285.825
+            ],
+            "post": [
+              2.72,
+              8.512,
+              14.496
+            ],
+            "exchange": [
+              109.024,
+              370.129,
+              1146.417
+            ],
+            "service": [
+              20.304,
+              27.568,
+              135.728
+            ],
+            "file": [
+              19.68,
+              26.848,
+              120.352
+            ],
+            "verify": [
+              1.456,
+              9.056,
+              13.84
+            ],
+            "completion": [
+              13.248,
+              53.6,
+              226.785
+            ],
+            "copy": [
+              49.088,
+              66.208,
+              97.264
+            ],
+            "wakes": [
+              0,
+              1,
+              2
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              0.464,
+              0.816,
+              16
+            ],
+            "wireAndPoll": [
+              85.632,
+              321.329,
+              1041.233
+            ]
+          },
+          "spinHit": 0
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:38077",
+          "kind": "product",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            21.16,
+            21.35,
+            22.22
+          ],
+          "after": [
+            21.16,
+            21.35,
+            22.22
+          ],
+          "minorFaultPerRead": 97.38345454545454,
+          "metrics": {
+            "api": [
+              440.097,
+              1548.994,
+              2725.796
+            ],
+            "jsBefore": [
+              14.56,
+              61.584,
+              346.496
+            ],
+            "invokeReturn": [
+              31.984,
+              52.032,
+              81.072
+            ],
+            "jsAfter": [
+              5.744,
+              31.84,
+              44.208
+            ],
+            "jsSettlement": [
+              378.161,
+              1386.306,
+              2149.987
+            ],
+            "post": [
+              2.832,
+              12.512,
+              18.512
+            ],
+            "exchange": [
+              170.416,
+              1005.713,
+              1327.794
+            ],
+            "service": [
+              48.272,
+              144.928,
+              263.376
+            ],
+            "file": [
+              45.856,
+              127.889,
+              233.408
+            ],
+            "verify": [
+              5.136,
+              13.056,
+              17.872
+            ],
+            "completion": [
+              17.248,
+              230.608,
+              1171.793
+            ],
+            "copy": [
+              60.224,
+              362.832,
+              438.049
+            ],
+            "wakes": [
+              1,
+              2,
+              2
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              1.328,
+              15.952,
+              28.944
+            ],
+            "wireAndPoll": [
+              118.304,
+              861.761,
+              1114.641
+            ]
+          },
+          "spinHit": 0.0004
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:38077",
+          "kind": "rawFresh",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            21.16,
+            21.35,
+            22.22
+          ],
+          "after": [
+            20.82,
+            21.28,
+            22.19
+          ],
+          "minorFaultPerRead": 85.95927272727273,
+          "metrics": {
+            "api": [
+              280.912,
+              1118.641,
+              2423.507
+            ],
+            "jsBefore": [
+              2.048,
+              14.048,
+              255.729
+            ],
+            "invokeReturn": [
+              28.992,
+              41.872,
+              57.904
+            ],
+            "jsAfter": [
+              0.816,
+              4.48,
+              8.128
+            ],
+            "jsSettlement": [
+              245.616,
+              1057.058,
+              1708.946
+            ],
+            "post": [
+              1.376,
+              5.792,
+              11.44
+            ],
+            "exchange": [
+              152.065,
+              580.417,
+              1113.09
+            ],
+            "service": [
+              49.76,
+              107.84,
+              248.96
+            ],
+            "file": [
+              48.176,
+              93.392,
+              219.04
+            ],
+            "verify": [
+              1.648,
+              10.192,
+              15.296
+            ],
+            "completion": [
+              11.488,
+              213.617,
+              898.673
+            ],
+            "copy": [
+              51.504,
+              284.736,
+              391.92
+            ],
+            "wakes": [
+              1,
+              2,
+              2
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              1.296,
+              13.76,
+              28.752
+            ],
+            "wireAndPoll": [
+              99.889,
+              484.849,
+              870.753
+            ]
+          },
+          "spinHit": 0
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:38077",
+          "kind": "productReuse",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            20.82,
+            21.28,
+            22.19
+          ],
+          "after": [
+            20.82,
+            21.28,
+            22.19
+          ],
+          "minorFaultPerRead": 1.5796363636363637,
+          "metrics": {
+            "api": [
+              187.584,
+              304.624,
+              1003.281
+            ],
+            "jsBefore": [
+              6.944,
+              19.44,
+              32.352
+            ],
+            "invokeReturn": [
+              33.52,
+              43.12,
+              54.24
+            ],
+            "jsAfter": [
+              4.48,
+              15.168,
+              28.032
+            ],
+            "jsSettlement": [
+              139.68,
+              244.64,
+              944.385
+            ],
+            "post": [
+              3.2,
+              8.16,
+              12.432
+            ],
+            "exchange": [
+              109.344,
+              151.2,
+              856.017
+            ],
+            "service": [
+              20.56,
+              22.768,
+              65.056
+            ],
+            "file": [
+              19.936,
+              22.08,
+              50.512
+            ],
+            "verify": [
+              1.008,
+              2.64,
+              10.48
+            ],
+            "completion": [
+              11.568,
+              25.744,
+              116.32
+            ],
+            "copy": [
+              43.376,
+              53.856,
+              64.88
+            ],
+            "wakes": [
+              0,
+              1,
+              2
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              0.464,
+              0.8,
+              13.6
+            ],
+            "wireAndPoll": [
+              85.424,
+              118.112,
+              764.945
+            ]
+          },
+          "spinHit": 0
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:38077",
+          "kind": "product",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            20.82,
+            21.28,
+            22.19
+          ],
+          "after": [
+            20.52,
+            21.21,
+            22.16
+          ],
+          "minorFaultPerRead": 50.44527272727273,
+          "metrics": {
+            "api": [
+              193.985,
+              1223.89,
+              2011.058
+            ],
+            "jsBefore": [
+              4.512,
+              29.456,
+              310.992
+            ],
+            "invokeReturn": [
+              29.008,
+              40.208,
+              52.288
+            ],
+            "jsAfter": [
+              2.192,
+              12.096,
+              23.232
+            ],
+            "jsSettlement": [
+              154.192,
+              1130.689,
+              1637.346
+            ],
+            "post": [
+              1.328,
+              6.864,
+              12.112
+            ],
+            "exchange": [
+              108.624,
+              831.121,
+              1216.162
+            ],
+            "service": [
+              20.752,
+              65.904,
+              173.248
+            ],
+            "file": [
+              20.016,
+              51.728,
+              146.976
+            ],
+            "verify": [
+              1.248,
+              9.52,
+              13.664
+            ],
+            "completion": [
+              8.496,
+              100.816,
+              1059.265
+            ],
+            "copy": [
+              49.936,
+              269.024,
+              349.072
+            ],
+            "wakes": [
+              0,
+              2,
+              2
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              0.544,
+              13.856,
+              25.568
+            ],
+            "wireAndPoll": [
+              85.728,
+              754.833,
+              1043.889
+            ]
+          },
+          "spinHit": 0.0002
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:38077",
+          "kind": "rawReuse",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            20.52,
+            21.21,
+            22.16
+          ],
+          "after": [
+            20.52,
+            21.21,
+            22.16
+          ],
+          "minorFaultPerRead": 0.4465454545454545,
+          "metrics": {
+            "api": [
+              170.464,
+              220.784,
+              504.001
+            ],
+            "jsBefore": [
+              0.112,
+              0.448,
+              0.816
+            ],
+            "invokeReturn": [
+              31.536,
+              43.392,
+              55.072
+            ],
+            "jsAfter": [
+              0.8,
+              2.576,
+              4.56
+            ],
+            "jsSettlement": [
+              136.752,
+              177.904,
+              424.384
+            ],
+            "post": [
+              2.272,
+              7.424,
+              10.736
+            ],
+            "exchange": [
+              108.336,
+              128.097,
+              310.161
+            ],
+            "service": [
+              20.496,
+              21.392,
+              27.344
+            ],
+            "file": [
+              19.904,
+              20.64,
+              26.544
+            ],
+            "verify": [
+              0.976,
+              2.512,
+              9.872
+            ],
+            "completion": [
+              9.472,
+              24.672,
+              112.576
+            ],
+            "copy": [
+              43.296,
+              54.448,
+              66.097
+            ],
+            "wakes": [
+              0,
+              1,
+              1
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              0.464,
+              0.672,
+              0.944
+            ],
+            "wireAndPoll": [
+              85.376,
+              99.392,
+              270.272
+            ]
+          },
+          "spinHit": 0.0002
+        }
+      ]
+    },
+    {
+      "name": "gx10-diagnose",
+      "rows": [
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:34993",
+          "kind": "rawReuse",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            1.3,
+            1.2,
+            1.03
+          ],
+          "after": [
+            1.3,
+            1.2,
+            1.03
+          ],
+          "minorFaultPerRead": 0.7767272727272727,
+          "metrics": {
+            "api": [
+              149.12,
+              420.801,
+              669.76
+            ],
+            "jsBefore": [
+              0.064,
+              0.32,
+              0.56
+            ],
+            "invokeReturn": [
+              27.392,
+              38.352,
+              43.696
+            ],
+            "jsAfter": [
+              0.368,
+              4.544,
+              7.952
+            ],
+            "jsSettlement": [
+              121.024,
+              384.128,
+              621.856
+            ],
+            "post": [
+              0.72,
+              6.288,
+              9.92
+            ],
+            "exchange": [
+              106.592,
+              332.608,
+              465.728
+            ],
+            "service": [
+              20.656,
+              25.088,
+              59.712
+            ],
+            "file": [
+              20.048,
+              24.128,
+              46.56
+            ],
+            "verify": [
+              1.072,
+              8.32,
+              12.432
+            ],
+            "completion": [
+              4.288,
+              105.616,
+              125.232
+            ],
+            "copy": [
+              34.528,
+              37.008,
+              40.992
+            ],
+            "wakes": [
+              0,
+              1,
+              1
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              0.448,
+              1.104,
+              12.32
+            ],
+            "wireAndPoll": [
+              85.168,
+              279.744,
+              413.2
+            ]
+          },
+          "spinHit": 0
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:34993",
+          "kind": "product",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            1.3,
+            1.2,
+            1.03
+          ],
+          "after": [
+            1.3,
+            1.2,
+            1.03
+          ],
+          "minorFaultPerRead": 85.36163636363636,
+          "metrics": {
+            "api": [
+              354.977,
+              981.136,
+              1906.081
+            ],
+            "jsBefore": [
+              7.584,
+              41.344,
+              492.176
+            ],
+            "invokeReturn": [
+              28.384,
+              41.248,
+              50.432
+            ],
+            "jsAfter": [
+              2.704,
+              25.696,
+              31.616
+            ],
+            "jsSettlement": [
+              299.84,
+              832.88,
+              1530.656
+            ],
+            "post": [
+              1.536,
+              10.208,
+              12.528
+            ],
+            "exchange": [
+              157.152,
+              420.8,
+              676.064
+            ],
+            "service": [
+              26,
+              92.992,
+              116.736
+            ],
+            "file": [
+              24.64,
+              87.392,
+              110.656
+            ],
+            "verify": [
+              1.792,
+              12.384,
+              15.936
+            ],
+            "completion": [
+              10.208,
+              132.336,
+              988.625
+            ],
+            "copy": [
+              46.368,
+              303.153,
+              500.464
+            ],
+            "wakes": [
+              1,
+              2,
+              2
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              0.944,
+              9.68,
+              16.032
+            ],
+            "wireAndPoll": [
+              107.44,
+              354.576,
+              603.52
+            ]
+          },
+          "spinHit": 0
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:34993",
+          "kind": "rawFresh",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            1.3,
+            1.2,
+            1.03
+          ],
+          "after": [
+            1.28,
+            1.2,
+            1.03
+          ],
+          "minorFaultPerRead": 61.51763636363636,
+          "metrics": {
+            "api": [
+              330.336,
+              1146.528,
+              1835.921
+            ],
+            "jsBefore": [
+              2.336,
+              19.728,
+              393.264
+            ],
+            "invokeReturn": [
+              31.216,
+              47.184,
+              62.496
+            ],
+            "jsAfter": [
+              0.992,
+              6.464,
+              10.816
+            ],
+            "jsSettlement": [
+              286.8,
+              1041.216,
+              1646.208
+            ],
+            "post": [
+              1.808,
+              12.336,
+              20.24
+            ],
+            "exchange": [
+              160.272,
+              616.32,
+              904.928
+            ],
+            "service": [
+              51.408,
+              94.496,
+              119.984
+            ],
+            "file": [
+              49.84,
+              89.056,
+              110.656
+            ],
+            "verify": [
+              1.504,
+              21.312,
+              28.64
+            ],
+            "completion": [
+              14.176,
+              341.696,
+              1030.976
+            ],
+            "copy": [
+              48.048,
+              343.952,
+              518.4
+            ],
+            "wakes": [
+              1,
+              2,
+              2
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              1.104,
+              10.176,
+              14.56
+            ],
+            "wireAndPoll": [
+              103.136,
+              541.344,
+              810.304
+            ]
+          },
+          "spinHit": 0
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:34993",
+          "kind": "productReuse",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            1.28,
+            1.2,
+            1.03
+          ],
+          "after": [
+            1.28,
+            1.2,
+            1.03
+          ],
+          "minorFaultPerRead": 1.6081818181818182,
+          "metrics": {
+            "api": [
+              181.136,
+              860.576,
+              1401.552
+            ],
+            "jsBefore": [
+              5.984,
+              32.272,
+              58.128
+            ],
+            "invokeReturn": [
+              32.32,
+              45.504,
+              60.656
+            ],
+            "jsAfter": [
+              4,
+              33.248,
+              57.696
+            ],
+            "jsSettlement": [
+              136.256,
+              759.505,
+              1266.688
+            ],
+            "post": [
+              3.136,
+              13.6,
+              22.608
+            ],
+            "exchange": [
+              109.744,
+              459.472,
+              826.113
+            ],
+            "service": [
+              20.896,
+              55.312,
+              71.184
+            ],
+            "file": [
+              20.209,
+              49.648,
+              63.648
+            ],
+            "verify": [
+              1.296,
+              14.272,
+              28.672
+            ],
+            "completion": [
+              8.64,
+              344.464,
+              503.504
+            ],
+            "copy": [
+              41.36,
+              50.912,
+              106.272
+            ],
+            "wakes": [
+              0,
+              2,
+              2
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              0.496,
+              4.896,
+              13.536
+            ],
+            "wireAndPoll": [
+              85.616,
+              408.816,
+              772.241
+            ]
+          },
+          "spinHit": 0
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:34993",
+          "kind": "product",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            1.28,
+            1.2,
+            1.03
+          ],
+          "after": [
+            1.26,
+            1.19,
+            1.03
+          ],
+          "minorFaultPerRead": 47.330363636363636,
+          "metrics": {
+            "api": [
+              213.6,
+              864.24,
+              2145.856
+            ],
+            "jsBefore": [
+              7.312,
+              34.224,
+              353.488
+            ],
+            "invokeReturn": [
+              32.368,
+              42.48,
+              49.601
+            ],
+            "jsAfter": [
+              3.92,
+              18.624,
+              26.608
+            ],
+            "jsSettlement": [
+              166.241,
+              729.825,
+              1798.88
+            ],
+            "post": [
+              3.425,
+              11.168,
+              13.728
+            ],
+            "exchange": [
+              114.816,
+              378.481,
+              633.376
+            ],
+            "service": [
+              21.328,
+              59.425,
+              92.784
+            ],
+            "file": [
+              20.417,
+              47.425,
+              88.08
+            ],
+            "verify": [
+              1.232,
+              11.008,
+              15.792
+            ],
+            "completion": [
+              11.504,
+              125.856,
+              1303.296
+            ],
+            "copy": [
+              48.08,
+              320.096,
+              518.384
+            ],
+            "wakes": [
+              0,
+              2,
+              2
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              0.672,
+              7.472,
+              16.208
+            ],
+            "wireAndPoll": [
+              89.696,
+              326.784,
+              577.52
+            ]
+          },
+          "spinHit": 0
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:34993",
+          "kind": "rawReuse",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            1.26,
+            1.19,
+            1.03
+          ],
+          "after": [
+            1.26,
+            1.19,
+            1.03
+          ],
+          "minorFaultPerRead": 0.42654545454545456,
+          "metrics": {
+            "api": [
+              149.296,
+              291.712,
+              571.472
+            ],
+            "jsBefore": [
+              0.048,
+              0.272,
+              0.576
+            ],
+            "invokeReturn": [
+              27.52,
+              37.792,
+              44.08
+            ],
+            "jsAfter": [
+              0.336,
+              2.304,
+              4.512
+            ],
+            "jsSettlement": [
+              121.393,
+              250.368,
+              526.016
+            ],
+            "post": [
+              0.736,
+              5.616,
+              10.336
+            ],
+            "exchange": [
+              106.736,
+              143.904,
+              391.504
+            ],
+            "service": [
+              20.656,
+              25.152,
+              61.904
+            ],
+            "file": [
+              20.032,
+              24.08,
+              55.92
+            ],
+            "verify": [
+              1.072,
+              2.272,
+              12.368
+            ],
+            "completion": [
+              4.336,
+              94.208,
+              122.416
+            ],
+            "copy": [
+              34.64,
+              37.216,
+              40.992
+            ],
+            "wakes": [
+              0,
+              0,
+              1
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              0.448,
+              1.504,
+              6.864
+            ],
+            "wireAndPoll": [
+              85.232,
+              103.472,
+              356.832
+            ]
+          },
+          "spinHit": 0
+        }
+      ]
+    },
+    {
+      "name": "acer-diagnose-fixed",
+      "rows": [
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:35147",
+          "kind": "rawReuse",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            30.72,
+            31.4,
+            27.11
+          ],
+          "after": [
+            30.72,
+            31.4,
+            27.11
+          ],
+          "minorFaultPerRead": 0.812,
+          "metrics": {
+            "api": [
+              208.048,
+              1397.905,
+              2042.562
+            ],
+            "jsBefore": [
+              0.16,
+              0.896,
+              1.248
+            ],
+            "invokeReturn": [
+              29.92,
+              51.28,
+              100.352
+            ],
+            "jsAfter": [
+              1.424,
+              9.392,
+              15.04
+            ],
+            "jsSettlement": [
+              168.4,
+              1349.6,
+              1974.625
+            ],
+            "post": [
+              1.936,
+              7.92,
+              13.568
+            ],
+            "exchange": [
+              111.696,
+              1118.673,
+              1574.017
+            ],
+            "service": [
+              20.416,
+              73.936,
+              170.144
+            ],
+            "file": [
+              19.68,
+              64.352,
+              141.168
+            ],
+            "verify": [
+              1.744,
+              10.832,
+              18.064
+            ],
+            "completion": [
+              16.512,
+              233.856,
+              820.144
+            ],
+            "copy": [
+              48.064,
+              68.016,
+              101.072
+            ],
+            "wakes": [
+              0,
+              2,
+              2
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              0.56,
+              14.8,
+              25.68
+            ],
+            "wireAndPoll": [
+              86.064,
+              1023.232,
+              1485.745
+            ]
+          },
+          "spinHit": 0.001
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:35147",
+          "kind": "product",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            30.72,
+            31.4,
+            27.11
+          ],
+          "after": [
+            30.66,
+            31.38,
+            27.13
+          ],
+          "minorFaultPerRead": 4.9274545454545455,
+          "metrics": {
+            "api": [
+              478.672,
+              2057.874,
+              4409.651
+            ],
+            "jsBefore": [
+              17.296,
+              54.72,
+              98.128
+            ],
+            "invokeReturn": [
+              35.104,
+              64.464,
+              249.297
+            ],
+            "jsAfter": [
+              10.256,
+              34.656,
+              47.856
+            ],
+            "jsSettlement": [
+              409.521,
+              1911.362,
+              3909.858
+            ],
+            "post": [
+              4.88,
+              14.512,
+              33.872
+            ],
+            "exchange": [
+              232.016,
+              1260.609,
+              2132.561
+            ],
+            "service": [
+              49.824,
+              170.448,
+              259.217
+            ],
+            "file": [
+              47.536,
+              151.264,
+              229.024
+            ],
+            "verify": [
+              5.328,
+              14.864,
+              21.233
+            ],
+            "completion": [
+              34.304,
+              723.2,
+              2788.225
+            ],
+            "copy": [
+              55.712,
+              80.4,
+              122.432
+            ],
+            "wakes": [
+              1,
+              2,
+              2
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              1.568,
+              25.088,
+              29.696
+            ],
+            "wireAndPoll": [
+              174.464,
+              1065.505,
+              1956.561
+            ]
+          },
+          "spinHit": 0.0028
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:35147",
+          "kind": "rawReuse",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            30.66,
+            31.38,
+            27.13
+          ],
+          "after": [
+            31.73,
+            31.59,
+            27.22
+          ],
+          "minorFaultPerRead": 0.36618181818181816,
+          "metrics": {
+            "api": [
+              281.569,
+              1119.649,
+              2035.569
+            ],
+            "jsBefore": [
+              0.288,
+              1.152,
+              1.552
+            ],
+            "invokeReturn": [
+              32.928,
+              51.872,
+              103.712
+            ],
+            "jsAfter": [
+              2.176,
+              10.432,
+              18.208
+            ],
+            "jsSettlement": [
+              239.888,
+              1054.145,
+              1947.921
+            ],
+            "post": [
+              2.976,
+              8.384,
+              16.416
+            ],
+            "exchange": [
+              153.041,
+              862.96,
+              1476.337
+            ],
+            "service": [
+              46.72,
+              88.049,
+              227.76
+            ],
+            "file": [
+              44.432,
+              80.944,
+              197.712
+            ],
+            "verify": [
+              3.472,
+              11.36,
+              18.896
+            ],
+            "completion": [
+              24.08,
+              245.265,
+              794.464
+            ],
+            "copy": [
+              51.984,
+              73.136,
+              107.856
+            ],
+            "wakes": [
+              1,
+              2,
+              2
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              0.912,
+              13.712,
+              28.912
+            ],
+            "wireAndPoll": [
+              103.809,
+              775.025,
+              1364.609
+            ]
+          },
+          "spinHit": 0.0018
+        }
+      ]
+    },
+    {
+      "name": "gx10-diagnose-fixed",
+      "rows": [
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:36013",
+          "kind": "rawReuse",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            2.22,
+            1.71,
+            1.27
+          ],
+          "after": [
+            2.2,
+            1.72,
+            1.27
+          ],
+          "minorFaultPerRead": 0.8250909090909091,
+          "metrics": {
+            "api": [
+              181.825,
+              912.544,
+              1696.577
+            ],
+            "jsBefore": [
+              0.064,
+              0.864,
+              1.392
+            ],
+            "invokeReturn": [
+              28,
+              46.912,
+              64.688
+            ],
+            "jsAfter": [
+              0.48,
+              9.84,
+              14.832
+            ],
+            "jsSettlement": [
+              153.28,
+              856.8,
+              1628.705
+            ],
+            "post": [
+              0.912,
+              11.792,
+              22.656
+            ],
+            "exchange": [
+              135.968,
+              604.528,
+              1252.96
+            ],
+            "service": [
+              36.224,
+              129.216,
+              162.16
+            ],
+            "file": [
+              34.656,
+              119.696,
+              151.456
+            ],
+            "verify": [
+              1.184,
+              16.064,
+              29.12
+            ],
+            "completion": [
+              5.104,
+              182.528,
+              493.408
+            ],
+            "copy": [
+              34.976,
+              49.232,
+              106.8
+            ],
+            "wakes": [
+              0,
+              1,
+              2
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              0.8,
+              9.408,
+              17.28
+            ],
+            "wireAndPoll": [
+              86.576,
+              490.32,
+              1080.208
+            ]
+          },
+          "spinHit": 0
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:36013",
+          "kind": "product",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            2.2,
+            1.72,
+            1.27
+          ],
+          "after": [
+            2.2,
+            1.72,
+            1.27
+          ],
+          "minorFaultPerRead": 5.153272727272728,
+          "metrics": {
+            "api": [
+              280.72,
+              1041.985,
+              1723.104
+            ],
+            "jsBefore": [
+              4.976,
+              31.984,
+              49.936
+            ],
+            "invokeReturn": [
+              28.16,
+              42.08,
+              47.856
+            ],
+            "jsAfter": [
+              2.4,
+              22.416,
+              30.672
+            ],
+            "jsSettlement": [
+              237.488,
+              969.104,
+              1600.593
+            ],
+            "post": [
+              1.28,
+              10.928,
+              13.248
+            ],
+            "exchange": [
+              164.16,
+              604.657,
+              1133.552
+            ],
+            "service": [
+              50.528,
+              142.56,
+              183.728
+            ],
+            "file": [
+              48.096,
+              133.632,
+              169.776
+            ],
+            "verify": [
+              1.344,
+              12.448,
+              19.136
+            ],
+            "completion": [
+              9.136,
+              129.552,
+              985.488
+            ],
+            "copy": [
+              46.304,
+              53.264,
+              104.608
+            ],
+            "wakes": [
+              1,
+              2,
+              2
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              1.104,
+              12.288,
+              19.296
+            ],
+            "wireAndPoll": [
+              96.416,
+              470.272,
+              1013.248
+            ]
+          },
+          "spinHit": 0
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:36013",
+          "kind": "rawReuse",
+          "size": 1048576,
+          "count": 5000,
+          "warm": 500,
+          "before": [
+            2.2,
+            1.72,
+            1.27
+          ],
+          "after": [
+            2.2,
+            1.72,
+            1.27
+          ],
+          "minorFaultPerRead": 0.2701818181818182,
+          "metrics": {
+            "api": [
+              149.504,
+              539.825,
+              1120.992
+            ],
+            "jsBefore": [
+              0.048,
+              0.592,
+              0.752
+            ],
+            "invokeReturn": [
+              27.504,
+              41.728,
+              46.464
+            ],
+            "jsAfter": [
+              0.384,
+              6.656,
+              10.336
+            ],
+            "jsSettlement": [
+              121.584,
+              492.912,
+              1071.488
+            ],
+            "post": [
+              0.72,
+              8.256,
+              11.216
+            ],
+            "exchange": [
+              106.576,
+              379.456,
+              841.552
+            ],
+            "service": [
+              20.56,
+              104.576,
+              149.264
+            ],
+            "file": [
+              19.904,
+              99.408,
+              140.24
+            ],
+            "verify": [
+              1.152,
+              9.888,
+              15.952
+            ],
+            "completion": [
+              4.304,
+              114.336,
+              199.456
+            ],
+            "copy": [
+              35.04,
+              37.952,
+              47.744
+            ],
+            "wakes": [
+              0,
+              1,
+              1
+            ],
+            "spin": [
+              0,
+              0,
+              0
+            ],
+            "remoteVerify": [
+              0.464,
+              6.56,
+              16.048
+            ],
+            "wireAndPoll": [
+              85.28,
+              304.336,
+              725.343
+            ]
+          },
+          "spinHit": 0
+        }
+      ]
+    }
+  ],
+  "matrices": [
+    {
+      "label": "acer-old",
+      "rows": [
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "size": 4096,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            1385.842,
+            3374.164,
+            4841.749
+          ],
+          "before": [
+            27.75,
+            22.6,
+            22.45
+          ],
+          "after": [
+            27.05,
+            22.79,
+            22.51
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "size": 1048576,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            2557.571,
+            5284.918,
+            8750.68
+          ],
+          "before": [
+            27.05,
+            22.79,
+            22.51
+          ],
+          "after": [
+            31.06,
+            24.08,
+            22.95
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "size": 4096,
+          "depth": 1,
+          "pace": 1,
+          "samples": 2000,
+          "warmups": 100,
+          "statistics": [
+            1825.458,
+            4116.373,
+            5363.461
+          ],
+          "before": [
+            31.06,
+            24.08,
+            22.95
+          ],
+          "after": [
+            31.04,
+            24.31,
+            23.04
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "size": 4096,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            3121.443,
+            7818.839,
+            10591.866
+          ],
+          "before": [
+            31.04,
+            24.31,
+            23.04
+          ],
+          "after": [
+            29.19,
+            25.06,
+            23.38
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "size": 1048576,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            6562.997,
+            15145.132,
+            20759.233
+          ],
+          "before": [
+            29.19,
+            25.06,
+            23.38
+          ],
+          "after": [
+            33.1,
+            27.84,
+            24.6
+          ]
+        }
+      ]
+    },
+    {
+      "label": "acer-pool",
+      "rows": [
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:35147",
+          "mode": "fixed",
+          "size": 4096,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            13.744,
+            26.656,
+            61.456
+          ],
+          "before": [
+            32.53,
+            27.81,
+            24.61
+          ],
+          "after": [
+            32.53,
+            27.81,
+            24.61
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:35147",
+          "mode": "fixed",
+          "size": 1048576,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            184.608,
+            704.625,
+            1810.978
+          ],
+          "before": [
+            32.53,
+            27.81,
+            24.61
+          ],
+          "after": [
+            32.53,
+            27.81,
+            24.61
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:35147",
+          "mode": "fixed",
+          "size": 4096,
+          "depth": 1,
+          "pace": 1,
+          "samples": 2000,
+          "warmups": 100,
+          "statistics": [
+            241.456,
+            1055.249,
+            1222.657
+          ],
+          "before": [
+            32.53,
+            27.81,
+            24.61
+          ],
+          "after": [
+            32.01,
+            27.78,
+            24.61
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:35147",
+          "mode": "fixed",
+          "size": 4096,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            37.68,
+            62.848,
+            79.504
+          ],
+          "before": [
+            32.01,
+            27.78,
+            24.61
+          ],
+          "after": [
+            32.01,
+            27.78,
+            24.61
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:35147",
+          "mode": "fixed",
+          "size": 1048576,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            1088.577,
+            4312.307,
+            11923.257
+          ],
+          "before": [
+            32.01,
+            27.78,
+            24.61
+          ],
+          "after": [
+            32.32,
+            28.13,
+            24.8
+          ]
+        }
+      ]
+    },
+    {
+      "label": "gx10-old",
+      "rows": [
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "size": 4096,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            891.361,
+            2636.417,
+            3937.857
+          ],
+          "before": [
+            0.86,
+            0.92,
+            0.93
+          ],
+          "after": [
+            0.81,
+            0.9,
+            0.93
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "size": 1048576,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            1972.913,
+            4510.801,
+            7431.73
+          ],
+          "before": [
+            0.81,
+            0.9,
+            0.93
+          ],
+          "after": [
+            0.92,
+            0.93,
+            0.93
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "size": 4096,
+          "depth": 1,
+          "pace": 1,
+          "samples": 2000,
+          "warmups": 100,
+          "statistics": [
+            844.72,
+            2089.441,
+            3250.561
+          ],
+          "before": [
+            0.92,
+            0.93,
+            0.93
+          ],
+          "after": [
+            0.93,
+            0.93,
+            0.93
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "size": 4096,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            736.56,
+            3021.169,
+            5253.282
+          ],
+          "before": [
+            0.93,
+            0.93,
+            0.93
+          ],
+          "after": [
+            1.31,
+            1.01,
+            0.96
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "size": 1048576,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            3965.457,
+            11594.916,
+            17511.957
+          ],
+          "before": [
+            1.31,
+            1.01,
+            0.96
+          ],
+          "after": [
+            3.31,
+            1.75,
+            1.23
+          ]
+        }
+      ]
+    },
+    {
+      "label": "gx10-pool",
+      "rows": [
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:36013",
+          "mode": "fixed",
+          "size": 4096,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            13.648,
+            21.76,
+            38.48
+          ],
+          "before": [
+            1.49,
+            1.52,
+            1.19
+          ],
+          "after": [
+            1.49,
+            1.52,
+            1.19
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:36013",
+          "mode": "fixed",
+          "size": 1048576,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            323.04,
+            1039.136,
+            1883.441
+          ],
+          "before": [
+            1.49,
+            1.52,
+            1.19
+          ],
+          "after": [
+            1.85,
+            1.6,
+            1.22
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:36013",
+          "mode": "fixed",
+          "size": 4096,
+          "depth": 1,
+          "pace": 1,
+          "samples": 2000,
+          "warmups": 100,
+          "statistics": [
+            403.585,
+            1322.816,
+            2261.905
+          ],
+          "before": [
+            1.85,
+            1.6,
+            1.22
+          ],
+          "after": [
+            1.78,
+            1.59,
+            1.22
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:36013",
+          "mode": "fixed",
+          "size": 4096,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            37.904,
+            64.256,
+            80.208
+          ],
+          "before": [
+            1.78,
+            1.59,
+            1.22
+          ],
+          "after": [
+            1.78,
+            1.59,
+            1.22
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:36013",
+          "mode": "fixed",
+          "size": 1048576,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            689.504,
+            1842.337,
+            6130.674
+          ],
+          "before": [
+            1.78,
+            1.59,
+            1.22
+          ],
+          "after": [
+            2.35,
+            1.72,
+            1.26
+          ]
+        }
+      ]
+    },
+    {
+      "label": "acer-old-repeat",
+      "rows": [
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "size": 4096,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            1212.945,
+            2730.194,
+            3687.234
+          ],
+          "before": [
+            43.9,
+            34.05,
+            28.63
+          ],
+          "after": [
+            41.06,
+            33.87,
+            28.66
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "size": 1048576,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            2544.817,
+            5312.739,
+            9647.558
+          ],
+          "before": [
+            41.06,
+            33.87,
+            28.66
+          ],
+          "after": [
+            37.41,
+            33.85,
+            28.85
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "size": 4096,
+          "depth": 1,
+          "pace": 1,
+          "samples": 2000,
+          "warmups": 100,
+          "statistics": [
+            1625.665,
+            3756.818,
+            4471.875
+          ],
+          "before": [
+            37.41,
+            33.85,
+            28.85
+          ],
+          "after": [
+            36.97,
+            33.82,
+            28.86
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "size": 4096,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            2593.506,
+            7780.037,
+            10648.854
+          ],
+          "before": [
+            36.97,
+            33.82,
+            28.86
+          ],
+          "after": [
+            32.28,
+            33.17,
+            28.93
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "size": 1048576,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            6787.3,
+            17003.033,
+            24985.085
+          ],
+          "before": [
+            32.28,
+            33.17,
+            28.93
+          ],
+          "after": [
+            34.54,
+            33.86,
+            29.77
+          ]
+        }
+      ]
+    },
+    {
+      "label": "acer-fixed",
+      "rows": [
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:35147",
+          "mode": "fixed",
+          "size": 4096,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            15.024,
+            28.896,
+            59.04
+          ],
+          "before": [
+            34.54,
+            33.86,
+            29.77
+          ],
+          "after": [
+            34.54,
+            33.86,
+            29.77
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:35147",
+          "mode": "fixed",
+          "size": 1048576,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            198.064,
+            1080.913,
+            2453.857
+          ],
+          "before": [
+            34.54,
+            33.86,
+            29.77
+          ],
+          "after": [
+            35.46,
+            34.06,
+            29.86
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:35147",
+          "mode": "fixed",
+          "size": 4096,
+          "depth": 1,
+          "pace": 1,
+          "samples": 2000,
+          "warmups": 100,
+          "statistics": [
+            462.064,
+            1343.233,
+            2051.377
+          ],
+          "before": [
+            35.46,
+            34.06,
+            29.86
+          ],
+          "after": [
+            35.46,
+            34.06,
+            29.86
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:35147",
+          "mode": "fixed",
+          "size": 4096,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            37.648,
+            82.208,
+            378.8
+          ],
+          "before": [
+            35.46,
+            34.06,
+            29.86
+          ],
+          "after": [
+            35.83,
+            34.16,
+            29.92
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:35147",
+          "mode": "fixed",
+          "size": 1048576,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            1260.097,
+            5010.498,
+            12171.734
+          ],
+          "before": [
+            35.83,
+            34.16,
+            29.92
+          ],
+          "after": [
+            35.28,
+            34.12,
+            29.99
+          ]
+        }
+      ]
+    },
+    {
+      "label": "gx10-old-repeat",
+      "rows": [
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "size": 4096,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            928.656,
+            2936.689,
+            4030.914
+          ],
+          "before": [
+            1.91,
+            1.67,
+            1.38
+          ],
+          "after": [
+            1.77,
+            1.64,
+            1.37
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "size": 1048576,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            1536.416,
+            3452.769,
+            5920.37
+          ],
+          "before": [
+            1.77,
+            1.64,
+            1.37
+          ],
+          "after": [
+            1.84,
+            1.66,
+            1.38
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "size": 4096,
+          "depth": 1,
+          "pace": 1,
+          "samples": 2000,
+          "warmups": 100,
+          "statistics": [
+            629.649,
+            1412.72,
+            2508.769
+          ],
+          "before": [
+            1.84,
+            1.66,
+            1.38
+          ],
+          "after": [
+            1.84,
+            1.66,
+            1.38
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "size": 4096,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            1112.192,
+            4022.258,
+            6435.298
+          ],
+          "before": [
+            1.84,
+            1.66,
+            1.38
+          ],
+          "after": [
+            1.53,
+            1.6,
+            1.37
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "size": 1048576,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            5047.49,
+            13795.076,
+            21042.039
+          ],
+          "before": [
+            1.53,
+            1.6,
+            1.37
+          ],
+          "after": [
+            1.76,
+            1.66,
+            1.41
+          ]
+        }
+      ]
+    },
+    {
+      "label": "gx10-fixed",
+      "rows": [
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:36013",
+          "mode": "fixed",
+          "size": 4096,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            14.144,
+            18.544,
+            111.184
+          ],
+          "before": [
+            1.76,
+            1.66,
+            1.41
+          ],
+          "after": [
+            1.76,
+            1.66,
+            1.41
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:36013",
+          "mode": "fixed",
+          "size": 1048576,
+          "depth": 1,
+          "pace": 0,
+          "samples": 10000,
+          "warmups": 1000,
+          "statistics": [
+            298.208,
+            1415.521,
+            2591.025
+          ],
+          "before": [
+            1.76,
+            1.66,
+            1.41
+          ],
+          "after": [
+            2.12,
+            1.73,
+            1.44
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:36013",
+          "mode": "fixed",
+          "size": 4096,
+          "depth": 1,
+          "pace": 1,
+          "samples": 2000,
+          "warmups": 100,
+          "statistics": [
+            378.88,
+            1123.312,
+            2259.729
+          ],
+          "before": [
+            2.12,
+            1.73,
+            1.44
+          ],
+          "after": [
+            2.12,
+            1.73,
+            1.44
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:36013",
+          "mode": "fixed",
+          "size": 4096,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            36.624,
+            59.28,
+            74.288
+          ],
+          "before": [
+            2.12,
+            1.73,
+            1.44
+          ],
+          "after": [
+            2.12,
+            1.73,
+            1.44
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:36013",
+          "mode": "fixed",
+          "size": 1048576,
+          "depth": 4,
+          "pace": 0,
+          "samples": 40000,
+          "warmups": 1000,
+          "statistics": [
+            704.272,
+            2045.297,
+            5565.474
+          ],
+          "before": [
+            2.12,
+            1.73,
+            1.44
+          ],
+          "after": [
+            2.17,
+            1.76,
+            1.45
+          ]
+        }
+      ]
+    }
+  ],
+  "finding": [
+    "The Acer raw reuse controls measured 170 to 188 µs before the fix. The GX10 raw reuse controls measured about 149 µs. They reproduce the phase 0 per-step timing pattern on the product-opened file.",
+    "Compared with the reused-output product controls, the fresh-output arms accumulated tens of requester minor faults per read and had higher requester copy time. The product added JavaScript overhead around dispatch, while all bulk arms had near-zero spin hits. The measured copy step grew and the evidence does not show a second payload copy.",
+    "A pooled owned buffer leaves the result independent while avoiding most first-touch faults. Host load still changes exporter service and notification delay even when the requester reuses an already mapped buffer.",
+    "The final addon copies a full response into owned memory in the native progress path and then hands the buffer to JavaScript. This keeps the copy off the JavaScript completion path and retains a single full-payload copy."
+  ],
+  "result": "The pool-only matrix missed the reverse 1 MiB gate at 323.040 µs. With the progress-thread copy, the warm 1 MiB medians measured 198.064 µs with the Acer requesting and 298.208 µs with the GX10 requesting. Both warm 4 KiB directions met 30 µs. The reverse bulk margin was 1.792 µs in this run. These results do not establish a latency bound under another load."
+}

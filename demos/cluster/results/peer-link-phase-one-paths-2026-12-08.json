@@ -1,0 +1,1065 @@
+{
+  "scope": "Warm filesystem path commands and a serial tree walk through a mounted export on two Linux hosts. These results cover the host API, cached files and one caller. They exclude guest startup and cold storage.",
+  "method": [
+    "Run the repo29 build and the branch build in separate scratch fabrics. Request from the Acer first, then from node-beta. Use the 10.203.12 RoCEv2 cable in both directions.",
+    "Call file.getattr on an open descriptor, fs.getattr for pathname lookup, open and close, and readdir on a directory with 100 entries. Warm each operation 200 times, then time 2,000 calls. For the paced arm, wait 1 ms between calls.",
+    "Walk a generated tree in sorted order. Open, read and close every file. The tree holds 50 directories of 100 files, each 128 bytes. Compare the digest across all runs.",
+    "The first Acer branch run stopped after the handle allocator returned EIO. A held descriptor occupied the slot for handle 1025. The fixed allocator skips occupied slots. Run the full Acer branch arm again with that fix."
+  ],
+  "kernelSha256": "53a3c376a6fe906e70109f3bb7b4fbaa8ac4cf89371eea8093b1e355bf5f3798",
+  "kernelMethod": "Both hosts reported 4096-byte pages and Linux 7.0.0-1027-nvidia. The hash names the boot image extracted from the matching cached Ubuntu package.",
+  "nativeAddonSha256": "73005bd412768b7d5f55aacb9038b7071c5d9a2ba848d75f1514095522fea00a",
+  "units": {
+    "statistics": "p50, p95 and p99 in microseconds. A row times only the named operation, including the callback and its response.",
+    "elapsed": "Seconds for one tree walk. A walk includes directory enumeration, path lookup where needed, opening, reading and closing. The elapsed time does not isolate any operation.",
+    "beforeAndAfter": "Requester load average for 1, 5 and 15 minutes."
+  },
+  "runs": [
+    {
+      "arm": "acer-old",
+      "exporterLoadBefore": [
+        0.66,
+        1.31,
+        1.32
+      ],
+      "exporterLoadAfter": [
+        0.9,
+        1.24,
+        1.29
+      ],
+      "rows": [
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "op": "getattr",
+          "paced": 0,
+          "before": [
+            31.96,
+            33.81,
+            31.1
+          ],
+          "after": [
+            32.2,
+            33.83,
+            31.12
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            1601.611,
+            3898.502,
+            4735.747
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "op": "getattr",
+          "paced": 1,
+          "before": [
+            32.2,
+            33.83,
+            31.12
+          ],
+          "after": [
+            31.02,
+            33.53,
+            31.05
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            1783.532,
+            4242.197,
+            5229.442
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "op": "lookup",
+          "paced": 0,
+          "before": [
+            31.02,
+            33.53,
+            31.05
+          ],
+          "after": [
+            30.54,
+            33.38,
+            31.02
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            1966.379,
+            5452.45,
+            6914.895
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "op": "lookup",
+          "paced": 1,
+          "before": [
+            30.54,
+            33.38,
+            31.02
+          ],
+          "after": [
+            31.05,
+            33.44,
+            31.05
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            2620.89,
+            5765.058,
+            6933.198
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "op": "open-close",
+          "paced": 0,
+          "before": [
+            31.05,
+            33.44,
+            31.05
+          ],
+          "after": [
+            32.15,
+            33.58,
+            31.12
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            3955.27,
+            8254.684,
+            9887.24
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "op": "open-close",
+          "paced": 1,
+          "before": [
+            32.15,
+            33.58,
+            31.12
+          ],
+          "after": [
+            31.38,
+            33.34,
+            31.08
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            3904.118,
+            8357.596,
+            10239.783
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "op": "readdir-100",
+          "paced": 0,
+          "before": [
+            31.38,
+            33.34,
+            31.08
+          ],
+          "after": [
+            31.75,
+            33.39,
+            31.11
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            2922.825,
+            5668.37,
+            7120.559
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "op": "readdir-100",
+          "paced": 1,
+          "before": [
+            31.75,
+            33.39,
+            31.11
+          ],
+          "after": [
+            30.16,
+            32.99,
+            31
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            3289.976,
+            6045.922,
+            7458.207
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:34859",
+          "mode": "old",
+          "op": "tree",
+          "before": [
+            30.16,
+            32.99,
+            31
+          ],
+          "after": [
+            26.8,
+            31.92,
+            30.71
+          ],
+          "elapsed": 27.871418226,
+          "files": 5000,
+          "bytes": 640000,
+          "sha256": "32c42421f928fe57112c2f8eed6e5ceb826484f8f3a180439f974fec0741b867"
+        }
+      ]
+    },
+    {
+      "arm": "acer-new",
+      "exporterLoadBefore": [
+        0.89,
+        0.99,
+        1.18
+      ],
+      "exporterLoadAfter": [
+        1.9,
+        1.27,
+        1.26
+      ],
+      "rows": [
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:37683",
+          "mode": "fixed",
+          "op": "getattr",
+          "paced": 0,
+          "before": [
+            25.29,
+            29.49,
+            30.01
+          ],
+          "after": [
+            25.29,
+            29.49,
+            30.01
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            258.479,
+            1652.766,
+            2544.86
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:37683",
+          "mode": "fixed",
+          "op": "getattr",
+          "paced": 1,
+          "before": [
+            25.29,
+            29.49,
+            30.01
+          ],
+          "after": [
+            24.71,
+            29.3,
+            29.95
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            866.079,
+            2522.556,
+            3104.571
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:37683",
+          "mode": "fixed",
+          "op": "lookup",
+          "paced": 0,
+          "before": [
+            24.71,
+            29.3,
+            29.95
+          ],
+          "after": [
+            24.71,
+            29.3,
+            29.95
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            149.712,
+            1778.573,
+            3049.803
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:37683",
+          "mode": "fixed",
+          "op": "lookup",
+          "paced": 1,
+          "before": [
+            24.71,
+            29.3,
+            29.95
+          ],
+          "after": [
+            24.41,
+            29.16,
+            29.9
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            1294.254,
+            3209.755,
+            4314.425
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:37683",
+          "mode": "fixed",
+          "op": "open-close",
+          "paced": 0,
+          "before": [
+            24.41,
+            29.16,
+            29.9
+          ],
+          "after": [
+            25.56,
+            29.24,
+            29.91
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            2485.58,
+            5393.447,
+            6825.029
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:37683",
+          "mode": "fixed",
+          "op": "open-close",
+          "paced": 1,
+          "before": [
+            25.56,
+            29.24,
+            29.91
+          ],
+          "after": [
+            24.8,
+            29.02,
+            29.84
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            3178.379,
+            5414.791,
+            6316.295
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:37683",
+          "mode": "fixed",
+          "op": "readdir-100",
+          "paced": 0,
+          "before": [
+            24.8,
+            29.02,
+            29.84
+          ],
+          "after": [
+            24.49,
+            28.89,
+            29.79
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            1789.469,
+            4794.073,
+            6521.799
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:37683",
+          "mode": "fixed",
+          "op": "readdir-100",
+          "paced": 1,
+          "before": [
+            24.49,
+            28.89,
+            29.79
+          ],
+          "after": [
+            25.98,
+            29.07,
+            29.84
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            2560.029,
+            5458.2,
+            6692.406
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "address": "10.203.12.2",
+          "peer": "https://10.203.12.1:37683",
+          "mode": "fixed",
+          "op": "tree",
+          "before": [
+            25.98,
+            29.07,
+            29.84
+          ],
+          "after": [
+            23.52,
+            28.31,
+            29.57
+          ],
+          "elapsed": 17.003599348,
+          "files": 5000,
+          "bytes": 640000,
+          "sha256": "32c42421f928fe57112c2f8eed6e5ceb826484f8f3a180439f974fec0741b867"
+        }
+      ]
+    },
+    {
+      "arm": "gx10-old",
+      "exporterLoadBefore": [
+        23.52,
+        28.31,
+        29.57
+      ],
+      "exporterLoadAfter": [
+        26.24,
+        28.22,
+        29.47
+      ],
+      "rows": [
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "op": "getattr",
+          "paced": 0,
+          "before": [
+            1.9,
+            1.27,
+            1.26
+          ],
+          "after": [
+            1.91,
+            1.28,
+            1.27
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            594.496,
+            1859.585,
+            2851.025
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "op": "getattr",
+          "paced": 1,
+          "before": [
+            1.91,
+            1.28,
+            1.27
+          ],
+          "after": [
+            1.92,
+            1.29,
+            1.27
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            988.769,
+            2338.817,
+            3408.881
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "op": "lookup",
+          "paced": 0,
+          "before": [
+            1.92,
+            1.29,
+            1.27
+          ],
+          "after": [
+            1.92,
+            1.29,
+            1.27
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            926.128,
+            2484.929,
+            3630.193
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "op": "lookup",
+          "paced": 1,
+          "before": [
+            1.92,
+            1.29,
+            1.27
+          ],
+          "after": [
+            1.92,
+            1.3,
+            1.28
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            1061.328,
+            2314.209,
+            3757.617
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "op": "open-close",
+          "paced": 0,
+          "before": [
+            1.92,
+            1.3,
+            1.28
+          ],
+          "after": [
+            1.85,
+            1.3,
+            1.27
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            1416.208,
+            4086.289,
+            5956.322
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "op": "open-close",
+          "paced": 1,
+          "before": [
+            1.85,
+            1.3,
+            1.27
+          ],
+          "after": [
+            1.95,
+            1.34,
+            1.29
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            2137.857,
+            4730.833,
+            6605.874
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "op": "readdir-100",
+          "paced": 0,
+          "before": [
+            1.95,
+            1.34,
+            1.29
+          ],
+          "after": [
+            2.03,
+            1.37,
+            1.3
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            2254.001,
+            4121.554,
+            5580.465
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "op": "readdir-100",
+          "paced": 1,
+          "before": [
+            2.03,
+            1.37,
+            1.3
+          ],
+          "after": [
+            1.95,
+            1.36,
+            1.3
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            2192.496,
+            4140.898,
+            7327.394
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:39843",
+          "mode": "old",
+          "op": "tree",
+          "before": [
+            1.95,
+            1.36,
+            1.3
+          ],
+          "after": [
+            2.12,
+            1.41,
+            1.31
+          ],
+          "elapsed": 10.981161175,
+          "files": 5000,
+          "bytes": 640000,
+          "sha256": "32c42421f928fe57112c2f8eed6e5ceb826484f8f3a180439f974fec0741b867"
+        }
+      ]
+    },
+    {
+      "arm": "gx10-new",
+      "exporterLoadBefore": [
+        26.24,
+        28.22,
+        29.47
+      ],
+      "exporterLoadAfter": [
+        22.89,
+        27.01,
+        28.99
+      ],
+      "rows": [
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:46307",
+          "mode": "fixed",
+          "op": "getattr",
+          "paced": 0,
+          "before": [
+            2.51,
+            1.51,
+            1.34
+          ],
+          "after": [
+            2.51,
+            1.51,
+            1.34
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            273.248,
+            1148.321,
+            2080.129
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:46307",
+          "mode": "fixed",
+          "op": "getattr",
+          "paced": 1,
+          "before": [
+            2.51,
+            1.51,
+            1.34
+          ],
+          "after": [
+            2.51,
+            1.51,
+            1.34
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            443.04,
+            1305.872,
+            2637.297
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:46307",
+          "mode": "fixed",
+          "op": "lookup",
+          "paced": 0,
+          "before": [
+            2.51,
+            1.51,
+            1.34
+          ],
+          "after": [
+            2.55,
+            1.53,
+            1.35
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            547.136,
+            2032.864,
+            3797.697
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:46307",
+          "mode": "fixed",
+          "op": "lookup",
+          "paced": 1,
+          "before": [
+            2.55,
+            1.53,
+            1.35
+          ],
+          "after": [
+            2.42,
+            1.52,
+            1.35
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            932.416,
+            2779.105,
+            4614.049
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:46307",
+          "mode": "fixed",
+          "op": "open-close",
+          "paced": 0,
+          "before": [
+            2.42,
+            1.52,
+            1.35
+          ],
+          "after": [
+            2.39,
+            1.53,
+            1.36
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            2244.353,
+            3556.001,
+            5032.274
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:46307",
+          "mode": "fixed",
+          "op": "open-close",
+          "paced": 1,
+          "before": [
+            2.39,
+            1.53,
+            1.36
+          ],
+          "after": [
+            2.32,
+            1.55,
+            1.36
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            2772.193,
+            4644.193,
+            6305.314
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:46307",
+          "mode": "fixed",
+          "op": "readdir-100",
+          "paced": 0,
+          "before": [
+            2.32,
+            1.55,
+            1.36
+          ],
+          "after": [
+            2.3,
+            1.55,
+            1.37
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            1997.297,
+            3556.561,
+            4852.978
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:46307",
+          "mode": "fixed",
+          "op": "readdir-100",
+          "paced": 1,
+          "before": [
+            2.3,
+            1.55,
+            1.37
+          ],
+          "after": [
+            2.27,
+            1.56,
+            1.37
+          ],
+          "count": 2000,
+          "warmups": 200,
+          "statistics": [
+            1954.065,
+            3805.969,
+            5608.898
+          ]
+        },
+        {
+          "host": "node-beta",
+          "address": "10.203.12.1",
+          "peer": "https://10.203.12.2:46307",
+          "mode": "fixed",
+          "op": "tree",
+          "before": [
+            2.27,
+            1.56,
+            1.37
+          ],
+          "after": [
+            2.14,
+            1.57,
+            1.37
+          ],
+          "elapsed": 12.712630064999999,
+          "files": 5000,
+          "bytes": 640000,
+          "sha256": "32c42421f928fe57112c2f8eed6e5ceb826484f8f3a180439f974fec0741b867"
+        }
+      ]
+    }
+  ],
+  "initialAbortedAcerRun": [
+    {
+      "host": "node-gamma",
+      "address": "10.203.12.2",
+      "peer": "https://10.203.12.1:37683",
+      "mode": "fixed",
+      "op": "getattr",
+      "paced": 0,
+      "before": [
+        25.68,
+        31.43,
+        30.57
+      ],
+      "after": [
+        25.68,
+        31.43,
+        30.57
+      ],
+      "count": 2000,
+      "warmups": 200,
+      "statistics": [
+        171.791,
+        679.455,
+        1158.349
+      ]
+    },
+    {
+      "host": "node-gamma",
+      "address": "10.203.12.2",
+      "peer": "https://10.203.12.1:37683",
+      "mode": "fixed",
+      "op": "getattr",
+      "paced": 1,
+      "before": [
+        25.68,
+        31.43,
+        30.57
+      ],
+      "after": [
+        28.03,
+        31.82,
+        30.7
+      ],
+      "count": 2000,
+      "warmups": 200,
+      "statistics": [
+        807.503,
+        2278.107,
+        2618.746
+      ]
+    },
+    {
+      "host": "node-gamma",
+      "address": "10.203.12.2",
+      "peer": "https://10.203.12.1:37683",
+      "mode": "fixed",
+      "op": "lookup",
+      "paced": 0,
+      "before": [
+        28.03,
+        31.82,
+        30.7
+      ],
+      "after": [
+        28.03,
+        31.82,
+        30.7
+      ],
+      "count": 2000,
+      "warmups": 200,
+      "statistics": [
+        197.199,
+        1188.83,
+        1981.676
+      ]
+    },
+    {
+      "host": "node-gamma",
+      "address": "10.203.12.2",
+      "peer": "https://10.203.12.1:37683",
+      "mode": "fixed",
+      "op": "lookup",
+      "paced": 1,
+      "before": [
+        28.03,
+        31.82,
+        30.7
+      ],
+      "after": [
+        27.71,
+        31.69,
+        30.66
+      ],
+      "count": 2000,
+      "warmups": 200,
+      "statistics": [
+        1133.07,
+        3100.329,
+        3967.271
+      ]
+    }
+  ]
+}
