@@ -6,6 +6,36 @@ const refreshIntervalMs = 250;
 type View = ReadonlySet<ProviderId>;
 type LoadView = (signal: AbortSignal) => View | Promise<View>;
 
+type AdmissionObservation = { time: bigint; deadline: bigint };
+
+/** Keeps counts and the timestamps that bracket the cutoff without retaining requests. */
+export class LeaseAdmissions {
+  #accepted = 0;
+  #late = 0;
+  #expired = 0;
+  #admitted?: AdmissionObservation;
+  #refused?: AdmissionObservation;
+
+  record(time: bigint, deadline: bigint, admitted: boolean) {
+    if (admitted) {
+      this.#accepted++;
+      if (time >= deadline) this.#late++;
+      this.#admitted = { time, deadline };
+    } else if (time >= deadline) {
+      this.#expired++;
+      if (!this.#refused || deadline > this.#refused.deadline) {
+        this.#refused = { time, deadline };
+      }
+    }
+  }
+
+  stats() {
+    return { admittedOperations: this.#accepted, lateAdmissions: this.#late, expiredOperations: this.#expired,
+      lastAdmissionNs: Number(this.#admitted?.time ?? 0n), lastAdmissionDeadlineNs: Number(this.#admitted?.deadline ?? 0n),
+      firstRefusalNs: Number(this.#refused?.time ?? 0n), firstRefusalDeadlineNs: Number(this.#refused?.deadline ?? 0n) };
+  }
+}
+
 export class MembershipLease {
   readonly #controller = new AbortController();
   readonly signal: AbortSignal = this.#controller.signal;
@@ -30,6 +60,15 @@ export class MembershipLease {
     this.signal.throwIfAborted();
   }
 
+  admit(audit: LeaseAdmissions) {
+    const time = this.#now();
+    const deadline = this.#deadline;
+    const allowed = !this.signal.aborted && time < deadline;
+    audit.record(time, deadline, allowed);
+    if (!allowed && time >= deadline) this.close(new Error("Mount membership lease expired"));
+    this.signal.throwIfAborted();
+  }
+
   renew(view: View, deadline: bigint) {
     if (this.signal.aborted) return;
     if (!view.has(this.recipient)) {
@@ -45,7 +84,6 @@ export class MembershipLease {
 
   close(reason = new Error("Mount closed")) {
     if (this.signal.aborted) return;
-    this.#deadline = 0n;
     this.#controller.abort(reason);
     this.#release();
   }

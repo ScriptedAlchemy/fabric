@@ -2,6 +2,18 @@ import { createRequire } from "node:module";
 import type { PeerOperation } from "@fabric/contract/peer";
 
 export type PeerFilesystemHandler = (id: bigint, slot: number, stream: number, ticket: number, body: Buffer) => void;
+export interface PeerEngineStats {
+  reservedBytes: number;
+  descriptors: number;
+  busySlots: number;
+  admittedOperations: number;
+  lateAdmissions: number;
+  expiredOperations: number;
+  lastAdmissionNs: number;
+  lastAdmissionDeadlineNs: number;
+  firstRefusalNs: number;
+  firstRefusalDeadlineNs: number;
+}
 
 export interface PeerEngine {
   readonly port?: number;
@@ -18,6 +30,7 @@ export interface PeerEngine {
   renew(handle: number, deadline: bigint): boolean;
   metadata(stream: number, handle: number, acquire: boolean): number;
   retire(stream: number, handle: number): boolean;
+  stats(): PeerEngineStats;
   stop(): void;
 }
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { membershipProviderId } from "@fabric/contract/membership";
-import { MembershipLeases } from "../src/lease.ts";
+import { LeaseAdmissions, MembershipLeases } from "../src/lease.ts";
 
 const a = membershipProviderId(`SHA256:${"a".repeat(64)}`);
 const b = membershipProviderId(`SHA256:${"b".repeat(64)}`);
@@ -12,6 +12,7 @@ test("membership leases expire from request start and discard late replies", asy
   let members: Promise<ReadonlySet<typeof a>> = Promise.resolve(new Set([a]));
   const manager = new MembershipLeases(() => members, () => now);
   const updates: bigint[] = [];
+  const audit = new LeaseAdmissions();
   try {
     const lease = await manager.bind(a, Date.now() + 60_000, new AbortController().signal, end => updates.push(end));
     assert.equal(lease.deadline, 1n + second);
@@ -20,13 +21,19 @@ test("membership leases expire from request start and discard late replies", asy
     members = joined.promise;
     const refresh = manager.refresh();
     assert.equal(manager.refresh(), refresh);
-    now += 750_000_000n;
+    now = lease.deadline - 1n;
+    lease.admit(audit);
+    now++;
     const expired = manager.refresh();
     assert.throws(() => lease.check(), /expired/);
+    assert.throws(() => lease.admit(audit), /expired/);
     now += 250_000_000n;
     joined.resolve(new Set([a]));
     await expired;
     assert.deepEqual(updates, [1n + second, 0n]);
+    assert.deepEqual(audit.stats(), { admittedOperations: 1, lateAdmissions: 0, expiredOperations: 1,
+      lastAdmissionNs: Number(second), lastAdmissionDeadlineNs: Number(second + 1n),
+      firstRefusalNs: Number(second + 1n), firstRefusalDeadlineNs: Number(second + 1n) });
   } finally {
     manager.close();
   }

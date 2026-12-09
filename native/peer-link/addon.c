@@ -140,6 +140,13 @@ static napi_value statistics(napi_env env, struct engine *e)
     field(env, result, "authNs", e->response_auth_ns);
     field(env, result, "postNs", e->response_post_ns);
     field(env, result, "failure", e->failure);
+    field(env, result, "admittedOperations", e->admissions.accepted);
+    field(env, result, "expiredOperations", e->admissions.expired);
+    field(env, result, "lateAdmissions", e->admissions.late);
+    field(env, result, "lastAdmissionNs", e->admissions.admitted.time);
+    field(env, result, "lastAdmissionDeadlineNs", e->admissions.admitted.deadline);
+    field(env, result, "firstRefusalNs", e->admissions.refused.time);
+    field(env, result, "firstRefusalDeadlineNs", e->admissions.refused.deadline);
     unsigned slots = 0;
     if (!e->closed && e->ready) {
         for (unsigned i = 0; i < lane_count; i++) {
@@ -471,8 +478,10 @@ static napi_value renew(napi_env env, napi_callback_info info)
     pthread_mutex_lock(&e->lock);
     struct handle *handle = &e->handles[(id - 1) % max_handles];
     uint64_t previous = atomic_load(&handle->expires);
-    bool current = handle->id == id && handle->fd >= 0 && now() < previous;
+    const uint64_t time = now();
+    bool current = handle->id == id && handle->fd >= 0 && time < previous;
     if (current) {
+        if (!expires) expires = time;
         atomic_store(&handle->expires, expires);
         if (e->ready && expires < previous) link_wake(e);
     }
@@ -510,7 +519,11 @@ static napi_value retire(napi_env env, napi_callback_info info)
     pthread_mutex_lock(&e->lock);
     struct handle *handle = link_handle(e, scope, id);
     bool active = handle && handle->fd >= 0;
-    if (active && atomic_exchange(&handle->expires, 0)) link_wake(e);
+    if (active) {
+        const uint64_t time = now();
+        if (time < atomic_load(&handle->expires)) atomic_store(&handle->expires, time);
+        link_wake(e);
+    }
     pthread_mutex_unlock(&e->lock);
     napi_value result;
     napi_get_boolean(env, active, &result);

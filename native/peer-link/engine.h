@@ -60,6 +60,15 @@ struct filesystem_work {
     bool handed;
 };
 
+struct lease_observation {
+    uint64_t time, deadline;
+};
+
+struct lease_admissions {
+    struct lease_observation admitted, refused;
+    uint64_t accepted, expired, late;
+};
+
 struct engine {
     struct sockaddr_in local, remote;
     struct rdma_event_channel *events;
@@ -68,6 +77,7 @@ struct engine {
     struct handle handles[max_handles];
     struct read_work work;
     struct filesystem_work filesystem[wire_slots];
+    struct lease_admissions admissions;
     uint8_t key[key_bytes];
     bool server;
     enum poll_policy poll_policy;

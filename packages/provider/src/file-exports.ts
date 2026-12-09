@@ -156,6 +156,7 @@ export function createFileExports(options: {
     readonly owner: State;
     export?: LiveExport;
     access?: FilesystemAccess;
+    admit?: () => void;
     lease?: MembershipLease;
     closing?: Promise<void>;
   };
@@ -213,16 +214,20 @@ export function createFileExports(options: {
       throw filesystemAccessError(403, error instanceof Error ? error.message : "Mount membership unavailable");
     });
     binding.lease = lease;
-    const check = () => {
+    const check = (admit = false) => {
       if (closing || published.get(grant.export) !== entry || grants.get(key) !== issued) {
         throw filesystemAccessError(403, "Mount grant is no longer current");
       }
-      try { lease.check(); } catch (error) {
+      try {
+        if (admit) lease.admit(session.admissions);
+        else lease.check();
+      } catch (error) {
         throw filesystemAccessError(403, error instanceof Error ? error.message : "Mount lease ended");
       }
     };
     check();
     binding.export = entry;
+    binding.admit = () => check(true);
     lease.signal.addEventListener("abort", () => { void release(binding, lease.signal.reason); }, { once: true });
     binding.access = { scope: binding.scope, mode: issued.mode, expiresAt: issued.expiresAt, check,
       nextHandle() {
@@ -318,15 +323,14 @@ export function createFileExports(options: {
         }
         if (frame.handle) {
           signal.throwIfAborted();
-          access.check?.();
           const bytes = current.pages.get(frame.handle);
           if (!bytes || body.length) throw filesystemAccessError(400, "Unknown peer filesystem page");
+          current.admit?.();
           return filesystemPage(current, bytes, frame.handle);
         }
       }
       const run = (async () => {
         signal.throwIfAborted();
-        access.check?.();
         if (operation === peerOperation.read || operation === peerOperation.write) {
           if (session.native || !frame.handle || frame.offset > BigInt(Number.MAX_SAFE_INTEGER - frame.requested) ||
               frame.requested > peerBulkBytes || (operation === peerOperation.read ? body.length !== 0 : body.length !== frame.requested)) {
@@ -334,19 +338,20 @@ export function createFileExports(options: {
           }
           const handle = String(frame.handle);
           const offset = Number(frame.offset);
+          current.admit?.();
           return entry.execute(operation === peerOperation.read ? { op: "read", args: [handle, offset, frame.requested] }
             : { op: "write", args: [handle, offset, body] }, access);
         }
         if (operation !== peerOperation.filesystem) throw filesystemAccessError(400, "Invalid peer filesystem operation");
         const command = decodeJsonText(body.toString());
         if (!command.ok || ["read", "write"].includes(String(field(command.value, "op")))) throw filesystemAccessError(400, "Invalid peer filesystem command");
+        current.admit?.();
         return entry.execute(command.value, access);
       })();
       current.pending.add(run);
       try {
         const value = await run;
         signal.throwIfAborted();
-        access.check?.();
         if (operation === peerOperation.filesystem) return filesystemPage(current, reply(value));
         return { body: Buffer.isBuffer(value) ? value : reply(value) };
       } finally { current.pending.delete(run); }

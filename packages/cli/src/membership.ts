@@ -196,12 +196,15 @@ async function launch({ command, args, home }: Launch) {
     liveMembers,
     signal: stop.signal,
   });
+  let peers: PeerSessions | undefined;
   const control = createServer(async (request, response) => {
     try {
       if (stop.signal.aborted || !enrollment) throw new MembershipError(503, "The provider is unavailable");
       if (request.method === "GET" && request.url === "/") {
         const seed = client?.seedAddress() ?? enrollment.seed;
         membershipResponse(response, 200, { self: address, enrollment: schema({ ...enrollment, seed }) });
+      } else if (request.method === "GET" && request.url === "/peer-sessions") {
+        membershipResponse(response, 200, { sessions: peers?.stats() ?? [] });
       } else if (authority && request.method === "POST" && request.url === "/invite") {
         const scopes = await requestDocument(request, membershipWire.inviteRequest);
         membershipResponse(response, 200, { schema: 1, fabricName: authority.fabricName, seed: address, code: await authority.invite(scopes) });
@@ -246,7 +249,6 @@ async function launch({ command, args, home }: Launch) {
   await listenControl(control, localPath);
 
   let server: Awaited<ReturnType<typeof createWorkspaceServer>> | undefined;
-  let peers: PeerSessions | undefined;
   let roots: Awaited<ReturnType<typeof openGuestRoots>> | undefined;
   let stopAnnouncing: (() => void) | undefined;
   const close = async () => {

@@ -341,6 +341,19 @@ static bool valid_lease(const struct handle *handle)
     return handle && now() < atomic_load(&handle->expires);
 }
 
+static void record_admission(struct engine *e, struct lease_observation check, bool admitted)
+{
+    struct lease_admissions *audit = &e->admissions;
+    if (admitted) {
+        audit->accepted++;
+        audit->admitted = check;
+        audit->late += check.time >= check.deadline;
+    } else {
+        audit->expired++;
+        if (check.deadline > audit->refused.deadline || !audit->refused.time) audit->refused = check;
+    }
+}
+
 struct handle *link_handle(struct engine *e, uint32_t scope, uint32_t id)
 {
     if (!id || !scope) return NULL;
@@ -357,8 +370,7 @@ int link_borrow(struct engine *e, uint32_t scope, uint32_t id, int *fd)
 {
     if (atomic_load(&e->stopping)) return ENOTCONN;
     struct handle *handle = link_handle(e, scope, id);
-    if (!handle || handle->fd < 0) return EBADF;
-    if (!valid_lease(handle)) return ETIMEDOUT;
+    if (!handle || (handle->fd < 0 && !handle->expired)) return EBADF;
     if (handle->borrowed || disk_owns(e, handle)) return EAGAIN;
     for (unsigned lane = 0; lane < lane_count; lane++) {
         for (unsigned slot = 0; slot < wire_slots; slot++) {
@@ -367,6 +379,10 @@ int link_borrow(struct engine *e, uint32_t scope, uint32_t id, int *fd)
             if (queued->scope == scope && queued->handle == id) return EAGAIN;
         }
     }
+    const struct lease_observation check = { now(), atomic_load(&handle->expires) };
+    const bool admitted = check.time < check.deadline;
+    record_admission(e, check, admitted);
+    if (!admitted) return ETIMEDOUT;
     handle->borrowed = true;
     e->borrowed++;
     *fd = handle->fd;
@@ -396,7 +412,6 @@ static int write_file(const struct read_work *work, const struct frame *request)
     const uint8_t *bytes = (const void *)(request + 1);
     size_t done = 0;
     while (done < request->length) {
-        if (!valid_lease(work->handle)) return ETIMEDOUT;
         ssize_t count = pwrite(work->fd, bytes + done, request->length - done, request->offset + done);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) return count < 0 ? errno : EIO;
@@ -420,9 +435,11 @@ static void *disk_work(void *opaque)
         struct lane *lane = &e->lanes[work.lane];
         struct frame *result = lane->send[work.send_slot].message;
         const struct frame *request = lane->receive[work.receive_slot].message;
+        const struct lease_observation check = { now(), atomic_load(&work.handle->expires) };
+        const bool admitted = check.time < check.deadline;
+        record_admission(e, check, admitted);
         pthread_mutex_unlock(&e->lock);
-        uint64_t start = now();
-        if (!valid_lease(work.handle)) {
+        if (!admitted) {
             result->error = ETIMEDOUT;
         } else if (result->op == op_truncate) {
             if (ftruncate(work.fd, request->offset)) result->error = errno;
@@ -431,7 +448,7 @@ static void *disk_work(void *opaque)
         } else {
             file_result(result, pread(work.fd, result + 1, request->requested, request->offset));
         }
-        result->read_ns += now() - start;
+        result->read_ns += now() - check.time;
         pthread_mutex_lock(&e->lock);
         e->work.done = true;
         e->work.waiting = false;
@@ -453,11 +470,6 @@ static bool finish_reply(struct engine *e, unsigned index, unsigned tx, unsigned
 {
     struct lane *lane = &e->lanes[index];
     struct frame *result = lane->send[tx].message;
-    if ((result->op == op_read || result->op == op_write || result->op == op_truncate) && !result->error &&
-        !valid_lease(link_handle(e, result->scope, result->handle))) {
-        result->error = ETIMEDOUT;
-        result->length = 0;
-    }
     result->service_ns = now() - arrived;
     if (!repost(lane, rx) || !send_slot(e, index, tx)) return false;
     e->requests++;
@@ -505,14 +517,15 @@ static bool service(struct engine *e, unsigned index, unsigned tx, unsigned rx, 
         result->length = request->requested;
     } else {
         struct handle *handle = link_handle(e, scope, handle_id);
+        const struct lease_observation check = { now(), handle ? atomic_load(&handle->expires) : 0 };
         if (!handle || (handle->fd < 0 && !handle->expired)) {
             result->error = EBADF;
-        } else if (handle->expired) {
+        } else if (check.time >= check.deadline) {
+            record_admission(e, check, false);
             result->error = ETIMEDOUT;
         } else if (request->op == op_close) {
+            record_admission(e, check, true);
             close_handle(e, handle);
-        } else if (!valid_lease(handle)) {
-            result->error = ETIMEDOUT;
         } else if (request->op == op_truncate || request->op == op_write) {
             if (handle->writable) { enqueue_disk(e, handle, index, tx, rx, arrived); return true; }
             result->error = EACCES;
@@ -520,15 +533,15 @@ static bool service(struct engine *e, unsigned index, unsigned tx, unsigned rx, 
             lane->send[tx].synthetic = false;
             if (handle->gate_read) { enqueue_disk(e, handle, index, tx, rx, arrived); return true; }
             struct iovec iov = { .iov_base = result + 1, .iov_len = request->requested };
-            uint64_t start = now();
             ssize_t bytes = preadv2(handle->fd, &iov, 1, request->offset, RWF_NOWAIT);
-            result->read_ns = now() - start;
+            result->read_ns = now() - check.time;
             if (bytes < 0 && (errno == EAGAIN || errno == EOPNOTSUPP || errno == ENOSYS || errno == EINVAL)) {
                 if (errno == EAGAIN) e->uncached_nowait++;
                 else e->unsupported_nowait++;
                 enqueue_disk(e, handle, index, tx, rx, arrived);
                 return true;
             }
+            record_admission(e, check, true);
             file_result(result, bytes);
         } else {
             result->error = EINVAL;

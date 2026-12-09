@@ -16,6 +16,7 @@ import { peerOperation, peerSmallBytes } from "@fabric/contract/peer";
 import { filesystemFrames } from "./filesystem-frames.ts";
 import { PeerFrames } from "./frames.ts";
 import type { PeerCommandHeader, PeerReply } from "./frames.ts";
+import { LeaseAdmissions } from "./lease.ts";
 import type { NativePeer, PeerEngine } from "./native.ts";
 
 const route = "/v1/peer";
@@ -29,6 +30,7 @@ type Handler = (session: PeerSession, frame: PeerCommandHeader, body: Buffer, si
 export interface PeerSession {
   readonly peer: ProviderId;
   readonly incarnation: string;
+  readonly admissions: LeaseAdmissions;
   readonly frames: PeerFrames;
   readonly link: TransferLink;
   readonly native?: PeerEngine;
@@ -145,7 +147,7 @@ export class PeerSessions {
     });
     const filesystem = filesystemFrames(frames, native, (stream, ticket, body, signal) => this.#handle(session,
       { stream, operation: peerOperation.filesystem, handle: ticket, offset: 0n, requested: peerSmallBytes }, body, signal));
-    const session: PeerSession = { peer, incarnation, frames, link, filesystem, ...(native && { native }) };
+    const session: PeerSession = { peer, incarnation, frames, link, filesystem, admissions: new LeaseAdmissions(), ...(native && { native }) };
     this.#sessions.add(session);
     frames.signal.addEventListener("abort", () => this.#sessions.delete(session), { once: true });
     if (native) {
@@ -274,5 +276,10 @@ export class PeerSessions {
   close() {
     this.#lifetime.abort(new Error("Peer session manager closed"));
     for (const session of this.#sessions) session.frames.close();
+  }
+
+  stats() {
+    return [...this.#sessions].map(session => ({ peer: session.peer, incarnation: session.incarnation,
+      javascript: session.admissions.stats(), native: session.native?.stats() }));
   }
 }

@@ -148,6 +148,11 @@ test("the native build publishes a verified peer engine", {
       assert.equal(server.retire(44, gatedHandle), true);
       await denied;
       while (server.stats().descriptors !== 0) await setImmediate();
+      const admission = server.stats();
+      assert.equal(admission.lateAdmissions, 0);
+      assert.ok(admission.lastAdmissionNs < admission.lastAdmissionDeadlineNs);
+      assert.ok(admission.expiredOperations > 0);
+      assert.ok(admission.firstRefusalNs >= admission.firstRefusalDeadlineNs);
 
       client.stop();
       const [requester, exporter] = await Promise.all([client.closed, server.closed]);
