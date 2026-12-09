@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 import { membershipDecoder, membershipProviderId, membershipWire, providerAddress } from "../src/membership.ts";
-import { frameTimeMs, invalidateTransportSelection, selectTransports, transportCandidates } from "../src/transports.ts";
+import { frameTimeMs, invalidateTransportSelection, selectTransports, tcpRoundTrip, tcpRoundTripSamples, transportCandidates } from "../src/transports.ts";
 import type { TransportProbe } from "../src/transports.ts";
 
 const id = membershipProviderId(`SHA256:${"a".repeat(64)}`);
@@ -105,4 +107,21 @@ test("a delayed probe leaves the first connection free to proceed and updates th
   slower.resolve(0.02);
   await setImmediate();
   assert.equal((await selectTransports(local, fixture, { probe, kind: "rocev2" })).candidates[0]?.url, cable2.url);
+});
+
+test("the TCP sample is the shortest of several handshakes, and a refused or aborted probe has none", async t => {
+  let connections = 0;
+  const server = createServer(socket => { connections++; socket.destroy(); }).listen(0, "127.0.0.1");
+  await new Promise(resolve => server.once("listening", resolve));
+  t.after(() => server.close());
+  const { port } = server.address() as AddressInfo;
+  const route = { kind: "tcp", main: true, remote: "127.0.0.1", url: `https://127.0.0.1:${port}`, mbps: null } as const;
+  const rtt = await tcpRoundTrip(route, new AbortController().signal);
+  assert.ok(rtt !== undefined && rtt >= 0 && rtt < 1_000);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(connections, tcpRoundTripSamples);
+  assert.equal(await tcpRoundTrip(route, AbortSignal.abort()), undefined);
+  server.close();
+  await new Promise(resolve => server.once("close", resolve));
+  assert.equal(await tcpRoundTrip(route, new AbortController().signal), undefined);
 });
