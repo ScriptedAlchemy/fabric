@@ -10,7 +10,7 @@
     "node": ">=24.20"
   },
   "scripts": {
-    "pretest": "npm run build:packages && npm run link:cli && node scripts/build-native.mjs --when-built",
+    "pretest": "npm run typecheck && npm run build:packages && npm run link:cli && node scripts/build-native.mjs --when-built",
     "test": "node scripts/test.mjs",
     "build": "npm run typecheck && npm run build:packages && npm run link:cli && npm run build:federation && npm run build:native",
     "typecheck": "tsc -b",
