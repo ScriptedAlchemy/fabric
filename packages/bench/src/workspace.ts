@@ -92,7 +92,7 @@ export async function runWorkspaceBenchmark(
 
   const benchmark: Benchmark<Arm, NonEmpty<Provider>> = {
     mode: "workspace",
-    scope: "Native TypeScript processes, 24 jobs, authenticated HTTPS, one workspace per provider.",
+    scope: "Native TypeScript processes, 24 jobs over pinned peer sessions, one workspace per provider.",
     method: [
       `Workspaces in selection order (first is the one arm): ${targets.map(({ cwd, name }) => `${cwd} on ${name}`).join(", ")}.`,
       "The queue cycles eight times through Fabric contract, membership wire, and membership TLS builds. Jobs use the installed compiler and local dependencies.",
