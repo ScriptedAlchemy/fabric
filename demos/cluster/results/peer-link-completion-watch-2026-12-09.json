@@ -1,0 +1,1107 @@
+{
+  "schema": 1,
+  "mode": "hardware",
+  "network": "RoCEv2 on the 10.203.12 direct cable between the Acer (node-gamma, 10.203.12.2) and node-beta (10.203.12.1)",
+  "date": "2026-12-09",
+  "scope": "Round trip of one small-class command from JavaScript on one host to a JavaScript handler on the other and back, through the peer-link addon alone, with no session, admission or application code. Compares the engine at fd4190e2 with the same engine plus a JavaScript-thread watch on the small lane's completion channel, and a plain Node TCP ping-pong on the same addresses as the reference for one wakeup per crossing. It does not measure an application call, pinned TLS, or anything under concurrent calls. A median here is one host pair at the load averages listed; it does not show behaviour on idle hosts.",
+  "method": [
+    "Check getconf PAGESIZE is 4096, at least 20 GiB available memory and 50 GiB free disk on both hosts.",
+    "Build both addons from the same tree, fd4190e2, differing only in the change; copy each to both hosts under fixed names.",
+    "For each arm, start the responder detached on one host, then run the requester on the other: 200 warm calls, then the counted calls, one at a time, with a 64-byte body. The responder replies with the request body from its JavaScript handler.",
+    "Gap 0 sends the next call when the previous reply arrives, so both engine threads stay inside their 200 \u00b5s polling tail. Gap 2 waits 2 ms before each call, so both threads sleep between calls.",
+    "Each round runs both directions, engine then TCP, gap 0 then gap 2. Rounds alternate current and patched: rounds 1 and 2 with 1,000 calls per arm and every arm, rounds 3 to 6 with 1,500 calls per arm, keeping only the gap 2 arms.",
+    "requesterEngineThreadWakes counts the requester engine thread leaving a blocking poll during the counted calls."
+  ],
+  "kernels": {
+    "host": "7.0.0-1027-nvidia on both hosts. The image under /boot is readable only by root, so its hash is not recorded. Both builds ran on that kernel. No guest kernel is involved."
+  },
+  "builds": {
+    "current": "fd4190e2 native/peer-link, fabric-peer-link.node md5 0321806943d43dbbd5d7f4b36112cbd2",
+    "patched": "fd4190e2 plus the completion watch, md5 7cf7704962d48d10c0ad16d13f955217"
+  },
+  "summary": {
+    "acer-requests": {
+      "currentMediansUs": [
+        471.8,
+        630.1,
+        681.2,
+        468,
+        490,
+        400.2
+      ],
+      "patchedMediansUs": [
+        440.7,
+        441.6,
+        643.4,
+        428.8,
+        399.6,
+        447.6
+      ],
+      "patchedMinusCurrentUs": [
+        -31.1,
+        -188.5,
+        -37.8,
+        -39.2,
+        -90.4,
+        47.4
+      ],
+      "medianOfRoundMedians": {
+        "current": 480.9,
+        "patched": 441.15
+      },
+      "tcpMediansUs": [
+        526.8,
+        380.5,
+        581.2,
+        532.1,
+        396.5,
+        426.5,
+        291.9,
+        306.5,
+        371.3,
+        413.8,
+        378.2,
+        439.6
+      ]
+    },
+    "gx10-requests": {
+      "currentMediansUs": [
+        401.1,
+        248.5,
+        347.4,
+        288.3,
+        221.8,
+        235.4
+      ],
+      "patchedMediansUs": [
+        442.6,
+        286.2,
+        242.1,
+        259.7,
+        233.4,
+        246.7
+      ],
+      "patchedMinusCurrentUs": [
+        41.5,
+        37.7,
+        -105.3,
+        -28.6,
+        11.6,
+        11.3
+      ],
+      "medianOfRoundMedians": {
+        "current": 268.4,
+        "patched": 253.2
+      },
+      "tcpMediansUs": [
+        313.1,
+        475.8,
+        272.9,
+        302.8,
+        313.4,
+        313.4,
+        293.1,
+        307.9,
+        251.1,
+        241.7,
+        317.6,
+        218.9
+      ]
+    }
+  },
+  "finding": "With the Acer requesting and both threads asleep between calls, the patched median was lower in 5 of 6 paired rounds, by a median of 38 \u00b5s. With node-beta requesting the difference was within the noise, between +42 and -105 \u00b5s. The requester engine thread woke less often with the change. Most of the 220 to 680 \u00b5s a spaced call costs is the operating system waking a sleeping thread on these hosts. TCP pays the same: its spaced medians were 219 to 581 \u00b5s against 27 to 189 \u00b5s back to back, where the engine took 22 to 36 \u00b5s. The change removes the second sleeping thread from a crossing. It cannot remove the wake of the JavaScript thread itself, because both ends of the call are JavaScript.",
+  "runs": [
+    {
+      "round": 1,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 33.85,
+        "node-beta": 1.46
+      },
+      "medianUs": 32.5,
+      "p95Us": 468,
+      "p99Us": 1253.8,
+      "requesterEngineThreadWakes": 157
+    },
+    {
+      "round": 1,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 33.3,
+        "node-beta": 1.46
+      },
+      "medianUs": 27.4,
+      "p95Us": 71.5,
+      "p99Us": 185.7
+    },
+    {
+      "round": 1,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 33.3,
+        "node-beta": 1.42
+      },
+      "medianUs": 471.8,
+      "p95Us": 1454.8,
+      "p99Us": 2162.5,
+      "requesterEngineThreadWakes": 1961
+    },
+    {
+      "round": 1,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 34.24,
+        "node-beta": 1.39
+      },
+      "medianUs": 526.8,
+      "p95Us": 1277.9,
+      "p99Us": 1447.4
+    },
+    {
+      "round": 1,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 33.82,
+        "node-beta": 1.36
+      },
+      "medianUs": 34.4,
+      "p95Us": 182,
+      "p99Us": 728.6,
+      "requesterEngineThreadWakes": 33
+    },
+    {
+      "round": 1,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 33.27,
+        "node-beta": 1.36
+      },
+      "medianUs": 79.9,
+      "p95Us": 214,
+      "p99Us": 377.7
+    },
+    {
+      "round": 1,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 33.27,
+        "node-beta": 1.41
+      },
+      "medianUs": 401.1,
+      "p95Us": 1124.1,
+      "p99Us": 2045.8,
+      "requesterEngineThreadWakes": 1382
+    },
+    {
+      "round": 1,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 34.29,
+        "node-beta": 1.37
+      },
+      "medianUs": 313.1,
+      "p95Us": 896,
+      "p99Us": 1649
+    },
+    {
+      "round": 1,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 34.27,
+        "node-beta": 1.42
+      },
+      "medianUs": 28,
+      "p95Us": 299.6,
+      "p99Us": 833.1,
+      "requesterEngineThreadWakes": 61
+    },
+    {
+      "round": 1,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 33.21,
+        "node-beta": 1.42
+      },
+      "medianUs": 90.6,
+      "p95Us": 363.8,
+      "p99Us": 1169.7
+    },
+    {
+      "round": 1,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 33.21,
+        "node-beta": 1.47
+      },
+      "medianUs": 440.7,
+      "p95Us": 1398.1,
+      "p99Us": 1712.1,
+      "requesterEngineThreadWakes": 1494
+    },
+    {
+      "round": 1,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 32.79,
+        "node-beta": 1.35
+      },
+      "medianUs": 380.5,
+      "p95Us": 1072,
+      "p99Us": 1522.6
+    },
+    {
+      "round": 1,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 33.45,
+        "node-beta": 1.24
+      },
+      "medianUs": 22.1,
+      "p95Us": 84.3,
+      "p99Us": 516,
+      "requesterEngineThreadWakes": 35
+    },
+    {
+      "round": 1,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 35.57,
+        "node-beta": 1.24
+      },
+      "medianUs": 76.6,
+      "p95Us": 689.4,
+      "p99Us": 1752.2
+    },
+    {
+      "round": 1,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 35.57,
+        "node-beta": 1.14
+      },
+      "medianUs": 442.6,
+      "p95Us": 1376.8,
+      "p99Us": 2952.4,
+      "requesterEngineThreadWakes": 846
+    },
+    {
+      "round": 1,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 39.37,
+        "node-beta": 1.05
+      },
+      "medianUs": 475.8,
+      "p95Us": 1505.3,
+      "p99Us": 2845.3
+    },
+    {
+      "round": 2,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 40.14,
+        "node-beta": 0.97
+      },
+      "medianUs": 24,
+      "p95Us": 98.1,
+      "p99Us": 566.9,
+      "requesterEngineThreadWakes": 27
+    },
+    {
+      "round": 2,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 51.66,
+        "node-beta": 0.97
+      },
+      "medianUs": 189.1,
+      "p95Us": 631.1,
+      "p99Us": 1273.2
+    },
+    {
+      "round": 2,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 51.66,
+        "node-beta": 0.97
+      },
+      "medianUs": 630.1,
+      "p95Us": 1684.9,
+      "p99Us": 2921.6,
+      "requesterEngineThreadWakes": 1970
+    },
+    {
+      "round": 2,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 49.77,
+        "node-beta": 0.89
+      },
+      "medianUs": 581.2,
+      "p95Us": 1329.5,
+      "p99Us": 1596
+    },
+    {
+      "round": 2,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 47.37,
+        "node-beta": 0.82
+      },
+      "medianUs": 28.1,
+      "p95Us": 71.2,
+      "p99Us": 451.1,
+      "requesterEngineThreadWakes": 33
+    },
+    {
+      "round": 2,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 47.37,
+        "node-beta": 0.76
+      },
+      "medianUs": 49.4,
+      "p95Us": 434.4,
+      "p99Us": 753
+    },
+    {
+      "round": 2,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 47.37,
+        "node-beta": 0.76
+      },
+      "medianUs": 248.5,
+      "p95Us": 598.5,
+      "p99Us": 2120,
+      "requesterEngineThreadWakes": 1254
+    },
+    {
+      "round": 2,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 46.78,
+        "node-beta": 0.69
+      },
+      "medianUs": 272.9,
+      "p95Us": 857.8,
+      "p99Us": 1625.3
+    },
+    {
+      "round": 2,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 44.55,
+        "node-beta": 0.64
+      },
+      "medianUs": 31.3,
+      "p95Us": 395.2,
+      "p99Us": 814.2,
+      "requesterEngineThreadWakes": 109
+    },
+    {
+      "round": 2,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 46.35,
+        "node-beta": 0.64
+      },
+      "medianUs": 42.7,
+      "p95Us": 304.4,
+      "p99Us": 341.3
+    },
+    {
+      "round": 2,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 46.35,
+        "node-beta": 0.67
+      },
+      "medianUs": 441.6,
+      "p95Us": 1660.4,
+      "p99Us": 2023.5,
+      "requesterEngineThreadWakes": 1412
+    },
+    {
+      "round": 2,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 50.41,
+        "node-beta": 0.7
+      },
+      "medianUs": 532.1,
+      "p95Us": 1346.4,
+      "p99Us": 2044.4
+    },
+    {
+      "round": 2,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 48.77,
+        "node-beta": 0.64
+      },
+      "medianUs": 35.6,
+      "p95Us": 167.2,
+      "p99Us": 703.8,
+      "requesterEngineThreadWakes": 42
+    },
+    {
+      "round": 2,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 0,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 46.47,
+        "node-beta": 0.64
+      },
+      "medianUs": 110.2,
+      "p95Us": 563.2,
+      "p99Us": 932.3
+    },
+    {
+      "round": 2,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 46.47,
+        "node-beta": 0.75
+      },
+      "medianUs": 286.2,
+      "p95Us": 938.2,
+      "p99Us": 1611.2,
+      "requesterEngineThreadWakes": 807
+    },
+    {
+      "round": 2,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 44.51,
+        "node-beta": 0.69
+      },
+      "medianUs": 302.8,
+      "p95Us": 1438.4,
+      "p99Us": 2049.1
+    },
+    {
+      "round": 3,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 44.58,
+        "node-beta": 0.86
+      },
+      "medianUs": 681.2,
+      "p95Us": 1487,
+      "p99Us": 2464.1,
+      "requesterEngineThreadWakes": 2727
+    },
+    {
+      "round": 3,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 41.76,
+        "node-beta": 0.79
+      },
+      "medianUs": 396.5,
+      "p95Us": 1291.2,
+      "p99Us": 1704.3
+    },
+    {
+      "round": 3,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 39.08,
+        "node-beta": 0.74
+      },
+      "medianUs": 347.4,
+      "p95Us": 1874.4,
+      "p99Us": 3214.4,
+      "requesterEngineThreadWakes": 2223
+    },
+    {
+      "round": 3,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 40.19,
+        "node-beta": 0.62
+      },
+      "medianUs": 313.4,
+      "p95Us": 1204.3,
+      "p99Us": 1759.6
+    },
+    {
+      "round": 3,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 38.79,
+        "node-beta": 0.68
+      },
+      "medianUs": 643.4,
+      "p95Us": 1551.8,
+      "p99Us": 2500.6,
+      "requesterEngineThreadWakes": 2203
+    },
+    {
+      "round": 3,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 38.2,
+        "node-beta": 0.63
+      },
+      "medianUs": 426.5,
+      "p95Us": 1168.4,
+      "p99Us": 1302.6
+    },
+    {
+      "round": 3,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 37.31,
+        "node-beta": 0.53
+      },
+      "medianUs": 242.1,
+      "p95Us": 1059.7,
+      "p99Us": 2270.9,
+      "requesterEngineThreadWakes": 1230
+    },
+    {
+      "round": 3,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 36.08,
+        "node-beta": 0.6
+      },
+      "medianUs": 313.4,
+      "p95Us": 1124.7,
+      "p99Us": 1325
+    },
+    {
+      "round": 4,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 38.82,
+        "node-beta": 0.51
+      },
+      "medianUs": 468,
+      "p95Us": 1340.1,
+      "p99Us": 1940.2,
+      "requesterEngineThreadWakes": 2692
+    },
+    {
+      "round": 4,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 37.44,
+        "node-beta": 0.47
+      },
+      "medianUs": 291.9,
+      "p95Us": 934.1,
+      "p99Us": 1094.6
+    },
+    {
+      "round": 4,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 35.24,
+        "node-beta": 0.4
+      },
+      "medianUs": 288.3,
+      "p95Us": 852.3,
+      "p99Us": 2397.6,
+      "requesterEngineThreadWakes": 1789
+    },
+    {
+      "round": 4,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 33.54,
+        "node-beta": 0.45
+      },
+      "medianUs": 293.1,
+      "p95Us": 1328.7,
+      "p99Us": 1488.5
+    },
+    {
+      "round": 4,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 32.96,
+        "node-beta": 0.35
+      },
+      "medianUs": 428.8,
+      "p95Us": 1284.7,
+      "p99Us": 1678.7,
+      "requesterEngineThreadWakes": 2066
+    },
+    {
+      "round": 4,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 34.15,
+        "node-beta": 0.32
+      },
+      "medianUs": 306.5,
+      "p95Us": 1123.7,
+      "p99Us": 1757
+    },
+    {
+      "round": 4,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 38.4,
+        "node-beta": 0.5
+      },
+      "medianUs": 259.7,
+      "p95Us": 1439.3,
+      "p99Us": 2452.8,
+      "requesterEngineThreadWakes": 1508
+    },
+    {
+      "round": 4,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 39.73,
+        "node-beta": 0.58
+      },
+      "medianUs": 307.9,
+      "p95Us": 1244.8,
+      "p99Us": 1845.1
+    },
+    {
+      "round": 5,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 36.61,
+        "node-beta": 0.8
+      },
+      "medianUs": 490,
+      "p95Us": 1385.9,
+      "p99Us": 2051.6,
+      "requesterEngineThreadWakes": 2780
+    },
+    {
+      "round": 5,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 32.77,
+        "node-beta": 0.73
+      },
+      "medianUs": 371.3,
+      "p95Us": 1024.3,
+      "p99Us": 1271.1
+    },
+    {
+      "round": 5,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 30.03,
+        "node-beta": 0.7
+      },
+      "medianUs": 221.8,
+      "p95Us": 1105.7,
+      "p99Us": 2122.9,
+      "requesterEngineThreadWakes": 2165
+    },
+    {
+      "round": 5,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 33.64,
+        "node-beta": 0.81
+      },
+      "medianUs": 251.1,
+      "p95Us": 1041.9,
+      "p99Us": 1303.1
+    },
+    {
+      "round": 5,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 30.46,
+        "node-beta": 0.84
+      },
+      "medianUs": 399.6,
+      "p95Us": 1261.5,
+      "p99Us": 1606.4,
+      "requesterEngineThreadWakes": 2241
+    },
+    {
+      "round": 5,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 33.58,
+        "node-beta": 0.78
+      },
+      "medianUs": 413.8,
+      "p95Us": 1223.8,
+      "p99Us": 1404.8
+    },
+    {
+      "round": 5,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 30.64,
+        "node-beta": 0.73
+      },
+      "medianUs": 233.4,
+      "p95Us": 983.5,
+      "p99Us": 1230.5,
+      "requesterEngineThreadWakes": 1290
+    },
+    {
+      "round": 5,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 29.38,
+        "node-beta": 0.67
+      },
+      "medianUs": 241.7,
+      "p95Us": 713.8,
+      "p99Us": 1072.8
+    },
+    {
+      "round": 6,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 27.16,
+        "node-beta": 0.6
+      },
+      "medianUs": 400.2,
+      "p95Us": 1274.7,
+      "p99Us": 1453.8,
+      "requesterEngineThreadWakes": 2844
+    },
+    {
+      "round": 6,
+      "build": "main",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 26.03,
+        "node-beta": 0.55
+      },
+      "medianUs": 378.2,
+      "p95Us": 1242.2,
+      "p99Us": 1366
+    },
+    {
+      "round": 6,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 24.51,
+        "node-beta": 0.62
+      },
+      "medianUs": 235.4,
+      "p95Us": 467.2,
+      "p99Us": 829.8,
+      "requesterEngineThreadWakes": 1735
+    },
+    {
+      "round": 6,
+      "build": "main",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 23.27,
+        "node-beta": 0.57
+      },
+      "medianUs": 317.6,
+      "p95Us": 1034.4,
+      "p99Us": 1262.2
+    },
+    {
+      "round": 6,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 22.73,
+        "node-beta": 0.44
+      },
+      "medianUs": 447.6,
+      "p95Us": 1236.8,
+      "p99Us": 1587,
+      "requesterEngineThreadWakes": 2129
+    },
+    {
+      "round": 6,
+      "build": "patched",
+      "direction": "acer-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 21.79,
+        "node-beta": 0.57
+      },
+      "medianUs": 439.6,
+      "p95Us": 1185.5,
+      "p99Us": 1299.7
+    },
+    {
+      "round": 6,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "engine",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 20.8,
+        "node-beta": 0.48
+      },
+      "medianUs": 246.7,
+      "p95Us": 713.8,
+      "p99Us": 1391.7,
+      "requesterEngineThreadWakes": 1140
+    },
+    {
+      "round": 6,
+      "build": "patched",
+      "direction": "gx10-requests",
+      "carrier": "tcp",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 20.1,
+        "node-beta": 0.6
+      },
+      "medianUs": 218.9,
+      "p95Us": 668,
+      "p99Us": 1032.5
+    }
+  ]
+}

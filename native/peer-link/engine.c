@@ -916,6 +916,27 @@ void link_poll_locked(struct engine *e)
     if (e->ready && !atomic_load(&e->stopping)) poll_lanes(e);
 }
 
+// The JavaScript thread watches a lane's completion channel beside the progress thread, so a completion that
+// JavaScript must see wakes that thread directly and not through the progress thread. Either thread may take an
+// event. Whichever does re-arms the queue, so the other never sleeps on a queue nobody armed.
+void link_completion_ready(struct engine *e, unsigned index)
+{
+    if (!e->ready || atomic_load(&e->stopping)) return;
+    struct lane *lane = &e->lanes[index];
+    drain_cq(lane);
+    poll_lanes(e);
+    if (!lane->armed) {
+        if (ibv_req_notify_cq(lane->cq, 0)) { fail(e, EIO); return; }
+        lane->armed = true;
+    }
+    poll_lanes(e);
+}
+
+int link_completion_fd(struct engine *e, unsigned index)
+{
+    return e->ready && !atomic_load(&e->stopping) ? e->lanes[index].channel->fd : -1;
+}
+
 static bool arm(struct engine *e)
 {
     for (unsigned i = 0; i < lane_count; i++) {

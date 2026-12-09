@@ -17,6 +17,9 @@ export interface PeerEngineStats {
   lastAdmissionDeadlineNs: number;
   firstRefusalNs: number;
   firstRefusalDeadlineNs: number;
+  /** 1 while the JavaScript thread watches the small lane's completions itself. */
+  watching: number;
+  directWakes: number;
 }
 
 export interface PeerEngine {

@@ -135,6 +135,8 @@ void link_release(struct engine *e);
 int link_post(struct engine *e, unsigned lane, struct frame call, const void *data, void *destination, unsigned *slot);
 int link_take(struct engine *e, unsigned lane, unsigned slot, void *bytes, struct timings *timings, bool spin, int *length);
 void link_poll_locked(struct engine *e);
+void link_completion_ready(struct engine *e, unsigned index);
+int link_completion_fd(struct engine *e, unsigned index);
 struct handle *link_handle(struct engine *e, uint32_t scope, uint32_t id);
 int link_borrow(struct engine *e, uint32_t scope, uint32_t id, int *fd);
 bool link_return(struct engine *e, uint32_t scope, uint32_t id);

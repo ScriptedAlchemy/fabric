@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { decodeJsonText } from "@fabric/contract";
@@ -178,6 +178,39 @@ test("the native build publishes a verified peer engine", {
       server.stop();
       await Promise.all([client?.closed, server.closed]);
     }
+  });
+
+  await t.test("a small-class reply wakes the JavaScript thread without waiting for the engine thread", {
+    skip: !helper && "needs RDMA",
+  }, async () => {
+    // Two waits per call when both threads sleep: the engine thread, then the JavaScript loop. On 2026-12-09 the
+    // cable median for calls 2 ms apart fell by about 38 µs with the Acer requesting once the loop watched the
+    // completion channel itself. The gaps below outlast the engine's 200 µs polling tail, so both threads sleep.
+    const [{ address }] = helper.interfaces;
+    const key = Buffer.alloc(32, 0x77);
+    const server = engine.start(address, address, 0, key);
+    void server.ready.catch(() => {});
+    const client = engine.start(address, address, server.port, key);
+    try {
+      await Promise.all([server.ready, client.ready]);
+      assert.equal(server.stats().watching, 1);
+      assert.equal(client.stats().watching, 1);
+      server.onCommand((id, slot, _operation, _stream, _ticket, body) => server.replyCommand(id, slot, body, 0));
+      const response = Buffer.alloc(64 * 1024);
+      for (let call = 0; call < 20; call++) {
+        await delay(5);
+        const body = Buffer.from(`call ${call}`);
+        const count = await client.command(peerOperation.application, 45, 0, body, response);
+        assert.deepEqual(response.subarray(0, count), body);
+      }
+      assert.ok(server.stats().directWakes + client.stats().directWakes > 0, "no completion reached JavaScript directly");
+    } finally {
+      client.stop();
+      server.stop();
+      await Promise.allSettled([client.closed, server.closed]);
+    }
+    assert.equal((await client.closed).watching, 0);
+    assert.equal((await server.closed).watching, 0);
   });
 
   await t.test("the native path commands match the Node filesystem beneath the export root", {

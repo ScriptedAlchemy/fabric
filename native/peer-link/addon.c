@@ -10,6 +10,7 @@
 #include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <uv.h>
 
 struct js_request {
     napi_deferred promise;
@@ -50,8 +51,17 @@ static void release_read_buffer(napi_env env, void *bytes, void *hint)
     free(bytes);
 }
 
+struct completion_watch {
+    uv_poll_t poll;
+    int fd;
+};
+
 struct session {
     struct engine engine;
+    napi_env env;
+    napi_async_context async;
+    struct completion_watch *watch;
+    double direct_wakes;
     napi_threadsafe_function signal_js;
     napi_ref owner, command;
     napi_deferred ready, closed;
@@ -166,6 +176,9 @@ static napi_value statistics(napi_env env, struct engine *e)
         }
     }
     field(env, result, "busySlots", slots);
+    const struct session *s = (const void *)e;
+    field(env, result, "watching", s->watch != NULL);
+    field(env, result, "directWakes", s->direct_wakes);
     return result;
 }
 
@@ -255,6 +268,89 @@ static void drain_retirements(napi_env env, struct session *s)
     }
 }
 
+static void signal_js(napi_env env, napi_value callback, void *context, void *data);
+
+static void free_watch(uv_handle_t *handle)
+{
+    struct completion_watch *watch = (struct completion_watch *)handle;
+    close(watch->fd);
+    free(watch);
+}
+
+static void stop_watch(struct session *s)
+{
+    if (!s->watch) return;
+    uv_poll_stop(&s->watch->poll);
+    s->watch->poll.data = NULL;
+    uv_close((uv_handle_t *)&s->watch->poll, free_watch);
+    s->watch = NULL;
+}
+
+// Runs the delivery that the threadsafe function would run, inside a callback scope so promise reactions and
+// exceptions behave as they do there.
+static void deliver(struct session *s)
+{
+    napi_env env = s->env;
+    napi_handle_scope handles;
+    napi_value resource;
+    napi_callback_scope callback;
+    if (napi_open_handle_scope(env, &handles) != napi_ok) return;
+    napi_create_object(env, &resource);
+    if (napi_open_callback_scope(env, resource, s->async, &callback) == napi_ok) {
+        signal_js(env, NULL, s, NULL);
+        bool pending = false;
+        napi_is_exception_pending(env, &pending);
+        if (pending) {
+            napi_value error;
+            napi_get_and_clear_last_exception(env, &error);
+            napi_fatal_exception(env, error);
+        }
+        napi_close_callback_scope(env, callback);
+    }
+    napi_close_handle_scope(env, handles);
+}
+
+static void completion_ready(uv_poll_t *poll, int status, int events)
+{
+    (void)events;
+    struct session *s = poll->data;
+    if (!s) return;
+    struct engine *e = &s->engine;
+    pthread_mutex_lock(&e->lock);
+    bool live = status == 0 && e->ready && !atomic_load(&e->stopping);
+    if (live) link_completion_ready(e, lane_small);
+    pthread_mutex_unlock(&e->lock);
+    if (live) s->direct_wakes++;
+    if (!live) {
+        stop_watch(s);
+        return;
+    }
+    deliver(s);
+}
+
+// The caller holds the engine lock.
+static void start_watch(napi_env env, struct session *s)
+{
+    if (s->watch) return;
+    int source = link_completion_fd(&s->engine, lane_small);
+    if (source < 0) return;
+    struct completion_watch *watch = calloc(1, sizeof(*watch));
+    uv_loop_t *loop;
+    if (!watch) return;
+    watch->fd = fcntl(source, F_DUPFD_CLOEXEC, 0);
+    if (watch->fd < 0 || napi_get_uv_event_loop(env, &loop) != napi_ok || uv_poll_init(loop, &watch->poll, watch->fd)) {
+        if (watch->fd >= 0) close(watch->fd);
+        free(watch);
+        return;
+    }
+    watch->poll.data = s;
+    if (uv_poll_start(&watch->poll, UV_READABLE, completion_ready)) {
+        uv_close((uv_handle_t *)&watch->poll, free_watch);
+        return;
+    }
+    s->watch = watch;
+}
+
 static void signal_js(napi_env env, napi_value callback, void *context, void *data)
 {
     (void)callback;
@@ -266,6 +362,7 @@ static void signal_js(napi_env env, napi_value callback, void *context, void *da
     atomic_store(&s->notified, false);
     if (s->ready && (e->ready || e->closed)) {
         if (e->ready) {
+            start_watch(env, s);
             napi_resolve_deferred(env, s->ready, statistics(env, e));
         } else {
             napi_reject_deferred(env, s->ready, error_value(env, e->failure ? e->failure : ECANCELED));
@@ -276,11 +373,13 @@ static void signal_js(napi_env env, napi_value callback, void *context, void *da
     drain_retirements(env, s);
     bool closed = e->closed && s->closed;
     if (closed) {
+        stop_watch(s);
         napi_resolve_deferred(env, s->closed, statistics(env, e));
         s->closed = NULL;
     }
     pthread_mutex_unlock(&e->lock);
     if (closed) {
+        napi_async_destroy(env, s->async);
         if (s->command) napi_delete_reference(env, s->command);
         s->command = NULL;
         if (s->started) pthread_join(e->thread, NULL);
@@ -741,7 +840,12 @@ static napi_value start(napi_env env, napi_callback_info info)
     napi_value object, name, ready, closed;
     napi_create_object(env, &object);
     napi_create_string_utf8(env, "Fabric peer link", NAPI_AUTO_LENGTH, &name);
+    s->env = env;
     napi_status created = napi_create_threadsafe_function(env, NULL, NULL, name, 1, 1, NULL, NULL, s, signal_js, &s->signal_js);
+    if (created == napi_ok && napi_async_init(env, NULL, name, &s->async) != napi_ok) {
+        napi_release_threadsafe_function(s->signal_js, napi_tsfn_abort);
+        created = napi_generic_failure;
+    }
     if (created != napi_ok) {
         link_release(e);
         finalize(env, s, NULL);
