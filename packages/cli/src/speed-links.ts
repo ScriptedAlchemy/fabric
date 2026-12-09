@@ -7,6 +7,7 @@ import { field, isRecord } from "@fabric/contract/wire";
 import type { enrolledWorkspaces } from "./shell.ts";
 import { pageWork } from "./speed-files.ts";
 import { resourceRefusal, unmeasured } from "./speed-host.ts";
+import { wholeStream } from "./speed-socket.ts";
 import { guestLimits, guestSpeed, withCeiling } from "./speed-guest.ts";
 import { parseHostDetails, remoteSpeed } from "./speed-remote.ts";
 import type { SpeedPeer } from "./speed-remote.ts";
@@ -18,6 +19,14 @@ const positive = (value: unknown): value is number => typeof value === "number" 
 function transferData(value: unknown, bytes: number): Transfer {
   if (!isRecord(value) || value.bytes !== bytes || !positive(value.ms)) throw new Error("Invalid transfer timing or byte count");
   return { bytes, ms: value.ms };
+}
+
+/** A socket stream may stop before its size when its time is spent. The bytes it carried are the ones the rate uses. */
+function streamData(value: unknown, bytes: number): Transfer {
+  if (!isRecord(value) || !positive(value.ms) || typeof value.bytes !== "number" || !wholeStream(value.bytes, bytes)) {
+    throw new Error("Invalid stream timing or byte count");
+  }
+  return { bytes: value.bytes, ms: value.ms };
 }
 
 function pageData(value: unknown, size: number, requesters: number, bytes: number): PageRun {
@@ -67,12 +76,12 @@ export async function measureLink({ session, pool, rows, kernels, source, destin
     rows.push(ceiling ? withCeiling(row, rows, ceiling) : row);
   }
 
-  const rawSocket = "Concurrent streams, Fabric request parsing or application work. Measures a download on one Node connection.";
+  const rawSocket = "Concurrent streams, Fabric request parsing or application work. Measures a download on one Node connection, stopped at the selected size or after about 20 seconds.";
   for (const [path, tls] of [["TCP stream", false], ["TLS stream", true]] as const) {
     try {
       let rate: Transfer | undefined;
       await server.withService({ op: "listen", local: link.destination, peer: link.source, tls, sizeMiB }, signal, async ready => {
-        rate = transferData(await requester.request({ op: "receive", local: link.source, peer: link.destination, sizeMiB,
+        rate = streamData(await requester.request({ op: "receive", local: link.source, peer: link.destination, sizeMiB,
           ...(tls && { pin: destination.target.id }), ...socketAdmission(ready) }, signal), bytes);
       });
       if (!rate) throw new Error("No speed stream transfer");

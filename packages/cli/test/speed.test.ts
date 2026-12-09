@@ -11,6 +11,7 @@ import { formatSpeedReport, minimumFreeMiB, minimumMemoryMiB } from "@fabric/ben
 import type { SpeedRecord, SpeedRow } from "@fabric/bench/speed";
 import { mainModule } from "../src/build-dir.ts";
 import { keepWriting, measureSpeedHost, resourceRefusal, unmeasured } from "../src/speed-host.ts";
+import { receiveSpeedSocket, serveSpeedSocket, wholeStream } from "../src/speed-socket.ts";
 import { unixSocketUnavailable } from "./support/unix-socket.ts";
 
 const exec = promisify(execFile);
@@ -70,6 +71,31 @@ test("a disk write stops at its size or its time, so a busy disk gives a lower r
   assert.equal(keepWriting(768, 2048, 28_400), false);
   // A size under one chunk is written once.
   assert.equal(keepWriting(1, 1, 5), false);
+});
+
+test("a socket stream stops at its size or when the receiver's time is spent, and only a cut stream fails", async () => {
+  const mib = 1024 * 1024;
+  assert.equal(wholeStream(64 * mib, 64 * mib), true);
+  assert.equal(wholeStream(3 * mib, 64 * mib), true, "a sender that stopped after three whole chunks");
+  assert.equal(wholeStream(3 * mib + 1, 64 * mib), false, "a stream cut inside a chunk");
+  assert.equal(wholeStream(0, 64 * mib), false);
+  assert.equal(wholeStream(65 * mib, 64 * mib), false);
+
+  // With no time at all, the receiver asks the sender to stop at once. The stream ends on a whole chunk.
+  const controller = new AbortController();
+  const ready = Promise.withResolvers<{ port: number; secret: string }>();
+  const bytes = 256 * mib;
+  const served = serveSpeedSocket({ local: "127.0.0.1", peer: "127.0.0.1", tls: false, bytes }, controller.signal, ready.resolve);
+  try {
+    const { port, secret } = await ready.promise;
+    const result = await receiveSpeedSocket({ local: "127.0.0.1", peer: "127.0.0.1", port, secret, bytes, budgetMs: 0 }, controller.signal);
+    assert.ok(wholeStream(result.bytes, bytes), `received ${result.bytes} bytes`);
+    assert.ok(result.ms > 0);
+    await served;
+  } finally {
+    controller.abort();
+    await served.catch(() => {});
+  }
 });
 
 test("tiny speed mode records enrolled Wasm and transport work, and removes its loopback providers", {

@@ -7,6 +7,17 @@ import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { bytesPerMiB } from "@fabric/bench/speed";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 
+const streamStop = 2;
+const streamBudgetMs = 20_000;
+
+/**
+ * Whether a received stream is whole. It is either the full size, or a whole number of 1 MiB chunks the sender
+ * stopped after when the receiver's time was spent. Anything else was cut short.
+ */
+export function wholeStream(received: number, bytes: number) {
+  return received === bytes || (received > 0 && received < bytes && received % bytesPerMiB === 0);
+}
+
 export async function serveSpeedSocket(options: { local: string; peer: string; tls: boolean; bytes: number },
   signal: AbortSignal, ready: (value: { port: number; secret: string }) => void) {
   const { local, peer, tls, bytes } = options;
@@ -40,7 +51,10 @@ export async function serveSpeedSocket(options: { local: string; peer: string; t
           socket.write(Buffer.of(1));
           const request = await once(socket, "data", { signal });
           if (!Buffer.isBuffer(request[0]) || request[0].length !== 1 || request[0][0] !== 1) throw new Error("Missing stream request");
-          for (let sent = 0; sent < bytes; sent += chunk.length) {
+          // The receiver sends a stop byte when its time is spent. The stream then ends on a whole chunk.
+          let stopped = false;
+          socket.on("data", (data: Buffer) => { if (data.includes(streamStop)) stopped = true; });
+          for (let sent = 0; sent < bytes && !stopped; sent += chunk.length) {
             signal.throwIfAborted();
             if (!socket.write(chunk.subarray(0, Math.min(chunk.length, bytes - sent)))) await once(socket, "drain", { signal });
           }
@@ -79,15 +93,18 @@ export async function serveSpeedSocket(options: { local: string; peer: string; t
 }
 
 export async function receiveSpeedSocket(options: {
-  port: number; local: string; peer: string; pin?: string; secret: string; bytes: number;
+  port: number; local: string; peer: string; pin?: string; secret: string; bytes: number; budgetMs?: number;
 }, signal: AbortSignal) {
-  const { peer, local, port, pin, secret, bytes } = options;
+  // A stream stops at its size or after about 20 seconds, so a slow link gives a lower rate over fewer bytes and not
+  // a failed row. On 2026-12-08 a 2 GiB stream over a Wi-Fi pair ran out the worker's 120 seconds and failed.
+  const { peer, local, port, pin, secret, bytes, budgetMs = streamBudgetMs } = options;
   if (!isIPv4(peer) || !isIPv4(local)) throw new Error("The socket benchmark needs IPv4 link addresses");
   const target = { host: peer, port, localAddress: local };
   const tls = pin === undefined ? undefined : connectTls({ ...target, minVersion: "TLSv1.3", rejectUnauthorized: false });
   const socket = tls ?? connect(target);
   socket.setNoDelay();
   const stop = () => socket.destroy();
+  let budget: ReturnType<typeof setTimeout> | undefined;
   signal.addEventListener("abort", stop, { once: true });
   try {
     await once(socket, tls ? "secureConnect" : "connect", { signal });
@@ -98,15 +115,18 @@ export async function receiveSpeedSocket(options: {
     if (!Buffer.isBuffer(ack) || ack.length !== 1 || ack[0] !== 1) throw new Error("Speed stream authorization failed");
     const start = performance.now();
     socket.write(Buffer.of(1));
+    budget = setTimeout(() => { if (!socket.destroyed) socket.write(Buffer.of(streamStop)); }, budgetMs);
     let received = 0;
     for await (const chunk of socket as AsyncIterable<Buffer>) {
       received += chunk.length;
       if (received > bytes) throw new Error("Speed stream exceeded its negotiated size");
     }
+    const ms = performance.now() - start;
     signal.throwIfAborted();
-    if (received !== bytes) throw new Error(`Short speed stream: received ${received} of ${bytes} bytes`);
-    return { bytes, ms: performance.now() - start };
+    if (!wholeStream(received, bytes)) throw new Error(`Short speed stream: received ${received} of ${bytes} bytes`);
+    return { bytes: received, ms };
   } finally {
+    clearTimeout(budget);
     signal.removeEventListener("abort", stop);
     socket.destroy();
   }
