@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { CapabilityDescriptor, JsonValue } from "@fabric/contract";
 import {
+  capability,
   createApplicationFabric,
   createApplicationLoader,
   createLocalApplicationHost,
+  Int,
+  struct,
+  unary,
 } from "../src/index.ts";
 import type {
   ApplicationModuleContext,
@@ -16,13 +20,15 @@ import type {
 const firstRelease = "a".repeat(64);
 const secondRelease = "b".repeat(64);
 
+const counterVerbs = {
+  add: unary(Int, Int, "Add an integer."),
+  value: unary(struct({}), Int, "Read the counter."),
+};
+const Counter = capability("example.counter", 1, counterVerbs);
+const Failure = capability("example.failure", 1, counterVerbs);
+
 function descriptor(id: string): CapabilityDescriptor {
-  return {
-    id, contracts: [1, 2], verbs: [
-      { name: "add", description: "Add an integer.", input: { type: "integer" }, output: { type: "integer" } },
-      { name: "value", description: "Read the counter.", input: { type: "object" }, output: { type: "integer" } },
-    ],
-  };
+  return capability(id, 1, counterVerbs).descriptor;
 }
 
 interface Counter {
@@ -70,8 +76,8 @@ test("local resources and dependencies keep object identity while instances pres
   }) });
   const fabric = createApplicationFabric({ hosts: [host] });
   try {
-    const count = await fabric.create({ name: "count", capability: "example.counter", resources: { cache: "store" }, placement: { near: "store" } });
-    const dependent = await fabric.create({ name: "dependent", capability: "example.counter", dependencies: { count: "count" }, placement: { with: "count" } });
+    const count = await fabric.create({ name: "count", contract: Counter, resources: { cache: "store" }, placement: { near: "store" } });
+    const dependent = await fabric.create({ name: "dependent", contract: Counter, dependencies: { count: "count" }, placement: { with: "count" } });
     assert.equal(count.local, originals[0]);
     assert.equal(contexts[0]?.resources.cache, resource);
     assert.equal(contexts[1]?.dependencies.count, originals[0]);
@@ -91,12 +97,12 @@ test("detaching observers and disposing an attaching fabric preserve a host-owne
   const host = createLocalApplicationHost({ id: "shared", load: counterLoader() });
   await host.create({ name: "counter", capability: "example.counter" });
   const observer = createApplicationFabric({ hosts: [host] });
-  const first = await observer.attach({ host: "shared", name: "counter" });
+  const first = await observer.attach({ host: "shared", name: "counter" }, Counter);
   assert.equal(await first.invoke("add", 4), 4);
   first.detach();
   await assert.rejects(first.invoke("add", 1), /detached/);
   await assert.rejects(first.close(), /detached/);
-  const second = await observer.attach({ host: "shared", name: "counter" });
+  const second = await observer.attach({ host: "shared", name: "counter" }, Counter);
   assert.equal(await second.invoke("value", {}), 4);
   await observer.dispose();
   assert.equal(await host.invoke("counter", "add", 1), 5);
@@ -114,7 +120,7 @@ test("observer close shares in-flight cleanup and remains idempotent after compl
   } }) });
   const fabric = createApplicationFabric({ hosts: [host] });
   try {
-    const service = await fabric.create({ name: "counter", capability: "example.counter" });
+    const service = await fabric.create({ name: "counter", contract: Counter });
     const closing = service.close();
     assert.equal(service.close(), closing);
     await started.promise;
@@ -135,13 +141,13 @@ test("explicit, resource and colocated placement are deterministic and ambiguity
   const right = createLocalApplicationHost({ id: "right", resources: { common: {} }, load });
   const fabric = createApplicationFabric({ hosts: [left, right] });
   try {
-    await assert.rejects(fabric.create({ name: "missing", capability: "example.counter" }), /Choose a host/);
-    await assert.rejects(fabric.create({ name: "ambiguous", capability: "example.counter", placement: { near: "common" } }), /2 registered owners/);
-    await assert.rejects(fabric.create({ name: "wrong", capability: "example.counter", placement: { host: "right" }, resources: { cache: "unique" } }), /does not belong/);
+    await assert.rejects(fabric.create({ name: "missing", contract: Counter }), /Choose a host/);
+    await assert.rejects(fabric.create({ name: "ambiguous", contract: Counter, placement: { near: "common" } }), /2 registered owners/);
+    await assert.rejects(fabric.create({ name: "wrong", contract: Counter, placement: { host: "right" }, resources: { cache: "unique" } }), /does not belong/);
     assert.equal(opens, 0);
-    const near = await fabric.create({ name: "near", capability: "example.counter", placement: { near: "unique" } });
-    const explicit = await fabric.create({ name: "explicit", capability: "example.counter", placement: { host: "right" } });
-    const colocated = await fabric.create({ name: "colocated", capability: "example.counter", placement: { with: "explicit" } });
+    const near = await fabric.create({ name: "near", contract: Counter, placement: { near: "unique" } });
+    const explicit = await fabric.create({ name: "explicit", contract: Counter, placement: { host: "right" } });
+    const colocated = await fabric.create({ name: "colocated", contract: Counter, placement: { with: "explicit" } });
     assert.equal(near.info.host, "left");
     assert.equal(explicit.info.host, "right");
     assert.equal(colocated.info.host, "right");
@@ -155,8 +161,8 @@ test("cross-host dependencies use async checked handles and retain their source"
   const right = createLocalApplicationHost({ id: "right", load: counterLoader({ opened(_instance, context) { contexts.push(context); } }) });
   const fabric = createApplicationFabric({ hosts: [left, right] });
   try {
-    const count = await fabric.create({ name: "count", capability: "example.counter", placement: { host: "left" } });
-    await fabric.create({ name: "client", capability: "example.counter", placement: { host: "right" }, dependencies: { count: "count" } });
+    const count = await fabric.create({ name: "count", contract: Counter, placement: { host: "left" } });
+    await fabric.create({ name: "client", contract: Counter, placement: { host: "right" }, dependencies: { count: "count" } });
     const dependency = contexts[0]?.dependencies.count;
     assert.notEqual(dependency, count.local);
     assert.ok(dependency !== null && typeof dependency === "object" && "add" in dependency && typeof dependency.add === "function");
@@ -180,9 +186,9 @@ test("cleanup follows reverse dependency order and continues after disposer fail
     return { ...base, async close() { order.push(String(number)); if (number === 2) throw new Error("cleanup failed"); } };
   } });
   const fabric = createApplicationFabric({ hosts: [host] });
-  await fabric.create({ name: "base", capability: "example.counter" });
-  await fabric.create({ name: "middle", capability: "example.counter", dependencies: { base: "base" } });
-  await fabric.create({ name: "top", capability: "example.counter", dependencies: { middle: "middle" } });
+  await fabric.create({ name: "base", contract: Counter });
+  await fabric.create({ name: "middle", contract: Counter, dependencies: { base: "base" } });
+  await fabric.create({ name: "top", contract: Counter, dependencies: { middle: "middle" } });
   await assert.rejects(fabric.dispose(), /Closing the application fabric failed/);
   assert.deepEqual(order, ["3", "2", "1"]);
   await host.dispose();
@@ -209,8 +215,8 @@ test("a closed name cannot silently reopen behind an old observer", async () => 
   let closed = 0;
   const host = createLocalApplicationHost({ id: "host", load: counterLoader({ closed() { closed++; } }) });
   const fabric = createApplicationFabric({ hosts: [host] });
-  const original = await fabric.create({ name: "counter", capability: "example.counter" });
-  const observer = await fabric.attach({ host: "host", name: "counter" });
+  const original = await fabric.create({ name: "counter", contract: Counter });
+  const observer = await fabric.attach({ host: "host", name: "counter" }, Counter);
   await Promise.all([original.close(), host.close("counter"), host.close("counter")]);
   assert.equal(closed, 1);
   await assert.rejects(host.create({ name: "counter", capability: "example.counter", release: secondRelease }), /already been used/);
@@ -223,10 +229,10 @@ test("new releases affect new instances and existing state stays pinned", async 
   let current = firstRelease;
   const host = createLocalApplicationHost({ id: "host", load: counterLoader({ release: () => current }) });
   const fabric = createApplicationFabric({ hosts: [host] });
-  const first = await fabric.create({ name: "first", capability: "example.counter" });
+  const first = await fabric.create({ name: "first", contract: Counter });
   assert.equal(await first.invoke("add", 2), 2);
   current = secondRelease;
-  const second = await fabric.create({ name: "second", capability: "example.counter" });
+  const second = await fabric.create({ name: "second", contract: Counter });
   assert.equal(first.info.release, firstRelease);
   assert.equal(second.info.release, secondRelease);
   assert.equal(await first.invoke("value", {}), 2);
@@ -344,7 +350,7 @@ test("disposing a fabric cancels pending service adoption", async () => {
     });
   } });
   const fabric = createApplicationFabric({ hosts: [host] });
-  const pending = fabric.create({ name: "waiting", capability: "example.counter" });
+  const pending = fabric.create({ name: "waiting", contract: Counter });
   const rejected = assert.rejects(pending, /closing/);
   await started.promise;
   await fabric.dispose();
@@ -355,9 +361,9 @@ test("disposing a fabric cancels pending service adoption", async () => {
 test("self dependencies and mutually pending services fail without deadlocking", async () => {
   const host = createLocalApplicationHost({ id: "host", load: counterLoader() });
   const fabric = createApplicationFabric({ hosts: [host] });
-  await assert.rejects(fabric.create({ name: "self", capability: "example.counter", dependencies: { self: "self" } }), /cycle/);
-  const left = fabric.create({ name: "left", capability: "example.counter", dependencies: { right: "right" } });
-  const right = fabric.create({ name: "right", capability: "example.counter", dependencies: { left: "left" } });
+  await assert.rejects(fabric.create({ name: "self", contract: Counter, dependencies: { self: "self" } }), /cycle/);
+  const left = fabric.create({ name: "left", contract: Counter, dependencies: { right: "right" } });
+  const right = fabric.create({ name: "right", contract: Counter, dependencies: { left: "left" } });
   const outcomes = await Promise.allSettled([left, right]);
   assert.equal(outcomes.every(result => result.status === "rejected"), true);
   await fabric.dispose();
@@ -372,16 +378,16 @@ test("explicit references participate in pending dependency and colocation cycle
   const fabric = createApplicationFabric({ hosts: [left, right] });
   try {
     const dependencies = await Promise.allSettled([
-      fabric.create({ name: "a", capability: "example.counter", placement: { near: "store" },
+      fabric.create({ name: "a", contract: Counter, placement: { near: "store" },
         dependencies: { b: { host: "right", name: "b" } } }, { signal: t.signal }),
-      fabric.create({ name: "b", capability: "example.counter", placement: { host: "right" },
+      fabric.create({ name: "b", contract: Counter, placement: { host: "right" },
         dependencies: { a: { host: "left", name: "a" } } }, { signal: t.signal }),
     ]);
     assert.deepEqual(dependencies.map(result => result.status === "rejected" ? result.reason.code : "fulfilled"),
       ["dependency-cycle", "dependency-cycle"]);
     const colocation = await Promise.allSettled([
-      fabric.create({ name: "a", capability: "example.counter", placement: { with: { host: "right", name: "b" } } }, { signal: t.signal }),
-      fabric.create({ name: "b", capability: "example.counter", placement: { host: "right" },
+      fabric.create({ name: "a", contract: Counter, placement: { with: { host: "right", name: "b" } } }, { signal: t.signal }),
+      fabric.create({ name: "b", contract: Counter, placement: { host: "right" },
         dependencies: { a: { host: "right", name: "a" } } }, { signal: t.signal }),
     ]);
     assert.deepEqual(colocation.map(result => result.status === "rejected" ? result.reason.code : "fulfilled"),
@@ -397,7 +403,7 @@ test("an explicit reference to the same name on another host is not an owned cyc
   await right.create({ name: "counter", capability: "example.counter" });
   const fabric = createApplicationFabric({ hosts: [left, right] });
   try {
-    const service = await fabric.create({ name: "counter", capability: "example.counter", placement: { host: "left" },
+    const service = await fabric.create({ name: "counter", contract: Counter, placement: { host: "left" },
       dependencies: { external: { host: "right", name: "counter" } } });
     const external = contexts[0]?.dependencies.external;
     assert.ok(external !== null && typeof external === "object" && "add" in external && typeof external.add === "function");
@@ -466,8 +472,8 @@ test("a pending coordinator name is reserved before its host creates anything", 
     return counterLoader()(request, context);
   } });
   const fabric = createApplicationFabric({ hosts: [host] });
-  const opening = fabric.create({ name: "counter", capability: "example.counter" });
-  await assert.rejects(fabric.create({ name: "counter", capability: "example.counter" }), /already belongs/);
+  const opening = fabric.create({ name: "counter", contract: Counter });
+  await assert.rejects(fabric.create({ name: "counter", contract: Counter }), /already belongs/);
   hold.resolve();
   await opening;
   assert.equal(opened, 1);

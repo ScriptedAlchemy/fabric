@@ -5,10 +5,10 @@ export type { ExposedContext } from "./expose.ts";
 export { createApplicationFabric } from "./fabric.ts";
 export { createLocalApplicationHost } from "./local-host.ts";
 export { createApplicationLoader } from "./loader.ts";
-export { createHttpApplicationHost, serveApplicationHost, APPLICATION_HOST_PATH } from "./http.ts";
+export { createHttpApplicationHost, serveApplicationHost } from "./http.ts";
 export type { ApplicationHostServer, HttpApplicationHostOptions, ServeApplicationHostOptions } from "./http.ts";
-export { createWorkerApplicationHost, serveWorkerApplicationHost } from "./worker.ts";
-export type { WorkerApplicationHost, WorkerApplicationHostOptions, WorkerApplicationServerOptions } from "./worker.ts";
+export { createWorkerApplicationHost } from "./worker.ts";
+export type { WorkerApplicationHost, WorkerApplicationHostOptions } from "./worker.ts";
 export { ApplicationError } from "./errors.ts";
 export type {
   ApplicationCallOptions,
@@ -19,7 +19,6 @@ export type {
   ApplicationModuleLoader,
   ApplicationModuleRequest,
   ApplicationPlacement,
-  ApplicationServiceDefinition,
   ApplicationServiceHandle,
   ContractServiceDefinition,
   TypedServiceHandle,

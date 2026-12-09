@@ -67,7 +67,7 @@ try {
 
 A contract is safe to import before any release loads. `app.create({ contract })` asks for that capability id and version, then refuses the instance unless the opened descriptor is exactly the compiled one. The handle's verb methods are asynchronous. `invoke(verb, input)` remains available for a verb that collides with `close`, `detach`, `info`, `local`, `invoke`, or `then`.
 
-The same call still accepts a capability id string and returns a handle whose only call path is `invoke`. Hosts passed into the fabric stay owned by their caller. `create` owns the service it starts; `attach(reference, contract)` checks the descriptor and only observes.
+Every `create` and `attach` names a contract; one not built with `capability()` is refused. Hosts passed into the fabric stay owned by their caller. `create` owns the service it starts; `attach(reference, contract)` checks the descriptor and only observes.
 
 `pins` has the same shape and trust meaning as [`fabricRemotes()`](../client/README.md#verified-releases): `[{ publisher, artifactManifest }]`. The digest authenticates the selected bytes. The publisher field alone is not a signature, and a verified release executes with the process's authority. Application releases can declare `kernels: []` in their artifact manifest.
 
@@ -130,7 +130,7 @@ Placement is explicit when more than one host is registered:
 ```js
 const summary = await app.create({
   name: "summary",
-  capability: "demo.summary",
+  contract: Summary,
   placement: { with: "counter" },
   dependencies: { counter: "counter" },
 });
@@ -184,7 +184,7 @@ Both transports default to a 1 MiB message limit, 256 pending requests and a 30-
 
 ## Ownership, cancellation and cleanup
 
-`app.create()` creates an owned service. Passing `contract` does not change that ownership: `handle.close()` still ends the service, and a descriptor mismatch closes the instance that was confirmed. `app.attach({ host, name })` creates an observer of a service already running. Passing a contract to `attach` checks the descriptor and still does not take ownership. `handle.detach()` ends only that observer. Disconnecting an HTTP client or disposing an attaching fabric leaves the remote service alive.
+`app.create()` creates an owned service: `handle.close()` ends it, and a descriptor mismatch closes the instance that was confirmed. `app.attach({ host, name }, contract)` creates an observer of a service already running. It checks the descriptor and does not take ownership. `handle.detach()` ends only that observer. Disconnecting an HTTP client or disposing an attaching fabric leaves the remote service alive.
 
 `app.dispose()` closes the services that coordinator created in dependency order; it does not dispose externally supplied hosts or services it only attached to. Close a worker, listener or local host according to its separate ownership rules.
 
