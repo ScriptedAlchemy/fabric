@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
+import { rstest, test } from "@rstest/core";
 import * as Effect from "effect/Effect";
 // Initialize the runtime's Node loader before installing the DOM test doubles.
-import "../packages/client/src/remote.ts";
+import "../../../packages/client/src/remote.ts";
 
 let browserApi, currentFetch;
 const fetchFixture = (...args) => currentFetch(...args);
@@ -27,7 +27,7 @@ async function browser(t) {
   function replace(name, value) {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
-    t.after(() => descriptor ? Object.defineProperty(globalThis, name, descriptor) : delete globalThis[name]);
+    t.onTestFinished(() => descriptor ? Object.defineProperty(globalThis, name, descriptor) : delete globalThis[name]);
   }
   replace("navigator", { serviceWorker });
   replace("location", new URL("https://browser.test/"));
@@ -64,7 +64,7 @@ async function browser(t) {
   };`;
   const files = [["mf-manifest.json", JSON.stringify(manifest)], ["remoteEntry.js", entry], ["later.bin", "still available"]]
     .map(([name, text]) => Object.assign(new File([text], name), { webkitRelativePath: "remote/" + name }));
-  browserApi ??= import("../packages/client/src/browser.ts");
+  browserApi ??= import("../../../packages/client/src/browser.ts");
   return { files, serviceWorker, vm, fixture, ...await browserApi };
 }
 
@@ -122,7 +122,7 @@ test("a guest that finishes booting after cancellation is stopped without retain
   const { files, serviceWorker, fixture, vm, browserMachine } = await browser(t);
   const started = Promise.withResolvers(), release = Promise.withResolvers();
   fixture.module.boot = () => { started.resolve(); return release.promise; };
-  const stopped = t.mock.method(vm, "stop");
+  const stopped = rstest.spyOn(vm, "stop");
   const controller = new AbortController();
   const booting = Effect.runPromise(Effect.scoped(browserMachine(files, { signal: controller.signal })));
   await started.promise;
@@ -131,14 +131,14 @@ test("a guest that finishes booting after cancellation is stopped without retain
   assert.equal(serviceWorker.messages.size, 0);
   release.resolve(vm);
   await vm.exited;
-  assert.equal(stopped.mock.callCount(), 1);
+  assert.equal(stopped.mock.calls.length, 1);
 });
 
 test("cancellation during the directory guest handoff stops the guest and removes its mount", async t => {
   const { files, serviceWorker, fixture, vm, browserMachine } = await browser(t);
   const started = Promise.withResolvers(), release = Promise.withResolvers();
   fixture.module.boot = () => { started.resolve(); return release.promise; };
-  const stopped = t.mock.method(vm, "stop");
+  const stopped = rstest.spyOn(vm, "stop");
   const controller = new AbortController();
   const booting = Effect.runPromise(Effect.scoped(browserMachine(files, { signal: controller.signal })));
   const rejected = assert.rejects(booting, { name: "AbortError" });
@@ -147,27 +147,27 @@ test("cancellation during the directory guest handoff stops the guest and remove
   queueMicrotask(() => controller.abort());
   await rejected;
   await new Promise(setImmediate);
-  assert.equal(stopped.mock.callCount(), 1);
+  assert.equal(stopped.mock.calls.length, 1);
   assert.equal(serviceWorker.messages.size, 0);
 });
 
 test("a scoped Effect owns the directory guest through exit", async t => {
   const { files, serviceWorker, vm } = await browser(t);
-  const { browserMachine } = await import("../packages/client/src/browser.ts");
-  const stopped = t.mock.method(vm, "stop");
+  const { browserMachine } = await import("../../../packages/client/src/browser.ts");
+  const stopped = rstest.spyOn(vm, "stop");
   const value = await Effect.runPromise(Effect.scoped(Effect.flatMap(browserMachine(files), guest =>
     Effect.promise(() => guest.read()))));
   assert.equal(value, "still available");
-  assert.equal(stopped.mock.callCount(), 1);
+  assert.equal(stopped.mock.calls.length, 1);
   assert.equal(serviceWorker.messages.size, 0);
 });
 
 test("interrupting a scoped browser boot disposes a late guest", async t => {
   const { files, serviceWorker, fixture, vm } = await browser(t);
-  const { browserMachine } = await import("../packages/client/src/browser.ts");
+  const { browserMachine } = await import("../../../packages/client/src/browser.ts");
   const started = Promise.withResolvers(), late = Promise.withResolvers();
   fixture.module.boot = () => { started.resolve(); return late.promise; };
-  const stopped = t.mock.method(vm, "stop");
+  const stopped = rstest.spyOn(vm, "stop");
   const controller = new AbortController();
   const task = Effect.runPromise(Effect.scoped(browserMachine(files)), { signal: controller.signal });
   await started.promise;
@@ -176,5 +176,5 @@ test("interrupting a scoped browser boot disposes a late guest", async t => {
   assert.equal(serviceWorker.messages.size, 0);
   late.resolve(vm);
   await vm.exited;
-  assert.equal(stopped.mock.callCount(), 1);
+  assert.equal(stopped.mock.calls.length, 1);
 });

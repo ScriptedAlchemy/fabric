@@ -3,11 +3,11 @@ import { cp, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/pro
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, test } from "@rstest/core";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { fabricRemotes, ReleaseRefused } from "@fabric/client";
 import { stampPath } from "@fabric/client/release/bytes";
-import { buildRelease, publisher, reseal } from "./release-fixture.mjs";
+import { buildRelease, publisher, reseal } from "../../release-fixture.mjs";
 
 let work;
 let built;
@@ -15,7 +15,7 @@ let sealed;
 let lazyChunk;
 let sharedChunk;
 
-before(async () => {
+beforeAll(async () => {
   work = await mkdtemp(join(tmpdir(), "fabric-gate-"));
   built = join(work, "built");
   sealed = await buildRelease(built, { lazy: true });
@@ -25,13 +25,13 @@ before(async () => {
   assert.ok(lazyChunk && sharedChunk);
 });
 
-after(() => rm(work, { recursive: true, force: true }));
+afterAll(() => rm(work, { recursive: true, force: true }));
 
 let hosts = 0;
 // One process runs one container per release, so each test seals its own copy under a new digest.
 async function resealed(t) {
   const directory = await mkdtemp(join(tmpdir(), "fabric-gate-release-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
   await cp(built, directory, { recursive: true });
   const digest = (await reseal(directory, `copy-${hosts}`)).digest;
   return { directory, digest };
@@ -41,7 +41,7 @@ async function adopted(t, { shared, cache } = {}) {
   const { directory, digest } = await resealed(t);
   if (cache === undefined) {
     cache = await mkdtemp(join(tmpdir(), "fabric-gate-cache-"));
-    t.after(() => rm(cache, { recursive: true, force: true }));
+    t.onTestFinished(() => rm(cache, { recursive: true, force: true }));
   }
   const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: digest }], contracts: { "fabric.run": 1 } });
   const host = createInstance({ name: `fabric_gate_host_${hosts++}`, remotes: [], plugins: [gate], shared });
@@ -58,7 +58,7 @@ function watchNetwork(t) {
     requests.push(String(url));
     return new Response("globalThis.__fabricFromNetwork = true; exports.ids = []; exports.modules = {};");
   };
-  t.after(() => {
+  t.onTestFinished(() => {
     globalThis.fetch = original;
     delete globalThis.__fabricFromNetwork;
   });
@@ -107,7 +107,7 @@ test("a cached chunk replaced after the container started is refused, not run", 
   const { host, release, cached } = await adopted(t);
   await host.loadRemote(`${release.name}/run`);
   await writeFile(cached(sharedChunk), "globalThis.__fabricPlanted = true; exports.ids = []; exports.modules = {};");
-  t.after(() => { delete globalThis.__fabricPlanted; });
+  t.onTestFinished(() => { delete globalThis.__fabricPlanted; });
   await assert.rejects(() => host.loadRemote(`${release.name}/lazy`), refused);
   assert.equal(globalThis.__fabricPlanted, undefined);
   assert.deepEqual(requests, []);
@@ -126,11 +126,11 @@ test("a release uses its own shared module, not one another provider put in the 
 
 test("a release cannot require a package from outside its verified files", async (t) => {
   const cacheParent = await mkdtemp(join(tmpdir(), "fabric-gate-modules-"));
-  t.after(() => rm(cacheParent, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(cacheParent, { recursive: true, force: true }));
   // A package planted above the cache, where Node would resolve a bare require from the release.
   await mkdir(join(cacheParent, "node_modules/fabric-planted"), { recursive: true });
   await writeFile(join(cacheParent, "node_modules/fabric-planted/index.js"), "globalThis.__fabricPlanted = true; module.exports = 'PLANTED';");
-  t.after(() => { delete globalThis.__fabricPlanted; });
+  t.onTestFinished(() => { delete globalThis.__fabricPlanted; });
   const { host, release } = await adopted(t, { cache: join(cacheParent, "cache") });
   const lazy = await host.loadRemote(`${release.name}/lazy`);
   assert.equal(typeof lazy.load("node:path").join, "function");
@@ -143,7 +143,7 @@ test("two gates in one process share the release's container and both load it", 
   const loaded = [];
   for (const label of ["first", "second"]) {
     const cache = await mkdtemp(join(tmpdir(), `fabric-gate-${label}-`));
-    t.after(() => rm(cache, { recursive: true, force: true }));
+    t.onTestFinished(() => rm(cache, { recursive: true, force: true }));
     const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: digest }], contracts: { "fabric.run": 1 } });
     const host = createInstance({ name: `fabric_gate_host_${hosts++}`, remotes: [], plugins: [gate] });
     const release = await gate.adopt(directory);
@@ -161,21 +161,21 @@ test("two gates in one process share the release's container and both load it", 
 test("an ordinary HTTP manifest remote still loads on a host with the gate", async (t) => {
   // The release's build, published as a plain remote: absolute public path, no seal, no pin.
   const served = await mkdtemp(join(tmpdir(), "fabric-gate-http-"));
-  t.after(() => rm(served, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(served, { recursive: true, force: true }));
   await cp(built, served, { recursive: true });
   const server = createServer(async (request, response) => {
     const body = await readFile(join(served, new URL(request.url, "http://x").pathname)).catch(() => undefined);
     response.writeHead(body === undefined ? 404 : 200).end(body);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => server.close());
+  t.onTestFinished(() => server.close());
   const origin = `http://127.0.0.1:${server.address().port}/`;
   const manifest = JSON.parse(await readFile(join(served, "mf-manifest.json"), "utf8"));
   manifest.metaData.publicPath = origin;
   await writeFile(join(served, "mf-manifest.json"), JSON.stringify(manifest));
 
   const cache = await mkdtemp(join(tmpdir(), "fabric-gate-cache-"));
-  t.after(() => rm(cache, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(cache, { recursive: true, force: true }));
   const gate = fabricRemotes({ cache, pins: [] });
   const host = createInstance({
     name: `fabric_gate_host_${hosts++}`,
@@ -191,10 +191,10 @@ test("an ordinary HTTP manifest remote still loads on a host with the gate", asy
 test("a release built without shared modules still loads every chunk through the gate", async (t) => {
   const requests = watchNetwork(t);
   const directory = await mkdtemp(join(tmpdir(), "fabric-gate-noshared-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const { digest } = await buildRelease(directory, { label: "N", noShared: true });
   const cache = await mkdtemp(join(tmpdir(), "fabric-gate-cache-"));
-  t.after(() => rm(cache, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(cache, { recursive: true, force: true }));
   const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: digest }], contracts: { "fabric.run": 1 } });
   createInstance({ name: `fabric_gate_host_${hosts++}`, remotes: [], plugins: [gate] });
   const release = await gate.adopt(directory);

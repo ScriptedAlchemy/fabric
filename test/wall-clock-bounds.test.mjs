@@ -7,13 +7,15 @@ import test from "node:test";
 
 const root = new URL("../", import.meta.url);
 const literal = String.raw`[\d_]+(?:\s*\*\s*[\d_]+)?(?![\w.]|\s*[*+]\s*[A-Za-z_(])`;
+const elapsedValue = String.raw`(?:(?:performance\.now\(\)|Date\.now\(\))\s*-\s*[\w.]+|(?:elapsed|elapsedMs|duration|durationMs|took|waited|ms))`;
+const matcherBound = new RegExp(String.raw`\bexpect\(\s*${elapsedValue}\s*\)\.toBeLessThan(?:OrEqual)?\(\s*${literal}\s*\)`);
 const bound = new RegExp(String.raw`(?:performance\.now\(\)|Date\.now\(\))\s*-\s*[\w.]+\s*<=?\s*${literal}`
   + String.raw`|\b(?:elapsed|elapsedMs|duration|durationMs|took|waited|ms)\s*<=?\s*${literal}`);
 // An exception sits on the line it excuses: the product rule the bound states, who approved it, and when it lapses.
 const exception = /\/\/ wall-clock rule: .+; approved by .+; expires (\d{4}-\d{2}-\d{2})\s*$/;
 
 export function wallClockBound(line, today = new Date().toISOString().slice(0, 10)) {
-  if (!/\bassert\b|\bexpect\(/.test(line) || !bound.test(line)) return false;
+  if (!/\bassert\b|\bexpect\(/.test(line) || (!bound.test(line) && !matcherBound.test(line))) return false;
   const expires = exception.exec(line)?.[1];
   return expires === undefined || expires < today;
 }
@@ -34,11 +36,15 @@ test("the check sees the bounds that failed under load, and not what replaced th
     "assert.ok(elapsed < 1_000, `mount grants stayed open for ${elapsed}ms past the queue deadline`);",
     'assert.ok(performance.now() - started < 250, "manifest validation exceeded its small time budget");',
     "assert.ok(Date.now() - began <= 2 * 1000);",
+    "expect(elapsed).toBeLessThan(1000);",
+    "expect(performance.now() - started).toBeLessThanOrEqual(2 * 1000);",
   ]) assert.equal(wallClockBound(line), true, line);
   for (const line of [
     'assert.ok(cpuMs() - started < 1000, "oversized line took too much CPU to refuse");',
     "assert.ok(elapsed < deadlineMs + 600, `mount grants stayed open for ${elapsed}ms with a ${deadlineMs} ms queue deadline`);",
     "const elapsed = performance.now() - started;",
+    "expect(cpuMs() - started).toBeLessThan(1000);",
+    "expect(elapsed).toBeLessThan(deadlineMs + 600);",
     "assert.ok(elapsed <= 1500); // wall-clock rule: a guest sees host edits within 1.5 seconds; approved by the owner; expires 2999-01-01",
   ]) assert.equal(wallClockBound(line), false, line);
   assert.equal(wallClockBound("assert.ok(elapsed <= 1500); // wall-clock rule: edits within 1.5 seconds; approved by the owner; expires 2026-01-01",

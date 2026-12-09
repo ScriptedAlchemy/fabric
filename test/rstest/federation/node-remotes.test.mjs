@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import { test } from "@rstest/core";
 import { pathToFileURL } from "node:url";
 import { createInstance } from "@module-federation/runtime";
-import { nodeRemotes } from "../packages/client/src/node-remotes.ts";
+import { nodeRemotes } from "../../../packages/client/src/node-remotes.ts";
 
 test("the file-entry override leaves HTTP remotes to the standard runtime loader", () => {
   const origin = { options: { remotes: [{ name: "remote", entry: "https://remote.test/mf-manifest.json" }] } };
@@ -16,7 +16,7 @@ test("the file-entry override leaves HTTP remotes to the standard runtime loader
 
 test("a Node host loads a nested file remote entry from a manifest in a path with spaces", async t => {
   const directory = await mkdtemp(join(tmpdir(), "federation remote "));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
   await mkdir(join(directory, "assets"));
   await writeFile(join(directory, "assets/remoteEntry.cjs"), `module.exports = {
     init() {},

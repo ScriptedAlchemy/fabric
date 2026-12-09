@@ -5,39 +5,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { federation } from "@module-federation/rstest";
 import { defineConfig } from "@rstest/core";
-import { chromium } from "playwright";
+import { launchChromium } from "./scripts/chromium.mjs";
 
 const require = createRequire(import.meta.url);
 const executablePath = process.env.CHROMIUM_EXECUTABLE;
 const hasKernel = existsSync(process.env.UNKERNEL_KERNEL_FILE ?? "build/unkernel.wasm");
-async function canLaunchChromium() {
-  if (!hasKernel) return false;
-  try {
-    const browser = await chromium.launch({ executablePath });
-    await browser.close();
-    return true;
-  } catch (error) {
-    if (error.message.includes("Executable doesn't exist at")) return false;
-    throw error;
-  }
-}
 const globalSetup = "./test/rstest/setup-federation.mjs";
 
 export default defineConfig(async () => {
   const buildDirectory = join(tmpdir(), `fabric-rstest-${randomUUID()}`);
   const buildSource = { define: { __FABRIC_RSTEST_DIRECTORY__: JSON.stringify(buildDirectory) } };
-  const hasChromium = await canLaunchChromium();
+  const chromium = hasKernel && await launchChromium();
+  if (chromium) await chromium.close();
+  const hasChromium = Boolean(chromium);
   return {
     pool: "forks",
     isolate: true,
     reporters: ["default", {
       onTestCaseResult({ name, status, meta }) {
-        if (status === "skip" && meta?.skipReason) console.log(`﹣ ${name} # ${meta.skipReason}`);
+        if (status === "skip") console.log(`﹣ ${name} # ${meta?.skipReason ?? "unspecified"}`);
       },
     }],
     projects: [{
       name: "federation",
-      include: ["test/rstest/federation-{disk,http}.test.ts"],
+      include: ["test/rstest/federation/**/*.test.*"],
       globalSetup,
       source: buildSource,
       testTimeout: 0,
@@ -54,7 +45,7 @@ export default defineConfig(async () => {
       },
     }, {
       name: "browser",
-      include: ["test/rstest/federation-browser.test.ts"],
+      include: ["test/rstest/browser/**/*.test.*"],
       source: {
         define: {
           ...buildSource.define,

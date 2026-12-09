@@ -5,7 +5,7 @@ const files = globSync(["test/**/*.test.*", "packages/*/test/**/*.test.*"], {
   exclude: ["test/rstest/**"],
 }).sort();
 
-for (const args of [["--test", ...files], ["node_modules/@rstest/core/bin/rstest.js", "run"]]) {
+for (const args of [["--test", "--test-reporter=spec", ...files], ["node_modules/@rstest/core/bin/rstest.js", "run"]]) {
   const { status, error, signal } = spawnSync(process.execPath, args, { stdio: "inherit" });
   if (error) throw error;
   if (signal) {

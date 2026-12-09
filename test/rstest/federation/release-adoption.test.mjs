@@ -1,5 +1,3 @@
-// Seal two real Module Federation releases and prove a running consumer adopts the second one.
-//   node scripts/release-smoke.mjs
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -7,12 +5,16 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { test } from "@rstest/core";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { fabricRemotes, ReleaseRefused } from "@fabric/client";
 import { RELEASE_NAME_PLACEHOLDER } from "@fabric/client/release/bytes";
 import { sealRelease } from "@fabric/client/release/seal";
 
-const root = join(import.meta.dirname, "..");
+import { skipReason } from "../capability-test.ts";
+import { kernelMissing } from "./build.ts";
+
+const root = join(import.meta.dirname, "../../..");
 // The build plugin and the runtime must both be the version the checkout pins.
 const federationVersion = JSON.parse(await readFile(join(root, "package.json"), "utf8")).devDependencies["@module-federation/rsbuild-plugin"];
 const exec = promisify(execFile);
@@ -67,8 +69,9 @@ async function refuse(gate, directory, kind, capability) {
   assert.equal(bootCount(), before);
 }
 
-const work = await mkdtemp(join(tmpdir(), "fabric-release-"));
-try {
+test.skipIf(Boolean(kernelMissing))("a bundled consumer adopts sealed releases mid-run and refuses invalid code", skipReason(kernelMissing), async ({ onTestFinished }) => {
+  const work = await mkdtemp(join(tmpdir(), "fabric-release-"));
+  onTestFinished(() => rm(work, { recursive: true, force: true }));
   assert.equal(runtimeVersion, federationVersion);
   const sealedA = await buildRemote(join(work, "a"), "A", false);
   const sealedB = await buildRemote(join(work, "b"), "B", true);
@@ -167,12 +170,4 @@ try {
   createInstance({ name: "fabric_unsupported", remotes: [], plugins: [unsupportedGate] });
   await refuse(unsupportedGate, unsupportedDir, "unsupported-contract", "fabric.run");
 
-  console.log(JSON.stringify({
-    runtime: runtimeVersion,
-    library: libraryJob,
-    consumer: { first: consumer.first, second: consumer.second, again: consumer.again, onB: consumer.onB },
-    refused: ["digest-mismatch", "untrusted-publisher", "unsupported-contract"],
-  }));
-} finally {
-  await rm(work, { recursive: true, force: true });
-}
+});

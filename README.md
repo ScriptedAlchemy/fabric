@@ -57,7 +57,7 @@ The package also exports `EnrolledProviderPool` for fleet jobs, `createWorkspace
 
 A host with its own Module Federation runtime adds Fabric as a remote. [`demos/consumer/node.mjs`](demos/consumer/node.mjs) uses the standard runtime with `nodeRemotes()` and a manifest on disk or over HTTP. `npm run test:consumer` builds a consumer against a remote on another origin and runs it in Node and Chromium.
 
-To run code from another machine's release, add `fabricRemotes({ cache, pins })`. It runs a release only when the sha256 of its artifact manifest matches a pin you supply and every file matches that manifest. `node scripts/release-smoke.mjs` seals two Node remotes and runs `uname -sm` in a Linux guest through `fabric.run`. The consumer adopts the second release mid-run and calls a capability it had never seen. A pinned release runs with the full authority of the process. [What pinning checks and what it does not](packages/client/README.md#verified-releases)
+To run code from another machine's release, add `fabricRemotes({ cache, pins })`. It runs a release only when the sha256 of its artifact manifest matches a pin you supply and every file matches that manifest. The Federation tests in `npm test` seal two Node remotes and run `uname -sm` in a Linux guest through `fabric.run`. The consumer adopts the second release mid-run and calls a capability it had never seen. A pinned release runs with the full authority of the process. [What pinning checks and what it does not](packages/client/README.md#verified-releases)
 
 ### Build from source
 
@@ -357,7 +357,7 @@ Load the Node manifest and run `uname -sm`. It prints `Booted Linux aarch64 from
 node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
 ```
 
-For Chromium, run `npm run serve:federation`, open `http://127.0.0.1:4173/`, enter `http://127.0.0.1:4173/web/mf-manifest.json` in **HTTP manifest** and click **Boot HTTP remote**. A browser remote needs cross-origin isolation for shared Wasm memory, and the included server sets the headers. `npm run test:federation` checks both.
+For Chromium, run `npm run serve:federation`, open `http://127.0.0.1:4173/`, enter `http://127.0.0.1:4173/web/mf-manifest.json` in **HTTP manifest** and click **Boot HTTP remote**. A browser remote needs cross-origin isolation for shared Wasm memory, and the included server sets the headers. `npm test` checks the Node and browser remotes.
 
 Remote jobs use enrolled providers. Start them with `fabric up` and `fabric join`, then submit with `fabric run --preset fleet`, `fabric batch` or `fabric shell`. The [membership guide](demos/fabric/MEMBERSHIP.md) covers discovery, grants and revocation.
 
@@ -493,11 +493,13 @@ Install the Playwright Chromium version for this checkout if it is missing. The 
 
 ```sh
 npm test
-npm run test:federation
 npm run test:demos
 ```
 
-`npm run test:demos` runs hello, fleet, workspace, share, browser, consumer and application. `npm run test:application` runs the application lifecycle and transport checks plus its real Federation demo without a kernel build. The guest services smoke uses separate guest runtime archives. [Services smoke setup](demos/services/README.md)
+`npm run test:demos` runs hello, fleet, workspace, share, browser, consumer and application. `npm run test:application` runs the application lifecycle and transport checks plus its real Federation demo without a kernel build. The guest services smoke uses separate guest runtime archives.
+
+`npm test` runs the Node suite with Node's test runner and the Federation and Chromium projects with Rstest. When the Wasm kernel is present, Rstest builds and serves the remotes in a temporary directory. A checkout without a kernel still runs the Node tests and prints the reason it skips remote execution.
+
 
 ## What was removed and why
 

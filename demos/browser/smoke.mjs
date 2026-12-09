@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { chromium } from "playwright";
+import { launchChromium } from "../../scripts/chromium.mjs";
 import { startBrowserUi } from "@fabric/cli/open";
 import { mainModule } from "../../packages/cli/src/build-dir.ts";
 import { localMembership } from "../../packages/cli/src/local-membership.ts";
@@ -99,11 +99,14 @@ async function fleetChecks(browser) {
     finally { await rm(root, { recursive: true, force: true }); }
   }
 }
-const ui = await startBrowserUi(directory);
-try {
-  assert.equal(ui.url.hostname, "127.0.0.1");
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+const browser = await launchChromium();
+if (!browser) {
+  console.log("﹣ fabric open demo # needs Chromium");
+} else {
+  let ui;
   try {
+    ui = await startBrowserUi(directory);
+    assert.equal(ui.url.hostname, "127.0.0.1");
     const isolated = await browser.newPage();
     const errors = [];
     isolated.on("pageerror", error => errors.push(error.message));
@@ -192,8 +195,7 @@ try {
     await fleetChecks(browser);
     console.log("Browser smoke passed. Chromium ran Linux commands in the tab, on the fleet and in a workspace, reported their exits and receipts, refused API calls without the session token, and blocked guest boot without isolation headers.");
   } finally {
-    await browser.close();
+    try { await browser.close(); }
+    finally { await ui?.close(); }
   }
-} finally {
-  await ui.close();
 }

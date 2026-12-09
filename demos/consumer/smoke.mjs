@@ -8,7 +8,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { chromium } from "playwright";
+import { launchChromium } from "../../scripts/chromium.mjs";
 import { createRsbuild, loadConfig } from "@rsbuild/core";
 import { serve } from "@fabric/provider/serve";
 
@@ -31,25 +31,29 @@ try {
   assert.equal(node.here.stdout, "aarch64\n2\n");
   console.log(`Node consumer: ${JSON.stringify(node)}`);
 
-  // Browser: the built page on its own origin (localhost vs the remote's 127.0.0.1).
-  const { content: config } = await loadConfig({ cwd, command: "preview" });
-  const preview = await createRsbuild({
-    cwd, environment: ["web"], config: { ...config, server: { ...config.server, port: 0 } },
-  });
-  const { server, port } = await preview.preview();
-  site = server;
-  browser = await chromium.launch();
-  const page = await browser.newPage();
-  page.on("pageerror", error => console.error(`[page] ${error.message}`));
-  await page.goto(`http://localhost:${port}/`);
-  await page.waitForFunction(() => window.fabricResults?.done || window.fabricResults?.error, null, { timeout: 900_000 });
-  const results = await page.evaluate(() => window.fabricResults);
-  console.log(`Browser consumer: ${JSON.stringify(results)}`);
-  assert.equal(results.error, undefined);
-  assert.equal(results.here.exitCode, 0);
-  assert.equal(results.here.stdout, "aarch64\n2\n");
-  assert.equal(results.here.placement.hosts[0].name, "browser");
-  for (const target of ["node", "web"]) {
+  browser = await launchChromium();
+  if (browser) {
+    // Browser: the built page on its own origin (localhost vs the remote's 127.0.0.1).
+    const { content: config } = await loadConfig({ cwd, command: "preview" });
+    const preview = await createRsbuild({
+      cwd, environment: ["web"], config: { ...config, server: { ...config.server, port: 0 } },
+    });
+    const { server, port } = await preview.preview();
+    site = server;
+    const page = await browser.newPage();
+    page.on("pageerror", error => console.error(`[page] ${error.message}`));
+    await page.goto(`http://localhost:${port}/`);
+    await page.waitForFunction(() => window.fabricResults?.done || window.fabricResults?.error, null, { timeout: 900_000 });
+    const results = await page.evaluate(() => window.fabricResults);
+    console.log(`Browser consumer: ${JSON.stringify(results)}`);
+    assert.equal(results.error, undefined);
+    assert.equal(results.here.exitCode, 0);
+    assert.equal(results.here.stdout, "aarch64\n2\n");
+    assert.equal(results.here.placement.hosts[0].name, "browser");
+  } else {
+    console.log("﹣ Chromium consumer demo # needs Chromium");
+  }
+  for (const target of browser ? ["node", "web"] : ["node"]) {
     assert.ok(fetched.has(`/${target}/remoteEntry.js`), `missing ${target} remote entry request`);
     assert.ok(fetched.has(`/${target}/unkernel-smp.wasm.gz`) || fetched.has(`/${target}/unkernel.wasm`),
       `missing ${target} kernel request`);

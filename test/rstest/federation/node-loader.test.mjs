@@ -3,16 +3,16 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import { test } from "@rstest/core";
 import { pathToFileURL } from "node:url";
-import { bootNodeMachine, loadNodeRemote } from "../packages/client/src/node.ts";
+import { bootNodeMachine, loadNodeRemote } from "../../../packages/client/src/node.ts";
 
 async function fixture(t, machine, loading) {
   const directory = await mkdtemp(join(tmpdir(), "node-remote-lifecycle-"));
   const key = "nodeRemote_" + randomUUID().replaceAll("-", "");
   const state = { machine, loading, loads: 0 };
   globalThis[key] = state;
-  t.after(async () => { delete globalThis[key]; await rm(directory, { recursive: true, force: true }); });
+  t.onTestFinished(async () => { delete globalThis[key]; await rm(directory, { recursive: true, force: true }); });
   await writeFile(join(directory, "remoteEntry.cjs"), `module.exports = {
     init() {},
     async get(name) {

@@ -1,5 +1,8 @@
 {
   "entries": [
+    {"name": "scripts/federation-smoke.mjs", "pattern": "(?<![\\w.-])scripts/federation-smoke\\.mjs(?![\\w.-])", "kind": "script", "commit": "rstest-federation", "why": "Rstest builds and checks the Node and browser remotes."},
+    {"name": "scripts/release-smoke.mjs", "pattern": "(?<![\\w.-])scripts/release-smoke\\.mjs(?![\\w.-])", "kind": "script", "commit": "rstest-federation", "why": "Rstest exercises sealed remotes and consumer adoption."},
+    {"name": "test:federation", "pattern": "(?<![\\w:-])test:federation(?![\\w:-])", "kind": "npm script", "commit": "rstest-federation", "why": "The Federation and browser projects run in npm test."},
     {"name": "mount-route", "pattern": "\"mount-route\"|/speed-mount/", "kind": "benchmark endpoint", "commit": "job-transfer-receipts", "why": "Mounted guest receipts carry the actual data links."},
     {"name": "packages/cli/src/main.ts", "pattern": "(?<![\\w.-])packages/cli/src/main\\.ts(?![\\w.-])", "kind": "CLI entry", "commit": "bundle-cli", "why": "All CLI launchers use the Rslib command bundle."},
     {"name": "scripts/build-vitest-disk.sh", "pattern": "(?<![\\w.-])scripts/build-vitest-disk\\.sh(?![\\w.-])", "kind": "script", "commit": "guest-suite", "why": "Deleted the retired workload-specific image builder."},
@@ -399,7 +402,6 @@
   "exceptions": [
     {"path": "packages/cli/package.json", "name": "options.fabric", "reason": "Registers the fabric executable with npm.", "line": "^\\s*\"fabric\": \"\\./dist/cli/main\\.mjs\"$"},
     {"path": "AGENTS.md", "name": "./cluster", "reason": "The existing project rule explicitly prohibits this expose.", "line": "^\\| No file under .*public builds never expose"},
-    {"path": "AGENTS.md", "name": "./memory", "reason": "The existing project rule explicitly prohibits this expose.", "line": "^\\| No file under .*public builds never expose"},
-    {"path": "scripts/federation-smoke.mjs", "name": "machine.join", "reason": "Asserts that this retired entry point is absent or rejected.", "line": "^\\s*assert\\.equal\\(machine\\.join, undefined\\);$"}
+    {"path": "AGENTS.md", "name": "./memory", "reason": "The existing project rule explicitly prohibits this expose.", "line": "^\\| No file under .*public builds never expose"}
   ]
 }

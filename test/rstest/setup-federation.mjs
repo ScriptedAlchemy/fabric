@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
-import { resolve } from "node:path";
+import { appendFileSync, existsSync } from "node:fs";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { serve } from "@fabric/provider/serve";
 
@@ -10,8 +10,8 @@ const exec = promisify(execFile);
 export default async function setup() {
   const directory = __FABRIC_RSTEST_DIRECTORY__;
   if (process.env.FABRIC_RSTEST_DIRECTORY === directory) return;
-  const kernel = resolve(process.env.UNKERNEL_KERNEL_FILE ?? "build/unkernel.wasm");
-  if (!existsSync(kernel)) return;
+  const kernelPath = resolve(process.env.UNKERNEL_KERNEL_FILE ?? "build/unkernel.wasm");
+  if (!existsSync(kernelPath)) return;
   await mkdir(directory);
   let hosting;
   const close = async () => {
@@ -27,9 +27,18 @@ export default async function setup() {
       env: { ...process.env, UNKERNEL_BUILD_DIR: directory, UNKERNEL_REMOTE_NAME: "unkernel_remote" },
     });
     const built = performance.now();
+    const files = await readdir(directory, { recursive: true });
+    await writeFile(join(directory, "addons-before-native.json"), JSON.stringify(files.filter(file => file.endsWith(".node"))));
     await exec(process.execPath, ["scripts/build-native.mjs", directory]);
     console.log(`Built the federation remote in ${((built - started) / 1000).toFixed(2)} s and native helpers in ${((performance.now() - built) / 1000).toFixed(2)} s`);
-    hosting = await serve(directory);
+    const requests = join(directory, "requests");
+    await writeFile(requests, "");
+    hosting = await serve(directory, { onAsset: path => appendFileSync(requests, path + "\n") });
+    const kernel = new WebAssembly.Module(await readFile(join(directory, "node/unkernel.wasm")));
+    const [limit] = WebAssembly.Module.customSections(kernel, "unkernel.smp-cpus");
+    process.env.FABRIC_RSTEST_CPUS = String(new DataView(limit).getUint32(0, true));
+    process.env.FABRIC_RSTEST_SMP_ASSET = WebAssembly.Module.customSections(kernel, "unkernel.kernel.smp.kwpatch").length
+      ? "unkernel-smp.wasm.gz" : "unkernel.wasm";
     process.env.FABRIC_RSTEST_DIRECTORY = directory;
     process.env.FABRIC_RSTEST_ORIGIN = hosting.origin;
     return close;
