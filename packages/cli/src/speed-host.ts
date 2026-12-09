@@ -72,9 +72,9 @@ export async function sampleSpeedHost() {
 }
 
 const ceilingLimits = {
-  "disk-buffered-write": "Direct I/O or multi-file writes. Includes the final fsync.",
+  "disk-buffered-write": "Direct I/O or multi-file writes. Written in 256 MiB chunks, each with its fsync, for at most about 20 seconds.",
   "disk-buffered-read": "Cold reads. The file was just written and may be in the host cache.",
-  "disk-direct-write": "Durable-write latency or random I/O. Includes the final fsync.",
+  "disk-direct-write": "Durable-write latency or random I/O. Written in 256 MiB chunks, each with its fsync, for at most about 20 seconds.",
   "disk-direct-read": "Random I/O or filesystem metadata performance.",
   "memory-copy": "Memory latency or bandwidth with concurrent cores.",
   "sha256": "Parallel hashing or the guest's instruction throughput.",
@@ -82,14 +82,12 @@ const ceilingLimits = {
 } as const;
 type Ceiling = keyof typeof ceilingLimits;
 
-const diskProbeMiB = 64;
+const diskChunkMiB = 256;
 const diskBudgetMs = 20_000;
 
-/** The size of a sequential write that should finish in about 20 seconds, given how long a probe write took. */
-export function diskWriteMiB(sizeMiB: number, probeMiB: number, probeMs: number) {
-  if (!(probeMs > 0)) return sizeMiB;
-  const fits = Math.floor(probeMiB / probeMs * diskBudgetMs / probeMiB) * probeMiB;
-  return Math.max(Math.min(probeMiB, sizeMiB), Math.min(sizeMiB, fits));
+/** Whether a sequential disk write should start another chunk: the size is not reached and the time is not spent. */
+export function keepWriting(writtenMiB: number, sizeMiB: number, elapsedMs: number) {
+  return writtenMiB + Math.min(diskChunkMiB, sizeMiB) <= sizeMiB && elapsedMs < diskBudgetMs;
 }
 
 export async function measureSpeedHost(id: string, sizeMiB: number, signal: AbortSignal, home = fabricHome()): Promise<SpeedRow[]> {
@@ -122,32 +120,43 @@ export async function measureSpeedHost(id: string, sizeMiB: number, signal: Abor
         });
         continue;
       }
-      const flags = mode === "direct" ? ["oflag=direct"] : [];
-      const writeMiB = async (file: string, count: number) => {
-        if (linux) await exec("dd", ["if=/dev/zero", `of=${file}`, "bs=1M", `count=${count}`, "conv=fsync", ...flags], { signal, timeout: 60_000 });
-        else {
+      // Write in chunks until the size is reached or the time is spent, and report the bytes written.
+      // A probe cannot size the write: on 2026-12-08 the Acer's disk took a 64 MiB probe at full speed and then
+      // spent over 60 seconds on the 2 GiB that followed, while other work used the disk.
+      const chunk = Math.min(diskChunkMiB, sizeMiB);
+      const writeChunk = async (first: boolean) => {
+        if (linux) {
+          const outputFlags = [...(mode === "direct" ? ["direct"] : []), ...(first ? [] : ["append"])];
+          await exec("dd", ["if=/dev/zero", `of=${output}`, "bs=1M", `count=${chunk}`, `conv=${first ? "fsync" : "notrunc,fsync"}`,
+            ...(outputFlags.length ? [`oflag=${outputFlags.join(",")}`] : [])], { signal, timeout: 60_000 });
+        } else {
           const { open } = await import("node:fs/promises");
-          const handle = await open(file, "wx", 0o600);
+          const handle = await open(output, first ? "wx" : "a", 0o600);
           try {
             const block = Buffer.alloc(bytesPerMiB);
-            for (let i = 0; i < count; i++) { signal.throwIfAborted(); await handle.writeFile(block); }
+            for (let i = 0; i < chunk; i++) { signal.throwIfAborted(); await handle.writeFile(block); }
             await handle.sync();
           } finally { await handle.close(); }
         }
       };
-      // Size the write from a short probe, so it takes about 20 seconds at most on this disk at this moment.
-      // A fixed 2 GiB write ran past its 60 seconds on a disk that other work kept busy, and the row failed.
-      let count = sizeMiB;
+      signal.throwIfAborted();
+      const label = { id: `${id}/${write}`, host: id, resource: write, path: "host", doesNotShow: ceilingLimits[write] };
+      let written = 0;
+      const began = performance.now();
+      let elapsed = 0;
       try {
-        const probe = join(dir, `${mode}-probe`);
-        const began = performance.now();
-        await writeMiB(probe, Math.min(diskProbeMiB, sizeMiB));
-        count = diskWriteMiB(sizeMiB, Math.min(diskProbeMiB, sizeMiB), performance.now() - began);
-        await rm(probe, { force: true });
-      } catch { signal.throwIfAborted(); }
-      const bytes = count * bytesPerMiB;
-      await measure(write, () => writeMiB(output, count), bytes);
-      if (rows.at(-1)?.status === "measured") await measure(read, async () => {
+        do {
+          await writeChunk(written === 0);
+          written += chunk;
+          elapsed = performance.now() - began;
+        } while (keepWriting(written, sizeMiB, elapsed));
+      } catch (error) {
+        signal.throwIfAborted();
+        if (written === 0) rows.push({ ...label, status: "failed", reason: error instanceof Error ? error.message.split("\n").at(-2) || error.message : String(error) });
+      }
+      const bytes = written * bytesPerMiB;
+      if (written > 0) rows.push({ ...label, status: "measured", bytes, unit: "MiB/s", value: written * 1000 / elapsed });
+      if (written > 0) await measure(read, async () => {
         await exec("dd", [`if=${output}`, "of=/dev/null", "bs=1048576",
           ...(mode === "direct" ? ["iflag=direct"] : [])], { signal, timeout: 60_000 });
       }, bytes);
