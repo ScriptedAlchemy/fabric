@@ -494,11 +494,14 @@ Install the Playwright Chromium version for this checkout if it is missing. The 
 ```sh
 npm test
 npm run test:demos
+npm run gate
 ```
 
 `npm run test:demos` runs hello, fleet, workspace, share, browser, consumer and application. `npm run test:application` runs the application lifecycle and transport checks plus its real Federation demo without a kernel build. The guest services smoke uses separate guest runtime archives.
 
 `npm test` runs the Node suite with Node's test runner and the Federation and Chromium projects with Rstest. When the Wasm kernel is present, Rstest builds and serves the remotes in a temporary directory. A checkout without a kernel still runs the Node tests and prints the reason it skips remote execution.
+
+`npm run gate` starts with a clean build of the packages, CLI and remotes. It then runs the tests, demo smokes, portable filesystem smoke and native VM checks. Supply the subtree kernels in `build/` and the host's native VM image before running the gate. On a host without Chromium, the gate runs the Node portion of the portable filesystem and consumer smokes and reports the skipped browser checks.
 
 
 ## What was removed and why

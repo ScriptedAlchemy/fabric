@@ -241,17 +241,19 @@ vm("native VM probe explains how to build a missing image", async () => {
 
 vm("native VM separates stdout, stderr and console and returns the exact status", async () => {
   const diagnostics = [];
-  const result = await runNativeJob("sh", ["-c", "printf out; printf err >&2; exit 7"], { onConsole: b => diagnostics.push(b) });
-  assert.equal(result.exitCode, 7);
+  const result = await runNativeJob("sh", ["-c", "printf 'α\\n'; printf '\\000\\377' >&2; exit 42"], { onConsole: b => diagnostics.push(b) });
+  assert.equal(result.exitCode, 42);
   assert.equal(result.signal, null);
-  assert.equal(result.stdout.toString(), "out");
-  assert.equal(result.stderr.toString(), "err");
+  assert.equal(result.stdout.toString(), "α\n");
+  assert.deepEqual(result.stderr, Buffer.of(0, 255));
+  assert.equal(result.backend, "native-vm");
   assert.equal(result.imageDigest, probe.imageDigest);
+  assert.ok(result.timing.bootMs > 0);
   assert.ok(Buffer.concat(diagnostics).includes("Run /init as init process"));
 });
 
-vm("native VM streams a MiB of deterministic binary input and output without translation", async () => {
-  const data = Buffer.concat(Array.from({ length: 32768 }, (_, i) => createHash("sha256").update(String(i)).digest()));
+vm("native VM streams three MiB of deterministic binary input and output without translation", async () => {
+  const data = Buffer.concat(Array.from({ length: 3 * 32768 }, (_, i) => createHash("sha256").update(String(i)).digest()));
   const streamed = createHash("sha256");
   let chunks = 0;
   const result = await runNativeJob("sh", ["-c", "cat; printf '\\000\\377' >&2"], {
@@ -264,16 +266,24 @@ vm("native VM streams a MiB of deterministic binary input and output without tra
   assert.deepEqual(result.stderr, Buffer.of(0, 255));
   assert.equal(result.stdoutTruncated, true);
   assert.equal(result.stderrTruncated, false);
+  const empty = await runNativeJob("sh", ["-c", "cat | wc -c"], { input: new Uint8Array() });
+  assert.equal(empty.exitCode, 0, empty.stderr.toString());
+  assert.equal(empty.stdout.toString().trim(), "0");
 });
 
 vm("native VM preserves arguments, environment, working directory and signal status", async () => {
-  const arg = Buffer.concat([Buffer.from("space ' \"\né"), Buffer.of(255)]);
-  const result = await runNativeJob("sh", ["-c", 'printf "%s|%s|%s" "$1" "$VALUE" "$PWD"; kill -KILL $$', "sh", arg],
-    { env: { VALUE: "x\ny" }, cwd: "/tmp" });
-  assert.deepEqual(result.stdout, Buffer.concat([arg, Buffer.from("|x\ny|/tmp")]));
+  const args = ["a b", "it's \"q\"", "line1\nline2", "🙂", "", Buffer.of(0x66, 0xff, 0x6f)];
+  const result = await runNativeJob("sh", ["-c", `printf "%s|%s\\n" "$VALUE" "$PWD"
+for arg do printf '%s' "$arg" | sha256sum | cut -c1-64; done
+kill -KILL $$`, "sh", ...args], { env: { VALUE: "x\ny" }, cwd: "/tmp" });
+  assert.equal(result.stdout.toString(), ["x\ny|/tmp", ...args.map(digest), ""].join("\n"));
   assert.equal(result.exitCode, null);
   assert.equal(result.signal, "SIGKILL");
   assert.equal(result.signalNumber, 9);
+
+  const terminated = await runNativeJob("sh", ["-c", "kill -TERM $$"]);
+  assert.equal(terminated.exitCode, null);
+  assert.equal(terminated.signal, "SIGTERM");
 });
 
 vm("native VM cancels promptly and waits for its helper to disappear", async () => {
@@ -359,15 +369,21 @@ vm("native VM reports a guest kernel panic with its console tail", async () => {
   });
 });
 
-vm("four native jobs run concurrently with separate streams", async () => {
-  const jobs = Array.from({ length: 4 }, (_, i) => runNativeJob("printf", ["%s", String(i)], { memoryMiB: 256 }));
-  assert.deepEqual((await Promise.all(jobs)).map(result => result.stdout.toString()), ["0", "1", "2", "3"]);
+vm("six native jobs run concurrently with separate streams", async () => {
+  const ids = Array.from({ length: 6 }, (_, i) => String(i));
+  const jobs = ids.map(id => runNativeJob("printf", ["%s", id], { memoryMiB: 256 }));
+  const results = await Promise.all(jobs);
+  assert.deepEqual(results.map(result => result.exitCode), ids.map(() => 0));
+  assert.deepEqual(results.map(result => result.stdout.toString()), ids);
+  const helper = probe.hypervisor === "vz" ? "unkernel-vz" : "qemu-system";
+  assert.equal(helperPid(helper), undefined);
 });
 
 vm("native VM shares a host directory in both directions with calling-user ownership", async () => {
   const directory = await mkdtemp(join(tmpdir(), "native-job-share-"));
   try {
-    const data = Buffer.of(0, 9, 10, 255);
+    const data = Buffer.alloc(70_000, 10);
+    data.set([0, 9, 10, 255]);
     await writeFile(join(directory, "in"), data);
     await writeFile(join(directory, "copy"), "#!/bin/sh\ncp in out; sha256sum out\n", { mode: 0o755 });
     const result = await runNativeJob("copy", [],
@@ -376,6 +392,12 @@ vm("native VM shares a host directory in both directions with calling-user owner
     assert.equal(result.stdout.toString().split(" ")[0], digest(data));
     assert.deepEqual(await readFile(join(directory, "out")), data);
     assert.equal((await stat(join(directory, "out"))).uid, process.getuid());
+    const different = await runNativeJob("sh", ["-ec", "head -c 123457 /dev/urandom > other; sha256sum other"],
+      { cwd: "/work", mounts: [{ host: directory, guest: "/work" }] });
+    assert.equal(different.exitCode, 0, different.stderr.toString());
+    const other = await readFile(join(directory, "other"));
+    assert.equal(other.length, 123457);
+    assert.equal(different.stdout.toString().split(" ")[0], digest(other));
     const readonly = await runNativeJob("sh", ["-ec", "cat in; touch denied"],
       { cwd: "/work", mounts: [{ host: directory, guest: "/work", readOnly: true }] });
     assert.notEqual(readonly.exitCode, 0);
@@ -475,14 +497,14 @@ exit 7`]);
 });
 
 vm("the guest mounts cgroup v2 and its agent reports the CPUs and memory the guest sees", async () => {
-  const result = await runNativeJob("cat", ["/proc/self/cgroup", "/sys/fs/cgroup/cgroup.controllers"], { cpus: 2, memoryMiB: 512 });
+  const result = await runNativeJob("cat", ["/proc/self/cgroup", "/sys/fs/cgroup/cgroup.controllers"], { cpus: 2, memoryMiB: 1536 });
   assert.equal(result.exitCode, 0, result.stderr.toString());
   const [membership, controllers] = result.stdout.toString().split("\n");
   assert.equal(membership, "0::/");
   for (const controller of ["cpuset", "memory", "pids"]) assert.ok(controllers.split(" ").includes(controller), controllers);
   const { online, onlineCpus, linuxMemTotalMiB } = result.observed;
   assert.deepEqual([online, onlineCpus], ["0-1", 2]);
-  assert.ok(linuxMemTotalMiB > 384 && linuxMemTotalMiB <= 512, `MemTotal ${linuxMemTotalMiB} MiB`);
+  assert.ok(linuxMemTotalMiB > 1300 && linuxMemTotalMiB <= 1536, `MemTotal ${linuxMemTotalMiB} MiB`);
 });
 
 vm("a command that is missing or cannot be executed exits as it would under a shell", async () => {

@@ -28,7 +28,8 @@
     "test:consumer": "node demos/consumer/smoke.mjs dist",
     "test:demos": "npm run test:hello && node demos/fleet/smoke.mjs && node demos/workspace/smoke.mjs && node demos/share/smoke.mjs && node demos/browser/smoke.mjs && npm run test:consumer && node demos/application/smoke.mjs",
     "demo:application": "npm start --workspace @fabric-demo/application",
-    "test:application": "node --test packages/application/test/*.test.ts && node demos/application/smoke.mjs"
+    "test:application": "node --test packages/application/test/*.test.ts && node demos/application/smoke.mjs",
+    "gate": "node scripts/gate.mjs"
   },
   "dependencies": {
     "unkernel": "0.3.0-261130-3ef745b"

@@ -1,0 +1,102 @@
+import { spawnSync } from "node:child_process";
+import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
+import { launchChromium } from "./chromium.mjs";
+
+const allowedSkips = new Set([
+  "needs Chromium",
+  "needs RDMA",
+  "needs KVM",
+  "hypervisor is vz",
+  "needs Apple Virtualization",
+  "needs Node and RDMA development headers",
+  "needs three available cores",
+  "arm64-64k image has not been built",
+  "root opens any file",
+]);
+
+export function gateSkips(output) {
+  return [...stripVTControlCharacters(output).matchAll(/^\s*﹣ [^\r\n]+/gm)].map(([line]) => {
+    const marker = line.lastIndexOf(" # ");
+    return marker < 0 ? undefined : line.slice(marker + 3).trim();
+  }).map(reason => ({ reason: reason || "unspecified", allowed: allowedSkips.has(reason) }));
+}
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+
+function cleanBuild() {
+  const workspaces = readdirSync(join(root, "packages"), { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && existsSync(join(root, "packages", entry.name, "package.json")));
+  for (const { name } of workspaces) rmSync(join(root, "packages", name, "dist"), { recursive: true, force: true });
+  rmSync(join(root, "dist"), { recursive: true, force: true });
+  rmSync(join(root, "node_modules/.cache/fabric-rstest.tsbuildinfo"), { force: true });
+  return [npm, "run", "build"];
+}
+
+async function filesystem() {
+  const browser = await launchChromium();
+  await browser?.close();
+  return [process.execPath, "scripts/filesystem-smoke.mjs", ...(!browser ? ["--node-only"] : [])];
+}
+
+async function main() {
+  const work = mkdtempSync(join(tmpdir(), "fabric-gate-"));
+  const env = { ...process.env, FABRIC_HOME: join(work, "home"), XDG_CACHE_HOME: join(work, "cache") };
+  delete env.UNKERNEL_BUILD_DIR;
+  const steps = [
+    ["build", cleanBuild],
+    ["test", () => [npm, "test"]],
+    ["demos", () => [npm, "run", "test:demos"]],
+    ["filesystem", filesystem],
+    ["native", () => [process.execPath, "--test", "--test-reporter=spec", "test/native-job.test.mjs", "test/native-vm-image.test.mjs"]],
+  ];
+
+  try {
+    for (const [name, command] of steps) {
+      const started = performance.now();
+      let detail;
+      let output = "";
+      let passed = false;
+      try {
+        const [bin, ...args] = await command();
+        const path = join(work, name + ".log");
+        const fd = openSync(path, "w");
+        let child;
+        try {
+          child = spawnSync(bin, args, { cwd: root, env, stdio: ["ignore", fd, fd] });
+        } finally {
+          closeSync(fd);
+        }
+        output = readFileSync(path, "utf8");
+        const skips = gateSkips(output);
+        if (name === "filesystem" && args.includes("--node-only")) {
+          skips.push({ reason: "needs Chromium", allowed: true });
+        }
+        const unexpected = [...new Set(skips.filter(skip => !skip.allowed).map(skip => skip.reason))];
+        passed = child.status === 0 && unexpected.length === 0;
+        if (child.status !== 0) detail = child.error?.message ?? `command exited with ${child.signal ?? child.status}`;
+        else if (unexpected.length) detail = `unexpected skips: ${unexpected.join(", ")}`;
+        else if (skips.length) detail = `${skips.length} named skips: ${[...new Set(skips.map(skip => skip.reason))].join(", ")}`;
+        else detail = "completed";
+      } catch (error) {
+        detail = error.message;
+      }
+
+      const elapsed = ((performance.now() - started) / 1000).toFixed(2);
+      console.log(`${name} ${passed ? "PASS" : "FAIL"} ${elapsed}s ${detail}`);
+      if (!passed) {
+        process.exitCode = 1;
+        if (output) console.error(output.trimEnd().split("\n").slice(-100).join("\n"));
+        if (name === "build") break;
+      }
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.main) await main();

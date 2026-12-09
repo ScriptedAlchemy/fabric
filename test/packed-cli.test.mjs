@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { chromium } from "playwright";
+import { launchChromium } from "../scripts/chromium.mjs";
 import { packPackages, root } from "../scripts/pack.mjs";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 
@@ -96,11 +96,13 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.equal(bench.status, 0, bench.stderr + bench.stdout);
   assert.equal(readdirSync(directory).filter(name => /^portable-.*\.json$/.test(name)).length, 1);
 
+  const browser = await launchChromium();
+  await browser?.close();
   const checkoutMain = join(root, "packages/cli", bin);
   for (const [name, cliMain] of [["checkout", checkoutMain], ["installed", main]]) {
     for (const mode of ["browser", "mount"]) {
       await t.test(`${name} bench ${mode} finds its build from an empty directory`, {
-        skip: mode === "browser" && !process.env.CHROMIUM_EXECUTABLE && !existsSync(chromium.executablePath()) && "needs Playwright Chromium",
+        skip: mode === "browser" && !browser && "needs Chromium",
       }, () => {
         const cwd = join(directory, `${name}-${mode}`);
         mkdirSync(cwd);
