@@ -36,7 +36,7 @@ function readOn(link, handle, size, spin, offset = 0n, operation = op.read) {
   return Promise.resolve(result).then(length => ({ length, output, timings }));
 }
 
-async function openNative({ checks = false, wrongProof = false } = {}) {
+async function openNative({ checks = false, wrongProof = false, pollPolicy } = {}) {
   const local = [localLink(settings)];
   const selected = await selectTransports(local, settings.peer, { kind: "rocev2" });
   const lane = selected.candidates[0];
@@ -45,7 +45,7 @@ async function openNative({ checks = false, wrongProof = false } = {}) {
   assert.equal(lane.remote, settings.peerAddress);
   const { token } = await remote("grant", { checks });
   assert.match(token, /^[0-9a-f]{64}$/);
-  const { id, port, key: secret, mounts } = await remote("admit", { token, sender: lane.local, receiver: lane.remote });
+  const { id, port, key: secret, mounts } = await remote("admit", { token, pollPolicy, sender: lane.local, receiver: lane.remote });
   assert.match(id, /^[0-9a-f]{32}$/);
   assert.match(secret, /^[0-9a-f]{64}$/);
   assert.ok(Number.isSafeInteger(port) && port > 0 && port <= 65535);
@@ -133,8 +133,9 @@ function verify(length, output, size, byte = 0x53) {
   assert.equal(output[length - 1], byte);
 }
 
-async function arm({ mode, size, depth, idle, spin }) {
-  const native = mode === "installed" ? undefined : await openNative();
+async function arm({ mode, size, depth, spin, pollPolicy, paceMs = 0,
+  count = samples, warmCount = warmups, restMs = 0 }) {
+  const native = mode === "installed" ? undefined : await openNative({ pollPolicy });
   const installed = mode === "installed" ? await openBaseline(depth) : undefined;
   const { id, link, mounts } = native ?? {};
   const handle = mode === "echo" ? { scope: 0, id: 0 } : mounts?.[0];
@@ -142,7 +143,8 @@ async function arm({ mode, size, depth, idle, spin }) {
   const timing = output.map(() => Buffer.alloc(timingFields.length * 8));
   const operation = mode === "echo" ? op.echo : op.read;
   const outputs = { apiUs: [], syntheticGapUs: [], wireAndPollUs: [] };
-  const row = { mode, size, depth, idle, spin, warmups, samples, sender: settings.local, receiver: settings.peerAddress };
+  const row = { mode, size, depth, paceMs, spin, pollPolicy, warmups: warmCount, samples: count, restMs,
+    sender: settings.local, receiver: settings.peerAddress };
   for (const field of timingFields) outputs[field] = [];
   let previous;
   function read(index, measured) {
@@ -168,8 +170,8 @@ async function arm({ mode, size, depth, idle, spin }) {
   }
   async function run(count, measured) {
     for (let i = 0; i < count; i += depth) {
-      if (idle) await delay(1);
-      if (measured && idle) {
+      if (paceMs) await delay(paceMs);
+      if (measured && paceMs) {
         const started = clock();
         if (previous) outputs.syntheticGapUs.push(Number(started - previous) / 1000);
         previous = started;
@@ -184,10 +186,11 @@ async function arm({ mode, size, depth, idle, spin }) {
     }
   }
   try {
-    await run(warmups, false);
+    await run(warmCount, false);
     const [localBefore, remoteBefore] = await Promise.all([snapshot(directory, link), remote("snapshot", { id })]);
     const started = clock();
-    await run(samples, true);
+    if (restMs) await delay(restMs);
+    await run(count, true);
     const runMs = elapsed(started) / 1000;
     const [localAfter, remoteAfter] = await Promise.all([snapshot(directory, link), remote("snapshot", { id })]);
     return {
@@ -197,7 +200,7 @@ async function arm({ mode, size, depth, idle, spin }) {
         .map(([field, values]) => [field, distribution(values)])),
       localBefore, remoteBefore, localAfter, remoteAfter,
       schedulerWaitNs: { requester: sched(localBefore, localAfter), exporter: sched(remoteBefore, remoteAfter) },
-      meanSpinHit: link ? outputs.spinHit.reduce((a, b) => a + b, 0) / samples : undefined,
+      meanSpinHit: link && count ? outputs.spinHit.reduce((a, b) => a + b, 0) / count : undefined,
       requesterWakeEvents: difference(localBefore.native, localAfter.native, "wakes"),
       exporterWakeEvents: difference(remoteBefore.native, remoteAfter.native, "wakes"),
       exporterAuthNs: difference(remoteBefore.native, remoteAfter.native, "authNs"),
@@ -361,16 +364,28 @@ if (selection === "check") {
   console.log(JSON.stringify(await wasm()));
 } else if (selection === "quick") {
   for (const mode of ["native", "installed", "echo"]) {
-    console.log(JSON.stringify(await arm({ mode, size: 4096, depth: 1, idle: false, spin: true })));
+    console.log(JSON.stringify(await arm({ mode, size: 4096, depth: 1, spin: true })));
   }
 } else if (selection === "matrix") {
   for (const size of [4096, mib]) {
-    for (const idle of [false, true]) {
+    for (const paceMs of [0, 1]) {
       for (const depth of [1, 4]) {
-        console.log(JSON.stringify(await arm({ mode: "native", size, depth, idle, spin: true })));
+        console.log(JSON.stringify(await arm({ mode: "native", size, depth, paceMs, spin: true })));
       }
     }
   }
+} else if (selection === "poll") {
+  const schedules = [
+    { paceMs: 1, count: 2000, warmCount: 40 },
+    { paceMs: 10, count: 300, warmCount: 20 },
+    { paceMs: 100, count: 100, warmCount: 12 },
+    { paceMs: 0, count: 0, warmCount: 0, restMs: 3000 },
+  ];
+  for (const schedule of schedules) {
+    for (const pollPolicy of [200, 1000, 5000, 20000, "adaptive", "open"]) {
+      console.log(JSON.stringify(await arm({ mode: "native", size: 4096, depth: 1, spin: true, pollPolicy, ...schedule })));
+    }
+  }
 } else {
-  throw new Error("Choose quick, matrix, check or wasm");
+  throw new Error("Choose quick, matrix, poll, check or wasm");
 }

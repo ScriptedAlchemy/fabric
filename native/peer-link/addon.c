@@ -288,6 +288,7 @@ static napi_value register_handle(napi_env env, napi_callback_info info)
         handle->gate_read = gate;
         atomic_store(&handle->expires, expires);
         e->descriptors++;
+        if (e->ready) link_wake(e);
     }
     pthread_mutex_unlock(&e->lock);
     if (!allowed) { close(copy); return throw_error(env, EINVAL); }
@@ -306,8 +307,12 @@ static napi_value renew(napi_env env, napi_callback_info info)
     struct engine *e = &s->engine;
     pthread_mutex_lock(&e->lock);
     struct handle *handle = &e->handles[id - 1];
-    bool current = handle->fd >= 0 && now() < atomic_load(&handle->expires);
-    if (current) atomic_store(&handle->expires, expires);
+    uint64_t previous = atomic_load(&handle->expires);
+    bool current = handle->fd >= 0 && now() < previous;
+    if (current) {
+        atomic_store(&handle->expires, expires);
+        if (e->ready && expires < previous) link_wake(e);
+    }
     pthread_mutex_unlock(&e->lock);
     napi_value result;
     napi_get_boolean(env, current, &result);
@@ -346,18 +351,32 @@ static void finalize(napi_env env, void *data, void *hint)
     free(s);
 }
 
+static bool poll_policy(napi_env env, napi_value value, enum poll_policy *policy, uint32_t *tail_us)
+{
+    if (integer(env, value, 0, max_tail_us, tail_us)) return true;
+    char name[16];
+    size_t length;
+    if (napi_get_value_string_utf8(env, value, name, sizeof(name), &length) != napi_ok) return false;
+    if (length == 8 && !memcmp(name, "adaptive", length)) *policy = poll_adaptive_tail;
+    else if (length == 4 && !memcmp(name, "open", length)) *policy = poll_open_handles;
+    else return false;
+    return true;
+}
+
 static napi_value start(napi_env env, napi_callback_info info)
 {
-    size_t argc = 5;
-    napi_value args[5];
+    size_t argc = 6;
+    napi_value args[6];
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
     struct sockaddr_in local = { 0 }, remote = { 0 };
-    uint32_t port;
+    uint32_t port, tail_us = default_tail_us;
+    enum poll_policy policy = poll_fixed_tail;
     void *key;
     size_t key_size;
-    if (argc != 4 || !address(env, args[0], &local) || !address(env, args[1], &remote) ||
+    if (argc < 4 || argc > 5 || !address(env, args[0], &local) || !address(env, args[1], &remote) ||
         !integer(env, args[2], 0, UINT16_MAX, &port) ||
-        napi_get_buffer_info(env, args[3], &key, &key_size) != napi_ok || key_size != key_bytes) return throw_error(env, EINVAL);
+        napi_get_buffer_info(env, args[3], &key, &key_size) != napi_ok || key_size != key_bytes ||
+        (argc == 5 && (port || !poll_policy(env, args[4], &policy, &tail_us)))) return throw_error(env, EINVAL);
     struct session *s = calloc(1, sizeof(*s));
     if (!s) return throw_error(env, ENOMEM);
     struct engine *e = &s->engine;
@@ -365,6 +384,8 @@ static napi_value start(napi_env env, napi_callback_info info)
     e->remote = remote;
     e->remote.sin_port = htons(port);
     e->server = !port;
+    e->poll_policy = policy;
+    e->tail_ns = policy == poll_open_handles ? 0 : tail_us * 1000;
     e->notify = notify;
     memcpy(e->key, key, sizeof(e->key));
     for (unsigned i = 0; i < max_handles; i++) e->handles[i].fd = -1;

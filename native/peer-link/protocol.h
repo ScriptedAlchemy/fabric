@@ -10,7 +10,8 @@ enum {
     bulk_bytes = 1024 * 1024,
     max_handles = 16,
     key_bytes = 32,
-    poll_tail_ns = 200000,
+    default_tail_us = 200,
+    max_tail_us = 20000,
     floor_mib = 20 * 1024
 };
 

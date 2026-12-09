@@ -55,9 +55,12 @@ export function requirePageSize() {
 
 async function schedstat(tid) {
   try {
-    const [runtimeNs, runnableWaitNs, slices] = (await readFile(`/proc/self/task/${tid}/schedstat`, "utf8"))
-      .trim().split(/\s+/).map(Number);
-    return { tid, runtimeNs, runnableWaitNs, slices };
+    const task = `/proc/self/task/${tid}`;
+    const [sched, status] = await Promise.all([readFile(`${task}/schedstat`, "utf8"), readFile(`${task}/status`, "utf8")]);
+    const [runtimeNs, runnableWaitNs, slices] = sched.trim().split(/\s+/).map(Number);
+    const voluntarySwitches = Number(/^voluntary_ctxt_switches:\s+(\d+)/m.exec(status)?.[1]);
+    const involuntarySwitches = Number(/^nonvoluntary_ctxt_switches:\s+(\d+)/m.exec(status)?.[1]);
+    return { tid, runtimeNs, runnableWaitNs, slices, voluntarySwitches, involuntarySwitches };
   } catch (error) {
     return { tid, unavailable: error.code };
   }
@@ -65,9 +68,10 @@ async function schedstat(tid) {
 
 export async function snapshot(directory, link) {
   const native = link?.stats();
+  const observedNs = Number(process.hrtime.bigint());
   const [host, main, progress] = await Promise.all([resources(directory), schedstat(process.pid),
     native?.tid ? schedstat(native.tid) : undefined]);
-  return { ...host, main, progress, native };
+  return { ...host, observedNs, main, progress, native };
 }
 
 export function distribution(samples) {

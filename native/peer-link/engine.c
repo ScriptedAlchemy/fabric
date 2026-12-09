@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdio.h>
 #include <string.h>
@@ -17,7 +18,7 @@ static bool nonblocking(int fd)
     return fcntl(fd, F_SETFL, O_NONBLOCK) == 0;
 }
 
-static void wake(struct engine *e)
+void link_wake(struct engine *e)
 {
     uint64_t one = 1;
     ssize_t written = write(e->signal, &one, sizeof(one));
@@ -27,7 +28,7 @@ static void wake(struct engine *e)
 void link_stop(struct engine *e)
 {
     atomic_store(&e->stopping, true);
-    wake(e);
+    link_wake(e);
 }
 
 static void fail(struct engine *e, int error)
@@ -370,7 +371,7 @@ static void *disk_work(void *opaque)
         pthread_mutex_lock(&e->lock);
         e->work.done = true;
         e->work.waiting = false;
-        wake(e);
+        link_wake(e);
     }
     pthread_mutex_unlock(&e->lock);
     return NULL;
@@ -498,6 +499,12 @@ static bool receive_frame(struct engine *e, unsigned index, unsigned slot, uint3
     if (e->server) {
         if (frame->id != frame->seq || frame->length || frame->requested > lane->capacity ||
             frame->offset > INT64_MAX || frame->op < op_read || frame->op > op_truncate) return false;
+        if (e->poll_policy == poll_adaptive_tail && e->last_request) {
+            uint64_t gap = arrived - e->last_request;
+            if (gap > max_tail_us * 1000) gap = max_tail_us * 1000;
+            e->request_gap = e->request_gap ? (3 * e->request_gap + gap) / 4 : gap;
+        }
+        e->last_request = arrived;
         lane->pending[slot].arrived = arrived;
         lane->pending[slot].timings.verify_ns = verified - arrived;
         return service_ready(e);
@@ -570,10 +577,10 @@ static bool arm(struct engine *e)
     return true;
 }
 
-static int reap_and_wait(struct engine *e, uint64_t time)
+static uint64_t reap_handles(struct engine *e, uint64_t time)
 {
     uint64_t next = UINT64_MAX;
-    if (!e->server) return -1;
+    if (!e->server) return next;
     for (unsigned i = 0; i < max_handles; i++) {
         struct handle *handle = &e->handles[i];
         if (handle->fd < 0 || ((e->work.waiting || e->work.done) && e->work.handle == handle)) continue;
@@ -585,7 +592,15 @@ static int reap_and_wait(struct engine *e, uint64_t time)
             next = expires;
         }
     }
-    return next == UINT64_MAX ? -1 : (int)((next - time + 999999) / 1000000);
+    return next;
+}
+
+static uint64_t adaptive_tail(struct engine *e)
+{
+    uint64_t tail = e->request_gap * 5 / 4;
+    if (tail < default_tail_us * 1000) return default_tail_us * 1000;
+    if (tail > max_tail_us * 1000) return max_tail_us * 1000;
+    return tail;
 }
 
 static void event_loop(struct engine *e)
@@ -595,18 +610,29 @@ static void event_loop(struct engine *e)
         fds[1 + i] = (struct pollfd){ .fd = e->lanes[i].channel->fd, .events = POLLIN };
         fds[1 + lane_count + i] = (struct pollfd){ .fd = e->lanes[i].events->fd, .events = POLLIN };
     }
-    uint64_t until = 0;
+    uint64_t requester_until = 0, reap_at = 0;
     while (!atomic_load(&e->stopping)) {
         pthread_mutex_lock(&e->lock);
         bool active = poll_lanes(e);
         uint64_t time = now();
-        if (active) until = time + poll_tail_ns;
-        if (!active && time >= until) {
+        if (time >= reap_at) reap_at = reap_handles(e, time);
+        if (!e->server && active) requester_until = time + e->tail_ns;
+        uint64_t tail = e->poll_policy == poll_adaptive_tail ? adaptive_tail(e) : e->tail_ns;
+        bool polling = e->server ? (e->poll_policy == poll_open_handles && e->descriptors) ||
+            (e->last_request && time - e->last_request < tail) : time < requester_until;
+        if (!polling) {
             if (!arm(e)) fail(e, EIO);
-            else if (poll_lanes(e)) until = time + poll_tail_ns;
+            else if (poll_lanes(e)) {
+                if (!e->server) requester_until = now() + e->tail_ns;
+                pthread_mutex_unlock(&e->lock);
+                continue;
+            }
         }
-        bool sleep = time >= until;
-        int wait = sleep ? reap_and_wait(e, time) : 0;
+        int wait = 0;
+        if (!polling) {
+            uint64_t wait_ms = reap_at == UINT64_MAX ? INT_MAX : (reap_at - time - 1) / 1000000 + 1;
+            wait = reap_at == UINT64_MAX ? -1 : (int)(wait_ms > INT_MAX ? INT_MAX : wait_ms);
+        }
         pthread_mutex_unlock(&e->lock);
         if (atomic_load(&e->stopping)) break;
         int ready = poll(fds, 1 + 2 * lane_count, wait);
@@ -621,12 +647,13 @@ static void event_loop(struct engine *e)
             uint64_t count;
             ssize_t received = read(e->signal, &count, sizeof(count));
             (void)received;
+            reap_at = 0;
         }
         if (!ready) continue;
         pthread_mutex_lock(&e->lock);
         for (unsigned i = 0; i < lane_count; i++) {
             if (fds[1 + i].revents) {
-                if (sleep) { e->lanes[i].wakes++; e->wakes++; }
+                if (!polling) { e->lanes[i].wakes++; e->wakes++; }
                 drain_cq(&e->lanes[i]);
             }
             if (fds[1 + lane_count + i].revents) {

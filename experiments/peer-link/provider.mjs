@@ -75,7 +75,8 @@ async function admit(body, caller) {
   if (active) throw new Error("One benchmark session can hold registered memory");
   const id = randomBytes(16).toString("hex");
   const key = randomBytes(32);
-  const link = binding.start(settings.local, settings.peerAddress, 0, key);
+  const policy = body.pollPolicy === undefined ? [] : [body.pollPolicy];
+  const link = binding.start(settings.local, settings.peerAddress, 0, key, ...policy);
   const reservation = { id, link, caller, reserved: true };
   active = reservation;
   let refresh;

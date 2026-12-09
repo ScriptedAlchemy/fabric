@@ -6,6 +6,8 @@
 #include <rdma/rdma_cma.h>
 #include <stdatomic.h>
 
+enum poll_policy { poll_fixed_tail, poll_adaptive_tail, poll_open_handles };
+
 struct handle {
     int fd;
     uint32_t scope;
@@ -60,6 +62,8 @@ struct engine {
     struct read_work work;
     uint8_t key[key_bytes];
     bool server;
+    enum poll_policy poll_policy;
+    uint64_t tail_ns, last_request, request_gap;
     atomic_bool stopping;
     pthread_t thread, disk_thread;
     pthread_mutex_t lock;
@@ -74,6 +78,7 @@ struct engine {
 
 bool link_listen(struct engine *e, uint16_t *port);
 void *link_progress(void *opaque);
+void link_wake(struct engine *e);
 void link_stop(struct engine *e);
 void link_release(struct engine *e);
 int link_post(struct engine *e, unsigned lane, struct frame call, unsigned *slot);

@@ -28,6 +28,8 @@ test("the phase zero addon builds apart from the public packages and loads in No
   const engine = require(artifact);
   assert.ok(engine.now() > 0n);
   assert.throws(() => engine.start("0.0.0.0", "invalid", 0, Buffer.alloc(32)), { errno: 22 });
+  assert.throws(() => engine.start("127.0.0.1", "127.0.0.1", 0, Buffer.alloc(32), true), { errno: 22 });
+  assert.throws(() => engine.start("127.0.0.1", "127.0.0.1", 1, Buffer.alloc(32), "open"), { errno: 22 });
 
   await t.test("the small class authenticates the body and the bulk class authenticates the header", async () => {
     await run(frameTest);
@@ -43,7 +45,7 @@ test("the phase zero addon builds apart from the public packages and loads in No
     for (const [i, byte] of [5, 7, 11, 13].entries()) contents.fill(byte, i * 4096, (i + 1) * 4096);
     await writeFile(fixture, contents);
     const key = Buffer.alloc(32, 0x65);
-    const server = engine.start(address, address, 0, key);
+    const server = engine.start(address, address, 0, key, "open");
     void server.ready.catch(() => {});
     let client;
     try {
@@ -52,6 +54,11 @@ test("the phase zero addon builds apart from the public packages and loads in No
       finally { await file.close(); }
       client = engine.start(address, address, server.port, key);
       await Promise.all([server.ready, client.ready]);
+      const expiring = await open(fixture, "r");
+      try { server.register(2, 22, expiring.fd, false, engine.now() + 60_000_000_000n, false); }
+      finally { await expiring.close(); }
+      assert.equal(server.stats().descriptors, 2);
+      assert.equal(server.renew(2, engine.now()), true);
       const invoke = (op, scope, offset, output) =>
         client.invoke(op, scope, 1, BigInt(offset), output.length, 0, output, Buffer.alloc(80));
       const outputs = Array.from({ length: 4 }, () => Buffer.alloc(4096));
