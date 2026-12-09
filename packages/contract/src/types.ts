@@ -66,32 +66,23 @@ export interface Mount {
   readonly mode: "ro" | "rw";
 }
 
-interface SingleMachineFields {
-  readonly hosts?: never;
-  readonly peers?: never;
-  readonly members?: never;
-  readonly ids?: never;
-  readonly reserve?: never;
-}
-
 export type GuestPlacement = CloseUnion<
-  | (SingleMachineFields & { readonly kind: "here" })
-  | (SingleMachineFields & { readonly kind: "any" })
-  | (SingleMachineFields & { readonly kind: "provider"; readonly id: ProviderId })
+  | { readonly kind: "here" }
+  | { readonly kind: "any" }
+  | { readonly kind: "provider"; readonly id: ProviderId }
 >;
 
 export interface BinaryInput {
   readonly base64: string;
 }
 
-interface JobCommon extends SingleMachineFields {
+interface JobCommon {
   readonly command: string;
   readonly args?: readonly string[];
   readonly env?: Dictionary<string>;
   readonly input?: string | BinaryInput;
   readonly cpus?: number;
   readonly timeoutMs?: number;
-  readonly signal?: never;
 }
 
 export interface GuestJob extends JobCommon {
@@ -107,7 +98,7 @@ export interface GuestJob extends JobCommon {
 
 export interface ProcessJob extends JobCommon {
   readonly isolation: "process";
-  readonly where: SingleMachineFields & { readonly kind: "workspace"; readonly cwd: WorkspacePath };
+  readonly where: { readonly kind: "workspace"; readonly cwd: WorkspacePath };
   readonly mounts?: never;
   readonly root?: never;
   readonly backend?: never;
@@ -122,33 +113,6 @@ export type GuestJobInit = Omit<GuestJob, "input"> & {
 export type ProcessJobInit = Omit<ProcessJob, "input"> & {
   readonly input?: ProcessJob["input"] | Uint8Array;
 };
-export class PlacedGuestJob {
-  #authority = true;
-
-  constructor(job: GuestJob, provider: ProviderId) {
-    Object.assign(this, job, { provider, where: { kind: "provider", id: provider } });
-  }
-}
-
-export interface PlacedGuestJob extends Omit<GuestJob, "where"> {
-  readonly where: SingleMachineFields & { readonly kind: "provider"; readonly id: ProviderId };
-  readonly provider: ProviderId;
-}
-
-export class PlacedProcessJob {
-  #authority = true;
-
-  constructor(job: ProcessJob, provider: ProviderId) {
-    Object.assign(this, job, { provider });
-  }
-}
-
-export interface PlacedProcessJob extends ProcessJob {
-  readonly provider: ProviderId;
-}
-
-export type PlacedJob = PlacedGuestJob | PlacedProcessJob;
-
 export interface JobTimings {
   /** Local CLI process start to guest command dispatch (Wasm) or agent start report (native). */
   readonly startupMs?: number;
@@ -387,55 +351,6 @@ export interface ArtifactManifest {
   readonly kernels: readonly Sha256[];
 }
 
-export interface OpenedCapability {
-  invoke(verb: string, input: unknown): Promise<unknown>;
-}
-
-export interface CapabilityRequestInit {
-  readonly method?: string;
-  readonly headers?: Dictionary<string>;
-  readonly body?: string | Uint8Array;
-  readonly signal?: AbortSignal;
-}
-
-export interface CapabilityResponse {
-  readonly status: number;
-  readonly headers: Dictionary<string>;
-  readonly body: AsyncIterable<Uint8Array>;
-  lines(): AsyncIterable<string>;
-  json(): Promise<unknown>;
-  text(): Promise<string>;
-}
-
-export interface CapabilityContext {
-  readonly provider: ProviderCapabilities;
-  readonly contractVersion: number;
-  /** Bound to this provider's origin and identity. It carries no credential value. */
-  readonly request: (
-    path: `/v1/${string}`,
-    init?: CapabilityRequestInit,
-  ) => Promise<CapabilityResponse>;
-  readonly signal: AbortSignal;
-}
-
-export interface CapabilityModule<C extends OpenedCapability = OpenedCapability> {
-  readonly descriptor: CapabilityDescriptor;
-  open(context: CapabilityContext): Promise<C>;
-}
-
-export interface RunCapability extends OpenedCapability {
-  offer(): Promise<Offer>;
-  run(
-    job: PlacedJob,
-    options?: { readonly signal?: AbortSignal; readonly onEvent?: (event: JobEvent) => void },
-  ): Promise<JobOutcome>;
-}
-
-export interface FilesCapability extends OpenedCapability {
-  grant(name: ExportName, mode: "ro" | "rw", job: JobId): Promise<MountGrant>;
-  mount(grant: MountGrant): Promise<GuestFilesystem>;
-}
-
 export interface MountGrant {
   readonly export: ExportName;
   readonly mode: "ro" | "rw";
@@ -448,48 +363,6 @@ export interface MountGrant {
 
 /** Only the guest package creates and consumes this opaque handle. */
 export type GuestFilesystem = Brand<object, "GuestFilesystem">;
-
-export interface Checkpoint {
-  readonly bytes: Uint8Array;
-  readonly wasmKernel: Sha256;
-}
-
-export interface Guest extends AsyncDisposable {
-  exec(
-    command: string,
-    args?: readonly string[],
-    options?: { input?: string | Uint8Array; signal?: AbortSignal },
-  ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
-  mount(at: string, filesystem: GuestFilesystem): Promise<void>;
-  checkpoint(): Promise<Checkpoint>;
-}
-
-export interface FilesystemExport extends AsyncDisposable {
-  readonly name: ExportName;
-  readonly directory: string;
-  readonly mode: "ro" | "rw";
-}
-
-export interface MachineCapability extends OpenedCapability {
-  run(
-    job: GuestJob & { readonly where: { readonly kind: "here" } },
-    onEvent?: (event: JobEvent) => void,
-  ): Promise<JobOutcome>;
-  boot(options?: {
-    cpus?: number;
-    memoryMiB?: number;
-    restore?: Checkpoint;
-    signal?: AbortSignal;
-  }): Promise<Guest>;
-}
-
-export interface CapabilityMap {
-  "fabric.run": RunCapability;
-  "fabric.files": FilesCapability;
-  "fabric.machine": MachineCapability;
-}
-
-export type Preset = "local" | "fleet" | "workspace" | "portable";
 
 export interface ContractIncompatibility {
   readonly kind: "incompatible-contract";
@@ -534,47 +407,3 @@ export type ProviderView = CloseUnion<
 >;
 
 export type ReadyProviderView = Extract<ProviderView, { readonly state: "ready" }>;
-
-export interface ProviderPool extends AsyncDisposable {
-  list(): readonly ProviderView[];
-  watch(signal?: AbortSignal): AsyncIterable<ProviderView>;
-  capability<K extends keyof CapabilityMap>(id: ProviderId, capability: K): Promise<CapabilityMap[K]>;
-  capability(id: ProviderId, capability: string): Promise<OpenedCapability>;
-  schedule(
-    jobs: readonly Job[],
-    options?: { signal?: AbortSignal; onEvent?: (index: number, event: JobEvent) => void },
-  ): AsyncIterable<{ readonly index: number; readonly outcome: JobOutcome }>;
-  scheduleOn(
-    provider: ReadyProviderView,
-    jobs: readonly Job[],
-    options?: { signal?: AbortSignal; onEvent?: (index: number, event: JobEvent) => void },
-  ): AsyncIterable<{ readonly index: number; readonly outcome: JobOutcome }>;
-}
-
-export interface RunOptions extends Omit<GuestJob, "command" | "args" | "isolation" | "where" | "signal"> {
-  readonly preset?: Exclude<Preset, "workspace">;
-  readonly on?: ProviderId;
-  readonly signal?: AbortSignal;
-}
-
-export interface Fabric extends AsyncDisposable {
-  readonly pool: ProviderPool;
-  run(command: string, args?: readonly string[], options?: RunOptions): Promise<JobOutcome>;
-  batch(
-    jobs: readonly Job[],
-    options?: { signal?: AbortSignal },
-  ): AsyncIterable<{ readonly index: number; readonly outcome: JobOutcome }>;
-  shell(options?: { cwd?: WorkspacePath }): Promise<ShellSession>;
-  share(directory: string, options: { as: ExportName; mode?: "ro" | "rw" }): Promise<FilesystemExport>;
-}
-
-export interface ShellSession extends AsyncDisposable {
-  readonly cwd: WorkspacePath | undefined;
-  cd(path: string): void;
-  start(line: string): {
-    readonly id: number;
-    readonly outcome: Promise<JobOutcome>;
-    cancel(): Promise<void>;
-  };
-  jobs(): readonly { readonly id: number; readonly line: string; readonly provider: ProviderId }[];
-}

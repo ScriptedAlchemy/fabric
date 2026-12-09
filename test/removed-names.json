@@ -347,7 +347,26 @@
     {"name": "--user-page-grants", "pattern": "(?<![\\w-])--user-page-grants(?![\\w-])", "kind": "flag", "commit": "remove-user-page-grants", "why": "Deleted the opt-in one-CPU kernel flavour that asked a host callback before installing a guest page translation, a leftover of the removed page-ownership model."},
     {"name": "unkernel-user-page-grants.wasm", "pattern": "(?<![\\w-])unkernel-user-page-grants\\.wasm(?![\\w-])", "kind": "kernel flavour", "commit": "remove-user-page-grants", "why": "Deleted the opt-in one-CPU kernel flavour that asked a host callback before installing a guest page translation, a leftover of the removed page-ownership model."},
     {"name": "demos/fabric/user-page-grants.mjs", "pattern": "(?<![\\w.-])(?<!lab/)demos/fabric/user-page-grants\\.mjs(?![\\w.-])", "kind": "script", "commit": "remove-user-page-grants", "why": "Deleted the opt-in one-CPU kernel flavour that asked a host callback before installing a guest page translation, a leftover of the removed page-ownership model."},
-    {"name": "demos/fabric/grant-store.mjs", "pattern": "(?<![\\w.-])(?<!lab/)demos/fabric/grant-store\\.mjs(?![\\w.-])", "kind": "script", "commit": "remove-user-page-grants", "why": "Deleted the opt-in one-CPU kernel flavour that asked a host callback before installing a guest page translation, a leftover of the removed page-ownership model."}
+    {"name": "demos/fabric/grant-store.mjs", "pattern": "(?<![\\w.-])(?<!lab/)demos/fabric/grant-store\\.mjs(?![\\w.-])", "kind": "script", "commit": "remove-user-page-grants", "why": "Deleted the opt-in one-CPU kernel flavour that asked a host callback before installing a guest page translation, a leftover of the removed page-ownership model."},
+    {"name": "placeJob", "pattern": "(?<![\\w-])placeJob(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "assertPlacedFor", "pattern": "(?<![\\w-])assertPlacedFor(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "PlacedJob", "pattern": "(?<![\\w-])PlacedJob(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "PlacedGuestJob", "pattern": "(?<![\\w-])PlacedGuestJob(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "PlacedProcessJob", "pattern": "(?<![\\w-])PlacedProcessJob(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "PlacementResult", "pattern": "(?<![\\w-])PlacementResult(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "OpenedCapability", "pattern": "(?<![\\w-])OpenedCapability(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "CapabilityRequestInit", "pattern": "(?<![\\w-])CapabilityRequestInit(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "CapabilityResponse", "pattern": "(?<![\\w-])CapabilityResponse(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "CapabilityContext", "pattern": "(?<![\\w-])CapabilityContext(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "CapabilityModule", "pattern": "(?<![\\w-])CapabilityModule(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "RunCapability", "pattern": "(?<![\\w-])RunCapability(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "FilesCapability", "pattern": "(?<![\\w-])FilesCapability(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "MachineCapability", "pattern": "(?<![\\w-])MachineCapability(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "CapabilityMap", "pattern": "(?<![\\w-])CapabilityMap(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "FilesystemExport", "pattern": "(?<![\\w-])FilesystemExport(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "ProviderPool", "pattern": "(?<![\\w-])ProviderPool(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "RunOptions", "pattern": "(?<![\\w-])RunOptions(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."},
+    {"name": "ShellSession", "pattern": "(?<![\\w-])ShellSession(?![\\w-])", "kind": "export", "commit": "legacy-sweep", "why": "Deleted the capability-interface placement layer nothing called. Fleet placement uses placeFleetJob and EnrolledProviderPool in @fabric/client, and workspace ownership uses workspaceOwners."}
   ],
   "exceptions": [
     {"path": "packages/cli/package.json", "name": "options.fabric", "reason": "Registers the fabric executable with npm.", "line": "^\\s*\"fabric\": \"\\./dist/cli/main\\.mjs\"$"},
@@ -365,24 +384,6 @@
     {"path": "scripts/federation-smoke.mjs", "name": "options.cluster", "reason": "Asserts that this retired entry point is absent or rejected.", "line": "^\\s*bootNodeMachine\\(manifest, \\{ cluster:"},
     {"path": "scripts/federation-smoke.mjs", "name": "options.fabric", "reason": "Asserts that this retired entry point is absent or rejected.", "line": "^\\s*await assert\\.rejects\\(machine\\.boot"},
     {"path": "scripts/federation-smoke.mjs", "name": "machine.join", "reason": "Asserts that this retired entry point is absent or rejected.", "line": "^\\s*assert\\.equal\\(machine\\.join, undefined\\);$"},
-    {"path": "packages/guest/src/run.ts", "name": "guest transport", "reason": "The local result describes its transport as absent; this is an output field.", "line": "transport: \\{ kind: \"none\", reason: \"one host\" \\}"},
-    {
-      "path": "packages/contract/test/review-types.test-d.ts",
-      "name": "job peers",
-      "reason": "Negative type test verifies the retired option is rejected.",
-      "line": "^const\\ peers\\ =\\ \\{\\ \\.\\.\\.guest,\\ peers:\\ \\[provider\\]\\ \\};$"
-    },
-    {
-      "path": "packages/contract/test/review-types.test-d.ts",
-      "name": "guest members",
-      "reason": "Negative type test verifies the retired option is rejected.",
-      "line": "^const\\ members\\ =\\ \\{\\ \\.\\.\\.guest,\\ members:\\ \\[provider\\]\\ \\};$"
-    },
-    {
-      "path": "packages/contract/test/review-types.test-d.ts",
-      "name": "guest reserve",
-      "reason": "Negative type test verifies the retired option is rejected.",
-      "line": "^const\\ reserve\\ =\\ \\{\\ \\.\\.\\.guest,\\ reserve:\\ \\[provider\\]\\ \\};$"
-    }
+    {"path": "packages/guest/src/run.ts", "name": "guest transport", "reason": "The local result describes its transport as absent; this is an output field.", "line": "transport: \\{ kind: \"none\", reason: \"one host\" \\}"}
   ]
 }

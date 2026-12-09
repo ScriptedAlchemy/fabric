@@ -1,18 +1,4 @@
-import { PlacedGuestJob, PlacedProcessJob } from "./types.ts";
-import type {
-  CloseUnion,
-  Job,
-  PlacedJob,
-  ProviderId,
-  ProviderView,
-  Refusal,
-  WorkspaceName,
-} from "./types.ts";
-
-export type PlacementResult = CloseUnion<
-  | { readonly ok: true; readonly value: PlacedJob }
-  | { readonly ok: false; readonly error: Refusal }
->;
+import type { CloseUnion, ProviderId, ProviderView, Refusal, WorkspaceName } from "./types.ts";
 
 export type WorkspaceOwnership = CloseUnion<
   | { readonly ok: true; readonly owner: ProviderId }
@@ -74,62 +60,6 @@ export class WorkspaceOwners implements ReadonlyMap<string, WorkspaceOwnership> 
   [Symbol.iterator](): MapIterator<[string, WorkspaceOwnership]> {
     return this.entries();
   }
-}
-
-interface PlacementAuthority {
-  readonly provider: ProviderId;
-  readonly isolation: "guest" | "process";
-  readonly cwd?: string;
-}
-
-const placements = new WeakMap<PlacedJob, PlacementAuthority>();
-const issuedOwners = new WeakSet<WorkspaceOwners>();
-
-function mismatch(pinned: ProviderId, requested: ProviderId): PlacementResult {
-  return { ok: false, error: { kind: "provider-mismatch", pinned, requested } };
-}
-
-function issue(placed: PlacedJob, authority: PlacementAuthority): PlacementResult {
-  placements.set(placed, authority);
-  return { ok: true, value: placed };
-}
-
-export function placeJob(
-  job: Job,
-  providerId: ProviderId,
-  owners?: WorkspaceOwners,
-): PlacementResult {
-  if (job.isolation === "guest") {
-    if (job.where.kind === "provider" && job.where.id !== providerId) {
-      return mismatch(job.where.id, providerId);
-    }
-    return issue(new PlacedGuestJob(job, providerId), { provider: providerId, isolation: "guest" });
-  }
-
-  const cwd = job.where.cwd;
-  const workspace = cwd.split("/")[2] ?? "";
-  const ownership = owners !== undefined && issuedOwners.has(owners)
-    ? owners.get(workspace)
-    : undefined;
-  if (ownership === undefined) {
-    return { ok: false, error: { kind: "no-owner", cwd, workspaces: [] } };
-  }
-  if (!ownership.ok) return { ok: false, error: ownership.error };
-  if (ownership.owner !== providerId) return mismatch(ownership.owner, providerId);
-  return issue(new PlacedProcessJob(job, providerId), { provider: providerId, isolation: "process", cwd });
-}
-
-export function assertPlacedFor(placed: PlacedJob, providerId: ProviderId): PlacementResult {
-  const authority = placements.get(placed);
-  const unchanged = authority !== undefined &&
-    authority.provider === placed.provider &&
-    authority.isolation === placed.isolation &&
-    placed.provider === providerId &&
-    (placed.isolation === "guest"
-      ? placed.where.kind === "provider" && placed.where.id === authority.provider
-      : placed.where.kind === "workspace" && placed.where.cwd === authority.cwd);
-  if (!unchanged) return mismatch(authority?.provider ?? placed.provider, providerId);
-  return { ok: true, value: placed };
 }
 
 interface WorkspaceClaim {
@@ -204,7 +134,5 @@ export function workspaceOwners(views: readonly ProviderView[]): WorkspaceOwners
       }]);
     }
   }
-  const issued = new WorkspaceOwners(result);
-  issuedOwners.add(issued);
-  return issued;
+  return new WorkspaceOwners(result);
 }
