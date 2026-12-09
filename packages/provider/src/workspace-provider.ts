@@ -129,7 +129,7 @@ export async function createWorkspaceServer({ membership, startGuest, providerId
       ...(memoryBudgetMiB !== undefined && { memoryBudgetMiB }),
       ...(memoryFloorMiB !== undefined && { memoryFloorMiB }) },
     ...(startGuest && { startGuest }),
-    workspaceStream: { async prepare(job, id, provider) {
+    workspaceStream: { async prepare(job, id, provider, transfer) {
       const cwd = await workspaceCwd(job.where.cwd);
       const backend = { kind: "process", cost: "host-user", user: userInfo().username } as const;
       return async (signal, send) => {
@@ -151,7 +151,7 @@ export async function createWorkspaceServer({ membership, startGuest, providerId
         send({ type: "stopped" });
         const receipt: ProcessReceipt = { kind: "process", job: id, provider: { id: provider, name }, backend,
           cwd: job.where.cwd, timings: { queuedMs: 0, bootMs: 0, execMs: performance.now() - startedAt, stopMs: 0 },
-          decided: { provider: "workspace-owner", backend: "provider-rule" } };
+          decided: { provider: "workspace-owner", backend: "provider-rule" }, transfers: [transfer] };
         const captured = output.finish();
         return result.signal
           ? { status: "killed", signal: result.signal, receipt, ...captured }

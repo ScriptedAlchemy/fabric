@@ -84,6 +84,7 @@ const receiptCommon = {
   job: jobId,
   provider: { id: providerId, name: "provider-a" },
   timings: { queuedMs: 2, bootMs: 10, execMs: 50, stopMs: 1 },
+  transfers: [],
   decided: { provider: "first-fit", backend: "provider-rule" },
 };
 

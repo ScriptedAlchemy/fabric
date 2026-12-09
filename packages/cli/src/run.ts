@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { fstatSync, writeSync } from "node:fs";
+import { writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
 import { parseReceipt } from "@fabric/contract";
@@ -8,7 +8,7 @@ import { FabricUnavailableError } from "@fabric/guest/errors";
 import { RootArchiveError } from "@fabric/guest/root-image";
 import type { GuestRequest } from "./local.ts";
 import { parseMountArgument, processMountRefusal } from "./mount-argument.ts";
-import { duration, UsageError } from "./usage.ts";
+import { duration, reportDescriptor, UsageError } from "./usage.ts";
 
 function parseRunArgs(args: string[]) {
   const delimiter = args.indexOf("--");
@@ -92,21 +92,7 @@ function parseRunArgs(args: string[]) {
   }
   const [file, ...argv] = delimiter === -1 ? [] : args.slice(delimiter + 1);
   if (!file && (image === undefined || file === "")) throw new UsageError("Pass a Linux command after --.");
-  const reportFd = flags["report-fd"] === undefined ? 2 : Number(flags["report-fd"]);
-  if (flags["report-fd"] !== undefined) {
-    if (!/^\d+$/.test(flags["report-fd"]) || !Number.isSafeInteger(reportFd) ||
-        reportFd < 3 || reportFd > 0x7fffffff) throw new UsageError("--report-fd needs an open descriptor of 3 or higher.");
-    try {
-      fstatSync(reportFd);
-    } catch {
-      throw new UsageError(`Report descriptor ${reportFd} is not open.`);
-    }
-    try {
-      writeSync(reportFd, new Uint8Array(0));
-    } catch {
-      throw new UsageError(`Report descriptor ${reportFd} is not writable.`);
-    }
-  }
+  const reportFd = reportDescriptor(flags["report-fd"]) ?? 2;
   const request: Omit<GuestRequest, "command"> & { command?: GuestRequest["command"] } = {
     ...(file && { command: [file, ...argv] }), size, ...(root !== undefined && { root }), ...(cwd !== undefined && { cwd }),
     ...(env && { env: Object.fromEntries(env) }), ...(user !== undefined && { user }),
@@ -183,6 +169,7 @@ export async function run(args: string[], signal: AbortSignal, help: () => void)
       backend,
       placement: { onlineCpus: observed.onlineCpus, cpuList: observed.online, memoryMiB: observed.linuxMemTotalMiB },
       timings,
+      transfers: [],
       decided: { provider: "pinned", backend: preset === "portable" ? "pinned" : "provider-rule" },
       ...(native && "root" in native && { root: { ...native.root, ...(imageReceipt && { image: imageReceipt }) } }),
     });

@@ -1,3 +1,5 @@
+import { fstatSync, writeSync } from "node:fs";
+
 export class UsageError extends Error {}
 
 export const membershipCommands = ["up", "invite", "join", "ls", "route", "approve", "revoke"] as const;
@@ -22,7 +24,7 @@ A join drops --invite-file after membership is saved and reuses that FABRIC_HOME
 
 export const shareUsage = "fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--ttl DURATION]";
 
-export const shellUsage = "  fabric shell [--cwd /workspace/NAME] [--cpus N]";
+export const shellUsage = "  fabric shell [--cwd /workspace/NAME] [--cpus N] [--report-fd FD]";
 export const workspaceBenchUsage = "fabric bench workspace (--workspace NAME ... | --local-providers N) [--rounds N] [--out DIR] [--json]";
 export const speedBenchUsage = "fabric bench speed [--size-mib N] [--local-providers 2] [--out DIR] [--json]";
 
@@ -36,4 +38,17 @@ export function duration(flag: string, value: string) {
     throw new UsageError(`--${flag} needs a positive duration in ms, s, m, or h. A bare number is seconds.`);
   }
   return ms;
+}
+
+export function reportDescriptor(value: string | undefined) {
+  if (value === undefined) return;
+  const fd = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(fd) || fd < 3 || fd > 0x7fffffff) {
+    throw new UsageError("--report-fd needs an open descriptor of 3 or higher.");
+  }
+  try { fstatSync(fd); }
+  catch { throw new UsageError(`Report descriptor ${fd} is not open.`); }
+  try { writeSync(fd, new Uint8Array(0)); }
+  catch { throw new UsageError(`Report descriptor ${fd} is not writable.`); }
+  return fd;
 }

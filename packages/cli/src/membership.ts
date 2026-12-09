@@ -33,7 +33,7 @@ import { listenRdmaProbes, probeTransports, rootRdmaHelper } from "@fabric/guest
 import { nativeOptions, nodeAssetBase, nodeBuildDir } from "./build-dir.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
-import type { MountedRdma, MountRoute } from "./mounted-guest.ts";
+import type { MountedRdma } from "./mounted-guest.ts";
 import { providerFlagOptions } from "./provider-options.ts";
 
 type Launch = { command: "up" | "join"; args: string[]; home: string };
@@ -192,7 +192,6 @@ async function launch({ command, args, home }: Launch) {
     rdma: () => rdma,
     signal: stop.signal,
   });
-  const benchmarkMounts = Object.hasOwn(workspaces, `speed-${name}`) ? new Map<string, MountRoute[]>() : undefined;
   const control = createServer(async (request, response) => {
     try {
       if (stop.signal.aborted || !enrollment) throw new MembershipError(503, "The provider is unavailable");
@@ -223,12 +222,6 @@ async function launch({ command, args, home }: Launch) {
           const status = error instanceof MembershipError ? error.status : 400;
           membershipResponse(response, status, { error: error instanceof Error ? error.message : "Invalid export" });
         }
-      } else if (benchmarkMounts && request.method === "DELETE" && request.url?.startsWith("/speed-mount/")) {
-        const job = parseJobId(request.url.slice("/speed-mount/".length));
-        if (!job.ok) throw new MembershipError(400, "Invalid mount observation identity");
-        const observed = benchmarkMounts.get(job.value) ?? [];
-        benchmarkMounts.delete(job.value);
-        membershipResponse(response, 200, { observed });
       } else if (request.method === "DELETE" && request.url?.startsWith("/roots/")) {
         const [, , digest, jobText, owner] = request.url.split("/");
         const sha256 = parseSha256(digest);
@@ -322,25 +315,14 @@ async function launch({ command, args, home }: Launch) {
           why = error.reason;
         }
       }
-      const routes = benchmarkMounts && job.mounts?.length ? [] as MountRoute[] : undefined;
       const result = job.mounts?.length
         ? await runMountedGuest(machine, kernel, identity, job, context, async () =>
-          authority ? [address, ...authority.providers()] : await client?.providers().catch(() => []) ?? [], rdma, routes && (route => {
-            if (!routes.some(entry => entry.at === route.at && entry.protocol === route.protocol &&
-                entry.local === route.local && entry.peer === route.peer)) routes.push(route);
-          }), localLinks)
+          authority ? [address, ...authority.providers()] : await client?.providers().catch(() => []) ?? [], rdma, localLinks)
         : await machine.run(job.command, job.args, {
           kernel, cpus: job.cpus, memoryMiB: job.memoryMiB, signal: context.signal, onEvent: context.onEvent,
           input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input,
           env: job.env, cwd: job.cwd, user: job.user,
         });
-      if (benchmarkMounts && routes?.length) {
-        if (benchmarkMounts.size >= 256) {
-          const oldest = benchmarkMounts.keys().next().value;
-          if (oldest !== undefined) benchmarkMounts.delete(oldest);
-        }
-        benchmarkMounts.set(context.id, routes);
-      }
       return { ...result, backend: wasmBackend, ...(job.backend === undefined && why !== undefined && { fallback: { from: "native-vm", why } }) };
     };
     function verify(token: string, scope: GrantScope) {

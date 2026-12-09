@@ -399,6 +399,10 @@ test("installed fabric share under --allow OTHER serves the exporter too, in a b
   assert.equal(job.outcome.exitCode, 0, job.outcome.stderr);
   assert.match(job.outcome.stdout, digest);
   assert.equal(job.provider.id, other);
+  assert.deepEqual(job.outcome.receipt.transfers, [
+    { kind: "job", protocol: "tls", links: [{ sender: "127.0.0.1", receiver: "127.0.0.1" }] },
+    { kind: "mount", at: "/work", protocol: "tls", links: [{ sender: "127.0.0.1", receiver: "127.0.0.1" }] },
+  ]);
   assert.equal(await readFile(join(shared, "from-guest"), "utf8"), "guest");
   assert.equal(local.outcome.status, "done", batch.stdout);
   assert.equal(local.outcome.exitCode, 0, local.outcome.stderr);

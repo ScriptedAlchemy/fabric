@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { IncomingMessage } from "node:http";
 import { parseSha256 } from "@fabric/contract";
-import type { GuestReceipt, GuestRoot, GuestRootOffer, JobId, ProviderId, RootRdmaFrame, RootRdmaRequest, Sha256 } from "@fabric/contract";
+import type { GuestReceipt, GuestRoot, GuestRootOffer, JobId, JobTransfer, ProviderId, RootRdmaFrame, RootRdmaRequest, Sha256 } from "@fabric/contract";
 import { buildFleetRoot, RootArchiveError, rootBuilderIdentity } from "@fabric/guest/root-image";
 import { startRootRdma } from "@fabric/guest/rdma";
+import { socketTransferLink } from "@fabric/contract/membership-tls";
 import { sharesIpv4Subnet } from "@fabric/contract/transports";
 import type { rootRdmaHelper } from "@fabric/guest/rdma";
 
@@ -19,6 +20,7 @@ const diskFloor = 10 * GiB;
 export interface GuestRootImage {
   image: string;
   receipt: NonNullable<GuestReceipt["root"]>;
+  transfer?: JobTransfer;
   [Symbol.asyncDispose](): Promise<void>;
 }
 
@@ -36,7 +38,7 @@ interface RootEntry {
   path: string;
   bytes: number;
   users: number;
-  built?: { job: JobId; member: ProviderId; ms: number };
+  built?: { job: JobId; member: ProviderId; ms: number; transfer: JobTransfer };
   memory?: { users: number };
 }
 
@@ -114,7 +116,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
   }
 
   async function stage(root: GuestRoot, job: JobId, member: ProviderId, signal: AbortSignal,
-    imageOnly: boolean, reserveMiB: number, receive: ReceiveRoot): Promise<Staged | string> {
+    imageOnly: boolean, reserveMiB: number, transfer: JobTransfer, receive: ReceiveRoot): Promise<Staged | string> {
     if (preparing) return "This provider is already preparing a root";
     const required = root.imageBytes + (imageOnly ? 0 : root.archiveBytes);
     const free = freeBytes();
@@ -144,7 +146,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       }
       signal.throwIfAborted();
       const entry: RootEntry = {
-        path: imageOnly ? image : join(directory, root.sha256), bytes: root.imageBytes, users: 0, built: { job, member, ms: buildMs },
+        path: imageOnly ? image : join(directory, root.sha256), bytes: root.imageBytes, users: 0, built: { job, member, ms: buildMs, transfer },
       };
       if (imageOnly) {
         entry.memory = { users: 0 };
@@ -192,15 +194,15 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     acquire(sha256: Sha256, job: JobId, member: ProviderId): GuestRootImage | undefined {
       const found = images.get(sha256);
       if (!found) return;
-      const built = found.built;
-      const receipt: GuestRootImage["receipt"] = built?.job === job && built.member === member
+      const built = found.built?.job === job && found.built.member === member ? found.built : undefined;
+      const receipt: GuestRootImage["receipt"] = built
         ? { sha256, cache: "miss", buildMs: built.ms }
         : { sha256, cache: "hit" };
       const image = found.path;
       const resident = found.memory;
       found.users++;
       if (resident) resident.users++;
-      return { image, receipt, async [Symbol.asyncDispose]() {
+      return { image, receipt, ...(built && { transfer: built.transfer }), async [Symbol.asyncDispose]() {
         found.users--;
         if (resident && --resident.users === 0 && found.path !== image) {
           await rm(image, { force: true }).catch(error => rdma?.log?.(`fabric: Could not clean up ${image}: ${String(error)}`));
@@ -208,7 +210,8 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       } };
     },
     stage(request: IncomingMessage, root: GuestRoot, job: JobId, member: ProviderId, signal: AbortSignal, accept: () => void) {
-      return stage(root, job, member, signal, false, 0, async archive => {
+      const transfer = { kind: "root", protocol: "tls", links: [socketTransferLink(request.socket, "receiver")] } as const;
+      return stage(root, job, member, signal, false, 0, transfer, async archive => {
         accept();
         const output = createWriteStream(archive, { flags: "wx", mode: 0o600, highWaterMark: MiB });
         await pipeline(request, output, { signal });
@@ -225,7 +228,8 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       const reserve = Math.ceil(bytes / MiB);
       const { bavail, bsize } = statfsSync(memory);
       if (reserve > headroomMiB || bytes > bavail * bsize) return fallback;
-      return stage(root, job, member, signal, !!request.builder, reserve, async path => {
+      const transfer = { kind: "root", protocol: "rdma", links: request.links } as const;
+      return stage(root, job, member, signal, !!request.builder, reserve, transfer, async path => {
         const secret = parseSha256(randomBytes(32).toString("hex"));
         if (!secret.ok) throw new Error(secret.error.message);
         const child = startRootRdma(rdma.helper.path, ["receive", path, String(bytes), root.sha256, String(memoryFloorMiB),

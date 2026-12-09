@@ -170,13 +170,11 @@ export async function measureLink({ session, pool, rows, kernels, source, destin
             mounts: [{ export: exportName.value, at: "/work", mode: op === "read" ? "ro" : "rw" }],
           }, signal);
           kernels.add(result.kernel);
-          const observed = field(await requester.request({ op: "mount-route", job: result.job }, signal), "observed");
-          const route = Array.isArray(observed) && observed.length === 1 ? observed[0] : undefined;
-          if (!isRecord(route) || (route.protocol !== "tls" && route.protocol !== "rdma")) {
-            throw new Error("The mounted job did not report one stable transport");
-          }
-          const actual = availableLinks.find(candidate => candidate.source === route.local && candidate.destination === route.peer);
-          if (!actual) throw new Error(`Mounted route ${String(route.local)} → ${String(route.peer)} was not measured`);
+          const [route, alternate] = result.transfers.filter(transfer => transfer.kind === "mount");
+          const link = route?.links[0];
+          if (!route || !link || alternate) throw new Error("The mounted job did not report one stable transport");
+          const actual = availableLinks.find(candidate => candidate.source === link.sender && candidate.destination === link.receiver);
+          if (!actual) throw new Error(`Mounted link from ${link.sender} to ${link.receiver} was not measured`);
           rows.push({ ...label(`Wasm mounted export (${route.protocol === "rdma" ? "RoCEv2" : "pinned TLS"})`,
             resource, `${guestLimits(op)} Timer: ${result.timer}.`), link: actual,
             status: "measured", bytes: result.bytes, unit: "MiB/s", value: result.bytes / bytesPerMiB * 1000 / result.ms });

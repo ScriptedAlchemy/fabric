@@ -134,6 +134,8 @@ Each provider counts stored images and staging against a 64 GiB cap and leaves 1
 
 Every result names its backend. Its receipt names the provider that ran the job, the backend, the image digest and the timings. The backend is `native-vm`, emulated `wasm`, or a native process.
 
+Job receipts include `transfers`. Each entry names the protocol and the IP endpoints that carried the job stream, root upload or mounted export requests. A mount entry gives its guest path. An entry's `sender` initiated the exchange, and responses travel back on the same link. Local CLI jobs have an empty list. A root cache hit has no root upload entry.
+
 ## Ways to drive it
 
 Use three terminals on one machine. Start all three in the **same empty directory**, with the installed `fabric` bin on each terminal’s `PATH`. For a built checkout, run `export PATH="/path/to/checkout/node_modules/.bin:$PATH"` in each terminal. Alpha and beta each use their own `FABRIC_HOME` and listen on loopback.

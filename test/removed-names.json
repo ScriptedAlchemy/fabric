@@ -1,5 +1,6 @@
 {
   "entries": [
+    {"name": "mount-route", "pattern": "\"mount-route\"|/speed-mount/", "kind": "benchmark endpoint", "commit": "job-transfer-receipts", "why": "Mounted guest receipts carry the actual data links."},
     {"name": "packages/cli/src/main.ts", "pattern": "(?<![\\w.-])packages/cli/src/main\\.ts(?![\\w.-])", "kind": "CLI entry", "commit": "bundle-cli", "why": "All CLI launchers use the Rslib command bundle."},
     {"name": "scripts/build-vitest-disk.sh", "pattern": "(?<![\\w.-])scripts/build-vitest-disk\\.sh(?![\\w.-])", "kind": "script", "commit": "guest-suite", "why": "Deleted the retired workload-specific image builder."},
     {"name": "scripts/vitest-guest/", "pattern": "(?<![\\w.-])scripts/vitest-guest/", "kind": "script", "commit": "guest-suite", "why": "Deleted the retired shared guest test runner."},

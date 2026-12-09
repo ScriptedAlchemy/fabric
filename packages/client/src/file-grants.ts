@@ -1,5 +1,5 @@
 import { filesystemChunkBytes, parseExportName, parseMountGrant, parseProviderId } from "@fabric/contract";
-import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
+import type { ExportName, JobId, MountGrant, ProviderId, TransferLink } from "@fabric/contract";
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import type { LinkInterface } from "@fabric/contract/transports";
@@ -64,7 +64,7 @@ export async function requestFileGrant(target: ProviderAddress, key: IdentityKey
 }
 
 /** Fetch over a mount-owned HTTP connection that presents this provider's TLS key. */
-export function memberFetch(target: ProviderAddress, key: IdentityKey, onConnect?: (local: string, peer: string) => void, localLinks?: readonly LinkInterface[]) {
+export function memberFetch(target: ProviderAddress, key: IdentityKey, onTransfer?: (link: TransferLink) => void, localLinks?: readonly LinkInterface[]) {
   const lifetime = new AbortController();
   let connection: Awaited<ReturnType<typeof openPinnedConnection>> | undefined;
   let tail: Promise<unknown> = Promise.resolve();
@@ -87,13 +87,12 @@ export function memberFetch(target: ProviderAddress, key: IdentityKey, onConnect
         try {
           if (!connection || connection.closed) {
             connection = await openPinnedConnection(target, signal, key, localLinks);
-            const { local, peer } = connection.addresses;
-            if (local && peer) onConnect?.(local, peer);
           }
           const response = await connection.request(`${url.pathname}${url.search}`, {
             method: init?.method, headers: headerRecord(init?.headers), ...(body !== undefined && { body }), signal,
           });
           const bytes = await readMembershipBody(response, filesystemChunkBytes);
+          onTransfer?.(connection.link);
           if (response.headers.connection === "close") disconnect();
           const headers: Record<string, string> = {};
           for (const name of ["content-type", "content-length"]) {

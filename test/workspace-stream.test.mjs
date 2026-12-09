@@ -92,6 +92,9 @@ test("runJob authenticates and streams one real workspace process", { timeout, s
   assert.deepEqual(result.receipt.provider, { id: providerId, name: "workspace-host" });
   assert.equal(result.receipt.kind, "process");
   assert.equal(result.receipt.cwd, "/workspace/project");
+  assert.deepEqual(result.receipt.transfers, [
+    { kind: "job", protocol: "tls", links: [{ sender: "127.0.0.1", receiver: "127.0.0.1" }] },
+  ]);
   assert.deepEqual(events[0], { type: "accepted", job: result.receipt.job, provider: providerId });
   assert.equal(events.at(-1).type, "stopped");
   for (const [stream, text] of [["stdout", "π"], ["stderr", "diagnostic"]]) {

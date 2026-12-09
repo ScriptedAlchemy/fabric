@@ -125,10 +125,12 @@ else if (mode === "wait") {
     second: { request: { links, builder }, async send() { return { transferMs: 0.5 }; } },
   });
   const outcome = await built.transfer;
-  assert.deepEqual(outcome, { status: "ready", transfer: { bytes: archive.imageBytes, transferMs: 0.5, buildMs: 0, protocol: "rdma", kind: "image" } });
+  assert.deepEqual(outcome, { status: "ready", transfer: { bytes: archive.imageBytes, transferMs: 0.5, buildMs: 0, protocol: "rdma", kind: "image", links } });
   const guest = await events(await provider.submit({ root: archive }, { id: built.id }));
   assert.equal(guest.at(-1).status, "done", JSON.stringify(guest));
   assert.deepEqual(guest.at(-1).receipt.root, { sha256: archive.sha256, cache: "miss", buildMs: 0 });
+  assert.deepEqual(guest.at(-1).receipt.transfers.find(transfer => transfer.kind === "root"),
+    { kind: "root", protocol: "rdma", links });
   // Persistence can finish while the guest uses its lease. Read the durable image after shutdown.
   assert.ok(disk);
   await roots.settled();

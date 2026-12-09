@@ -191,6 +191,24 @@ test("parseReceipt separates guest and process observations", () => {
   errorAt(parseReceipt({ ...processReceipt, root: rooted.root }), "$.root");
 });
 
+test("job receipts require actual links and identify the transfer each link carried", () => {
+  const { transfers: _, ...older } = guestReceipt;
+  errorAt(parseReceipt(older), "$.transfers");
+  const links = [{ sender: "10.0.0.2", receiver: "10.0.0.1" }];
+  const transfers = [
+    { kind: "job", protocol: "tls", links: [{ sender: "::1", receiver: "::1" }] },
+    { kind: "mount", at: "/work", protocol: "rdma", links },
+  ];
+  const mounted = { ...guestReceipt, transfers };
+  assert.deepEqual(parseReceipt(mounted), { ok: true, value: mounted });
+  errorAt(parseReceipt({ ...processReceipt, transfers }), "$.transfers[1]");
+  errorAt(parseReceipt({ ...guestReceipt, transfers: [{ kind: "job", protocol: "tls", links: [] }] }), "$.transfers[0].links");
+  errorAt(parseReceipt({ ...guestReceipt, transfers: [{ kind: "job", protocol: "rdma", links }] }), "$.transfers[0]");
+  errorAt(parseReceipt({ ...guestReceipt, transfers: [{ kind: "job", protocol: "tls", links: [
+    { sender: "example.com", receiver: "10.0.0.1" },
+  ] }] }), "$.transfers[0].links[0].sender");
+});
+
 test("parseJobOutcome handles every terminal state", () => {
   assert.deepEqual(parseJobOutcome(doneOutcome), { ok: true, value: doneOutcome });
   const killed = parseJobOutcome({ status: "killed", signal: "SIGTERM", stdout: "", stderr: "", truncated: { stdout: false, stderr: false }, receipt: guestReceipt });

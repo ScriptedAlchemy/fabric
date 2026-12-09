@@ -3,6 +3,7 @@ import { openSharedFilesystem } from "@fabric/client/filesystem-client";
 import { memberFetch } from "@fabric/client/file-grants";
 import { untilAbort } from "@fabric/client/abort";
 import { parseMountGrant } from "@fabric/contract";
+import type { JobTransfer, TransferLink } from "@fabric/contract";
 import type { GuestExecutionJob } from "@fabric/provider/job-server";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import type { LinkInterface } from "@fabric/contract/transports";
@@ -10,7 +11,6 @@ import type { IdentityKey } from "@fabric/contract/membership-tls";
 import type { rootRdmaHelper } from "@fabric/guest/rdma";
 import { openMountChannel } from "./mounted-rdma.ts";
 
-export type MountRoute = { at: string; protocol: "tls" | "rdma"; local: string; peer: string };
 export type MountedRdma = { helper: NonNullable<Awaited<ReturnType<typeof rootRdmaHelper>>>; floorMiB: number };
 
 interface MountableGuest {
@@ -33,7 +33,6 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
   { signal, onEvent }: { signal: AbortSignal; onEvent(event: { type: string }): void },
   providers?: () => Promise<readonly ProviderAddress[]>,
   rdma?: MountedRdma,
-  observeRoute?: (route: MountRoute) => void,
   localLinks?: readonly LinkInterface[],
 ) {
   const mounts = job.mounts ?? [];
@@ -41,6 +40,7 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
   const started = performance.now();
   const vm = await machine.boot(kernel, { cpus: job.cpus, memoryMiB: job.memoryMiB, signal });
   const opened: { close?(): Promise<void> | void }[] = [];
+  const transfers: JobTransfer[] = [];
   const channels = new Map<string, Awaited<ReturnType<typeof openMountChannel>>>();
   let stopping: Promise<number> | undefined;
   const stop = () => stopping ??= (async () => {
@@ -60,16 +60,26 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
       const endpoint = new URL(grant.value.url);
       const links = locations.find(location => location.id === grant.value.exporter && location.url === endpoint.origin)?.links;
       const target = { id: grant.value.exporter, url: endpoint.origin, ...(links && { links }) };
-      const fetch = memberFetch(target, key, (local, peer) => observeRoute?.({ at: mount.at, protocol: "tls", local, peer }), localLinks);
+      const recordTransfer = (protocol: "tls" | "rdma", link: TransferLink) => {
+        const { at } = mount;
+        if (transfers.some(transfer => transfer.kind === "mount" && transfer.at === at && transfer.protocol === protocol &&
+            transfer.links.some(used => used.sender === link.sender && used.receiver === link.receiver))) return;
+        transfers.push({ kind: "mount", at, protocol, links: [link] });
+      };
+      const fetch = memberFetch(target, key, link => recordTransfer("tls", link), localLinks);
       const peer = `${target.id}@${target.url}`;
       if (rdma && !channels.has(peer)) {
         channels.set(peer, await openMountChannel(target, key, grant.value, rdma.helper, rdma.floorMiB, signal, localLinks));
       }
-      const observed = channels.get(peer)?.link;
-      if (observed) observeRoute?.({ at: mount.at, protocol: "rdma", local: observed.sender, peer: observed.receiver });
+      const channel = channels.get(peer);
+      const exchange = channel?.bind(grant.value, signal);
       const filesystem = openSharedFilesystem(grant.value, {
         export: grant.value.export, mode: grant.value.mode, job: grant.value.job, exporter: grant.value.exporter,
-        url: grant.value.url, fetch: channels.get(peer)?.bind(grant.value, signal) ?? fetch, signal,
+        url: grant.value.url, signal, fetch: channel && exchange ? async (input, init) => {
+          const response = await exchange(input, init);
+          recordTransfer("rdma", channel.link);
+          return response;
+        } : fetch,
       });
       opened.push({ async close() {
         try { await filesystem.close?.(); }
@@ -91,6 +101,7 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
     const execMs = Math.round(performance.now() - execStarted);
     const stopMs = await stop();
     return {
+      transfers,
       exitCode: result.exitCode, signal: result.signal ?? null, stdout: result.stdout, stderr: result.stderr,
       placement: { mode: "local" as const, guest: { onlineCpus: observed.onlineCpus, online: observed.online,
         ...(observed.linuxMemTotalMiB !== undefined && { linuxMemTotalMiB: observed.linuxMemTotalMiB }) } },

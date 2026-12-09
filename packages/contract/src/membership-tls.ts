@@ -3,6 +3,8 @@ import { once } from "node:events";
 import { Agent, request } from "node:http";
 import type { IncomingMessage, RequestOptions } from "node:http";
 import { isIP } from "node:net";
+import type { Socket } from "node:net";
+import type { TransferLink } from "./transfer.ts";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { connect } from "node:tls";
@@ -23,6 +25,14 @@ export function certificateIdentity(bytes: Buffer | string) {
 export function tlsPeerId(socket: TLSSocket) {
   const certificate = socket.getPeerCertificate();
   return certificate.raw ? certificateIdentity(certificate.raw) : undefined;
+}
+
+export function socketTransferLink(socket: Socket, side: "sender" | "receiver"): TransferLink {
+  const mappedIpv4 = /^::ffff:(?=\d+\.)/i;
+  const local = socket.localAddress?.replace(mappedIpv4, "");
+  const peer = socket.remoteAddress?.replace(mappedIpv4, "");
+  if (!local || !peer) throw new Error("The connection has no IP endpoints");
+  return side === "sender" ? { sender: local, receiver: peer } : { sender: peer, receiver: local };
 }
 
 export class MembershipHttpError extends Error {
@@ -117,9 +127,7 @@ export async function openPinnedConnection(target: ProviderAddress, signal: Abor
     return socket;
   };
   return {
-    get addresses() {
-      return { local: socket.localAddress, peer: socket.remoteAddress };
-    },
+    link: socketTransferLink(socket, "sender"),
     get closed() { return socket.destroyed || socket.readableEnded || socket.writableEnded; },
     async request(path: string, options: Omit<RequestInput, "idleMs" | "localLinks">) {
       options.signal?.throwIfAborted();

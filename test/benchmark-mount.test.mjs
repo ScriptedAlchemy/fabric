@@ -21,6 +21,7 @@ function completed(provider, truncated = false) {
     receipt: {
       kind: "guest", job: randomUUID(), provider, backend,
       timings: { queuedMs: 0, bootMs: 1, execMs: 1, stopMs: 1 },
+      transfers: [],
       decided: { provider: "pinned", backend: "pinned" },
       placement: { onlineCpus: 1, cpuList: "0", memoryMiB: 128 },
     },

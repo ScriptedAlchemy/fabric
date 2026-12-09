@@ -105,7 +105,7 @@ export async function guestSpeed(pool: EnrolledProviderPool, request: {
     hashProofs.set(sizeMiB, expected);
     if (lines[0]?.split(" ")[0] !== expected) throw new Error("Guest SHA-256 proof did not match the submitted byte count");
   }
-  return { job: outcome.receipt.job, bytes: sizeMiB * bytesPerMiB,
+  return { transfers: outcome.receipt.transfers, bytes: sizeMiB * bytesPerMiB,
     kernel: outcome.receipt.backend.kind === "native-vm" ? outcome.receipt.backend.nativeLinuxImage : outcome.receipt.backend.wasmKernel,
     ...guestInterval(lines.at(-1), outcome.receipt.timings.execMs) };
 }

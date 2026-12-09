@@ -1,3 +1,4 @@
+import { writeSync } from "node:fs";
 import { constants } from "node:os";
 import { resolve } from "node:path/posix";
 import { createInterface } from "node:readline";
@@ -7,7 +8,7 @@ import type { ProcessReceipt, ProviderId } from "@fabric/contract";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { discoverMembership } from "./membership.ts";
 import { processMountRefusal } from "./mount-argument.ts";
-import { shellUsage, UsageError } from "./usage.ts";
+import { reportDescriptor, shellUsage, UsageError } from "./usage.ts";
 
 const root = "/workspace";
 
@@ -55,6 +56,7 @@ export async function shellCommand(args: string[]) {
     ({ values } = parseArgs({ args, options: {
       cwd: { type: "string", default: root },
       cpus: { type: "string" },
+      "report-fd": { type: "string" },
       help: { type: "boolean", short: "h" },
     } }));
   } catch (error) {
@@ -68,6 +70,7 @@ export async function shellCommand(args: string[]) {
   if (cpus !== undefined && (!/^\d+$/.test(values.cpus ?? "") || !Number.isSafeInteger(cpus) || cpus < 1)) {
     throw new UsageError("--cpus must be a positive integer");
   }
+  const reportFd = reportDescriptor(values["report-fd"]);
   if (!values.cwd.startsWith("/")) throw new UsageError("--cwd requires an absolute workspace path");
 
   const { registry, enrollment, session } = await enrolledWorkspaces().catch(error => {
@@ -108,6 +111,7 @@ export async function shellCommand(args: string[]) {
         }
         const { receipt } = outcome;
         if (receipt.kind !== "process") throw new Error("Expected a workspace process receipt");
+        if (reportFd !== undefined) writeSync(reportFd, `fabric: receipt ${JSON.stringify(receipt)}\n`);
         if (outcome.status === "done") return { code: outcome.exitCode, receipt };
         const number = Object.entries(constants.signals).find(([name]) => name === outcome.signal)?.[1];
         return { code: number === undefined ? 1 : 128 + number, receipt };

@@ -1,3 +1,4 @@
+import type { JobTransfer } from "./transfer.ts";
 import type { GuestRoot, GuestRootOffer } from "./guest-root.ts";
 
 export declare const brand: unique symbol;
@@ -132,6 +133,7 @@ interface ReceiptCommon {
   readonly provider: { readonly id: ProviderId; readonly name: string };
   readonly timings: JobTimings;
   readonly decided: JobDecisions;
+  readonly transfers: readonly JobTransfer[];
 }
 
 export interface GuestReceipt extends ReceiptCommon {

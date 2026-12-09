@@ -1,13 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { isIPv4 } from "node:net";
-import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { rootRdmaHelper, startRootRdma } from "@fabric/guest/rdma";
 import { bytesPerMiB, maximumSpeedMiB, minimumMemoryMiB } from "@fabric/bench/speed";
-import { fabricHome } from "@fabric/provider/provider-identity";
-import { httpRequest, membershipReply } from "@fabric/contract/membership-tls";
-import { membershipBodyLimit, membershipOrigin, membershipProviderId, providerAddress, membershipWire } from "@fabric/contract/membership";
-import { parseExportName, parseJobId } from "@fabric/contract";
+import { membershipOrigin, membershipProviderId, providerAddress, membershipWire } from "@fabric/contract/membership";
+import { parseExportName } from "@fabric/contract";
 import { nodeAssetBase } from "./build-dir.ts";
 import { discardSpeedRoot, speedRootTransfer } from "./speed-root.ts";
 import { nativeMountSpeed } from "./speed-guest.ts";
@@ -25,12 +22,6 @@ export async function runSpeedWorker(lifetime: AbortSignal) {
     const host = await sampleSpeedHost();
     const native = await checkNative();
     publish({ ...host, kvm: native.available && native.hypervisor === "kvm" });
-  } else if (input.op === "mount-route") {
-    const job = parseJobId("job" in input ? input.job : undefined);
-    if (!job.ok) throw new Error(job.error.message);
-    const reply = await httpRequest({ socketPath: join(fabricHome(), "control.sock"), signal,
-      method: "DELETE", path: `/speed-mount/${job.value}` });
-    publish(await membershipReply(reply, membershipWire.document, membershipBodyLimit));
   } else if (input.op === "discard-root") {
     const { digest, job, owner } = input as Record<string, unknown>;
     await discardSpeedRoot(digest, job, owner, signal);

@@ -1,4 +1,5 @@
 import { guestRootAt } from "./guest-root.ts";
+import { jobTransfersAt } from "./transfer.ts";
 import { absolutePathAt, exportNameAt, jobIdAt, providerIdAt, sha256At, workspaceNameAt, workspacePathAt } from "./identifiers.ts";
 import {
   arrayAt,
@@ -459,7 +460,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
   if (!kindField.ok) return kindField;
   const kind = literalAt(kindField.value, ["guest", "process"] as const, child(path, "kind"));
   if (!kind.ok) return kind;
-  const commonFields = ["kind", "job", "provider", "backend", "timings", "decided"] as const;
+  const commonFields = ["kind", "job", "provider", "backend", "timings", "decided", "transfers"] as const;
   const unexpected = onlyFields(
     record.value,
     kind.value === "guest" ? [...commonFields, "placement", "fallback", "root"] : [...commonFields, "cwd"],
@@ -468,6 +469,10 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
   if (unexpected) return unexpected;
   const common = parseReceiptCommon(record.value, path);
   if (!common.ok) return common;
+  const transferField = fieldAt(record.value, "transfers", path);
+  if (!transferField.ok) return transferField;
+  const transfers = jobTransfersAt(transferField.value, child(path, "transfers"), kind.value === "process");
+  if (!transfers.ok) return transfers;
   const backendField = fieldAt(record.value, "backend", path);
   if (!backendField.ok) return backendField;
   const backend = parseBackendAt(backendField.value, child(path, "backend"));
@@ -558,6 +563,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
     }
     const receipt: GuestReceipt = {
       ...common.value,
+      transfers: transfers.value,
       kind: "guest",
       backend: backend.value,
       placement: { onlineCpus: onlineCpus.value, cpuList: cpuList.value, memoryMiB: memoryMiB.value },
@@ -574,7 +580,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
   if (!cwdField.ok) return cwdField;
   const cwd = workspacePathAt(cwdField.value, child(path, "cwd"));
   if (!cwd.ok) return cwd;
-  const receipt: ProcessReceipt = { ...common.value, kind: "process", backend: backend.value, cwd: cwd.value };
+  const receipt: ProcessReceipt = { ...common.value, transfers: transfers.value, kind: "process", backend: backend.value, cwd: cwd.value };
   return ok(receipt);
 }
 

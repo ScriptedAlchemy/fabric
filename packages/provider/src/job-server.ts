@@ -6,11 +6,11 @@ import { createServer as createHttpsServer } from "node:https";
 import { TLSSocket } from "node:tls";
 
 import type { JobScope } from "@fabric/contract/membership";
-import { tlsPeerId } from "@fabric/contract/membership-tls";
+import { socketTransferLink, tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
 import { captureOutput, guestRootBuilder, guestRootHeader, parseGuestRootJson, parseJobId, parseJobJson, parseMountGrant,
   parseProviderId, parseReceipt, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
-import type { GuestJob, Mount, MountGrant } from "@fabric/contract";
+import type { GuestJob, JobTransfer, Mount, MountGrant } from "@fabric/contract";
 import { guestWorkingSetMiB, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
 import { RootArchiveError } from "@fabric/guest/root-image";
@@ -30,7 +30,7 @@ export interface GuestExecutionJob {
   user?: GuestJob["user"];
   backend?: GuestJob["backend"];
   root?: { image: string };
-  mounts?: readonly { at: string; mode: "ro" | "rw"; grant: MountGrant }[];
+  mounts?: readonly { at: Mount["at"]; mode: "ro" | "rw"; grant: MountGrant }[];
 }
 
 /** Local adapter output, converted to a parsed contract receipt before crossing HTTP. */
@@ -46,6 +46,7 @@ export interface GuestExecutionResult {
     online?: string | undefined;
     linuxMemTotalMiB?: number | undefined;
   } };
+  transfers?: readonly JobTransfer[];
   timing?: { bootMs: number | undefined; execMs: number; stopMs: number };
 }
 
@@ -85,7 +86,7 @@ export interface ProviderLimits {
 type SendJobEvent = (event: ContractEvent) => void | Promise<void>;
 
 interface WorkspaceStream {
-  prepare(job: ProcessJob, id: JobId, provider: ProviderId): Promise<
+  prepare(job: ProcessJob, id: JobId, provider: ProviderId, transfer: JobTransfer): Promise<
     (signal: AbortSignal, send: SendJobEvent) => Promise<ContractOutcome>>;
 }
 
@@ -404,6 +405,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       throw failure(404, "NotFound", `${request.method} ${pathname} is not an endpoint`);
     }
 
+    const transfer: JobTransfer = { kind: "job", protocol: "tls", links: [socketTransferLink(request.socket, "receiver")] };
     let member = await membership.authorize(request, scope);
     const body = await readBody(request);
     let run: { id: JobId; cpus: number | undefined; memoryMiB: number; timeoutMs?: number;
@@ -422,7 +424,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
 
     async function prepareWorkspace(): Promise<typeof run.execute> {
       if (!workspace || job.isolation !== "process") throw bad("This endpoint supports workspace process jobs");
-      const execute = await workspace.prepare(job, workspace.id, workspace.provider);
+      const execute = await workspace.prepare(job, workspace.id, workspace.provider, transfer);
       return async (cpus, { signal }, send) => {
         const started = Date.now();
         log(`job ${workspace.id} admitted: ${job.command} cpus=${cpus}`);
@@ -484,6 +486,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
             memoryMiB: observed?.linuxMemTotalMiB }, timings: { queuedMs: 0, bootMs: result.timing?.bootMs,
             execMs: result.timing?.execMs, stopMs: result.timing?.stopMs },
           ...(root && { root: root.receipt }),
+          transfers: [transfer, ...(root?.transfer ? [root.transfer] : []), ...(result.transfers ?? [])],
           decided: { provider: job.where.kind === "provider" ? "pinned" : "first-fit", backend: backend ? "pinned" : "provider-rule" } });
         if (!receipt.ok) throw Error(`Invalid guest receipt at ${receipt.error.path}. ${receipt.error.message}`);
         const output = captureOutput();

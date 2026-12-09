@@ -9,7 +9,7 @@ import * as FiberSet from "effect/FiberSet";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import { guestRootBuilder, parseJob, parseJobId } from "@fabric/contract";
-import type { ExportName, GuestJob, GuestRoot, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
+import type { DataTransfer, ExportName, GuestJob, GuestRoot, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
 import { guestWorkingSetMiB, membershipBodyLimit, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { declaredLinks, transportCandidates } from "@fabric/contract/transports";
@@ -53,7 +53,7 @@ interface ScheduleOptions {
   rootArchive?: (root: GuestRoot) => Readable;
   rootRdma?: (offer: RootRdmaOffer, root: GuestRoot, target: ProviderAddress, signal: AbortSignal) => Promise<readonly RdmaRootSource[]>;
   rootBuilder?: RootRdmaOffer["builder"];
-  onRootTransfer?: (transfer: { provider: string; bytes: number; transferMs: number; buildMs: number; protocol: "tls" | "rdma"; kind: "archive" | "image" }) => void;
+  onRootTransfer?: (transfer: DataTransfer & { provider: string; bytes: number; transferMs: number; buildMs: number; kind: "archive" | "image" }) => void;
   onEvent?: (index: number, event: JobEvent) => void;
 }
 

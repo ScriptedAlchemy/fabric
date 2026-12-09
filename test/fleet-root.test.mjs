@@ -57,6 +57,8 @@ test("fleet root uploads once, prefers the holder and runs from the read-only ro
   assert.equal(cold.root.sha256, root.sha256);
   assert.equal(cold.root.cache, "miss");
   assert.ok(cold.root.buildMs > 0);
+  assert.deepEqual(cold.transfers.find(transfer => transfer.kind === "root"),
+    { kind: "root", protocol: "tls", links: [{ sender: "127.0.0.1", receiver: "127.0.0.1" }] });
   assert.match(first.stderr, new RegExp(`received ${bytes.length} root archive bytes`));
 
   const pool = await enrolledPool(cluster.home);
@@ -79,6 +81,7 @@ test("fleet root uploads once, prefers the holder and runs from the read-only ro
   assert.doesNotMatch(warm.stderr, /received .*root archive bytes/);
   assert.equal(readReceipt(warm).provider.id, cold.provider.id);
   assert.deepEqual(readReceipt(warm).root, { sha256: root.sha256, cache: "hit" });
+  assert.deepEqual(readReceipt(warm).transfers.map(transfer => transfer.kind), ["job"]);
   assert.deepEqual(await readdir(rootPath(cluster, cold.provider.name)), [root.sha256]);
   assert.deepEqual(await readdir(rootPath(cluster, other.capabilities.name)), []);
 

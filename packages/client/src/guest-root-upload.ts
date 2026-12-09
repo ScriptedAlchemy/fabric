@@ -1,12 +1,12 @@
 import type { Readable } from "node:stream";
 import { guestRootHeader, parseJobOutcomeJson, parseRootRdmaFrame, readLines, rootRdmaHeader } from "@fabric/contract";
-import type { GuestRoot, JobId, RootRdmaRequest } from "@fabric/contract";
+import type { DataTransfer, GuestRoot, JobId, RootRdmaRequest } from "@fabric/contract";
 import { membershipBodyLimit } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import type { LinkInterface } from "@fabric/contract/transports";
-import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
+import { pinnedRequest, readMembershipBody, socketTransferLink } from "@fabric/contract/membership-tls";
 
-type Transfer = { transferMs: number; buildMs: number; bytes: number; protocol: "tls" | "rdma"; kind: "archive" | "image" };
+type Transfer = DataTransfer & { transferMs: number; buildMs: number; bytes: number; kind: "archive" | "image" };
 type StageResult = { status: "ready"; transfer?: Transfer } | { status: "busy" | "failed"; reason: string };
 
 export async function stageGuestRoot(target: ProviderAddress, grant: string, id: JobId, root: GuestRoot,
@@ -34,7 +34,7 @@ export async function stageGuestRoot(target: ProviderAddress, grant: string, id:
     if (response.statusCode === 204) {
       const header = response.headers["server-timing"];
       const timing = typeof header === "string" ? /^root-transfer;dur=(\d+), root-build;dur=(\d+)$/.exec(header) : null;
-      return { status: "ready" as const, ...(sending && timing ? { transfer: { transferMs: Number(timing[1]), buildMs: Number(timing[2]), bytes: root.archiveBytes, protocol: "tls" as const, kind: "archive" as const } } : {}) };
+      return { status: "ready" as const, ...(sending && timing ? { transfer: { transferMs: Number(timing[1]), buildMs: Number(timing[2]), bytes: root.archiveBytes, protocol: "tls" as const, links: [socketTransferLink(response.socket, "sender")], kind: "archive" as const } } : {}) };
     }
     return await rootRefusal(response, !sending);
   } finally {
@@ -72,7 +72,7 @@ async function stageRdmaRoot(target: ProviderAddress, grant: string, id: JobId, 
     if (last.value.status === "failed") return last.value;
     if ("reason" in sent) return { status: "failed" as const, reason: sent.reason };
     if (last.value.status !== "ready") throw new Error("Invalid RDMA root staging result");
-    return { status: "ready", transfer: { transferMs: sent.transferMs, buildMs: last.value.buildMs, protocol: "rdma",
+    return { status: "ready", transfer: { transferMs: sent.transferMs, buildMs: last.value.buildMs, protocol: "rdma", links: source.request.links,
       ...(source.request.builder ? { kind: "image" as const, bytes: root.imageBytes } : { kind: "archive" as const, bytes: root.archiveBytes }) } };
   } finally {
     response.destroy();
