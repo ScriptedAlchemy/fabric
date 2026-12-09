@@ -1,0 +1,659 @@
+{
+  "date": "2026-12-08",
+  "scope": "Product host API latency on the direct 10.203.12 RoCEv2 cable between the Acer and node-beta. The measurements exclude guest execution, mount setup and cold storage. The gate covers one warm read in flight in both directions.",
+  "method": [
+    "Start scratch providers with the tested CLI bundle and the repo29 CLI bundle. Use separate FABRIC_HOME directories, --listen on the cable endpoint with port zero, --memory-floor-mib 20480 and --no-announce. Enroll the GX10 with a one-use invite from the corresponding Acer provider.",
+    "Publish a distinct scratch export for each provider using fabric share. Fill its source file with 2 MiB of the byte 0x53. Request a live grant and open four independent descriptors on that source file.",
+    "Run the Acer requester with repo29, then the Acer requester with phase 1. Repeat that order with the GX10 requester. The repo29 arm calls its enrolled filesystem client with the RoCEv2 mount transport. The phase 1 arm calls openPeerMount and requires the resulting JobTransfer to name the cable endpoints.",
+    "Time each positional file.read from the caller on its monotonic clock. Alternate offsets zero and the read size. Check the reported length and the first and last bytes. Record p50, p95 and p99 by nearest rank.",
+    "Use 1,000 warmup batches and 10,000 timed batches for each warm arm. The four-request arm issues one read per descriptor before awaiting the batch and reports each request separately. The paced 4 KiB arm uses 100 warmup batches and 2,000 timed batches, with a 1 ms timer after each completed call.",
+    "For each write, create a file, write 0x2c bytes through the same host API and close it. Hash the resulting files on the exporting host with sha256sum."
+  ],
+  "kernels": {
+    "node-gamma": {
+      "version": "7.0.0-1027-nvidia",
+      "package": "7.0.0-1027.28~24.04.1",
+      "sha256": "53a3c376a6fe906e70109f3bb7b4fbaa8ac4cf89371eea8093b1e355bf5f3798"
+    },
+    "node-beta": {
+      "version": "7.0.0-1027-nvidia",
+      "package": "7.0.0-1027.28~24.04.1",
+      "sha256": "53a3c376a6fe906e70109f3bb7b4fbaa8ac4cf89371eea8093b1e355bf5f3798"
+    }
+  },
+  "kernelHashMethod": "Both hosts reported 4096-byte pages. The kernel SHA-256 comes from the vmlinuz in the matching cached Ubuntu package. The installed boot image requires root to read. No guest kernel ran in this measurement.",
+  "builds": {
+    "repo29": {
+      "cliSha256": "0c9a8848139f9da6c6e6ff8478b9e48b2cc15ed5cbb5fcfcf79d3132c139e3de"
+    },
+    "phase1": {
+      "base": "4eaf44f",
+      "source": "The mount migration was in the working tree. These hashes identify the tested build on both hosts.",
+      "cliSha256": "4136c15dcaa29a9c63f71429bd04aa65b99ca9e31fbbd320194bb1433191ac51",
+      "addonSha256": "08539cd7d040a3c3b788e5b3d2dfe18af63c8c5f85d4e520e38a85cab1fb17b9"
+    }
+  },
+  "runs": [
+    {
+      "arm": "acer-old",
+      "samples": [
+        {
+          "mode": "old",
+          "requester": "node-gamma",
+          "cable": [
+            "10.203.12.2",
+            "10.203.12.1"
+          ],
+          "bytes": 4096,
+          "inflight": 1,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 10000,
+          "median": 1374.512,
+          "p95": 3460.078,
+          "p99": 4382.782,
+          "loadBefore": [
+            24.83,
+            24.55,
+            23.59
+          ],
+          "loadAfter": [
+            24.66,
+            24.52,
+            23.6
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "old",
+          "requester": "node-gamma",
+          "cable": [
+            "10.203.12.2",
+            "10.203.12.1"
+          ],
+          "bytes": 1048576,
+          "inflight": 1,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 10000,
+          "median": 2691.455,
+          "p95": 5566.893,
+          "p99": 9123.18,
+          "loadBefore": [
+            24.66,
+            24.52,
+            23.6
+          ],
+          "loadAfter": [
+            26.68,
+            25.01,
+            23.79
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "old",
+          "requester": "node-gamma",
+          "cable": [
+            "10.203.12.2",
+            "10.203.12.1"
+          ],
+          "bytes": 4096,
+          "inflight": 1,
+          "pace": 1,
+          "warmups": 100,
+          "samples": 2000,
+          "median": 1689.119,
+          "p95": 3893.183,
+          "p99": 4684.35,
+          "loadBefore": [
+            26.68,
+            25.01,
+            23.79
+          ],
+          "loadAfter": [
+            25.9,
+            24.88,
+            23.76
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "old",
+          "requester": "node-gamma",
+          "cable": [
+            "10.203.12.2",
+            "10.203.12.1"
+          ],
+          "bytes": 4096,
+          "inflight": 4,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 40000,
+          "median": 3013.167,
+          "p95": 8968.812,
+          "p99": 11417.163,
+          "loadBefore": [
+            25.9,
+            24.88,
+            23.76
+          ],
+          "loadAfter": [
+            20.54,
+            23.44,
+            23.33
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "old",
+          "requester": "node-gamma",
+          "cable": [
+            "10.203.12.2",
+            "10.203.12.1"
+          ],
+          "bytes": 1048576,
+          "inflight": 4,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 40000,
+          "median": 6684.286,
+          "p95": 15946.922,
+          "p99": 21192.871,
+          "loadBefore": [
+            20.54,
+            23.44,
+            23.33
+          ],
+          "loadAfter": [
+            22.01,
+            23.31,
+            23.32
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        }
+      ]
+    },
+    {
+      "arm": "acer-new",
+      "samples": [
+        {
+          "mode": "new",
+          "requester": "node-gamma",
+          "cable": [
+            "10.203.12.2",
+            "10.203.12.1"
+          ],
+          "bytes": 4096,
+          "inflight": 1,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 10000,
+          "median": 14.528,
+          "p95": 27.072,
+          "p99": 54.304,
+          "loadBefore": [
+            20.7,
+            22.95,
+            23.2
+          ],
+          "loadAfter": [
+            20.7,
+            22.95,
+            23.2
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "new",
+          "requester": "node-gamma",
+          "cable": [
+            "10.203.12.2",
+            "10.203.12.1"
+          ],
+          "bytes": 1048576,
+          "inflight": 1,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 10000,
+          "median": 221.616,
+          "p95": 1332.719,
+          "p99": 2826.767,
+          "loadBefore": [
+            20.7,
+            22.95,
+            23.2
+          ],
+          "loadAfter": [
+            21.36,
+            23.05,
+            23.23
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "new",
+          "requester": "node-gamma",
+          "cable": [
+            "10.203.12.2",
+            "10.203.12.1"
+          ],
+          "bytes": 4096,
+          "inflight": 1,
+          "pace": 1,
+          "warmups": 100,
+          "samples": 2000,
+          "median": 335.552,
+          "p95": 1215.263,
+          "p99": 1548.255,
+          "loadBefore": [
+            21.36,
+            23.05,
+            23.23
+          ],
+          "loadAfter": [
+            21.36,
+            23.05,
+            23.23
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "new",
+          "requester": "node-gamma",
+          "cable": [
+            "10.203.12.2",
+            "10.203.12.1"
+          ],
+          "bytes": 4096,
+          "inflight": 4,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 40000,
+          "median": 38.768,
+          "p95": 82.304,
+          "p99": 550.608,
+          "loadBefore": [
+            21.36,
+            23.05,
+            23.23
+          ],
+          "loadAfter": [
+            21.36,
+            23.05,
+            23.23
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "new",
+          "requester": "node-gamma",
+          "cable": [
+            "10.203.12.2",
+            "10.203.12.1"
+          ],
+          "bytes": 1048576,
+          "inflight": 4,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 40000,
+          "median": 363.056,
+          "p95": 1715.327,
+          "p99": 6428.27,
+          "loadBefore": [
+            21.36,
+            23.05,
+            23.23
+          ],
+          "loadAfter": [
+            22.08,
+            23.13,
+            23.25
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        }
+      ]
+    },
+    {
+      "arm": "gx10-old",
+      "samples": [
+        {
+          "mode": "old",
+          "requester": "node-beta",
+          "cable": [
+            "10.203.12.1",
+            "10.203.12.2"
+          ],
+          "bytes": 4096,
+          "inflight": 1,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 10000,
+          "median": 426.433,
+          "p95": 1783.649,
+          "p99": 3311.65,
+          "loadBefore": [
+            0.3,
+            0.43,
+            0.68
+          ],
+          "loadAfter": [
+            0.28,
+            0.42,
+            0.68
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "old",
+          "requester": "node-beta",
+          "cable": [
+            "10.203.12.1",
+            "10.203.12.2"
+          ],
+          "bytes": 1048576,
+          "inflight": 1,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 10000,
+          "median": 1577.569,
+          "p95": 3266.034,
+          "p99": 5911.539,
+          "loadBefore": [
+            0.28,
+            0.42,
+            0.68
+          ],
+          "loadAfter": [
+            0.27,
+            0.41,
+            0.67
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "old",
+          "requester": "node-beta",
+          "cable": [
+            "10.203.12.1",
+            "10.203.12.2"
+          ],
+          "bytes": 4096,
+          "inflight": 1,
+          "pace": 1,
+          "warmups": 100,
+          "samples": 2000,
+          "median": 704.112,
+          "p95": 2371.65,
+          "p99": 3039.953,
+          "loadBefore": [
+            0.27,
+            0.41,
+            0.67
+          ],
+          "loadAfter": [
+            0.25,
+            0.4,
+            0.66
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "old",
+          "requester": "node-beta",
+          "cable": [
+            "10.203.12.1",
+            "10.203.12.2"
+          ],
+          "bytes": 4096,
+          "inflight": 4,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 40000,
+          "median": 674.192,
+          "p95": 2443.538,
+          "p99": 4524.754,
+          "loadBefore": [
+            0.25,
+            0.4,
+            0.66
+          ],
+          "loadAfter": [
+            0.27,
+            0.4,
+            0.66
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "old",
+          "requester": "node-beta",
+          "cable": [
+            "10.203.12.1",
+            "10.203.12.2"
+          ],
+          "bytes": 1048576,
+          "inflight": 4,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 40000,
+          "median": 3769.426,
+          "p95": 10113.365,
+          "p99": 16161.623,
+          "loadBefore": [
+            0.27,
+            0.4,
+            0.66
+          ],
+          "loadAfter": [
+            0.96,
+            0.63,
+            0.72
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        }
+      ]
+    },
+    {
+      "arm": "gx10-new",
+      "samples": [
+        {
+          "mode": "new",
+          "requester": "node-beta",
+          "cable": [
+            "10.203.12.1",
+            "10.203.12.2"
+          ],
+          "bytes": 4096,
+          "inflight": 1,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 10000,
+          "median": 12.4,
+          "p95": 20.864,
+          "p99": 39.328,
+          "loadBefore": [
+            0.69,
+            0.58,
+            0.71
+          ],
+          "loadAfter": [
+            0.69,
+            0.58,
+            0.71
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "new",
+          "requester": "node-beta",
+          "cable": [
+            "10.203.12.1",
+            "10.203.12.2"
+          ],
+          "bytes": 1048576,
+          "inflight": 1,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 10000,
+          "median": 301.76,
+          "p95": 1208.464,
+          "p99": 2386.737,
+          "loadBefore": [
+            0.69,
+            0.58,
+            0.71
+          ],
+          "loadAfter": [
+            1.03,
+            0.66,
+            0.73
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "new",
+          "requester": "node-beta",
+          "cable": [
+            "10.203.12.1",
+            "10.203.12.2"
+          ],
+          "bytes": 4096,
+          "inflight": 1,
+          "pace": 1,
+          "warmups": 100,
+          "samples": 2000,
+          "median": 325.36,
+          "p95": 982.161,
+          "p99": 1661.201,
+          "loadBefore": [
+            1.03,
+            0.66,
+            0.73
+          ],
+          "loadAfter": [
+            0.95,
+            0.65,
+            0.73
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "new",
+          "requester": "node-beta",
+          "cable": [
+            "10.203.12.1",
+            "10.203.12.2"
+          ],
+          "bytes": 4096,
+          "inflight": 4,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 40000,
+          "median": 35.376,
+          "p95": 58.768,
+          "p99": 71.056,
+          "loadBefore": [
+            0.95,
+            0.65,
+            0.73
+          ],
+          "loadAfter": [
+            0.95,
+            0.65,
+            0.73
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        },
+        {
+          "mode": "new",
+          "requester": "node-beta",
+          "cable": [
+            "10.203.12.1",
+            "10.203.12.2"
+          ],
+          "bytes": 1048576,
+          "inflight": 4,
+          "pace": 0,
+          "warmups": 1000,
+          "samples": 40000,
+          "median": 391.968,
+          "p95": 918.737,
+          "p99": 5557.571,
+          "loadBefore": [
+            0.95,
+            0.65,
+            0.73
+          ],
+          "loadAfter": [
+            1.35,
+            0.74,
+            0.76
+          ],
+          "measurement": "Measured in microseconds at the requester host file API.",
+          "doesNotShow": "Guest execution, mount setup, cold storage, or other hosts and links."
+        }
+      ]
+    }
+  ],
+  "writes": [
+    {
+      "writer": "node-gamma",
+      "exporter": "node-beta",
+      "bytes": 4096,
+      "sha256": "687e7a55ace12d766a6e2eaaa0ba0809b1a23f5d29fc1a27d95ba98db1e07f73",
+      "matched": true,
+      "doesNotShow": "Write latency, concurrent writers, or durability after a host failure."
+    },
+    {
+      "writer": "node-gamma",
+      "exporter": "node-beta",
+      "bytes": 1048576,
+      "sha256": "6df3aa0d1b271e23b1b2f60263233ae49f574d1891423b7c5b1eb4b4e665d7e1",
+      "matched": true,
+      "doesNotShow": "Write latency, concurrent writers, or durability after a host failure."
+    },
+    {
+      "writer": "node-beta",
+      "exporter": "node-gamma",
+      "bytes": 4096,
+      "sha256": "687e7a55ace12d766a6e2eaaa0ba0809b1a23f5d29fc1a27d95ba98db1e07f73",
+      "matched": true,
+      "doesNotShow": "Write latency, concurrent writers, or durability after a host failure."
+    },
+    {
+      "writer": "node-beta",
+      "exporter": "node-gamma",
+      "bytes": 1048576,
+      "sha256": "6df3aa0d1b271e23b1b2f60263233ae49f574d1891423b7c5b1eb4b4e665d7e1",
+      "matched": true,
+      "doesNotShow": "Write latency, concurrent writers, or durability after a host failure."
+    }
+  ],
+  "decision": "The GX10 requester measured a warm 1 MiB median of 301.760 µs against a 300 µs limit. The Acer requester and both warm 4 KiB directions met their limits. Stop phase 1 at the miss. The result applies to this sampled run only.",
+  "pendingHardwareChecks": [
+    "Wasm fleet read and write in both directions",
+    "The Wasm fleet job over the LAN with the cables excluded",
+    "Established mount revocation and seed outage timing",
+    "Mounted guest cancellation during pending I/O and exporter death during a read"
+  ]
+}
