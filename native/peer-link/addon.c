@@ -137,6 +137,9 @@ static napi_value statistics(napi_env env, struct engine *e)
     napi_create_object(env, &result);
     field(env, result, "tid", e->tid);
     field(env, result, "descriptors", e->descriptors);
+    unsigned mounts = 0;
+    for (unsigned i = 0; i < max_mounts; i++) mounts += e->mounts[i].scope && e->mounts[i].root >= 0;
+    field(env, result, "mounts", mounts);
     field(env, result, "reservedBytes", e->registered);
     field(env, result, "rejectedProofs", e->rejected);
     field(env, result, "fallbacks", e->disk_fallbacks);
@@ -228,8 +231,9 @@ static void drain_retirements(napi_env env, struct session *s)
     struct retirement **next = &s->retirements;
     while (*next) {
         struct retirement *current = *next;
-        struct handle *handle = link_handle(&s->engine, current->scope, current->id);
-        if (handle && handle->fd >= 0) {
+        struct native_mount *mount = current->id ? NULL : link_mount(&s->engine, current->scope);
+        struct handle *handle = current->id ? link_handle(&s->engine, current->scope, current->id) : NULL;
+        if ((handle && handle->fd >= 0) || (mount && mount->root >= 0)) {
             next = &current->next;
             continue;
         }
@@ -375,17 +379,18 @@ static napi_value invoke(napi_env env, napi_callback_info info)
 
 static napi_value filesystem(napi_env env, napi_callback_info info)
 {
-    napi_value args[4];
-    struct session *s = session(env, info, 4, args);
+    napi_value args[5];
+    struct session *s = session(env, info, 5, args);
     if (!s) return NULL;
-    uint32_t scope, ticket;
+    uint32_t op, scope, ticket;
     size_t length, capacity;
     void *input, *output;
-    if (!integer(env, args[0], 1, UINT32_MAX, &scope) || !integer(env, args[1], 0, UINT32_MAX, &ticket) ||
-        napi_get_buffer_info(env, args[2], &input, &length) != napi_ok || length > small_bytes || (!!ticket != !length) ||
-        napi_get_buffer_info(env, args[3], &output, &capacity) != napi_ok || capacity < small_bytes) return throw_error(env, EINVAL);
-    struct frame request = { .op = op_filesystem, .scope = scope, .handle = ticket, .requested = small_bytes, .length = length };
-    return submit(env, s, request, input, 0, (struct js_request){ .bytes = output }, args[3], NULL);
+    if (!integer(env, args[0], op_filesystem, op_path, &op) || (op != op_filesystem && op != op_path) ||
+        !integer(env, args[1], 1, UINT32_MAX, &scope) || !integer(env, args[2], 0, UINT32_MAX, &ticket) ||
+        napi_get_buffer_info(env, args[3], &input, &length) != napi_ok || length > small_bytes || (!!ticket != !length) ||
+        napi_get_buffer_info(env, args[4], &output, &capacity) != napi_ok || capacity < small_bytes) return throw_error(env, EINVAL);
+    struct frame request = { .op = op, .scope = scope, .handle = ticket, .requested = small_bytes, .length = length };
+    return submit(env, s, request, input, 0, (struct js_request){ .bytes = output }, args[4], NULL);
 }
 
 static napi_value on_filesystem(napi_env env, napi_callback_info info)
@@ -469,27 +474,71 @@ static napi_value register_handle(napi_env env, napi_callback_info info)
     if (copy < 0) return throw_error(env, errno);
     struct engine *e = &s->engine;
     pthread_mutex_lock(&e->lock);
-    if (id <= e->last_handle) id = e->last_handle == UINT32_MAX ? 0 : e->last_handle + 1;
-    struct handle *handle = NULL;
-    for (unsigned examined = 0; !atomic_load(&e->stopping) && id && examined < max_handles; examined++, id++) {
-        struct handle *candidate = &e->handles[(id - 1) % max_handles];
-        if (candidate->fd < 0) { handle = candidate; break; }
-    }
-    if (handle) {
-        e->last_handle = id;
-        handle->id = id;
-        handle->fd = copy;
-        handle->scope = scope;
-        handle->writable = writable;
-        handle->gate_read = gate;
-        handle->expired = false;
-        atomic_store(&handle->expires, expires);
-        e->descriptors++;
-        if (e->ready) link_wake(e);
+    int error = link_register(e, scope, &id, copy, writable, expires, gate);
+    pthread_mutex_unlock(&e->lock);
+    if (error) { close(copy); return throw_error(env, error); }
+    return number(env, id);
+}
+
+static napi_value bind_mount(napi_env env, napi_callback_info info)
+{
+    napi_value args[5], result;
+    struct session *s = session(env, info, 5, args);
+    if (!s) return NULL;
+    uint32_t scope, fd;
+    bool writable;
+    uint64_t deadline;
+    char path[peer_path_max + 1];
+    size_t length;
+    if (!integer(env, args[0], 1, UINT32_MAX, &scope) || !integer(env, args[1], 0, INT32_MAX, &fd) ||
+        napi_get_value_string_utf8(env, args[2], path, sizeof(path), &length) != napi_ok || path[0] != '/' ||
+        !length || length >= peer_path_max || napi_get_value_bool(env, args[3], &writable) != napi_ok ||
+        !uint64(env, args[4], &deadline)) return throw_error(env, EINVAL);
+    int root = path_openat(fd, ".", O_PATH | O_DIRECTORY | O_NOFOLLOW);
+    if (root < 0) return throw_error(env, errno);
+    struct stat stat;
+    if (fstat(root, &stat)) { int error = errno; close(root); return throw_error(env, error); }
+    char *copy = strdup(path);
+    if (!copy) { close(root); return throw_error(env, ENOMEM); }
+
+    struct engine *e = &s->engine;
+    pthread_mutex_lock(&e->lock);
+    int error = atomic_load(&e->stopping) ? ENOTCONN : link_mount(e, scope) ? EEXIST : EMFILE;
+    if (error == EMFILE) {
+        for (unsigned i = 0; i < max_mounts; i++) {
+            struct native_mount *mount = &e->mounts[i];
+            if (mount->scope && mount->root >= 0) continue;
+            *mount = (struct native_mount){ .scope = scope, .root = root, .path = copy, .device = stat.st_dev,
+                .inode = stat.st_ino, .deadline = deadline, .writable = writable };
+            if (e->ready) link_wake(e);
+            error = 0;
+            break;
+        }
     }
     pthread_mutex_unlock(&e->lock);
-    if (!handle) { close(copy); return throw_error(env, atomic_load(&e->stopping) ? ENOTCONN : id ? EMFILE : EOVERFLOW); }
-    return number(env, id);
+    if (error) { close(root); free(copy); return throw_error(env, error); }
+    napi_get_undefined(env, &result);
+    return result;
+}
+
+static napi_value renew_mount(napi_env env, napi_callback_info info)
+{
+    napi_value args[2], result;
+    struct session *s = session(env, info, 2, args);
+    if (!s) return NULL;
+    uint32_t scope;
+    uint64_t deadline;
+    if (!integer(env, args[0], 1, UINT32_MAX, &scope) || !uint64(env, args[1], &deadline)) return throw_error(env, EINVAL);
+    struct engine *e = &s->engine;
+    pthread_mutex_lock(&e->lock);
+    struct native_mount *mount = link_mount(e, scope);
+    const uint64_t time = now();
+    if (mount && mount->root >= 0 && time < mount->deadline && !mount->retiring) {
+        link_mount_deadline(e, mount, deadline ? deadline : time);
+    }
+    pthread_mutex_unlock(&e->lock);
+    napi_get_undefined(env, &result);
+    return result;
 }
 
 static napi_value renew(napi_env env, napi_callback_info info)
@@ -531,17 +580,29 @@ static napi_value metadata(napi_env env, napi_callback_info info)
     pthread_mutex_lock(&e->lock);
     int fd = -1;
     int status = acquire ? link_borrow(e, scope, id, &fd) : link_return(e, scope, id) ? 0 : EBADF;
+    bool writable = acquire && !status && link_handle(e, scope, id)->writable;
     pthread_mutex_unlock(&e->lock);
-    return status ? throw_error(env, status) : number(env, fd);
+    if (status) return throw_error(env, status);
+    napi_value result;
+    if (acquire) {
+        napi_create_object(env, &result);
+        field(env, result, "fd", fd);
+        napi_value value;
+        napi_get_boolean(env, writable, &value);
+        napi_set_named_property(env, result, "writable", value);
+    } else napi_get_undefined(env, &result);
+    return result;
 }
 
-static napi_value retire(napi_env env, napi_callback_info info)
+static napi_value retire_scope(napi_env env, napi_callback_info info, bool whole_mount)
 {
     napi_value args[2];
-    struct session *s = session(env, info, 2, args);
+    struct session *s = session(env, info, whole_mount ? 1 : 2, args);
     if (!s) return NULL;
-    uint32_t scope, id;
-    if (!integer(env, args[0], 1, UINT32_MAX, &scope) || !integer(env, args[1], 1, UINT32_MAX, &id)) return throw_error(env, EINVAL);
+    uint32_t scope, id = 0;
+    if (!integer(env, args[0], 1, UINT32_MAX, &scope) || (!whole_mount && !integer(env, args[1], 1, UINT32_MAX, &id))) {
+        return throw_error(env, EINVAL);
+    }
     struct retirement *pending = malloc(sizeof(*pending));
     if (!pending) return throw_error(env, ENOMEM);
     napi_value result;
@@ -551,15 +612,21 @@ static napi_value retire(napi_env env, napi_callback_info info)
     }
     struct engine *e = &s->engine;
     pthread_mutex_lock(&e->lock);
-    struct handle *handle = link_handle(e, scope, id);
-    if (handle && handle->fd >= 0) {
+    struct native_mount *mount = whole_mount ? link_mount(e, scope) : NULL;
+    struct handle *handle = whole_mount ? NULL : link_handle(e, scope, id);
+    if ((handle && handle->fd >= 0) || (mount && mount->root >= 0)) {
         pending->scope = scope;
         pending->id = id;
         pending->next = s->retirements;
         s->retirements = pending;
-        handle->notify_retirement = true;
         const uint64_t time = now();
-        if (time < atomic_load(&handle->expires)) atomic_store(&handle->expires, time);
+        if (mount) {
+            mount->retiring = true;
+            if (time < mount->deadline) link_mount_deadline(e, mount, time);
+        } else {
+            handle->notify_retirement = true;
+            if (time < atomic_load(&handle->expires)) atomic_store(&handle->expires, time);
+        }
         link_wake(e);
     } else {
         napi_value value;
@@ -570,6 +637,9 @@ static napi_value retire(napi_env env, napi_callback_info info)
     pthread_mutex_unlock(&e->lock);
     return result;
 }
+
+static napi_value retire(napi_env env, napi_callback_info info) { return retire_scope(env, info, false); }
+static napi_value retire_mount(napi_env env, napi_callback_info info) { return retire_scope(env, info, true); }
 
 static napi_value stats(napi_env env, napi_callback_info info)
 {
@@ -680,9 +750,12 @@ static napi_value start(napi_env env, napi_callback_info info)
         { .utf8name = "replyFilesystem", .method = reply_filesystem },
         { .utf8name = "spin", .method = spin_batch },
         { .utf8name = "register", .method = register_handle },
+        { .utf8name = "bindMount", .method = bind_mount },
+        { .utf8name = "renewMount", .method = renew_mount },
         { .utf8name = "renew", .method = renew },
         { .utf8name = "metadata", .method = metadata },
         { .utf8name = "retire", .method = retire },
+        { .utf8name = "retireMount", .method = retire_mount },
         { .utf8name = "stats", .method = stats },
         { .utf8name = "stop", .method = stop }
     };

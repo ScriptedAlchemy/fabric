@@ -38,12 +38,12 @@ export function filesystemFrames(frames: PeerFrames, native: PeerEngine | undefi
     native.onFilesystem(callback);
   }
 
-  async function page(stream: number, ticket: number, body: Buffer, signal: AbortSignal) {
-    if (!native) return frames.exchange({ operation: peerOperation.filesystem, stream, handle: ticket, requested: peerSmallBytes, body }, signal);
+  async function page(operation: 17 | 20, stream: number, ticket: number, body: Buffer, signal: AbortSignal) {
+    if (!native) return frames.exchange({ operation, stream, handle: ticket, requested: peerSmallBytes, body }, signal);
     const output = Buffer.allocUnsafe(peerSmallBytes);
     // A full send queue is the only case that can be retried. It has not posted a frame.
     const done = await withCredit(() => {
-      const reply = native.filesystem(stream, ticket, body, output);
+      const reply = native.filesystem(operation, stream, ticket, body, output);
       return { reply };
     }, signal);
     try {
@@ -55,9 +55,9 @@ export function filesystemFrames(frames: PeerFrames, native: PeerEngine | undefi
     }
   }
 
-  return async (stream: number, command: Buffer, signal: AbortSignal) => {
+  return async (stream: number, command: Buffer, signal: AbortSignal, operation: 17 | 20 = peerOperation.filesystem) => {
     const chunks: Uint8Array[] = [];
-    let current = decodePeerFilesystemPage(await page(stream, 0, command, signal));
+    let current = decodePeerFilesystemPage(await page(operation, stream, 0, command, signal));
     let size = 0;
     for (;;) {
       chunks.push(current.body);
@@ -65,7 +65,7 @@ export function filesystemFrames(frames: PeerFrames, native: PeerEngine | undefi
       if (size > peerBulkBytes) throw new Error("Peer filesystem reply exceeds its size limit");
       if (!current.ticket) return chunks.length === 1
         ? Buffer.from(current.body.buffer, current.body.byteOffset, current.body.byteLength) : Buffer.concat(chunks, size);
-      current = decodePeerFilesystemPage(await page(stream, current.ticket, empty, signal));
+      current = decodePeerFilesystemPage(await page(operation, stream, current.ticket, empty, signal));
     }
   };
 }

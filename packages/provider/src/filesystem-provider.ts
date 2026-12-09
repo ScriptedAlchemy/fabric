@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import type { Fs, FsAttr, FsFile, FsSetAttr } from "@fabric/guest/filesystem";
 import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
 import { field, isRecord } from "@fabric/contract/wire";
+import { fileAttributesVersion } from "@fabric/peer";
 
 export interface FilesystemAccess {
   readonly scope: string;
@@ -24,8 +25,7 @@ export interface FilesystemAccess {
 
 export interface NativeHandles {
   register(fd: number, writable: boolean): number;
-  use<T>(handle: number, operation: (fd: number) => Promise<T>): Promise<T>;
-  close(handle: number): Promise<void>;
+  use<T>(handle: number, operation: (fd: number, writable: boolean) => Promise<T>): Promise<T>;
 }
 
 export type FilesystemServerOptions = {
@@ -162,29 +162,14 @@ function openFlags(value: unknown) {
 }
 
 function cacheAttributes(attr: FsAttr) {
-  const { dev, ino, size, mtimeMs, ctimeMs } = attr;
-  // Keep the sub-millisecond precision of nodeFs's bigint stat conversion.
   // Atime changes on reads, so including it would invalidate useful pages.
-  const version = digest(`${dev}:${ino}:${size}:${mtimeMs}:${ctimeMs}`).readUInt32LE(0) || 1;
-  return { ...attr, version };
+  return { ...attr, version: fileAttributesVersion(attr) };
 }
 
-function nativeFile(native: NativeHandles, id: number, writable: boolean): NodeFile {
-  const use = <T>(operation: (fd: number) => Promise<T>) => native.use(id, operation);
-  const refuseData = async () => { throw new RequestError("EINVAL", "Open file data requires the native lane"); };
+function nativeFile(native: NativeHandles, id: number) {
   return {
-    read: refuseData,
-    ...(writable && { write: refuseData }),
-    close: () => native.close(id),
-    fsync: () => use(descriptorSync),
-    getattr: () => use(async fd => {
-      const stat = await descriptorStat(fd);
-      const ms = (ns: bigint) => Number(ns / 1_000_000n) + Number(ns % 1_000_000n) / 1_000_000;
-      return { type: "file", dev: stat.dev, ino: stat.ino, mode: Number(stat.mode & 0o7777n), size: Number(stat.size),
-        uid: Number(stat.uid), gid: Number(stat.gid), nlink: Number(stat.nlink), atimeMs: ms(stat.atimeNs),
-        mtimeMs: ms(stat.mtimeNs), ctimeMs: ms(stat.ctimeNs) };
-    }),
-    setattr: attr => use(async fd => {
+    fsync: () => native.use(id, fd => descriptorSync(fd)),
+    setattr: (attr: FsSetAttr) => native.use(id, async (fd, writable) => {
       if (attr.size !== undefined) {
         if (!writable) throw new RequestError("EBADF", "Handle is read-only");
         await descriptorTruncate(fd, attr.size);
@@ -360,30 +345,13 @@ export async function createFilesystemOperations(root: string) {
         const path = await checkPath(args[0], { child: true });
         checkAccess(permission, op);
         if (permission?.native) {
-          if (handles.size + opening >= maxHandles) throw new RequestError("EMFILE", "Too many open filesystem handles", 503);
-          const native = permission.native;
-          const create = op === "create";
-          const flags = create ? { read: true, write: true, truncate: false, append: false } : openFlags(args[1]);
-          if (permission.mode === "ro" && (flags.write || flags.truncate || flags.append)) throw new RequestError("EROFS", "Mount grant is read-only", 403);
-          const { O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_TRUNC, O_NOFOLLOW, O_NONBLOCK } = constants;
-          const access = flags.write ? flags.read ? O_RDWR : O_WRONLY : O_RDONLY;
-          const options = access | O_NOFOLLOW | O_NONBLOCK | (create ? O_CREAT | O_EXCL : flags.truncate ? O_TRUNC : 0);
-          opening++;
+          if (op !== "create") throw new RequestError("EINVAL", "Open requires the native path operation");
+          const { O_RDWR, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK } = constants;
+          const descriptor = await open(resolve(directory, `.${path}`), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK, mode(args[1]));
           try {
-            const descriptor = await open(resolve(directory, `.${path}`), options, create ? mode(args[1]) : undefined);
-            let id: number;
-            try {
-              checkAccess(permission, op);
-              id = native.register(descriptor.fd, flags.write);
-            } finally {
-              await descriptor.close();
-            }
-            const handle = String(id);
-            handles.set(handle, { file: nativeFile(native, id, flags.write), lastUsed: Date.now(), tail: Promise.resolve(), access: permission });
-            return { handle, writable: flags.write };
-          } finally {
-            opening--;
-          }
+            checkAccess(permission, op);
+            return { handle: String(permission.native.register(descriptor.fd, true)), writable: true };
+          } finally { await descriptor.close(); }
         }
         if (op === "create") return openHandle(() => fs.create(path, mode(args[1])), permission);
         const flags = openFlags(args[1]);
@@ -402,6 +370,15 @@ export async function createFilesystemOperations(root: string) {
       }, exclusive.has(op));
     }
     const [handle, ...rest]: unknown[] = args;
+    if (permission?.native) {
+      if (typeof handle !== "string" || !/^[1-9][0-9]{0,9}$/.test(handle) || Number(handle) > 0xffffffff) {
+        throw new RequestError("EBADF", "Unknown or expired file handle");
+      }
+      const file = nativeFile(permission.native, Number(handle));
+      if (op === "fileSetattr" && rest.length === 1) return file.setattr(attributes(rest[0]));
+      if (op === "fsync" && rest.length === 0) return file.fsync();
+      throw new RequestError("EINVAL", "Invalid native filesystem operation or arguments");
+    }
     const entry = typeof handle === "string" ? handles.get(handle) : undefined;
     if (entry && entry.access?.scope !== permission?.scope) throw new RequestError("EBADF", "Unknown or expired file handle");
     if (op === "closeFile" && args.length === 1 && typeof handle === "string") return closeFile(handle);
@@ -439,6 +416,17 @@ export async function createFilesystemOperations(root: string) {
   }
   return {
     execute: dispatch,
+    async openRoot() {
+      const descriptor = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      try {
+        const stat = await descriptor.stat({ bigint: true });
+        if (stat.dev !== identity.dev || stat.ino !== identity.ino) throw new RequestError("ESTALE", "Workspace root changed");
+        return { descriptor, path: directory };
+      } catch (error) {
+        await descriptor.close();
+        throw error;
+      }
+    },
     async closeScope(scope: string) {
       await Promise.allSettled([...handles].flatMap(([handle, entry]) => entry.access?.scope === scope ? [closeFile(handle)] : []));
     },

@@ -1,0 +1,31 @@
+#pragma once
+#include "protocol.h"
+#include <sys/stat.h>
+
+enum {
+    peer_path_max = 4096,
+    peer_path_page = small_bytes - sizeof(uint32_t),
+    directory_reply_too_large = 65536,
+    directory_reply_slots_full
+};
+
+struct path_command {
+    enum path_operation operation;
+    uint32_t handle;
+    unsigned flags;
+    char path[peer_path_max + 1];
+};
+
+struct path_result {
+    char *directory;
+    unsigned length;
+    int opened;
+    bool writable;
+};
+
+int path_command(const void *body, size_t size, struct path_command *command);
+int path_openat(int root, const char *path, uint64_t flags);
+unsigned path_failure(char *body, int error);
+unsigned path_opened(char *body, uint32_t handle, bool writable);
+int path_execute(const struct path_command *command, int root, int handle, bool writable,
+    const char *root_path, dev_t device, ino_t inode, char *body, struct path_result *result);

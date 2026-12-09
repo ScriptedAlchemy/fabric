@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync, fstatSync } from "node:fs";
-import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rename, rm, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -9,7 +9,10 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { peerOperation } from "@fabric/contract/peer";
+import { decodeJsonText } from "@fabric/contract";
+import { decodePeerFilesystemPage, decodePeerPathAttributes, encodePeerPath, peerOperation } from "@fabric/contract/peer";
+import { fileAttributesVersion } from "@fabric/peer";
+import { createFilesystemOperations, filesystemFailure } from "@fabric/provider/filesystem-provider";
 import { resolveNative } from "../packages/guest/src/native.ts";
 import { rootRdmaHelper } from "@fabric/guest/rdma";
 
@@ -35,7 +38,8 @@ test("the native build publishes a verified peer engine", {
   const { stdout: verbs } = await run("pkg-config", ["--cflags", "--libs", "libibverbs", "librdmacm"]);
   const crypto = spawnSync("pkg-config", ["--cflags", "--libs", "libcrypto"], { encoding: "utf8" });
   await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
-    fileURLToPath(new URL("./fixtures/peer-link-frames.c", import.meta.url)), ...verbs.trim().split(/\s+/),
+    fileURLToPath(new URL("./fixtures/peer-link-frames.c", import.meta.url)),
+    fileURLToPath(new URL("../native/peer-link/path.c", import.meta.url)), ...verbs.trim().split(/\s+/),
     ...(crypto.status === 0 ? crypto.stdout.trim().split(/\s+/) : ["-l:libcrypto.so.3"]), "-o", frameTest]);
   const engine = require(artifact.path);
   assert.ok(engine.now() > 0n);
@@ -68,7 +72,7 @@ test("the native build publishes a verified peer engine", {
       await Promise.all([server.ready, client.ready]);
       const commands = [];
       const response = Buffer.alloc(64 * 1024);
-      const command = client.filesystem(11, 0, Buffer.from("getattr"), response);
+      const command = client.filesystem(peerOperation.filesystem, 11, 0, Buffer.from("getattr"), response);
       void command.catch(() => {});
       while (!server.stats().busySlots && !server.stats().failure) await setImmediate();
       assert.equal(server.stats().failure, 0);
@@ -120,7 +124,7 @@ test("the native build publishes a verified peer engine", {
       assert.deepEqual(view, bulk.subarray(0, 4096));
       assert.equal(commands.length, 1, "native reads and writes do not invoke the filesystem callback");
       assert.equal(await client.invoke(peerOperation.truncate, 33, 3, 8192n, 0, 0, Buffer.alloc(0), Buffer.alloc(80)), 0);
-      const fd = server.metadata(33, 3, true);
+      const { fd } = server.metadata(33, 3, true);
       const closing = client.invoke(peerOperation.close, 33, 3, 0n, 0, 0, Buffer.alloc(0), Buffer.alloc(80));
       try {
         assert.throws(() => server.metadata(11, 3, true), { errno: 9 });
@@ -167,6 +171,130 @@ test("the native build publishes a verified peer engine", {
       client?.stop();
       server.stop();
       await Promise.all([client?.closed, server.closed]);
+    }
+  });
+
+  await t.test("the native path commands match the Node filesystem beneath the export root", {
+    skip: !helper && "needs RDMA",
+  }, async () => {
+    const [{ address }] = helper.interfaces;
+    const root = join(directory, "export");
+    await mkdir(join(root, "many"), { recursive: true });
+    await writeFile(join(root, "regular"), "file contents");
+    await writeFile(join(root, "many", 'quote"slash\\newline\n'), "");
+    const invalidName = Buffer.concat([Buffer.from(join(root, "many") + "/"), Buffer.from([255])]);
+    await writeFile(invalidName, "");
+    const mtime = new Date("2026-12-08T00:00:00.123Z");
+    await utimes(join(root, "regular"), mtime, mtime);
+    await symlink(directory, join(root, "outside"));
+    await symlink("regular", join(root, "inside"));
+    await Promise.all(Array.from({ length: 650 }, (_, i) => writeFile(join(root, "many", `${i}-${"n".repeat(96)}`), "")));
+    const portable = await createFilesystemOperations(root);
+    const key = Buffer.alloc(32, 32);
+    const server = engine.start(address, address, 0, key);
+    void server.ready.catch(() => {});
+    let client;
+    try {
+      client = engine.start(address, address, server.port, key);
+      await Promise.all([server.ready, client.ready]);
+      const lease = engine.now() + 60_000_000_000n;
+      const descriptor = await open(root, "r");
+      try {
+        server.bindMount(11, descriptor.fd, root, false, lease);
+        server.bindMount(12, descriptor.fd, root, true, lease);
+      }
+      finally { await descriptor.close(); }
+      const args = ["/regular", { read: true, write: false, truncate: false, append: false }];
+      let pages = 0;
+      async function command(op, args, scope = 11) {
+        let body = Buffer.from(encodePeerPath(op, args));
+        let ticket = 0;
+        const chunks = [];
+        do {
+          const output = Buffer.alloc(64 * 1024);
+          const count = await client.filesystem(peerOperation.path, scope, ticket, body, output);
+          const page = decodePeerFilesystemPage(output.subarray(0, count));
+          ticket = page.ticket;
+          chunks.push(page.body);
+          body = Buffer.alloc(0);
+          pages++;
+        } while (ticket);
+        const document = decodeJsonText(Buffer.concat(chunks).toString());
+        assert.ok(document.ok, document.error?.message);
+        const result = document.value;
+        if (!result.error && (op === "getattr" || op === "fileGetattr")) {
+          const attrs = decodePeerPathAttributes(result.result);
+          result.result = { ...attrs, version: fileAttributesVersion(attrs) };
+        }
+        return result;
+      }
+      const wire = value => JSON.parse(JSON.stringify(value, (_, item) => typeof item === "bigint" ? String(item) : item));
+      const access = { scope: "proof", mode: "ro", expiresAt: Date.now() + 60_000 };
+      const execute = (op, args) => portable.execute({ op, args }, access);
+      async function errno(op, args) {
+        const failure = await execute(op, args).catch(error => JSON.parse(filesystemFailure(error).body).error);
+        assert.ok(failure.code);
+        assert.equal((await command(op, args)).error.code, failure.code);
+      }
+      for (const path of ["/", "/regular", "/outside", "/inside"]) {
+        assert.deepEqual((await command("getattr", [path])).result, wire(await execute("getattr", [path])));
+      }
+      for (const path of ["/missing", "/outside/regular", "/regular/child", "/regular//child", "/../regular"]) {
+        await errno("getattr", [path]);
+      }
+      for (const path of ["/", "/missing", "/inside", "/outside", "/many"]) await errno("open", [path, args[1]]);
+      await errno("open", ["/regular", { ...args[1], write: true }]);
+      await errno("open", ["/regular", { ...args[1], append: true }]);
+      await errno("readdir", ["/inside"]);
+      const before = pages;
+      const byName = (a, b) => a.name.localeCompare(b.name);
+      assert.deepEqual((await command("readdir", ["/many"])).result.sort(byName), wire(await execute("readdir", ["/many"])).sort(byName));
+      assert.ok(pages - before > 1);
+      await unlink(invalidName);
+      const { result: handle } = await command("open", args);
+      const ordinary = await execute("open", args);
+      assert.equal(handle.writable, ordinary.writable);
+      const actual = (await command("fileGetattr", [handle.handle])).result;
+      const { uid, gid, ...attributes } = actual;
+      assert.equal(typeof uid, "number");
+      assert.equal(typeof gid, "number");
+      const expected = wire(await execute("fileGetattr", [ordinary.handle]));
+      for (const key of ["mode", "size", "type", "dev", "ino", "nlink"]) assert.equal(attributes[key], expected[key]);
+      assert.equal(attributes.version, fileAttributesVersion(attributes));
+      assert.equal((await command("fileGetattr", [handle.handle], 12)).error.code, "EBADF");
+      assert.equal((await command("closeFile", [handle.handle], 12)).error.code, "EBADF");
+      const { result: writable } = await command("open", ["/regular", { ...args[1], write: true }], 12);
+      const revised = Buffer.from("file revision");
+      assert.equal(writable.writable, true);
+      const beforeRewrite = (await command("getattr", ["/regular"])).result;
+      assert.equal(await client.invoke(peerOperation.write, 12, Number(writable.handle), 0n, revised.length, 0, revised, Buffer.alloc(80)), 0);
+      await utimes(join(root, "regular"), mtime, mtime);
+      const afterRewrite = (await command("getattr", ["/regular"])).result;
+      assert.equal(afterRewrite.size, beforeRewrite.size);
+      assert.equal(afterRewrite.mtimeMs, beforeRewrite.mtimeMs);
+      assert.notEqual(afterRewrite.version, beforeRewrite.version);
+      assert.deepEqual(afterRewrite, wire(await execute("getattr", ["/regular"])));
+      assert.deepEqual(await command("closeFile", [writable.handle], 12), { result: null });
+      assert.deepEqual(await command("closeFile", [handle.handle]), { result: null });
+      assert.deepEqual(await command("closeFile", [handle.handle]), { result: null });
+      assert.equal((await command("fileGetattr", [handle.handle])).error.code, "EBADF");
+      await execute("closeFile", [ordinary.handle]);
+      await rename(root, join(directory, "old-root"));
+      await mkdir(root);
+      await errno("getattr", ["/"]);
+      assert.equal(server.stats().mounts, 2);
+      server.renewMount(11, engine.now());
+      assert.equal((await command("getattr", ["/"])).error.code, "EACCES");
+      assert.ok(server.stats().expiredOperations > 0);
+      await Promise.all([server.retireMount(11), server.retireMount(12)]);
+      assert.equal(server.stats().lateAdmissions, 0);
+      assert.equal(server.stats().descriptors, 0);
+      assert.equal(server.stats().mounts, 0);
+    } finally {
+      client?.stop();
+      server.stop();
+      await unlink(invalidName).catch(() => {});
+      await Promise.all([client?.closed, server.closed, portable.close()]);
     }
   });
 });

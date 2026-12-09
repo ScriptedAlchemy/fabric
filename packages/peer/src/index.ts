@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { Agent, request } from "node:http";
 import type { IncomingMessage } from "node:http";
@@ -34,7 +34,12 @@ export interface PeerSession {
   readonly frames: PeerFrames;
   readonly link: TransferLink;
   readonly native?: PeerEngine;
-  filesystem(stream: number, command: Buffer, signal: AbortSignal): Promise<Buffer>;
+  filesystem(stream: number, command: Buffer, signal: AbortSignal, operation?: 17 | 20): Promise<Buffer>;
+}
+
+export function fileAttributesVersion(attributes: { dev?: unknown; ino?: unknown; size?: unknown; mtimeMs?: unknown; ctimeMs?: unknown }) {
+  const { dev, ino, size, mtimeMs, ctimeMs } = attributes;
+  return createHash("sha256").update(`${dev}:${ino}:${size}:${mtimeMs}:${ctimeMs}`).digest().readUInt32LE(0) || 1;
 }
 
 class SessionRefusal extends Error {}
@@ -185,7 +190,9 @@ export class PeerSessions {
       }
     };
     const frames = new PeerFrames(socket, initiator, (frame, body, signal) => {
-      if (native && frame.operation === peerOperation.filesystem) return Promise.reject(new Error("Filesystem command arrived outside the small lane"));
+      if (native && (frame.operation === peerOperation.filesystem || frame.operation === peerOperation.path)) {
+        return Promise.reject(new Error("Filesystem command arrived outside the small lane"));
+      }
       return this.#handle(session, frame, body, signal);
     }, idleChanged);
     const filesystem = filesystemFrames(frames, native, (stream, ticket, body, signal) => this.#handle(session,

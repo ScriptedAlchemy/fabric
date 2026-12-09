@@ -44,17 +44,18 @@ static void check_headers(const char *path)
             ((uint8_t *)&frame)[i] = byte;
         }
         bool valid = length == sizeof(frame) && valid_frame_header(&frame);
-        assert(valid == !strcmp(name, "valid"));
+        const bool path = !strcmp(name, "valid_path");
+        assert(valid == (path || !strcmp(name, "valid")));
         if (valid) {
             assert(frame.seq == 0x0102030405060708 && frame.id == 0x1122334455667788);
             assert(frame.offset == 0x0102131425263738 && frame.service_ns == 11 && frame.read_ns == 22 && frame.verify_ns == 33);
             assert(frame.scope == 0x82345678 && frame.handle == 0x11223344 && frame.length == 4096 && frame.requested == 8192);
-            assert(!frame.error && frame.op == op_read && frame.direction == reply);
+            assert(!frame.error && frame.op == (path ? op_path : op_read) && frame.direction == reply);
             for (unsigned i = 0; i < sizeof(frame.tag); i++) assert(frame.tag[i] == i);
         }
         count++;
     }
-    assert(count == 7);
+    assert(count == 8);
     fclose(input);
 }
 

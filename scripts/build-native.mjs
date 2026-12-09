@@ -38,7 +38,7 @@ const targets = {
   }, ...(existsSync(join(nodeHeaders, "node_api.h")) ? [{
     name: "fabric-peer-link", file: "fabric-peer-link.node",
     command: ["cc", "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-shared", "-fPIC", "-I", nodeHeaders,
-      join(root, "native/peer-link/engine.c"), join(root, "native/peer-link/addon.c"), ...rdma.stdout.trim().split(/\s+/)],
+      ...["engine.c", "addon.c", "path.c"].map(file => join(root, "native/peer-link", file)), ...rdma.stdout.trim().split(/\s+/)],
   }] : [])] : [],
   darwin: [
     ...(process.arch === "arm64" ? [{

@@ -5,6 +5,7 @@ export type PeerFilesystemHandler = (id: bigint, slot: number, stream: number, t
 export interface PeerEngineStats {
   reservedBytes: number;
   descriptors: number;
+  mounts: number;
   busySlots: number;
   admittedOperations: number;
   lateAdmissions: number;
@@ -23,12 +24,16 @@ export interface PeerEngine {
     buffer: Buffer, timings: Buffer): number | Promise<number>;
   invoke(op: 1, stream: number, handle: number, offset: bigint, bytes: number, spin: number,
     buffer: undefined, timings: Buffer): Buffer<ArrayBuffer> | Promise<Buffer<ArrayBuffer>>;
-  filesystem(stream: number, ticket: number, body: Buffer, output: Buffer): Promise<number>;
+  filesystem(operation: 17 | 20, stream: number, ticket: number, body: Buffer, output: Buffer): Promise<number>;
   onFilesystem(handler: PeerFilesystemHandler): void;
   replyFilesystem(id: bigint, slot: number, body: Buffer, error: number): void;
   register(handle: number, stream: number, fd: number, writable: boolean, deadline: bigint, gate: boolean): number;
+  bindMount(stream: number, root: number, path: string, writable: boolean, deadline: bigint): void;
+  renewMount(stream: number, deadline: bigint): void;
+  retireMount(stream: number): Promise<void>;
   renew(handle: number, deadline: bigint): boolean;
-  metadata(stream: number, handle: number, acquire: boolean): number;
+  metadata(stream: number, handle: number, acquire: true): { fd: number; writable: boolean };
+  metadata(stream: number, handle: number, acquire: false): void;
   retire(stream: number, handle: number): Promise<void>;
   stats(): PeerEngineStats;
   stop(): void;

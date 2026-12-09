@@ -1,6 +1,7 @@
 #pragma once
 #include "../rdma/verbs-common.h"
 #include "protocol.h"
+#include "path.h"
 #include <netinet/in.h>
 #include <pthread.h>
 #include <rdma/rdma_cma.h>
@@ -11,6 +12,7 @@ enum poll_policy { poll_fixed_tail, poll_adaptive_tail, poll_open_handles };
 struct handle {
     int fd;
     uint32_t id, scope;
+    uint64_t last_used;
     bool writable, expired, gate_read, borrowed, notify_retirement;
     atomic_uint_fast64_t expires;
 };
@@ -28,6 +30,24 @@ struct pending {
 struct slot {
     struct frame *message;
     bool used, synthetic;
+};
+
+enum { max_mounts = 64, max_directory_pages = 8, disk_workers = 2 };
+
+struct native_mount {
+    uint32_t scope;
+    int root;
+    char *path;
+    dev_t device;
+    ino_t inode;
+    uint64_t deadline;
+    bool writable, retiring;
+};
+
+struct directory_page {
+    char *data;
+    unsigned length, offset;
+    uint32_t ticket, scope;
 };
 
 struct lane {
@@ -52,7 +72,15 @@ struct read_work {
     uint64_t received;
     int fd;
     struct handle *handle;
-    bool waiting, done;
+    struct native_mount *mount;
+    struct path_command path;
+    bool waiting, done, cleanup;
+};
+
+struct disk_worker {
+    struct engine *owner;
+    struct read_work work;
+    pthread_t thread;
 };
 
 struct filesystem_work {
@@ -75,7 +103,10 @@ struct engine {
     struct rdma_cm_id *listener;
     struct lane lanes[lane_count];
     struct handle handles[max_handles];
-    struct read_work work;
+    struct native_mount mounts[max_mounts];
+    struct directory_page pages[max_directory_pages];
+    uint32_t last_page;
+    struct disk_worker disk[disk_workers];
     struct filesystem_work filesystem[wire_slots];
     struct lease_admissions admissions;
     uint8_t key[key_bytes];
@@ -83,14 +114,15 @@ struct engine {
     enum poll_policy poll_policy;
     uint64_t tail_ns, last_request, request_gap;
     atomic_bool stopping;
-    pthread_t thread, disk_thread;
+    pthread_t thread;
     pthread_mutex_t lock;
     pthread_cond_t disk_ready;
     int signal;
-    unsigned registered, descriptors, borrowed, rejected;
+    unsigned registered, descriptors, opening, borrowed, rejected;
     uint32_t last_handle;
     uint64_t tid, disk_fallbacks, unsupported_nowait, uncached_nowait, wakes, requests, response_auth_ns, response_post_ns;
-    bool ready, closed, disk_started;
+    unsigned disk_started;
+    bool ready, closed;
     int failure;
     void (*notify)(struct engine *);
 };
@@ -107,3 +139,6 @@ struct handle *link_handle(struct engine *e, uint32_t scope, uint32_t id);
 int link_borrow(struct engine *e, uint32_t scope, uint32_t id, int *fd);
 bool link_return(struct engine *e, uint32_t scope, uint32_t id);
 int link_filesystem_reply(struct engine *e, unsigned slot, uint64_t id, const void *data, unsigned bytes, unsigned error);
+struct native_mount *link_mount(struct engine *e, uint32_t scope);
+int link_register(struct engine *e, uint32_t scope, uint32_t *id, int fd, bool writable, uint64_t deadline, bool gate);
+void link_mount_deadline(struct engine *e, struct native_mount *mount, uint64_t deadline);

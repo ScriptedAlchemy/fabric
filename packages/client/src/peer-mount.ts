@@ -3,9 +3,10 @@ import { getSystemErrorName } from "node:util";
 import { decodeJsonText, filesystemChunkBytes, parseMountGrant } from "@fabric/contract";
 import type { JobTransfer, MountGrant } from "@fabric/contract";
 import type { ProviderAddress } from "@fabric/contract/membership";
-import { peerFileErrors, peerOperation } from "@fabric/contract/peer";
+import { decodePeerPathAttributes, encodePeerPath, peerFileErrors, peerOperation } from "@fabric/contract/peer";
 import { field, isRecord } from "@fabric/contract/wire";
 import type { PeerSessions } from "@fabric/peer";
+import { fileAttributesVersion } from "@fabric/peer";
 import { PeerReplyError } from "@fabric/peer/frames";
 import { untilAbort } from "./abort.ts";
 import { filesystemFromOperations } from "./filesystem-client.ts";
@@ -108,9 +109,20 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
         dispatched = true;
         return read ? bytes : Number(result(bytes));
       }
-      const bytes = await session.filesystem(stream, Buffer.from(JSON.stringify({ op, args })), deadline);
+      let path: Uint8Array | undefined;
+      try { path = encodePeerPath(op, args); }
+      catch (error) { throw fault("EINVAL", error instanceof Error ? error.message : "Invalid peer path operation", error); }
+      const command = path ? Buffer.from(path.buffer, path.byteOffset, path.byteLength) : Buffer.from(JSON.stringify({ op, args }));
+      const bytes = await session.filesystem(stream, command, deadline, path ? peerOperation.path : peerOperation.filesystem);
       dispatched = true;
-      return result(bytes);
+      const value = result(bytes);
+      if ((op === "getattr" || op === "fileGetattr") && isRecord(value)) {
+        let attributes;
+        try { attributes = decodePeerPathAttributes(value); }
+        catch (error) { throw fault("EPROTO", "Invalid peer path attributes", error); }
+        return { ...attributes, version: fileAttributesVersion(attributes) };
+      }
+      return value;
     } catch (error) {
       if (signal.aborted && op !== "closeFile") throw fault("ECANCELED", "Mount operation cancelled", signal.reason);
       if (error instanceof PeerReplyError) throw fault(peerFileErrors[error.errno - 1] ?? "EIO", error.message);
@@ -120,22 +132,29 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
     }
   }, signal);
 
+  function close() {
+    return closed ??= (async () => {
+      signal.removeEventListener("abort", abort);
+      try {
+        if (!session.frames.signal.aborted) await session.frames.exchange({ operation: peerOperation.unmount, stream }, timeout());
+      } finally {
+        try {
+          await Promise.allSettled(pending);
+          if (session.frames.signal.aborted) await native?.closed;
+        } finally { endStream(); }
+      }
+    })();
+  }
+
+  const abort = () => { void close().catch(() => {}); };
+  if (signal.aborted) abort();
+  else signal.addEventListener("abort", abort, { once: true });
+
   return {
     ...fs,
     transfer(at: `/${string}`): JobTransfer | undefined {
       return dispatched ? { kind: "mount", at, protocol: native ? "rdma" : "tls", links: [session.link] } : undefined;
     },
-    async close() {
-      return closed ??= (async () => {
-        try {
-          if (!session.frames.signal.aborted) await session.frames.exchange({ operation: peerOperation.unmount, stream }, timeout());
-        } finally {
-          try {
-            await Promise.allSettled(pending);
-            if (session.frames.signal.aborted) await native?.closed;
-          } finally { endStream(); }
-        }
-      })();
-    },
+    close,
   };
 }

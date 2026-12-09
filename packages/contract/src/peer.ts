@@ -8,8 +8,86 @@ export const peerFilesystemPageBytes = peerSmallBytes - peerFilesystemPageHeader
 export const peerFileErrors = ["EIO", "EACCES", "EROFS", "EBADF", "EINVAL", "ENOENT", "ENOSPC", "ETIMEDOUT", "ECANCELED"] as const;
 
 export const peerOperation = { read: 1, echo: 2, close: 3, truncate: 4, write: 5,
-  mount: 16, filesystem: 17, unmount: 18, reset: 19 } as const;
+  mount: 16, filesystem: 17, unmount: 18, reset: 19, path: 20 } as const;
 export type PeerOperation = (typeof peerOperation)[keyof typeof peerOperation];
+
+const pathCodes = { getattr: 1, fileGetattr: 2, open: 3, closeFile: 4, readdir: 5 } as const;
+const paths = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const pathBytes = new TextEncoder();
+
+export function isPeerPathOperation(op: unknown): op is keyof typeof pathCodes {
+  return typeof op === "string" && Object.hasOwn(pathCodes, op);
+}
+
+export function encodePeerPath(op: string, args: readonly unknown[]) {
+  if (!isPeerPathOperation(op)) return undefined;
+  const code = pathCodes[op];
+  if (code === 2 || code === 4) {
+    const handle = args[0];
+    if (args.length !== 1 || typeof handle !== "string" || !/^[1-9][0-9]{0,9}$/.test(handle) || Number(handle) > 0xffffffff) {
+      throw new TypeError("Invalid peer path handle");
+    }
+    const body = new Uint8Array(6);
+    body[0] = code;
+    new DataView(body.buffer).setUint32(2, Number(handle), true);
+    return body;
+  }
+  if (args.length !== (code === 3 ? 2 : 1) || typeof args[0] !== "string") throw new TypeError("Invalid peer path arguments");
+  const path = pathBytes.encode(args[0]);
+  if (path.length > 4096) throw new TypeError("Invalid workspace path");
+  const body = new Uint8Array(path.length + 2);
+  body[0] = code;
+  if (code === 3) {
+    const flags = args[1];
+    if (flags === null || typeof flags !== "object") throw new TypeError("Invalid open flags");
+    for (const [bit, name] of ["read", "write", "truncate", "append"].entries()) {
+      const value: unknown = Reflect.get(flags, name);
+      if (typeof value !== "boolean") throw new TypeError("Invalid open flags");
+      if (value) body[1] = (body[1] ?? 0) | (1 << bit);
+    }
+  }
+  body.set(path, 2);
+  return body;
+}
+
+export function decodePeerPath(body: Uint8Array) {
+  const [code, flags = 0] = body;
+  if (body.length < 2 || body.length > 4098 || (code !== 3 && flags)) throw new TypeError("Invalid peer path command");
+  if (code === 2 || code === 4) {
+    if (body.length !== 6) throw new TypeError("Invalid peer path handle");
+    const id = new DataView(body.buffer, body.byteOffset).getUint32(2, true);
+    if (!id) throw new TypeError("Invalid peer path handle");
+    return { op: code === 2 ? "fileGetattr" : "closeFile", args: [String(id)] };
+  }
+  const path = paths.decode(body.subarray(2));
+  if (code === 1 || code === 5) return { op: code === 1 ? "getattr" : "readdir", args: [path] };
+  if (code !== 3 || flags > 15) throw new TypeError("Invalid peer path command");
+  return { op: "open", args: [path, { read: !!(flags & 1), write: !!(flags & 2), truncate: !!(flags & 4), append: !!(flags & 8) }] };
+}
+
+const pathAttributeDecimals = ["size", "nlink", "atimeMs", "mtimeMs", "ctimeMs"] as const;
+
+// Native and JavaScript decimal printers can spell the same binary64 value differently.
+// The strict JSON decoder checks the spelling of number tokens, so these fields carry text.
+export function encodePeerPathAttributes(attributes: Record<string, unknown>) {
+  const { version: _version, ...record } = attributes;
+  for (const name of pathAttributeDecimals) record[name] = String(record[name]);
+  return record;
+}
+
+export function decodePeerPathAttributes(attributes: Record<string, unknown>) {
+  const record = { ...attributes };
+  for (const name of pathAttributeDecimals) {
+    const text = record[name];
+    if (typeof text !== "string" || !/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(text)) {
+      throw new TypeError("Invalid peer path attribute");
+    }
+    const value = Number(text);
+    if (!Number.isFinite(value)) throw new TypeError("Invalid peer path attribute");
+    record[name] = value;
+  }
+  return record;
+}
 
 export function encodePeerFilesystemPage(ticket: number, body: Uint8Array): Uint8Array<ArrayBuffer> {
   if (!Number.isInteger(ticket) || ticket < 0 || ticket > 0xffffffff || body.byteLength > peerFilesystemPageBytes ||
@@ -51,7 +129,7 @@ const maxOffset = (1n << 63n) - 1n;
 
 function operation(value: number): value is PeerOperation {
   return (value >= peerOperation.read && value <= peerOperation.write) ||
-    (value >= peerOperation.mount && value <= peerOperation.reset);
+    (value >= peerOperation.mount && value <= peerOperation.path);
 }
 
 function validate(header: PeerHeader) {

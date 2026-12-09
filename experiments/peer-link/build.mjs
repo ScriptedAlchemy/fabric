@@ -19,7 +19,7 @@ mkdirSync(dirname(artifact), { recursive: true });
 const flags = ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread"];
 const libraries = [...pkg("--cflags", "--libs", "libibverbs", "librdmacm"), ...crypto];
 execFileSync("cc", [...flags, "-shared", "-fPIC",
-  "-I", headers, root + "native/peer-link/engine.c", root + "native/peer-link/addon.c",
+  "-I", headers, ...["engine.c", "addon.c", "path.c"].map(file => root + "native/peer-link/" + file),
   ...libraries, "-o", artifact], { stdio: "inherit" });
 if (frameTest) {
   execFileSync("cc", [...flags, root + "test/fixtures/peer-link-frames.c", ...libraries, "-o", frameTest], { stdio: "inherit" });

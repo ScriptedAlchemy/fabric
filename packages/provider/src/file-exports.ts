@@ -2,10 +2,11 @@ import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { TLSSocket } from "node:tls";
 import { setTimeout } from "node:timers/promises";
+import { getSystemErrorName } from "node:util";
 import { parseExportName, parseJobId, parseMountGrant, parseProviderId } from "@fabric/contract";
 import { decodeJsonText } from "@fabric/contract";
-import { encodePeerFilesystemPage, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
-import { field } from "@fabric/contract/wire";
+import { decodePeerPath, encodePeerFilesystemPage, encodePeerPathAttributes, isPeerPathOperation, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
+import { field, isRecord } from "@fabric/contract/wire";
 import type { PeerSession } from "@fabric/peer";
 import type { PeerCommandHeader, PeerReply } from "@fabric/peer/frames";
 import { MembershipLeases } from "@fabric/peer/lease";
@@ -139,6 +140,7 @@ export function createFileExports(options: {
     readonly url: string;
     execute: Awaited<ReturnType<typeof createFilesystemOperations>>["execute"];
     closeScope: Awaited<ReturnType<typeof createFilesystemOperations>>["closeScope"];
+    openRoot: Awaited<ReturnType<typeof createFilesystemOperations>>["openRoot"];
     close(): Promise<void>;
   };
   const published = new Map<ExportName, LiveExport>();
@@ -155,6 +157,7 @@ export function createFileExports(options: {
     readonly pages: Map<number, Uint8Array>;
     readonly owner: State;
     readonly endStream: () => void;
+    endNative?: () => Promise<void>;
     export?: LiveExport;
     access?: FilesystemAccess;
     admit?: () => void;
@@ -187,7 +190,7 @@ export function createFileExports(options: {
       binding.owner.pageCount -= binding.pages.size;
       binding.pages.clear();
       await Promise.allSettled(binding.pending);
-      try { await binding.export?.closeScope(binding.scope); }
+      try { await Promise.all([binding.export?.closeScope(binding.scope), binding.endNative?.()]); }
       finally {
         binding.endStream();
         bindings.delete(binding);
@@ -210,10 +213,10 @@ export function createFileExports(options: {
     }
     if (issued.audience !== session.peer) throw filesystemAccessError(403, "wrong recipient");
     if (issued.expiresAt <= Date.now()) throw filesystemAccessError(403, "expired grant");
-    const registered = new Set<number>();
     const native = session.native;
+    let mounted = false;
     const lease = await leases.bind(session.peer, issued.expiresAt, binding.stop.signal, deadline => {
-      for (const handle of registered) native?.renew(handle, deadline);
+      if (mounted) native?.renewMount(stream, deadline);
     }).catch(error => {
       throw filesystemAccessError(403, error instanceof Error ? error.message : "Mount membership unavailable");
     });
@@ -233,6 +236,19 @@ export function createFileExports(options: {
     binding.export = entry;
     binding.admit = () => check(true);
     lease.signal.addEventListener("abort", () => { void release(binding, lease.signal.reason); }, { once: true });
+    if (native) {
+      const { descriptor, path } = await entry.openRoot();
+      try {
+        check();
+        native.bindMount(stream, descriptor.fd, path, issued.mode === "rw", lease.deadline);
+        mounted = true;
+        binding.endNative = () => native.retireMount(stream);
+      } catch (error) {
+        const errno = field(error, "errno");
+        if (typeof errno === "number" && errno > 0) throw Object.assign(new Error(String(field(error, "message"))), { code: getSystemErrorName(-errno) });
+        throw error;
+      } finally { await descriptor.close(); }
+    }
     binding.access = { scope: binding.scope, mode: issued.mode, expiresAt: issued.expiresAt, check,
       nextHandle() {
         if (state.handle >= 0xffffffff) throw new Error("Peer exhausted its file handles");
@@ -241,24 +257,22 @@ export function createFileExports(options: {
       ...(native && { native: {
         register(fd, writable) {
           check();
-          const handle = native.register(1, stream, fd, writable, lease.deadline, false);
-          registered.add(handle);
-          return handle;
+          return native.register(1, stream, fd, writable, lease.deadline, false);
         },
         async use(handle, operation) {
-          let fd: number;
+          let descriptor: { fd: number; writable: boolean };
           for (;;) {
             check();
-            try { fd = native.metadata(stream, handle, true); break; }
-            catch (error) { if (field(error, "errno") !== 11) throw error; }
+            try { descriptor = native.metadata(stream, handle, true); break; }
+            catch (error) {
+              const errno = field(error, "errno");
+              if (errno === 9) throw Object.assign(new Error("Unknown or expired file handle"), { code: "EBADF" });
+              if (errno !== 11) throw error;
+            }
             await setTimeout(1);
           }
-          try { return await operation(fd); }
+          try { return await operation(descriptor.fd, descriptor.writable); }
           finally { native.metadata(stream, handle, false); }
-        },
-        async close(handle) {
-          await native.retire(stream, handle);
-          registered.delete(handle);
         },
       } }),
     };
@@ -295,6 +309,7 @@ export function createFileExports(options: {
       }, { once: true });
     }
     const { stream, operation } = frame;
+    const pages = operation === peerOperation.path || operation === peerOperation.filesystem;
     let binding = state.mounts.get(stream);
     try {
       if (operation === peerOperation.reset || operation === peerOperation.unmount) {
@@ -322,7 +337,7 @@ export function createFileExports(options: {
       const access = binding?.access;
       if (!binding || !entry || !access) throw filesystemAccessError(403, "No active mount binding");
       const current = binding;
-      if (operation === peerOperation.filesystem) {
+      if (pages) {
         if (frame.requested !== peerSmallBytes || frame.offset !== 0n || body.byteLength > peerSmallBytes) {
           throw filesystemAccessError(400, "Invalid peer filesystem frame");
         }
@@ -347,9 +362,20 @@ export function createFileExports(options: {
           return entry.execute(operation === peerOperation.read ? { op: "read", args: [handle, offset, frame.requested] }
             : { op: "write", args: [handle, offset, body] }, access);
         }
-        if (operation !== peerOperation.filesystem) throw filesystemAccessError(400, "Invalid peer filesystem operation");
+        if (operation === peerOperation.path) {
+          let command;
+          try { command = decodePeerPath(body); }
+          catch (error) { throw Object.assign(new Error(String(error)), { code: "EINVAL" }); }
+          current.admit?.();
+          return entry.execute(command, access);
+        }
+        if (!pages) throw filesystemAccessError(400, "Invalid peer filesystem operation");
         const command = decodeJsonText(body.toString());
-        if (!command.ok || ["read", "write"].includes(String(field(command.value, "op")))) throw filesystemAccessError(400, "Invalid peer filesystem command");
+        if (!command.ok) throw filesystemAccessError(400, "Invalid peer filesystem command");
+        const requested = field(command.value, "op");
+        if (requested === "read" || requested === "write" || isPeerPathOperation(requested)) {
+          throw filesystemAccessError(400, "Invalid peer filesystem command");
+        }
         current.admit?.();
         return entry.execute(command.value, access);
       })();
@@ -357,7 +383,12 @@ export function createFileExports(options: {
       try {
         const value = await run;
         signal.throwIfAborted();
-        if (operation === peerOperation.filesystem) return filesystemPage(current, reply(value));
+        if (pages) {
+          if (operation === peerOperation.path && isRecord(value) && Object.hasOwn(value, "version")) {
+            return filesystemPage(current, reply(encodePeerPathAttributes(value)));
+          }
+          return filesystemPage(current, reply(value));
+        }
         return { body: Buffer.isBuffer(value) ? value : reply(value) };
       } finally { current.pending.delete(run); }
     } catch (error) {
@@ -366,7 +397,7 @@ export function createFileExports(options: {
         const code = field(error, "code");
         return { error: Math.max(1, peerFileErrors.findIndex(value => value === code) + 1) };
       }
-      return { body: operation === peerOperation.filesystem ? encodePeerFilesystemPage(0, failure.body) : failure.body };
+      return { body: pages ? encodePeerFilesystemPage(0, failure.body) : failure.body };
     }
   }
 
@@ -394,7 +425,7 @@ export function createFileExports(options: {
           throw new MembershipError(503, "The file exports are shutting down");
         }
         const entry: LiveExport = {
-          ...publication, url, execute: server.execute, closeScope: server.closeScope, close: server.close,
+          ...publication, url, execute: server.execute, closeScope: server.closeScope, openRoot: server.openRoot, close: server.close,
         };
         published.set(publication.name, entry);
         if (hold) holders.set(publication.name, hold);
