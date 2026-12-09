@@ -88,9 +88,17 @@ export function invalidateTransportSelection(local: readonly LinkInterface[], pe
   }
 }
 
-function handshake(candidate: TransportCandidate, port: number, signal: AbortSignal): Promise<number | undefined> {
-  if (signal.aborted) return Promise.resolve(undefined);
+/**
+ * One connection handshake, timed by this process. The figure includes the wait for the event loop, so a busy
+ * process reads high: on the Acer at a load average of 32 the cables read a median 2.4 ms against 0.105 ms in the kernel.
+ * The selector starts every candidate's handshake in one turn, which keeps that wait common to them. Timing three
+ * handshakes in turn and keeping the shortest read closer to the kernel, and put a LAN address above a cable in
+ * 3 of 30 runs where one handshake did so in none.
+ */
+export function tcpRoundTrip(candidate: TransportCandidate, signal: AbortSignal): Promise<number | undefined> {
+  if (candidate.kind !== "tcp" || !isIPv4(candidate.remote) || signal.aborted) return Promise.resolve(undefined);
   const started = performance.now();
+  const port = Number(new URL(candidate.url).port || 443);
   return new Promise(resolve => {
     const socket = connect({ host: candidate.remote, port, localAddress: candidate.local });
     const finish = (rtt?: number) => {
@@ -103,24 +111,6 @@ function handshake(candidate: TransportCandidate, port: number, signal: AbortSig
     socket.once("error", abort);
     socket.once("connect", () => finish(performance.now() - started));
   });
-}
-
-export const tcpRoundTripSamples = 3;
-
-/**
- * The shortest of a few connection handshakes. One handshake also counts the time its reply waited for the event loop:
- * on 2026-12-08 the first handshake on a 0.1 ms path read 8.9 ms while the process was starting its RoCEv2 probe.
- */
-export async function tcpRoundTrip(candidate: TransportCandidate, signal: AbortSignal): Promise<number | undefined> {
-  if (candidate.kind !== "tcp" || !isIPv4(candidate.remote)) return undefined;
-  const port = Number(new URL(candidate.url).port || 443);
-  let shortest: number | undefined;
-  for (let sample = 0; sample < tcpRoundTripSamples; sample++) {
-    const rtt = await handshake(candidate, port, signal);
-    if (rtt === undefined) break;
-    shortest = Math.min(shortest ?? rtt, rtt);
-  }
-  return shortest;
 }
 
 // File data and root stripes travel in 1 MiB frames on every transport.

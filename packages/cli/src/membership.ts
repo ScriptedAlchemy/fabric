@@ -465,7 +465,7 @@ export function describeTransportLink(address: string, { mbps, roce }: Pick<Link
 function describeRoute(route: MeasuredTransport) {
   const choice = route.kind === "rocev2" ? `RoCEv2 ${route.local} to ${route.remote} on ${route.device}` : `TCP ${route.url}`;
   const reason = route.rttMs !== undefined && route.frameMs !== undefined
-    ? `${route.rttMs.toFixed(3)} ms RTT and ${route.frameMs.toFixed(3)} ms a frame${route.mbps === null ? "" : ` at ${route.mbps} Mb/s`}`
+    ? `${route.rttMs.toFixed(3)} ms ${route.kind === "rocev2" ? "RTT" : "handshake"} and ${route.frameMs.toFixed(3)} ms a frame${route.mbps === null ? "" : ` at ${route.mbps} Mb/s`}`
     : route.kind === "rocev2" ? "shared RoCEv2 link, RTT unavailable"
       : route.main ? "main address, RTT unavailable" : "shared subnet, RTT unavailable";
   return `${choice} with ${reason}`;
