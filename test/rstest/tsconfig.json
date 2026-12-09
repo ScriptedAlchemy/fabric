@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "tsBuildInfoFile": "../../node_modules/.cache/fabric-rstest.tsbuildinfo"
   },
-  "include": ["*.ts", "../../packages/contract/test/parsers.test.ts", "../../packages/contract/test/third-review.test.ts"]
+  "include": ["**/*.ts"]
 }

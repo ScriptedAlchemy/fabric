@@ -7,13 +7,12 @@ import { chmod, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { rstest, test } from "@rstest/core";
-import { capabilityTest } from "./rstest/capability-test.ts";
+import test from "node:test";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
 import { frame, frames, jobPayload, probeNativeJob, qemuJobArguments, runNativeJob, validateDisks, validateMounts } from "@fabric/guest/native-job";
 
 const probe = await probeNativeJob();
-const vm = (name, run) => capabilityTest(name, !probe.available && probe.reason, run);
+const vm = (name, run) => test(name, { skip: probe.available ? false : probe.reason }, run);
 const digest = data => createHash("sha256").update(data).digest("hex");
 
 function helperPid(helper) {
@@ -114,18 +113,20 @@ test("QEMU attaches each job disk as a virtio-blk device with its serial", async
   }
 });
 
-capabilityTest("the KVM guest's page size matches its selected image manifest",
-  probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`, async () => {
+test("the KVM guest's page size matches its selected image manifest", {
+  skip: probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`,
+}, async () => {
   const result = await runNativeJob("awk", ["/^KernelPageSize:/ {print $2 * 1024; exit}", "/proc/self/smaps"]);
   assert.equal(result.exitCode, 0, result.stderr.toString());
   assert.equal(result.imageDigest, probe.imageDigest);
   assert.equal(Number(result.stdout.toString().trim()), probe.pageSize);
 });
 
-capabilityTest("concurrent native jobs share an in-progress probe and later jobs probe again",
-  probe.hypervisor === "kvm" ? false : "needs KVM", async t => {
+test("concurrent native jobs share an in-progress probe and later jobs probe again", {
+  skip: probe.hypervisor === "kvm" ? false : "needs KVM",
+}, async t => {
   const directory = await mkdtemp(join(tmpdir(), "fabric-job-probe-"));
-  t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  t.after(() => rm(directory, { recursive: true, force: true }));
   const calls = join(directory, "probes");
   const setpriv = execFileSync("which", ["setpriv"], { encoding: "utf8" }).trim();
   const wrapper = join(directory, "setpriv");
@@ -135,7 +136,7 @@ capabilityTest("concurrent native jobs share an in-progress probe and later jobs
   process.env.PATH = `${directory}:${path}`;
   process.env.FABRIC_TEST_PROBES = calls;
   process.env.FABRIC_TEST_SETPRIV = setpriv;
-  t.onTestFinished(() => {
+  t.after(() => {
     process.env.PATH = path;
     delete process.env.FABRIC_TEST_PROBES;
     delete process.env.FABRIC_TEST_SETPRIV;
@@ -148,8 +149,10 @@ capabilityTest("concurrent native jobs share an in-progress probe and later jobs
   assert.equal(await readFile(calls, "utf8"), "probe\nprobe\n");
 });
 
-capabilityTest("a KVM guest returns memory it has freed to the host",
-  probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`, async () => {
+test("a KVM guest returns memory it has freed to the host", {
+  skip: probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`,
+  timeout: 180_000,
+}, async () => {
   const gib = 1024 * 1024;
   let pid;
   let text = "";
@@ -202,9 +205,9 @@ capabilityTest("a KVM guest returns memory it has freed to the host",
   } finally {
     clearInterval(timer);
   }
-}, { timeout: 180_000 });
+});
 
-capabilityTest("a KVM probe tells a missing device from a missing permission", process.getuid?.() === 0 && "root opens any file", async () => {
+test("a KVM probe tells a missing device from a missing permission", { skip: process.getuid?.() === 0 && "root opens any file" }, async () => {
   const directory = await mkdtemp(join(tmpdir(), "native-job-kvm-"));
   try {
     const missing = await kvmUnavailable(join(directory, "kvm"));
@@ -303,8 +306,9 @@ vm("native VM bounds command and readiness waits", async () => {
     /timed out waiting for readiness\. Last host step:/.test(error.message) && typeof error.consoleTail === "string");
 });
 
-capabilityTest("Apple Virtualization gives the kernel console its own virtio device",
-  probe.hypervisor === "vz" ? false : probe.reason ?? "needs Apple Virtualization", async () => {
+test("Apple Virtualization gives the kernel console its own virtio device", {
+  skip: probe.hypervisor === "vz" ? false : probe.reason ?? "needs Apple Virtualization",
+}, async () => {
   const result = await runNativeJob("sh", ["-ec", `
     for dev in /sys/bus/virtio/devices/*; do
       if [ "$(cat "$dev/device")" = 0x0003 ]; then
@@ -318,8 +322,9 @@ capabilityTest("Apple Virtualization gives the kernel console its own virtio dev
   assert.deepEqual(result.stdout.toString().trim().split("\n").sort(), ["0", "1", "hvc0"]);
 });
 
-capabilityTest("a KVM job's default readiness deadline is 60 seconds under CPU load",
-  probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`, async () => {
+test("a KVM job's default readiness deadline is 60 seconds under CPU load", {
+  skip: probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`,
+}, async t => {
   const workers = Array.from({ length: 4 }, () => spawn(process.execPath, ["-e", `
     process.stdout.write("ready\\n");
     const end = performance.now() + 3000;
@@ -331,16 +336,15 @@ capabilityTest("a KVM job's default readiness deadline is 60 seconds under CPU l
       once(child.stdout, "data"),
       exited[index].then(() => assert.fail("CPU load worker exited before startup")),
     ])));
-    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const boot = elapsed => runNativeJob("true", [], { cpus: 1, memoryMiB: 512, onEvent({ type }) {
       // Advance the boot timer just after spawn without adding a wall-clock delay to the suite.
-      if (type === "boot") queueMicrotask(() => rstest.advanceTimersByTime(elapsed));
+      if (type === "boot") queueMicrotask(() => t.mock.timers.tick(elapsed));
     } });
     assert.equal((await boot(59_000)).exitCode, 0);
     await assert.rejects(boot(60_000), error =>
       /timed out waiting for readiness/.test(error.message) && typeof error.consoleTail === "string");
   } finally {
-    rstest.useRealTimers();
     for (const child of workers) child.kill();
     await Promise.all(exited);
   }
@@ -382,10 +386,12 @@ vm("native VM shares a host directory in both directions with calling-user owner
   }
 });
 
-capabilityTest("a running native guest sees host mount edits within 1.5 seconds",
-  !probe.available && "needs KVM", async t => {
+test("a running native guest sees host mount edits within 1.5 seconds", {
+  skip: !probe.available && "needs KVM",
+  timeout: 70_000,
+}, async t => {
   const directory = await mkdtemp(join(tmpdir(), "fabric-mount-live-"));
-  t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  t.after(() => rm(directory, { recursive: true, force: true }));
   await writeFile(join(directory, "existing"), "old");
   await writeFile(join(directory, "staging"), "new");
   const ready = Promise.withResolvers();
@@ -422,8 +428,8 @@ capabilityTest("a running native guest sees host mount edits within 1.5 seconds"
   assert.equal(result.exitCode, 0, result.stderr.toString());
   const elapsed = observed === undefined ? Infinity : observed - changed;
   assert.ok(elapsed <= 1500, `Host edits appeared after ${elapsed} ms`);
-  console.log(`${probe.hypervisor}: observed host changes in ${elapsed.toFixed(1)} ms`);
-}, { timeout: 70_000 });
+  t.diagnostic(`${probe.hypervisor}: observed host changes in ${elapsed.toFixed(1)} ms`);
+});
 
 vm("a disk written by one guest is read read-only by the next, each found by its serial", async () => {
   const directory = await mkdtemp(join(tmpdir(), "native-job-disk-"));

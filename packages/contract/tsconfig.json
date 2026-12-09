@@ -7,6 +7,5 @@
     "outDir": "dist",
     "tsBuildInfoFile": "dist/tsconfig.tsbuildinfo"
   },
-  "include": ["src/**/*.ts", "test/**/*.ts"],
-  "exclude": ["test/parsers.test.ts", "test/third-review.test.ts"]
+  "include": ["src/**/*.ts", "test/**/*.ts"]
 }

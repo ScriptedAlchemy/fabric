@@ -1,9 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { globSync } from "node:fs";
-import { nodeFiles } from "../test/rstest/node-files.mjs";
 
 const files = globSync(["test/**/*.test.*", "packages/*/test/**/*.test.*"], {
-  exclude: [...nodeFiles, "test/rstest/**/*.test.*"],
+  exclude: ["test/rstest/**"],
 }).sort();
 
 for (const args of [["--test", ...files], ["node_modules/@rstest/core/bin/rstest.js", "run"]]) {

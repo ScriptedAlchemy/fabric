@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { federation } from "@module-federation/rstest";
 import { defineConfig } from "@rstest/core";
 import { chromium } from "playwright";
-import { nodeFiles } from "./test/rstest/node-files.mjs";
 
 const require = createRequire(import.meta.url);
 const executablePath = process.env.CHROMIUM_EXECUTABLE;
@@ -37,12 +36,6 @@ export default defineConfig(async () => {
       },
     }],
     projects: [{
-      name: "node",
-      include: nodeFiles,
-      performance: { buildCache: true },
-      testTimeout: 0,
-      hookTimeout: 0,
-    }, {
       name: "federation",
       include: ["test/rstest/federation-{disk,http}.test.ts"],
       globalSetup,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "@rstest/core";
+import test from "node:test";
 import {
   parseCapabilityDescriptor,
   parseJob,
