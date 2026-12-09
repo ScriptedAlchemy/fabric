@@ -67,8 +67,9 @@ export async function runFleetBenchmark(pool: EnrolledProviderPool, rounds: numb
   backend: FleetBackend = "wasm") {
   await pool.registry.refresh();
   const members = pool.registry.list();
-  const views: ReadyProviderView[] = members.map(view => {
-    if (view.state !== "ready") throw new Error(`Fleet benchmark needs every enrolled provider ready. ${view.name} is ${view.state}.`);
+  // A member that is not answering sits the run out; the record names it.
+  const excluded = members.flatMap(view => view.state === "ready" ? [] : [view.name]);
+  const views: ReadyProviderView[] = members.flatMap(view => view.state === "ready" ? [view] : []).map(view => {
     if (!view.capabilities.backends.some(offered => offered.kind === backend) || view.capabilities.limits.maxGuestMemoryMiB < memoryMiB) {
       throw new Error(`${view.capabilities.name} needs a ${backendLabel(backend)} backend and ${memoryMiB} MiB per guest.`);
     }
@@ -76,7 +77,7 @@ export async function runFleetBenchmark(pool: EnrolledProviderPool, rounds: numb
   });
   views.sort((a, b) => b.capabilities.limits.cores - a.capabilities.limits.cores || a.capabilities.name.localeCompare(b.capabilities.name));
   const [first, ...rest] = views;
-  if (!first || !rest.length) throw new Error("Fleet benchmark needs at least two enrolled providers.");
+  if (!first || !rest.length) throw new Error(`Fleet benchmark needs at least two ready providers.${excluded.length ? ` Not answering: ${excluded.join(", ")}.` : ""}`);
   if (first.capabilities.limits.cores < 2) throw new Error("Fleet benchmark needs a provider that can run two-vCPU guests in the one arm.");
   const byName = new Map(views.map(view => [view.capabilities.name, view.capabilities.id]));
   if (byName.size !== views.length) throw new Error("Fleet benchmark needs unique enrolled provider names.");
@@ -88,7 +89,9 @@ export async function runFleetBenchmark(pool: EnrolledProviderPool, rounds: numb
   const [head, ...tail] = await Promise.all([sample(first), ...rest.map(sample)] as const);
   const cohort: NonEmpty<Provider> = [head, ...tail];
   const distinct = new Set(cohort.map(provider => provider.identity.id)).size;
-  const where = distinct === cohort.length ? `on ${distinct} distinct hosts over HTTPS` : `over HTTPS across ${cohort.length} providers on ${distinct} host${distinct === 1 ? "" : "s"}`;
+  const where = (distinct === cohort.length ? `on ${distinct} distinct hosts over pinned peer sessions`
+    : `over pinned peer sessions across ${cohort.length} providers on ${distinct} host${distinct === 1 ? "" : "s"}`) +
+    (excluded.length ? `; ${excluded.join(", ")} did not answer and sat out` : "");
   const adapter: Fabric = {
     async listProviders() { return cohort; },
     async runJob() { throw new Error("Use a fleet phase to measure the entire queue."); },
