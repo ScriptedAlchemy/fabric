@@ -22,6 +22,6 @@
     "@types/node": "24.19.4",
     "playwright": "1.65.2",
     "typescript": "7.0.2",
-    "unkernel": "0.3.0-261130-3ef745b"
+    "unkernel": "0.3.0-261208-e33fa0c"
   }
 }
