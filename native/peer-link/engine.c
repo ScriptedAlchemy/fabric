@@ -413,7 +413,9 @@ static void *disk_work(void *opaque)
         while (!e->work.waiting && !atomic_load(&e->stopping)) pthread_cond_wait(&e->disk_ready, &e->lock);
         if (atomic_load(&e->stopping)) break;
         struct read_work work = e->work;
-        while (work.handle->gate_read && !atomic_load(&e->stopping)) pthread_cond_wait(&e->disk_ready, &e->lock);
+        while (work.handle->gate_read && valid_lease(work.handle) && !atomic_load(&e->stopping)) {
+            pthread_cond_wait(&e->disk_ready, &e->lock);
+        }
         if (atomic_load(&e->stopping)) break;
         struct lane *lane = &e->lanes[work.lane];
         struct frame *result = lane->send[work.send_slot].message;
@@ -690,9 +692,13 @@ static uint64_t reap_handles(struct engine *e, uint64_t time)
     uint64_t next = UINT64_MAX;
     for (unsigned i = 0; i < max_handles; i++) {
         struct handle *handle = &e->handles[i];
-        if (handle->fd < 0 || handle->borrowed || disk_owns(e, handle)) continue;
+        if (handle->fd < 0 || handle->borrowed) continue;
         uint64_t expires = atomic_load(&handle->expires);
         if (time >= expires) {
+            if (disk_owns(e, handle)) {
+                pthread_cond_signal(&e->disk_ready);
+                continue;
+            }
             handle->expired = true;
             close_handle(e, handle);
         } else if (expires < next) {

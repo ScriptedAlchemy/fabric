@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { peerOperation } from "@fabric/contract/peer";
@@ -136,6 +137,18 @@ test("the native build publishes a verified peer engine", {
       assert.equal(await invoke(3, 11, 0, Buffer.alloc(0)), 0);
       await assert.rejects(invoke(1, 11, 0, outputs[0]), { errno: 9 });
       assert.equal(server.stats().descriptors, 0);
+
+      const gated = await open(fixture, "r");
+      let gatedHandle;
+      try { gatedHandle = server.register(1, 44, gated.fd, false, engine.now() + 60_000_000_000n, true); }
+      finally { await gated.close(); }
+      const fallbacks = server.stats().fallbacks;
+      const denied = assert.rejects(ownedRead(gatedHandle, 44), { errno: 110 });
+      while (server.stats().fallbacks === fallbacks) await setImmediate();
+      assert.equal(server.retire(44, gatedHandle), true);
+      await denied;
+      while (server.stats().descriptors !== 0) await setImmediate();
+
       client.stop();
       const [requester, exporter] = await Promise.all([client.closed, server.closed]);
       for (const end of [requester, exporter]) {
